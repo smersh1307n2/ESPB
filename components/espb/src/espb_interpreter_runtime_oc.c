@@ -5403,3 +5403,5 @@ EspbResult original_espb_call_function(EspbInstance *instance, uint32_t func_idx
     
     return ESPB_OK; // Просто для примера
 }
+
+/* Revalidate the restored Xtensa/RISC-V interpreter baseline. */
