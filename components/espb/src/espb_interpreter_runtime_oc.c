@@ -1021,9 +1021,6 @@ static void espb_callback_dispatch(void *pvParameter) {
 }
 //__attribute__((noinline, optimize("O0")))
 //IRAM_ATTR 
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-__attribute__((optimize("no-tree-tail-merge")))
-#endif
 EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
     // Проверка входных параметров
     
@@ -1421,7 +1418,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 /*
  * Keep GCC's computed-goto control-flow model intact.  Disable only its
- * Keep computed-goto control flow intact; test compiler tail-merge control separately.
+ * Keep computed-goto control flow intact.
  */
 #define DISPATCH() \
     do { opcode = *pc++; goto *dispatch_table[opcode]; } while (0)
