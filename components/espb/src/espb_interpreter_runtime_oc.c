@@ -1,4 +1,4 @@
-/*
+﻿/*
  * espb component
  * Copyright (C) 2025 Smersh
  *
@@ -334,16 +334,6 @@ static bool espb_try_call_jit_for_call_indirect(
     } while(0)
 
 // CMP операции для I32
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-#define ESPB_OP_CMP_I32(cond) \
-    do { \
-        uint8_t rd = *pc++; \
-        uint8_t r1 = *pc++; \
-        uint8_t r2 = *pc++; \
-        V_I32(locals[rd]) = (V_I32(locals[r1]) cond V_I32(locals[r2])) ? 1 : 0; \
-        DISPATCH(); \
-    } while(0)
-#else
 #define ESPB_OP_CMP_I32(cond) \
     do { \
         uint8_t rd = pc[0]; \
@@ -355,7 +345,6 @@ static bool espb_try_call_jit_for_call_indirect(
         V_I32(locals[rd]) = (V_I32(locals[r1]) cond V_I32(locals[r2])) ? 1 : 0; \
         goto *next_handler; \
     } while(0)
-#endif
 
 #define ESPB_OP_CMP_I32U(cond) \
     do { \
@@ -1791,29 +1780,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     ESPB_OP_LOG("BR offset %d", offset);
                     DISPATCH();
                 }
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-          op_0x03: { // BR_IF reg(u8), offset(i16)
-              uint8_t cond_reg = *pc++;
-              int16_t offset = 0;
-              if (__builtin_expect(V_I32(locals[cond_reg]) != 0, 0)) {
-                  offset = (int16_t)(
-                      (uint16_t)*(volatile const uint8_t *)pc |
-                      ((uint16_t)*(volatile const uint8_t *)(pc + 1) << 8));
-                  pc += 2;
-                  pc = (pc - 4) + offset;
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                  ESP_LOGD(TAG, "BR_IF R%u (%s), offset %d", cond_reg, "true", offset);
-#endif
-                  DISPATCH();
-              }
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-              offset = *(int16_t*)pc;
-              ESP_LOGD(TAG, "BR_IF R%u (%s), offset %d", cond_reg, "false", offset);
-#endif
-              pc += 2;
-              DISPATCH();
-          }
-#else
           op_0x03: { // BR_IF reg(u8), offset(i16)
               uint8_t cond_reg = *pc++;
               int16_t offset = 0;
@@ -1837,7 +1803,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
               pc += 3;
               goto *fallthrough_handler;
           }
-#endif
              op_0x18: { // LDC.I32.IMM Rd(u8), imm32
                  uint8_t rd = *pc++;
                  int32_t imm = *(int32_t*)pc;
@@ -2179,15 +2144,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                   }
                  
            op_0x12: { // MOV.I32 / MOV (generic)
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-                uint8_t rd = *pc++;
-                uint8_t rs = *pc++;
-                V_RAW(locals[rd]) = V_RAW(locals[rs]);
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                ESP_LOGD(TAG, "MOV.I32 R%d, R%d (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
-#endif
-                DISPATCH();
-#else
                 uint8_t rd = pc[0];
                 uint8_t rs = pc[1];
                 opcode = pc[2];
@@ -2198,7 +2154,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                 ESP_LOGD(TAG, "MOV.I32 R%d, R%d (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
 #endif
                 goto *next_handler;
-#endif
             }
                      op_0x90: { // TRUNC.I64.I32 Rd(u8), Rs(u8)
                    uint8_t rd = READ_U8();
@@ -2247,15 +2202,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                    DISPATCH();
                 }
                 op_0x13: { // MOV.I64 / MOV (generic)
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-                    uint8_t rd = *pc++;
-                    uint8_t rs = *pc++;
-                    V_RAW(locals[rd]) = V_RAW(locals[rs]);
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "MOV.I64 R%u, R%u = (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
-#endif
-                    DISPATCH();
-#else
                     uint8_t rd = pc[0];
                     uint8_t rs = pc[1];
                     opcode = pc[2];
@@ -2266,7 +2212,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     ESP_LOGD(TAG, "MOV.I64 R%u, R%u = (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
 #endif
                     goto *next_handler;
-#endif
                 }
 op_0x20: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I32(locals[rd])=V_I32(locals[r1])+V_I32(locals[r2]); ESPB_OP_LOG("ADD.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd])); DISPATCH(); }
 op_0x21: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I32(locals[rd])=V_I32(locals[r1])-V_I32(locals[r2]); ESPB_OP_LOG("SUB.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd])); DISPATCH(); }
@@ -2290,17 +2235,6 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
 
                 // I32 arithmetic with 8-bit immediate (per spec v1.7 0x40..0x48)
                 op_0x40: { // ADD.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-                    uint8_t rd = READ_U8();
-                    uint8_t r1 = READ_U8();
-                    int8_t imm = (int8_t)READ_U8();
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    V_I32(locals[rd]) = V_I32(locals[r1]) + (int32_t)imm;
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "ADD.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
-#endif
-                    DISPATCH();
-#else
                     uint8_t rd = pc[0];
                     uint8_t r1 = pc[1];
                     int8_t imm = (int8_t)pc[2];
@@ -2313,7 +2247,6 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     ESP_LOGD(TAG, "ADD.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
                     goto *next_handler;
-#endif
                 }
                 op_0x41: { // SUB.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
                     uint8_t rd = READ_U8();
@@ -2676,12 +2609,6 @@ op_0x2D: { // USHR.I32 (logical shift right - нужен каст к unsigned)
                     DISPATCH();
                  }
 op_0x30: {
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-    uint8_t rd = *pc++, r1 = *pc++, r2 = *pc++;
-    V_I64(locals[rd]) = V_I64(locals[r1]) + V_I64(locals[r2]);
-    ESPB_OP_LOG("ADD.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd]));
-    DISPATCH();
-#else
     uint8_t rd = pc[0], r1 = pc[1], r2 = pc[2];
     opcode = pc[3];
     pc += 4;
@@ -2689,7 +2616,6 @@ op_0x30: {
     V_I64(locals[rd]) = V_I64(locals[r1]) + V_I64(locals[r2]);
     ESPB_OP_LOG("ADD.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd]));
     goto *next_handler;
-#endif
 }
 op_0x31: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=V_I64(locals[r1])-V_I64(locals[r2]); ESPB_OP_LOG("SUB.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
 op_0x32: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=V_I64(locals[r1])*V_I64(locals[r2]); ESPB_OP_LOG("MUL.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
