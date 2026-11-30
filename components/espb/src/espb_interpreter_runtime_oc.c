@@ -1416,19 +1416,16 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 #endif
 
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-/*
- * Keep GCC's computed-goto control-flow model intact.  Disable only its
- * Keep computed-goto control flow intact.
- */
+/* Experimental: volatile handler-table access to resist tail merging. */
 #define DISPATCH() \
-    do { opcode = *pc++; goto *dispatch_table[opcode]; } while (0)
+    do { opcode = *pc++; goto *((void * volatile *)dispatch_table)[opcode]; } while (0)
 
 #define DISPATCH_CHECK() \
     do { \
         if (!(pc < instructions_end_ptr)) { \
             goto interpreter_loop_end; \
         } \
-        goto *dispatch_table[*pc++]; \
+        goto *((void * volatile *)dispatch_table)[*pc++]; \
     } while (0)
 #else
 #define DISPATCH() \
