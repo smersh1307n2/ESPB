@@ -1021,7 +1021,6 @@ static void espb_callback_dispatch(void *pvParameter) {
 }
 //__attribute__((noinline, optimize("O0")))
 //IRAM_ATTR 
-__attribute__((optimize("no-crossjumping")))
 EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
     // Проверка входных параметров
     
