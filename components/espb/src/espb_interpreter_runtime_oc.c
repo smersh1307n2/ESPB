@@ -1810,7 +1810,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
               offset = *(int16_t*)pc;
               ESP_LOGD(TAG, "BR_IF R%u (%s), offset %d", cond_reg, "false", offset);
 #endif
-              pc += 3;
+              pc += 2;
               DISPATCH();
           }
 #else
