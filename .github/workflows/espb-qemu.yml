@@ -369,9 +369,11 @@ jobs:
           test -n "$nm_tool" && test -x "$nm_tool"
           test -n "$elf" && test -s "$elf"
           "$nm_tool" -n -S "$elf" | grep -E 'espb_call_function|espb_execute_function' > xtensa-interpreter-symbols.txt
+          "$objdump_tool" -d -S --disassemble=espb_execute_function "$elf" > xtensa-espb-execute-function.asm
           "$objdump_tool" -d -S --disassemble=espb_call_function "$elf" > xtensa-espb-call-function.asm
+          test -s xtensa-espb-execute-function.asm
           test -s xtensa-espb-call-function.asm
-          echo "Captured Xtensa disassembly: $elf"
+          echo "Captured Xtensa interpreter dispatch disassembly: $elf"
           cat xtensa-interpreter-symbols.txt
 
       - name: Execute interpreter and HOT/JIT suites
@@ -539,6 +541,7 @@ jobs:
             qemu.log
             qemu/build/ESPB_QEMU.elf
             xtensa-interpreter-symbols.txt
+            xtensa-espb-execute-function.asm
             xtensa-espb-call-function.asm
           if-no-files-found: ignore
           retention-days: 14
