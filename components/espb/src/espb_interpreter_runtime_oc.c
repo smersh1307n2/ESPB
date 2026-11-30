@@ -1415,6 +1415,34 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
     }
 #endif
 
+#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
+/*
+ * Keep the Xtensa indirect jump at each dispatch site.  A C computed-goto
+ * lets GCC tail-merge the jump into one shared "jx" trampoline, adding an
+ * unconditional branch after every opcode.  The volatile inline jump makes
+ * the dispatch terminal at the current handler and prevents that merge.
+ */
+#define ESPB_XTENSA_DISPATCH_TO(target_) \
+    do { \
+        void *dispatch_target_ = (target_); \
+        __asm__ volatile ("jx %0" : : "a"(dispatch_target_) : "memory"); \
+        __builtin_unreachable(); \
+    } while (0)
+
+#define DISPATCH() \
+    do { \
+        opcode = *pc++; \
+        ESPB_XTENSA_DISPATCH_TO(dispatch_table[opcode]); \
+    } while (0)
+
+#define DISPATCH_CHECK() \
+    do { \
+        if (!(pc < instructions_end_ptr)) { \
+            goto interpreter_loop_end; \
+        } \
+        ESPB_XTENSA_DISPATCH_TO(dispatch_table[*pc++]); \
+    } while (0)
+#else
 #define DISPATCH() \
     do { opcode = *pc++; goto *dispatch_table[opcode]; } while(0)
 
@@ -1425,6 +1453,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         } \
         goto *dispatch_table[*pc++]; \
     } while(0)
+#endif
 
     DISPATCH_CHECK();
 
