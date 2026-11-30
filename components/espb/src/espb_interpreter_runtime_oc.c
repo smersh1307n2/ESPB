@@ -341,11 +341,13 @@ static bool espb_try_call_jit_for_call_indirect(
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 #define ESPB_OP_CMP_I32(cond) \
     do { \
-        uint8_t rd = *pc++; \
-        uint8_t r1 = *pc++; \
-        uint8_t r2 = *pc++; \
+        uint8_t rd = pc[0]; \
+        uint8_t r1 = pc[1]; \
+        uint8_t r2 = pc[2]; \
+        opcode = pc[3]; \
+        pc += 4; \
         V_I32(locals[rd]) = (V_I32(locals[r1]) cond V_I32(locals[r2])) ? 1 : 0; \
-        DISPATCH(); \
+        goto *ESPB_DISPATCH_TABLE[opcode]; \
     } while(0)
 #elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
 #define ESPB_OP_CMP_I32(cond) \
@@ -1416,26 +1418,33 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 #endif
 
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
+    register void **dispatch_base __asm__("a7") = dispatch_table;
+#define ESPB_DISPATCH_TABLE dispatch_base
+#else
+#define ESPB_DISPATCH_TABLE dispatch_table
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 #define DISPATCH() \
-    do { opcode = *pc++; goto *dispatch_table[opcode]; } while(0)
+    do { opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; } while(0)
 
 #define DISPATCH_CHECK() \
     do { \
         if (!(pc < instructions_end_ptr)) { \
             goto interpreter_loop_end; \
         } \
-        goto *dispatch_table[*pc++]; \
+        goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)
 #else
 #define DISPATCH() \
-    do { opcode = *pc++; goto *dispatch_table[opcode]; } while(0)
+    do { opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; } while(0)
 
 #define DISPATCH_CHECK() \
     do { \
         if (!(pc < instructions_end_ptr)) { \
             goto interpreter_loop_end; \
         } \
-        goto *dispatch_table[*pc++]; \
+        goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)
 #endif
 
