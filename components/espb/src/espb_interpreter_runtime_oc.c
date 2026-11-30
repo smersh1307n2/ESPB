@@ -32,6 +32,10 @@
 #include "espb_heap_manager.h"
 #include "esp_log.h"
 #include "sdkconfig.h"  // Для доступа к Kconfig-опциям
+
+#if !defined(CONFIG_IDF_TARGET_ARCH_XTENSA) && !defined(CONFIG_IDF_TARGET_ARCH_RISCV)
+#error "ESPB interpreter dispatch supports Xtensa and RISC-V architectures only"
+#endif
 #include <math.h>
 #include "espb_callback_system.h" // Добавлена система callback'ов
 #include "espb_runtime_oc_debug.h"
@@ -343,7 +347,7 @@ static bool espb_try_call_jit_for_call_indirect(
         V_I32(locals[rd]) = (V_I32(locals[r1]) cond V_I32(locals[r2])) ? 1 : 0; \
         DISPATCH(); \
     } while(0)
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
 #define ESPB_OP_CMP_I32(cond) \
     do { \
         uint8_t rd = pc[0]; \
@@ -1813,7 +1817,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
               pc += 2;
               DISPATCH();
           }
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
           op_0x03: { // BR_IF reg(u8), offset(i16)
               uint8_t cond_reg = *pc++;
               int16_t offset = 0;
@@ -2187,7 +2191,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                 ESP_LOGD(TAG, "MOV.I32 R%d, R%d (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
 #endif
                 DISPATCH();
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
                 uint8_t rd = pc[0];
                 uint8_t rs = pc[1];
                 opcode = pc[2];
@@ -2255,7 +2259,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     ESP_LOGD(TAG, "MOV.I64 R%u, R%u = (raw=0x%016" PRIx64 ")", rd, rs, V_RAW(locals[rs]));
 #endif
                     DISPATCH();
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
                     uint8_t rd = pc[0];
                     uint8_t rs = pc[1];
                     opcode = pc[2];
@@ -2300,7 +2304,7 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     ESP_LOGD(TAG, "ADD.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
                     DISPATCH();
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
                     uint8_t rd = pc[0];
                     uint8_t r1 = pc[1];
                     int8_t imm = (int8_t)pc[2];
@@ -2681,7 +2685,7 @@ op_0x30: {
     V_I64(locals[rd]) = V_I64(locals[r1]) + V_I64(locals[r2]);
     ESPB_OP_LOG("ADD.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd]));
     DISPATCH();
-#else
+#elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
     uint8_t rd = pc[0], r1 = pc[1], r2 = pc[2];
     opcode = pc[3];
     pc += 4;
