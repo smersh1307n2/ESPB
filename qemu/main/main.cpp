@@ -257,18 +257,18 @@ extern "C" void app_main(void)
         if (!jit_mode && strcmp(module.name, "interp__12_fibonacci_historical.espb") == 0) {
             enum { QEMU_INTERP_REPEAT_SAMPLES = 7 };
             for (uint32_t sample = 0; sample < QEMU_INTERP_REPEAT_SAMPLES; ++sample) {
-                printf("[ESPB_INTERP_REPEAT] begin module=%s sample=%u\\n",
+                printf("[ESPB_INTERP_REPEAT] begin module=%s sample=%u\n",
                        module.name, (unsigned)sample);
                 const int64_t repeat_start_us = esp_timer_get_time();
                 result = espb_call_function_sync(handle, "app_main", args, 3, NULL);
                 const int64_t repeat_elapsed_us = esp_timer_get_time() - repeat_start_us;
                 if (result != ESPB_OK) {
-                    printf("[ESPB_TEST] interpreter_repeat_failed=%s sample=%u error=%d\\n",
+                    printf("[ESPB_TEST] interpreter_repeat_failed=%s sample=%u error=%d\n",
                            module.name, (unsigned)sample, (int)result);
                     espb_unload_module(handle);
                     return;
                 }
-                printf("[ESPB_INTERP_REPEAT] end module=%s sample=%u elapsed_us=%lld\\n",
+                printf("[ESPB_INTERP_REPEAT] end module=%s sample=%u elapsed_us=%lld\n",
                        module.name, (unsigned)sample, (long long)repeat_elapsed_us);
             }
         }
