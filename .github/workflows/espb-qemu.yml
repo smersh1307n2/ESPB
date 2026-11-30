@@ -357,6 +357,23 @@ jobs:
             echo "ESPB_CPU_CONFIG target=esp32c3 cpu_mhz=160"
           fi
 
+      - name: Capture Xtensa interpreter machine code
+        if: matrix.target == 'esp32'
+        shell: bash
+        run: |
+          set -euo pipefail
+          objdump_tool="$(find "$IDF_TOOLS_PATH/tools" -type f -name 'xtensa-esp-elf-objdump' -perm -u+x 2>/dev/null | head -n 1)"
+          nm_tool="$(find "$IDF_TOOLS_PATH/tools" -type f -name 'xtensa-esp-elf-nm' -perm -u+x 2>/dev/null | head -n 1)"
+          elf="$(find qemu/build -maxdepth 1 -type f -name '*.elf' | head -n 1)"
+          test -n "$objdump_tool" && test -x "$objdump_tool"
+          test -n "$nm_tool" && test -x "$nm_tool"
+          test -n "$elf" && test -s "$elf"
+          "$nm_tool" -n -S "$elf" | grep -E 'espb_call_function|espb_execute_function' > xtensa-interpreter-symbols.txt
+          "$objdump_tool" -d -S --disassemble=espb_call_function "$elf" > xtensa-espb-call-function.asm
+          test -s xtensa-espb-call-function.asm
+          echo "Captured Xtensa disassembly: $elf"
+          cat xtensa-interpreter-symbols.txt
+
       - name: Execute interpreter and HOT/JIT suites
         shell: bash
         run: |
@@ -521,6 +538,8 @@ jobs:
           path: |
             qemu.log
             qemu/build/ESPB_QEMU.elf
+            xtensa-interpreter-symbols.txt
+            xtensa-espb-call-function.asm
           if-no-files-found: ignore
           retention-days: 14
 
