@@ -3,3 +3,4 @@
 /qemu/sdkconfig.old
 /qemu/main/interp__*.espb
 /qemu/main/jit__*.espb
+/qemu/main/bench_*.espb
