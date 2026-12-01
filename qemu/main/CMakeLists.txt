@@ -115,24 +115,20 @@ foreach(ESPB_FILE IN LISTS ESPB_BENCH_MODULES)
     string(REPLACE "." "_" ESPB_SYMBOL_SUFFIX "${ESPB_FILE}")
     set(ESPB_START "_binary_${ESPB_SYMBOL_SUFFIX}_start")
     set(ESPB_END "_binary_${ESPB_SYMBOL_SUFFIX}_end")
-    file(APPEND "${ESPB_BENCH_MODULE_SOURCE}"
-        "extern const uint8_t ${ESPB_START}[] asm(\"${ESPB_START}\");\n"
-        "extern const uint8_t ${ESPB_END}[] asm(\"${ESPB_END}\");\n")
+    string(APPEND ESPB_BENCH_MODULE_DECLARATIONS
+        "extern const uint8_t ${ESPB_START}[] asm(\\"${ESPB_START}\\");\\n"
+        "extern const uint8_t ${ESPB_END}[] asm(\\"${ESPB_END}\\");\\n")
     string(APPEND ESPB_BENCH_MODULE_ENTRIES
-        "{\"${ESPB_FILE}\", ${ESPB_START}, (size_t)(${ESPB_END} - ${ESPB_START})},\n")
+        "{\\"${ESPB_FILE}\\", ${ESPB_START}, (size_t)(${ESPB_END} - ${ESPB_START})},\\n")
 endforeach()
 if(ESPB_BENCH_MODULE_ENTRIES STREQUAL "")
-    set(ESPB_BENCH_MODULE_ENTRIES "{nullptr, nullptr, 0},\n")
+    set(ESPB_BENCH_MODULE_ENTRIES "{nullptr, nullptr, 0},\\n")
 endif()
 file(WRITE "${ESPB_BENCH_MODULE_SOURCE}"
-    "#include <stdint.h>\n#include \"espb_embedded_modules.h\"\n"
-    "${ESPB_BENCH_MODULE_ENTRIES}"
-)
-# The source is rewritten below with the complete constant definitions.
-file(WRITE "${ESPB_BENCH_MODULE_SOURCE}"
-    "#include <stdint.h>\n#include \"espb_embedded_modules.h\"\n"
-    "const EspbEmbeddedModule espb_bench_modules[] = {\n${ESPB_BENCH_MODULE_ENTRIES}};\n"
-    "const size_t espb_bench_module_count = ${ESPB_BENCH_VARIANT_COUNT};\n"
+    "#include <stdint.h>\\n#include \\"espb_embedded_modules.h\\"\\n"
+    "${ESPB_BENCH_MODULE_DECLARATIONS}\\n"
+    "const EspbEmbeddedModule espb_bench_modules[] = {\\n${ESPB_BENCH_MODULE_ENTRIES}};\\n"
+    "const size_t espb_bench_module_count = ${ESPB_BENCH_VARIANT_COUNT};\\n"
 )
 
 set(ESPB_NATIVE_SOURCE_TESTS
