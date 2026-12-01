@@ -904,7 +904,7 @@ static inline EspbResult push_call_frame(ExecutionContext *ctx, int return_pc, s
             ctx->call_stack, (size_t)new_capacity * sizeof(RuntimeFrame));
         if (!new_stack) {
             ESP_LOGE(TAG, "Failed to grow call stack to %d frames", new_capacity);
-            printf("[ESPB_OOM] site=%d\\n", __LINE__);
+            printf("[ESPB_OOM] site=%d\n", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY;
         }
         ctx->call_stack = new_stack;
@@ -1438,7 +1438,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
     do { \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\\n", \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
                    (unsigned)local_func_idx, \
                    (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
@@ -1452,7 +1452,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         } \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\\n", \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
                    (unsigned)local_func_idx, \
                    (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
@@ -1901,7 +1901,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
              }
                 
                  op_0x8F: { // ALLOCA Rd(u8), Rs(u8), align(u8) - NEW HEAP-BASED IMPLEMENTATION
-                     printf("[ESPB_ALLOCA_TRACE] func=%u off=%u\\n",
+                     printf("[ESPB_ALLOCA_TRACE] func=%u off=%u\n",
                             (unsigned)local_func_idx,
                             (unsigned)(pc - instructions_ptr - 1));
                      uint8_t rd_alloc = READ_U8();
