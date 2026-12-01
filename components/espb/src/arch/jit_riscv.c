@@ -2958,6 +2958,10 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
                                                &no_spill_i64_mask);
 
+    // Keep compare results materialized until mixed-I64 branch fusion is proven
+    // correct on both QEMU targets. This avoids bypassing the mapped boolean vreg.
+    if (no_spill_fastpath) no_spill_cmp_fuse_count = 0;
+
     const bool no_spill_stackless = no_spill_fastpath && max_reg_used <= 6 && frame_size == 0 &&
         !(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40);
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
