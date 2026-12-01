@@ -5302,15 +5302,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             vcache[_i].valid = false; vcache[_i].dirty = false; \
         } \
     } while (0)
-#define XTENSA_VCACHE_WRITEBACK_EDGE() do { \
-        /* Emit stores on the taken edge without invalidating fallthrough cache state. */ \
-        for (int _i = 0; _i < 4; ++_i) { \
-            if (vcache[_i].valid && vcache[_i].dirty) { \
-                emit_s32i(&ctx, vcache[_i].phys, 6, (uint16_t)(vcache[_i].vreg * 8)); \
-                ++vcache_spills; \
-            } \
-        } \
-    } while (0)
 #define XTENSA_VCACHE_FINISH(v, src, keep) do { \
         if (keep) { \
             XTENSA_VCACHE_STORE((v), (src)); \
@@ -5652,6 +5643,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else {
                         emit_l32i(&ctx, 8, 6, (uint16_t)(cond_reg * 8));
                     }
+                    XTENSA_VCACHE_FLUSH();
                 }
 
                 // Lower BR_IF using BEQZ.N (2-byte) + J:
@@ -5660,11 +5652,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // L_after:
 
                 uint32_t beqz_pos = emit_beqz_n_reg_placeholder(&ctx, branch_reg);
-
-                // Only the taken edge must publish cached values before jumping
-                // to another basic block. Keep the cache live on fallthrough:
-                // BEQZ skips these writebacks when the condition is zero.
-                XTENSA_VCACHE_WRITEBACK_EDGE();
 
                 // The BEQZ skips this block when the branch is not taken.
                 // Therefore the diagnostic helper observes only executed backward edges.
@@ -10804,7 +10791,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Commit the final straight-line ALU block before the epilogue/fixups.
     XTENSA_VCACHE_FLUSH();
 #undef XTENSA_VCACHE_FINISH
-#undef XTENSA_VCACHE_WRITEBACK_EDGE
 #undef XTENSA_VCACHE_FLUSH
 #undef XTENSA_VCACHE_STORE
 #undef XTENSA_VCACHE_LOAD
