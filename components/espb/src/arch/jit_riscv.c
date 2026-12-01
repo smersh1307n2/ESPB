@@ -3453,8 +3453,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 // Flush stable cache before branch
                 VCACHE_FLUSH_ALL();
 
-                // selective flush: пишем только если значение действительно нужно в successor
-                ph_flush_selective_for_branch(&ctx, &ph, bytecode_start, end, target_bytecode_offset, fallthrough_bytecode_offset);
+                // Correctness baseline: materialize every dirty cached value at control-flow edges.
+                // Selective live-in flushing is re-enabled only after branch liveness is proven.
+                ph_flush(&ctx, &ph);
                 ph_reset(&ph); // Целевой offset в байт-коде
                 
                 // Генерируем JAL с временным offset (будет исправлен позже)
@@ -3480,7 +3481,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                     size_t target_bytecode_offset = source_bytecode_offset + offset;
                     size_t fallthrough_bytecode_offset = (size_t)(pc - bytecode_start);
 
-                    ph_flush_selective_for_branch(&ctx, &ph, bytecode_start, end, target_bytecode_offset, fallthrough_bytecode_offset);
+                    // Keep the branch path conservative until selective live-in flushing
+                    // is validated against loops and both branch successors.
+                    ph_flush(&ctx, &ph);
                     ph_reset(&ph);
 
                     if (ctx.last_cmp_fused && ctx.last_cmp_result_reg == rcond) {
