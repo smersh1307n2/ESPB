@@ -119,7 +119,7 @@ foreach(ESPB_FILE IN LISTS ESPB_BENCH_MODULES)
         "extern const uint8_t ${ESPB_START}[] asm(\"${ESPB_START}\");\n"
         "extern const uint8_t ${ESPB_END}[] asm(\"${ESPB_END}\");\n")
     string(APPEND ESPB_BENCH_MODULE_ENTRIES
-        "{\" ${ESPB_FILE}\", ${ESPB_START}, (size_t)(${ESPB_END} - ${ESPB_START})},\n")
+        "{\"${ESPB_FILE}\", ${ESPB_START}, (size_t)(${ESPB_END} - ${ESPB_START})},\n")
 endforeach()
 if(ESPB_BENCH_MODULE_ENTRIES STREQUAL "")
     set(ESPB_BENCH_MODULE_ENTRIES "{nullptr, nullptr, 0},\n")
