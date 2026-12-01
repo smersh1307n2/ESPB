@@ -5201,11 +5201,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     size_t last_off = 0;
     uint8_t direct_call_sites = 0;
 
-    // Compile-time per-opcode accounting. This measures which bytecode
-    // operations cause vreg memory traffic without touching generated code.
-    uint16_t opcode_count[256] = {0};
-    uint16_t opcode_loads[256] = {0};
-    uint16_t opcode_stores[256] = {0};
+    // Compile-time per-opcode accounting. Keep these 1536 bytes off the
+    // constrained ESP32 task stack; they do not affect generated machine code.
+    uint16_t* opcode_stats = (uint16_t*)heap_caps_calloc(
+        3u * 256u, sizeof(uint16_t), MALLOC_CAP_8BIT);
+    if (!opcode_stats) {
+        heap_caps_free(fixups);
+        heap_caps_free(vcache_block_map);
+        heap_caps_free(bc_to_native);
+        espb_exec_free(buffer);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    uint16_t* opcode_count = opcode_stats;
+    uint16_t* opcode_loads = opcode_stats + 256u;
+    uint16_t* opcode_stores = opcode_stats + 512u;
 
     // Four-entry I32 vreg cache, live only across adjacent branch-free native
     // Xtensa ALU bytecodes. Every other opcode is a coherence/control-flow barrier.
@@ -10922,6 +10931,7 @@ if (xtensa_nospill_fastpath && no_spill_call) {
 
     if (ctx.error) {
         ESP_LOGE(TAG, "Inline JIT failed at bytecode offset %u (opcode 0x%02X)", (unsigned)last_off, (unsigned)last_op);
+        heap_caps_free(opcode_stats);
         heap_caps_free(fixups);
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
@@ -10956,6 +10966,7 @@ if (xtensa_nospill_fastpath && no_spill_call) {
         }
     }
 
+    heap_caps_free(opcode_stats);
     heap_caps_free(fixups);
     heap_caps_free(vcache_block_map);
     heap_caps_free(bc_to_native);
