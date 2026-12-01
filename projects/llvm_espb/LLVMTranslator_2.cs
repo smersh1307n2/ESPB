@@ -1883,11 +1883,14 @@ namespace ESPB_Runtime
 
                     bool isFshl = intrinsicName.StartsWith("llvm.fshl.");
                     int widthMask = is64 ? 63 : 31;
-                    byte andOpcode = is64 ? (byte)0x38 : (byte)0x29;
+                    /* ESPB I32 bitwise opcodes: 0x28=AND, 0x29=OR.
+                       I64 uses 0x38=AND, 0x39=OR. Keep the rotate lowering
+                       consistent with the main LLVMAnd/LLVMOr emitter. */
+                    byte andOpcode = is64 ? (byte)0x38 : (byte)0x28;
                     byte subOpcode = is64 ? (byte)0x31 : (byte)0x21;
                     byte shlOpcode = is64 ? (byte)0x3B : (byte)0x2B;
                     byte lshrOpcode = is64 ? (byte)0x3D : (byte)0x2D;
-                    byte orOpcode = is64 ? (byte)0x39 : (byte)0x28;
+                    byte orOpcode = is64 ? (byte)0x39 : (byte)0x29;
                     byte cmpOpcode = is64 ? (byte)0xCA : (byte)0xC0;
                     byte selectOpcode = is64 ? (byte)0xBF : (byte)0xBE;
 
