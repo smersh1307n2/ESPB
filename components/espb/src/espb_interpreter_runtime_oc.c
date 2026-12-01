@@ -2062,7 +2062,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     pc += sizeof(int16_t); // Пропускаем default_offset
                     
                     // The translator encodes BR_TABLE displacements relative to instruction end.
-                    const size_t branch_table_end = (size_t)(pc - instructions_ptr + sizeof(int16_t));
+                    const size_t branch_table_end = (size_t)(pc - instructions_ptr);
                     const size_t branch_table_target = (size_t)((int64_t)branch_table_end + target_offset);
                     if (bench_opcode_trace_budget != 0u) {
                         printf("[ESPB_BR_TABLE_TRACE] func=%u off=%u index=%u count=%u rel=%d end=%u target=%u\\n",
