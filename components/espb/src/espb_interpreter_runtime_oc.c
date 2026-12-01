@@ -2330,9 +2330,29 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     goto *next_handler;
 #endif
                 }
-op_0x20: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I32(locals[rd])=V_I32(locals[r1])+V_I32(locals[r2]); ESPB_OP_LOG("ADD.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd])); DISPATCH(); }
-op_0x21: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I32(locals[rd])=V_I32(locals[r1])-V_I32(locals[r2]); ESPB_OP_LOG("SUB.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd])); DISPATCH(); }
-op_0x22: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I32(locals[rd])=V_I32(locals[r1])*V_I32(locals[r2]); ESPB_OP_LOG("MUL.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd])); DISPATCH(); }
+/* LLVM integer add/sub/mul without nsw/nuw wraps modulo 2^N. Unsigned
+ * intermediates also keep the C interpreter free of signed-overflow UB. */
+op_0x20: {
+    uint8_t rd = *pc++, r1 = *pc++, r2 = *pc++;
+    const uint32_t result = (uint32_t)V_I32(locals[r1]) + (uint32_t)V_I32(locals[r2]);
+    V_I32(locals[rd]) = (int32_t)result;
+    ESPB_OP_LOG("ADD.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd]));
+    DISPATCH();
+}
+op_0x21: {
+    uint8_t rd = *pc++, r1 = *pc++, r2 = *pc++;
+    const uint32_t result = (uint32_t)V_I32(locals[r1]) - (uint32_t)V_I32(locals[r2]);
+    V_I32(locals[rd]) = (int32_t)result;
+    ESPB_OP_LOG("SUB.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd]));
+    DISPATCH();
+}
+op_0x22: {
+    uint8_t rd = *pc++, r1 = *pc++, r2 = *pc++;
+    const uint32_t result = (uint32_t)V_I32(locals[r1]) * (uint32_t)V_I32(locals[r2]);
+    V_I32(locals[rd]) = (int32_t)result;
+    ESPB_OP_LOG("MUL.I32 R%u, R%u, R%u = %" PRId32, rd, r1, r2, V_I32(locals[rd]));
+    DISPATCH();
+}
 
 op_0x23: ESPB_OP_I32_DIV(/, true); // DIV.I32 signed с проверкой overflow
 
@@ -2357,7 +2377,7 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
                     SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    V_I32(locals[rd]) = V_I32(locals[r1]) + (int32_t)imm;
+                    V_I32(locals[rd]) = (int32_t)((uint32_t)V_I32(locals[r1]) + (uint32_t)(int32_t)imm);
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
                     ESP_LOGD(TAG, "ADD.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
@@ -2370,7 +2390,7 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     pc += 4;
                     void *next_handler = dispatch_table[opcode];
                     SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    V_I32(locals[rd]) = V_I32(locals[r1]) + (int32_t)imm;
+                    V_I32(locals[rd]) = (int32_t)((uint32_t)V_I32(locals[r1]) + (uint32_t)(int32_t)imm);
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
                     ESP_LOGD(TAG, "ADD.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
@@ -2382,7 +2402,7 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
                     SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    V_I32(locals[rd]) = V_I32(locals[r1]) - (int32_t)imm;
+                    V_I32(locals[rd]) = (int32_t)((uint32_t)V_I32(locals[r1]) - (uint32_t)(int32_t)imm);
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
                     ESP_LOGD(TAG, "SUB.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
@@ -2392,11 +2412,12 @@ op_0x26: { // DIV.U32 (unsigned, нужен каст)
                     uint8_t rd = READ_U8();
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
-                    int64_t prod = (int64_t)V_I32(locals[r1]) * (int64_t)imm;
-                    if (prod > INT32_MAX || prod < INT32_MIN) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_RUNTIME_TRAP_INTEGER_OVERFLOW; }
+                    /* MUL.I32.IMM8 is shared by signed and unsigned LLVM i32.
+                     * LLVM mul without nsw/nuw wraps modulo 2^32. */
+                    const uint32_t product =
+                        (uint32_t)V_I32(locals[r1]) * (uint32_t)(int32_t)imm;
                     SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    V_I32(locals[rd]) = (int32_t)prod;
+                    V_I32(locals[rd]) = (int32_t)product;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
                     ESP_LOGD(TAG, "MUL.I32.IMM8 R%u, R%u, %d = %" PRId32, rd, r1, (int)imm, V_I32(locals[rd]));
 #endif
@@ -2740,7 +2761,7 @@ op_0x2D: { // USHR.I32 (logical shift right - нужен каст к unsigned)
 op_0x30: {
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
     uint8_t rd = *pc++, r1 = *pc++, r2 = *pc++;
-    V_I64(locals[rd]) = V_I64(locals[r1]) + V_I64(locals[r2]);
+    V_I64(locals[rd]) = (int64_t)((uint64_t)V_I64(locals[r1]) + (uint64_t)V_I64(locals[r2]));
     ESPB_OP_LOG("ADD.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd]));
     DISPATCH();
 #elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
@@ -2748,13 +2769,13 @@ op_0x30: {
     opcode = pc[3];
     pc += 4;
     void *next_handler = dispatch_table[opcode];
-    V_I64(locals[rd]) = V_I64(locals[r1]) + V_I64(locals[r2]);
+    V_I64(locals[rd]) = (int64_t)((uint64_t)V_I64(locals[r1]) + (uint64_t)V_I64(locals[r2]));
     ESPB_OP_LOG("ADD.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd]));
     goto *next_handler;
 #endif
 }
-op_0x31: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=V_I64(locals[r1])-V_I64(locals[r2]); ESPB_OP_LOG("SUB.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
-op_0x32: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=V_I64(locals[r1])*V_I64(locals[r2]); ESPB_OP_LOG("MUL.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
+op_0x31: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=(int64_t)((uint64_t)V_I64(locals[r1])-(uint64_t)V_I64(locals[r2])); ESPB_OP_LOG("SUB.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
+op_0x32: { uint8_t rd=*pc++,r1=*pc++,r2=*pc++; V_I64(locals[rd])=(int64_t)((uint64_t)V_I64(locals[r1])*(uint64_t)V_I64(locals[r2])); ESPB_OP_LOG("MUL.I64 R%u, R%u, R%u = %" PRId64, rd, r1, r2, V_I64(locals[rd])); DISPATCH(); }
 
                 op_0x33: { // DIV.I64 Rd(u8), R1(u8), R2(u8) (signed)
                     uint8_t rd = READ_U8();
@@ -4591,7 +4612,7 @@ op_0xD6: // SELECT.PTR
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
                     SET_TYPE(locals[rd], ESPB_TYPE_I64);
-                    V_I64(locals[rd]) = V_I64(locals[r1]) + imm;
+                    V_I64(locals[rd]) = (int64_t)((uint64_t)V_I64(locals[r1]) + (uint64_t)(int64_t)imm);
                    ESP_LOGD(TAG, "ADD.I64.IMM8 R%u, R%u, %" PRId8 " = %" PRId64, rd, r1, imm, V_I64(locals[rd]));
                 DISPATCH();
             }
@@ -4600,7 +4621,7 @@ op_0xD6: // SELECT.PTR
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
                     SET_TYPE(locals[rd], ESPB_TYPE_I64);
-                    V_I64(locals[rd]) = V_I64(locals[r1]) - imm;
+                    V_I64(locals[rd]) = (int64_t)((uint64_t)V_I64(locals[r1]) - (uint64_t)(int64_t)imm);
                     ESP_LOGD(TAG, "SUB.I64.IMM8 R%u, R%u, %" PRId8 " = %" PRId64, rd, r1, imm, V_I64(locals[rd]));
                     DISPATCH();
                 }
@@ -4609,7 +4630,7 @@ op_0xD6: // SELECT.PTR
                     uint8_t r1 = READ_U8();
                     int8_t imm = (int8_t)READ_U8();
                     SET_TYPE(locals[rd], ESPB_TYPE_I64);
-                    V_I64(locals[rd]) = V_I64(locals[r1]) * imm;
+                    V_I64(locals[rd]) = (int64_t)((uint64_t)V_I64(locals[r1]) * (uint64_t)(int64_t)imm);
                     ESP_LOGD(TAG, "MUL.I64.IMM8 R%u, R%u, %" PRId8 " = %" PRId64, rd, r1, imm, V_I64(locals[rd]));
                     DISPATCH();
                 }
