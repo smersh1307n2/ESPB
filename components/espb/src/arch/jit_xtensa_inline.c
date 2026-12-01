@@ -9394,7 +9394,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
                     emit_l32i(&ctx, 11, 1, 8);
                 }
-if (xtensa_nospill_fastpath && no_spill_call) {
+                if (xtensa_nospill_fastpath && no_spill_call) {
                     for (uint8_t r = 0; r < 8; ++r) {
                         const uint8_t bit = (uint8_t)(1u << r);
                         if (no_spill_call->reload_lo & bit)
@@ -9403,6 +9403,7 @@ if (xtensa_nospill_fastpath && no_spill_call) {
                             emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                     }
                 }
+                heap_caps_free(direct_callee_map);
                 break;
             }
 
@@ -9961,7 +9962,6 @@ if (xtensa_nospill_fastpath && no_spill_call) {
                             emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                     }
                 }
-                heap_caps_free(direct_callee_map);
                 break;
             }
 
