@@ -1885,9 +1885,11 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
               offset = *(int16_t*)pc;
               ESP_LOGD(TAG, "BR_IF R%u (%s), offset %d", cond_reg, "false", offset);
 #endif
-              /* pc already points at the first byte of the i16 displacement.
-                 Skip exactly those two bytes; the opcode was prefetched from pc[2]. */
-              pc += 2;
+              /* The next opcode was prefetched from pc[2], but DISPATCH()
+                 normally consumes it before entering its handler. Advance over
+                 both displacement bytes and that opcode to preserve the normal
+                 handler contract: pc must point at the first operand. */
+              pc += 3;
               goto *fallthrough_handler;
           }
 #endif
