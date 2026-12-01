@@ -32,7 +32,7 @@ jobs:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
-          ref: \${{ github.sha }}
+          ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -117,7 +117,7 @@ jobs:
           retention-days: 14
 
   qemu:
-    name: QEMU benchmark / \${{ matrix.target }}
+    name: QEMU benchmark / ${{ matrix.target }}
     needs: translate
     runs-on: ubuntu-22.04
     container:
@@ -130,7 +130,7 @@ jobs:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
-          ref: \${{ github.sha }}
+          ref: ${{ github.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -152,13 +152,13 @@ jobs:
       - name: Build dual-mode firmware with benchmark modules
         shell: bash
         env:
-          ESPB_JIT_BENCH_DIR: \${{ github.workspace }}/.work/jit_bench
+          ESPB_JIT_BENCH_DIR: ${{ github.workspace }}/.work/jit_bench
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
-          idf.py -C qemu set-target "\${{ matrix.target }}"
+          idf.py -C qemu set-target "${{ matrix.target }}"
           idf.py -C qemu build
-          if [ "\${{ matrix.target }}" = "esp32" ]; then
+          if [ "${{ matrix.target }}" = "esp32" ]; then
             grep -qx 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240' qemu/sdkconfig
             grep -qx 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y' qemu/sdkconfig
           else
@@ -174,7 +174,7 @@ jobs:
           timeout --signal=INT --kill-after=5s 120s idf.py -C qemu qemu > qemu-jit-bench.log 2>&1
           qemu_status=$?
           set -e
-          tr -d '\\r' < qemu-jit-bench.log > qemu-jit-bench.log.tmp
+          tr -d '\r' < qemu-jit-bench.log > qemu-jit-bench.log.tmp
           mv qemu-jit-bench.log.tmp qemu-jit-bench.log
           cat qemu-jit-bench.log
 
@@ -196,12 +196,12 @@ jobs:
 
           grep -F -- "--- ESPB dual-mode QEMU tests finished ---" qemu-jit-bench.log
           grep -F -- "[ESPB_BENCH] suite=PASS passed=4 expected=4" qemu-jit-bench.log
-          if grep -E -m1 '^\\[ESPB_BENCH\\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)=' qemu-jit-bench.log; then
+          if grep -E -m1 '^\[ESPB_BENCH\\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)=' qemu-jit-bench.log; then
             echo "Paired JIT benchmark failure"
             exit 1
           fi
           awk '
-            /^\\[ESPB_BENCH\\] case=/ {
+            /^\[ESPB_BENCH\\] case=/ {
               cases++
               native=interp=jit=bytes=-1
               for (i=1; i<=NF; ++i) {
@@ -219,7 +219,7 @@ jobs:
             }
             END {
               if (cases!=4) {
-                printf "Expected 4 benchmark cases, found %d\\n", cases > "/dev/stderr"
+                printf "Expected 4 benchmark cases, found %d\n", cases > "/dev/stderr"
                 failed=1
               }
               exit failed
@@ -230,7 +230,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: espb-jit-bench-\${{ matrix.target }}-\${{ github.run_id }}
+          name: espb-jit-bench-${{ matrix.target }}-${{ github.run_id }}
           path: |
             qemu-jit-bench.log
             qemu/build/ESPB_QEMU.elf
