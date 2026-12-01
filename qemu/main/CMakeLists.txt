@@ -106,29 +106,29 @@ file(APPEND "${ESPB_MODULE_SOURCE}"
     "const EspbEmbeddedModule espb_embedded_modules[] = {\n${ESPB_MODULE_ENTRIES}};\n"
     "const size_t espb_embedded_module_count = sizeof(espb_embedded_modules) / sizeof(espb_embedded_modules[0]);\n")
 
-set(ESPB_BENCH_MODULE_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/espb_embedded_bench_modules.cpp")
+set(ESPB_BENCH_MODULE_SOURCE "\${CMAKE_CURRENT_BINARY_DIR}/espb_embedded_bench_modules.cpp")
 set(ESPB_BENCH_MODULE_ENTRIES "")
 set(ESPB_BENCH_MODULE_DECLARATIONS "")
 set(ESPB_BENCH_EMBED_FILES "")
 foreach(ESPB_FILE IN LISTS ESPB_BENCH_MODULES)
-    list(APPEND ESPB_BENCH_EMBED_FILES "${ESPB_FILE}")
-    string(REPLACE "." "_" ESPB_SYMBOL_SUFFIX "${ESPB_FILE}")
-    set(ESPB_START "_binary_${ESPB_SYMBOL_SUFFIX}_start")
-    set(ESPB_END "_binary_${ESPB_SYMBOL_SUFFIX}_end")
+    list(APPEND ESPB_BENCH_EMBED_FILES "\${ESPB_FILE}")
+    string(REPLACE "." "_" ESPB_SYMBOL_SUFFIX "\${ESPB_FILE}")
+    set(ESPB_START "_binary_\${ESPB_SYMBOL_SUFFIX}_start")
+    set(ESPB_END "_binary_\${ESPB_SYMBOL_SUFFIX}_end")
     string(APPEND ESPB_BENCH_MODULE_DECLARATIONS
-        "extern const uint8_t ${ESPB_START}[] asm(\\"${ESPB_START}\\");\\n"
-        "extern const uint8_t ${ESPB_END}[] asm(\\"${ESPB_END}\\");\\n")
+        "extern const uint8_t \${ESPB_START}[] asm(\"\${ESPB_START}\");\n"
+        "extern const uint8_t \${ESPB_END}[] asm(\"\${ESPB_END}\");\n")
     string(APPEND ESPB_BENCH_MODULE_ENTRIES
-        "{\\"${ESPB_FILE}\\", ${ESPB_START}, (size_t)(${ESPB_END} - ${ESPB_START})},\\n")
+        "{\" \${ESPB_FILE}\", \${ESPB_START}, (size_t)(\${ESPB_END} - \${ESPB_START})},\n")
 endforeach()
 if(ESPB_BENCH_MODULE_ENTRIES STREQUAL "")
-    set(ESPB_BENCH_MODULE_ENTRIES "{nullptr, nullptr, 0},\\n")
+    set(ESPB_BENCH_MODULE_ENTRIES "{nullptr, nullptr, 0},\n")
 endif()
-file(WRITE "${ESPB_BENCH_MODULE_SOURCE}"
-    "#include <stdint.h>\\n#include \\"espb_embedded_modules.h\\"\\n"
-    "${ESPB_BENCH_MODULE_DECLARATIONS}\\n"
-    "const EspbEmbeddedModule espb_bench_modules[] = {\\n${ESPB_BENCH_MODULE_ENTRIES}};\\n"
-    "const size_t espb_bench_module_count = ${ESPB_BENCH_VARIANT_COUNT};\\n"
+file(WRITE "\${ESPB_BENCH_MODULE_SOURCE}"
+    "#include <stdint.h>\n#include \"espb_embedded_modules.h\"\n"
+    "\${ESPB_BENCH_MODULE_DECLARATIONS}\n"
+    "const EspbEmbeddedModule espb_bench_modules[] = {\n\${ESPB_BENCH_MODULE_ENTRIES}};\n"
+    "const size_t espb_bench_module_count = \${ESPB_BENCH_VARIANT_COUNT};\n"
 )
 
 set(ESPB_NATIVE_SOURCE_TESTS
