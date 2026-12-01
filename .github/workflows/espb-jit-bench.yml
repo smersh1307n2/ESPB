@@ -196,12 +196,12 @@ jobs:
 
           grep -F -- "--- ESPB dual-mode QEMU tests finished ---" qemu-jit-bench.log
           grep -F -- "[ESPB_BENCH] suite=PASS passed=4 expected=4" qemu-jit-bench.log
-          if grep -E -m1 '^\[ESPB_BENCH\\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)=' qemu-jit-bench.log; then
+          if grep -E -m1 '^\[ESPB_BENCH\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)( |$)' qemu-jit-bench.log; then
             echo "Paired JIT benchmark failure"
             exit 1
           fi
           awk '
-            /^\[ESPB_BENCH\\] case=/ {
+            /^\[ESPB_BENCH\] case=/ {
               cases++
               native=interp=jit=bytes=-1
               for (i=1; i<=NF; ++i) {
