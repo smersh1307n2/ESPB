@@ -3606,6 +3606,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 
     enum { MAX_INSNS = 256 };
+    if (code_size > 300u) {
+        const bool heap_ok = heap_caps_check_integrity_all(true);
+        ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=before_scratch func_code=%u heap_ok=%u",
+                 (unsigned)code_size, (unsigned)heap_ok);
+    }
     XtensaNoSpillScratch* scratch = heap_caps_calloc(1, sizeof(*scratch), MALLOC_CAP_8BIT);
     if (!scratch) return false;
 #define XNS_RETURN_FALSE() do { if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
@@ -4730,7 +4735,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 
 #undef XNS_VALID_REG
 #undef XNS_TOUCH
-    heap_caps_free(scratch); return true;
+    heap_caps_free(scratch);
+    if (code_size > 300u) {
+        const bool heap_ok = heap_caps_check_integrity_all(true);
+        ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=after_scratch_free func_code=%u heap_ok=%u",
+                 (unsigned)code_size, (unsigned)heap_ok);
+    }
+    return true;
 #undef XNS_RETURN_FALSE
 }
 
@@ -4941,7 +4952,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     XtensaLiteralPool litpool = {0};
 
     XtensaNoSpillMap xtensa_nospill_map;
+    const uint32_t jit_stack_before_analysis = uxTaskGetStackHighWaterMark(NULL);
     const bool xtensa_nospill_candidate = xtensa_try_build_nospill_map(instance, body, &xtensa_nospill_map);
+    const uint32_t jit_stack_after_analysis = uxTaskGetStackHighWaterMark(NULL);
+    if (code_size > 300u) {
+        const bool heap_ok = heap_caps_check_integrity_all(true);
+        ESP_LOGI(TAG, "[NO_SPILL_STACK] func=%u code=%u before_words=%u after_words=%u heap_ok=%u candidate=%u calls=%u barriers=%u",
+                 (unsigned)func_idx, (unsigned)code_size,
+                 (unsigned)jit_stack_before_analysis, (unsigned)jit_stack_after_analysis,
+                 (unsigned)heap_ok, (unsigned)xtensa_nospill_candidate,
+                 (unsigned)xtensa_nospill_map.call_count,
+                 (unsigned)xtensa_nospill_map.barrier_count);
+    }
     const bool xtensa_nospill_has_calls = xtensa_nospill_candidate &&
         (xtensa_nospill_map.call_count != 0);
     const bool xtensa_nospill_needs_frame = xtensa_nospill_candidate &&
@@ -10942,6 +10964,14 @@ if (xtensa_nospill_fastpath && no_spill_call) {
     } else {
         xtensa_jit_body->jit_internal_abi = 0;
         xtensa_jit_body->jit_code_internal = NULL;
+    }
+    if (code_size > 300u) {
+        const uint32_t jit_stack_at_return = uxTaskGetStackHighWaterMark(NULL);
+        const bool heap_ok = heap_caps_check_integrity_all(true);
+        ESP_LOGI(TAG, "[NO_SPILL_STACK] phase=compile_return func=%u code=%u stack_words=%u heap_ok=%u emitted=%u capacity=%u",
+                 (unsigned)func_idx, (unsigned)code_size,
+                 (unsigned)jit_stack_at_return, (unsigned)heap_ok,
+                 (unsigned)ctx.offset, (unsigned)ctx.capacity);
     }
     *out_code = buffer;
     *out_size = ctx.offset;
