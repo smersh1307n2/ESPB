@@ -4331,7 +4331,7 @@ namespace ESPB_Runtime
                     var strMap = new Dictionary<string, string>();
                     try
                     {
-                        var rxStr = new Regex(@"@(?<name>\.str\.\d+)\s*=.*?c""(?<text>.*?)""", RegexOptions.Singleline);
+                        var rxStr = new Regex(@"@(?<name>\.str(?:\.\d+)?)\s*=.*?c""(?<text>.*?)""", RegexOptions.Singleline);
                         foreach (Match m in rxStr.Matches(modIr))
                         {
                             var name = m.Groups["name"].Value; // e.g. .str.18
@@ -4345,7 +4345,7 @@ namespace ESPB_Runtime
                     }
 
                     // Find all annotation entries and check for exact espb_jit_hot string tied to this function
-                    var rxAnn = new Regex(@"\{[^}]*?ptr\s+@(?<func>[A-Za-z0-9_@\.]+)[^}]*?ptr\s+@(?<str>\.str\.\d+)[^}]*?\}", RegexOptions.Singleline);
+                    var rxAnn = new Regex(@"\{[^}]*?ptr\s+@(?<func>[A-Za-z0-9_@\.]+)[^}]*?ptr\s+@(?<str>\.str(?:\.\d+)?)[^}]*?\}", RegexOptions.Singleline);
                     foreach (Match m in rxAnn.Matches(modIr))
                     {
                         var f = m.Groups["func"].Value; // function symbol
