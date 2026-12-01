@@ -3615,6 +3615,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
     const UBaseType_t stack_free_before_scratch =
         code_size > 300u ? uxTaskGetStackHighWaterMark(NULL) : 0u;
+    if (code_size > 300u) {
+        ESP_LOGI(TAG, "[NO_SPILL_ALLOC_ATTEMPT] func_code=%u stack_free_words=%u scratch_bytes=%u",
+                 (unsigned)code_size, (unsigned)stack_free_before_scratch,
+                 (unsigned)sizeof(XtensaNoSpillScratch));
+    }
     XtensaNoSpillScratch* scratch = heap_caps_calloc(1, sizeof(*scratch), MALLOC_CAP_8BIT);
     if (!scratch) {
         if (code_size > 300u) {
