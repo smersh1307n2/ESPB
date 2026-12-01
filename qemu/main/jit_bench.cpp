@@ -210,6 +210,13 @@ extern "C" bool espb_jit_bench_run(void)
         return true;
     }
 
+    const size_t expected_modules = 2u * (sizeof(kCases) / sizeof(kCases[0]));
+    if (espb_bench_module_count != expected_modules) {
+        printf("[ESPB_BENCH] module_count_mismatch actual=%u expected=%u\\n",
+               (unsigned)espb_bench_module_count, (unsigned)expected_modules);
+        return false;
+    }
+
     printf("[ESPB_BENCH] suite_begin cases=%u iterations=%u samples=%u\n",
            (unsigned)(sizeof(kCases) / sizeof(kCases[0])),
            (unsigned)kIterations, (unsigned)kSamples);
