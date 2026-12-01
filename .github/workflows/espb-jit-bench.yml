@@ -147,12 +147,12 @@ jobs:
           mkdir -p modules/opcode_groups
           shopt -s nullglob
           jit_modules=(modules/qemu_seed/*.jit.espb)
-          test "\${#jit_modules[@]}" -eq 11
-          for jit_module in "\${jit_modules[@]}"; do
+          test "${#jit_modules[@]}" -eq 11
+          for jit_module in "${jit_modules[@]}"; do
             stem="$(basename "$jit_module" .jit.espb)"
             cp "$jit_module" "modules/opcode_groups/$stem.espb"
           done
-          echo "ESPB_QEMU_SEED_STAGED=\${#jit_modules[@]}"
+          echo "ESPB_QEMU_SEED_STAGED=${#jit_modules[@]}"
 
       - name: Install Espressif QEMU
         shell: bash
