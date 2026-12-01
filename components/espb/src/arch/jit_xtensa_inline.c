@@ -5327,10 +5327,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         const bool vcache_block_entry = (vcache_block_map[last_off] & 0x01u) != 0;
         bool vcacheable = vcache_function_safe && !vcache_block_entry &&
             ((op == 0x18) || (op >= 0x20 && op <= 0x22) || (op >= 0x28 && op <= 0x2E) || (op >= 0x40 && op <= 0x42) || (op >= 0x47 && op <= 0x4B) || (op >= 0xC0 && op <= 0xC9));
-        // NOP has no operands and cannot observe or modify v_regs. Preserve dirty
-        // cache entries across it instead of forcing an unnecessary write-back.
-        const bool vcache_transparent = vcache_function_safe && !vcache_block_entry &&
-            (op == 0x00 || op == 0x01);
         // BR_IF may consume a cached condition, but the cache is always written
         // back immediately after reading it and before control can leave the block.
         bool vcache_branch_consumer = vcache_function_safe && op == 0x03 && !vcache_block_entry;
@@ -5347,8 +5343,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 (next_op >= 0x28 && next_op <= 0x2E) ||
                 (next_op >= 0x40 && next_op <= 0x42) ||
                 (next_op >= 0x47 && next_op <= 0x4B) ||
-                (next_op >= 0xC0 && next_op <= 0xC9) ||
-                (next_op == 0x00 || next_op == 0x01);
+                (next_op >= 0xC0 && next_op <= 0xC9);
             bool next_branch_consumer = false;
             if (next_op == 0x03 && !next_block_entry &&
                 (size_t)(end - pc) >= vcache_operand_bytes + 4u) {
@@ -5370,8 +5365,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             vcache_branch_consumer = false;
             vcache_next = false;
         }
-        if (!vcacheable && !vcache_branch_consumer && !vcache_transparent)
-            XTENSA_VCACHE_FLUSH();
+        if (!vcacheable && !vcache_branch_consumer) XTENSA_VCACHE_FLUSH();
         bool xtensa_nospill_barrier = false;
         uint16_t xtensa_nospill_barrier_index = 0xFFFFu;
         if (xtensa_nospill_fastpath) {
