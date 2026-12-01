@@ -1885,7 +1885,9 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
               offset = *(int16_t*)pc;
               ESP_LOGD(TAG, "BR_IF R%u (%s), offset %d", cond_reg, "false", offset);
 #endif
-              pc += 3;
+              /* pc already points at the first byte of the i16 displacement.
+                 Skip exactly those two bytes; the opcode was prefetched from pc[2]. */
+              pc += 2;
               goto *fallthrough_handler;
           }
 #endif
