@@ -9258,8 +9258,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 bool direct_candidate = false;
                 bool direct_register_abi = false;
                 void* direct_entry = NULL;
-                XtensaNoSpillMap direct_callee_map;
-                memset(&direct_callee_map, 0, sizeof(direct_callee_map));
+                /* Callee analysis has large barrier tables; keep this temporary map off-stack.
+                   Allocation failure only disables the direct-call fast path. */
+                XtensaNoSpillMap* direct_callee_map = NULL;
                 bool direct_callee_nospill = false;
                 uint16_t direct_needed_regs = 0;
                 uint16_t direct_frame_bytes = 0;
@@ -9303,9 +9304,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* A compact outgoing frame is safe only when the callee's
                            NO_SPILL analysis proves every virtual-register live-in.
                            Then slots never read before a write need not be cleared. */
-                        direct_callee_nospill = xtensa_try_build_nospill_map(
-                            instance, direct_callee, &direct_callee_map) &&
-                            direct_callee_map.barrier_count == 0;
+                        direct_callee_map = (XtensaNoSpillMap*)heap_caps_calloc(
+                            1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
+                        direct_callee_nospill = direct_callee_map &&
+                            xtensa_try_build_nospill_map(instance, direct_callee, direct_callee_map) &&
+                            direct_callee_map->barrier_count == 0;
                         /* A self-recursive function can target its own code buffer
                            before jit_code is published in the module. The buffer
                            address is stable for the lifetime of this compilation. */
@@ -9354,9 +9357,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        All other slots are provably overwritten before use. */
                     for (uint16_t r = direct_num_args; r < direct_needed_regs; ++r) {
                         const uint8_t bit = (uint8_t)(1u << r);
-                        if (direct_callee_map.livein_lo & bit)
+                        if (direct_callee_map->livein_lo & bit)
                             emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));
-                        if (direct_callee_map.livein_hi & bit)
+                        if (direct_callee_map->livein_hi & bit)
                             emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value) + 4u));
                     }
                     for (uint8_t a = 0; a < direct_num_args; ++a) {
@@ -9958,6 +9961,7 @@ if (xtensa_nospill_fastpath && no_spill_call) {
                             emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                     }
                 }
+                heap_caps_free(direct_callee_map);
                 break;
             }
 
