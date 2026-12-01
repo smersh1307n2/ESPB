@@ -3261,10 +3261,10 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
         // Сохраняем кеш только для группы I32 ALU/IMM8 опов.
         // Любой другой опкод консервативно сбрасывает кеш.
-        bool peephole_alu = ((opcode >= 0x20 && opcode <= 0x2D) ||
-                             (opcode == 0x40) || (opcode == 0x41) ||
-                             (opcode >= 0x44 && opcode <= 0x4B) ||
-                             (opcode == 0x30) || (opcode == 0x31));
+        /* TEMP diagnostic: force every I32 ALU result back to Value[] at the
+           next instruction. This isolates the x5/x6 peephole cache from opcode
+           emission and branch handling; remove after the paired benchmark run. */
+        bool peephole_alu = false;
 
         // BR/BR_IF обрабатываем отдельно (нужен selective flush)
         bool is_branch = (opcode == 0x02 || opcode == 0x03);
