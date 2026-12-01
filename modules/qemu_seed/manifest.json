@@ -7,11 +7,11 @@
       "name": "01_integer32",
       "qemu_group": "integer32",
       "jit": "01_integer32.jit.espb",
-      "jit_git_blob_sha": "7624ba358f2e502d922495608684262f5d50000d",
-      "jit_size_bytes": 2690,
+      "jit_git_blob_sha": "fa87e1759d3355e596841a6256bf10d4628cc983",
+      "jit_size_bytes": 2774,
       "interpreter": "01_integer32.interpreter.espb",
-      "interpreter_git_blob_sha": "0fc11ba0974eb85605fd31ac434f7e64fa8e2fa7",
-      "interpreter_size_bytes": 2690
+      "interpreter_git_blob_sha": "5ef57ce87535459f989273d9cd173ca6d793698d",
+      "interpreter_size_bytes": 2774
     },
     {
       "name": "02_integer64",
