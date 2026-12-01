@@ -3613,6 +3613,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=before_scratch func_code=%u heap_ok=%u",
                  (unsigned)code_size, (unsigned)heap_ok);
     }
+    if (code_size > 300u) {
+        const UBaseType_t stack_free_words = uxTaskGetStackHighWaterMark(NULL);
+        ESP_LOGI(TAG, "[NO_SPILL_ALLOC] func_code=%u stack_free_words=%u scratch_bytes=%u free_8bit=%u largest_8bit=%u free_internal=%u largest_internal=%u",
+                 (unsigned)code_size, (unsigned)stack_free_words,
+                 (unsigned)sizeof(XtensaNoSpillScratch),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
     XtensaNoSpillScratch* scratch = heap_caps_calloc(1, sizeof(*scratch), MALLOC_CAP_8BIT);
     if (!scratch) return false;
 #define XNS_RETURN_FALSE() do { if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
