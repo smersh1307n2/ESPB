@@ -159,6 +159,8 @@ static int32_t qemu_native_atomic_i32_probe(void)
            old_exchange + success + failure + loaded + stored;
 }
 
+extern "C" bool espb_jit_bench_run(void);
+
 extern "C" void app_main(void)
 {
     printf("--- ESPB dual-mode QEMU tests ---\n");
@@ -174,6 +176,12 @@ extern "C" void app_main(void)
                0x123456789ll, (int32_t)0x89abcdefu));
     printf("[ESPB_NATIVE] atomic_i32=%ld expected=318\n",
            (long)qemu_native_atomic_i32_probe());
+
+    /* Paired native/Interpreter/JIT microbenchmarks run before the regular corpus. */
+    if (!espb_jit_bench_run()) {
+        printf("--- ESPB JIT benchmark suite failed ---\n");
+        return;
+    }
 
     char qemu_message[] = "Hello from ESPB_WORK QEMU";
     Value args[] = {
