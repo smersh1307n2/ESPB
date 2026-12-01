@@ -2091,8 +2091,10 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                         // ✅ БЫСТРЫЙ ПУТЬ (для листовых функций)
                         if (__builtin_expect(exec_ctx->sp + callee_frame_size > exec_ctx->shadow_stack_capacity, 0)) {
                             int stack_status = _espb_grow_shadow_stack(exec_ctx, callee_frame_size);
-                            if (stack_status < 0) ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
-            return ESPB_ERR_OUT_OF_MEMORY;
+                            if (stack_status < 0) {
+                                ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+                                return ESPB_ERR_OUT_OF_MEMORY;
+                            }
                             if (stack_status > 0) {
                                 // realloc moved the shadow stack; refresh caller locals.
                                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
