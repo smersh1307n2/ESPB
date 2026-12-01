@@ -1864,6 +1864,86 @@ namespace ESPB_Runtime
 
             if (intrinsicName.StartsWith("llvm.") && !isImport)
             {
+                /* LLVM funnel shifts are value-producing intrinsics (often used for rotates).
+                   Lower them to ordinary ESPB integer instructions instead of the
+                   generic unknown-intrinsic path, which would silently return zero. */
+                if (intrinsicName.StartsWith("llvm.fshl.") ||
+                    intrinsicName.StartsWith("llvm.fshr."))
+                {
+                    if (!destReg.HasValue || instr.OperandCount < 4)
+                        throw new InvalidOperationException($"Malformed funnel-shift intrinsic: {instr}");
+
+                    LLVMValueRef lhsValue = instr.GetOperand(0);
+                    LLVMValueRef rhsValue = instr.GetOperand(1);
+                    LLVMValueRef amountValue = instr.GetOperand(2);
+                    ValueType funnelType = MapLlvmTypeToEspb(lhsValue.TypeOf);
+                    bool is64 = funnelType == ValueType.I64 || funnelType == ValueType.U64;
+                    if (!is64 && funnelType != ValueType.I32 && funnelType != ValueType.U32)
+                        throw new NotSupportedException($"Unsupported funnel-shift width/type: {funnelType}");
+
+                    bool isFshl = intrinsicName.StartsWith("llvm.fshl.");
+                    int widthMask = is64 ? 63 : 31;
+                    byte andOpcode = is64 ? (byte)0x38 : (byte)0x29;
+                    byte subOpcode = is64 ? (byte)0x31 : (byte)0x21;
+                    byte shlOpcode = is64 ? (byte)0x3B : (byte)0x2B;
+                    byte lshrOpcode = is64 ? (byte)0x3D : (byte)0x2D;
+                    byte orOpcode = is64 ? (byte)0x39 : (byte)0x28;
+                    byte cmpOpcode = is64 ? (byte)0xCA : (byte)0xC0;
+                    byte selectOpcode = is64 ? (byte)0xBF : (byte)0xBE;
+
+                    (byte lhsReg, _) = GetOperandReg(lhsValue, output);
+                    byte rhsReg = lhsValue.Handle == rhsValue.Handle
+                        ? lhsReg
+                        : GetOperandReg(rhsValue, output).Item1;
+                    (byte amountReg, _) = GetOperandReg(amountValue, output);
+
+                    byte maskReg = GenerateIntConstant(output, (long)widthMask, force64Bit: is64);
+                    byte zeroReg = GenerateIntConstant(output, 0L, force64Bit: is64);
+                    byte shiftReg = registerManager.AllocateTemporaryRegister();
+                    EmitOpcode(output, andOpcode, is64 ? "AND.I64.FSH" : "AND.I32.FSH");
+                    WriteBinaryInstruction(output, shiftReg, amountReg, maskReg);
+
+                    /* (0 - shift) & (width - 1) computes (width - shift) mod width. */
+                    byte reverseReg = registerManager.AllocateTemporaryRegister();
+                    EmitOpcode(output, subOpcode, is64 ? "SUB.I64.FSH" : "SUB.I32.FSH");
+                    WriteBinaryInstruction(output, reverseReg, zeroReg, shiftReg);
+                    EmitOpcode(output, andOpcode, is64 ? "AND.I64.FSH" : "AND.I32.FSH");
+                    WriteBinaryInstruction(output, reverseReg, reverseReg, maskReg);
+
+                    byte leftReg = registerManager.AllocateTemporaryRegister();
+                    byte rightReg = registerManager.AllocateTemporaryRegister();
+                    if (isFshl)
+                    {
+                        EmitOpcode(output, shlOpcode, is64 ? "SHL.I64.FSH" : "SHL.I32.FSH");
+                        WriteBinaryInstruction(output, leftReg, lhsReg, shiftReg);
+                        EmitOpcode(output, lshrOpcode, is64 ? "SHRU.I64.FSH" : "SHRU.I32.FSH");
+                        WriteBinaryInstruction(output, rightReg, rhsReg, reverseReg);
+                    }
+                    else
+                    {
+                        EmitOpcode(output, lshrOpcode, is64 ? "SHRU.I64.FSH" : "SHRU.I32.FSH");
+                        WriteBinaryInstruction(output, rightReg, lhsReg, shiftReg);
+                        EmitOpcode(output, shlOpcode, is64 ? "SHL.I64.FSH" : "SHL.I32.FSH");
+                        WriteBinaryInstruction(output, leftReg, rhsReg, reverseReg);
+                    }
+
+                    EmitOpcode(output, orOpcode, is64 ? "OR.I64.FSH" : "OR.I32.FSH");
+                    WriteBinaryInstruction(output, leftReg, leftReg, rightReg);
+
+                    /* At shift==0 LLVM defines fshl(x,y,0)=x and fshr(x,y,0)=y. */
+                    EmitOpcode(output, cmpOpcode, is64 ? "CMP.EQ.I64.FSH" : "CMP.EQ.I32.FSH");
+                    WriteBinaryInstruction(output, shiftReg, shiftReg, zeroReg);
+                    EmitOpcode(output, selectOpcode, is64 ? "SELECT.I64.FSH" : "SELECT.I32.FSH");
+                    output.Add(destReg.Value);
+                    output.Add(shiftReg);
+                    output.Add(isFshl ? lhsReg : rhsReg);
+                    output.Add(leftReg);
+
+                    _logger.WriteLine($"[INTRINSIC-LOWER] {intrinsicName} -> ESPB funnel-shift sequence (width={widthMask + 1})");
+                    registerManager.ExplicitSpillIfNeeded(instr, destReg.Value, output);
+                    return;
+                }
+
                 if (intrinsicName.StartsWith("llvm.fabs"))
                 {
                     byte dest = GetOrAllocateRegWithCacheInvalidation(instr, output);
