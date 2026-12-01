@@ -276,8 +276,8 @@ extern "C" bool espb_jit_bench_run(void)
                (unsigned long long)jit_load_us,
                (unsigned long long)jit_compile_us,
                (unsigned)jit_bytes,
-               (long)(interpreter_heap_before - interpreter_heap_after),
-               (long)(jit_heap_before - jit_heap_after));
+               (long)((int64_t)interpreter_heap_before - (int64_t)interpreter_heap_after),
+               (long)((int64_t)jit_heap_before - (int64_t)jit_heap_after));
         ++passed;
     }
 
