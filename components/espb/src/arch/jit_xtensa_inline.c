@@ -7598,6 +7598,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
+                // If this is an in-place update, operate directly on the
+                // cached physical register: avoid cache->a8 and a8->cache moves.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_addi(&ctx, vcache_inplace_phys, vcache_inplace_phys, imm8);
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_addi(&ctx, 8, 8, imm8);
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
@@ -7610,6 +7621,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x41 SUB.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                }
+
+                // Same in-place fast path for subtraction by an immediate.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_addi(&ctx, vcache_inplace_phys, vcache_inplace_phys, (int8_t)(-imm8));
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
                 }
 
                 XTENSA_VCACHE_LOAD(r1, 8);
