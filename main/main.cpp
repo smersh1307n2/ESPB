@@ -95,10 +95,6 @@ extern const uint8_t module_11_fibonacci_interpreter_espb_start[] asm("_binary_1
 extern const uint8_t module_11_fibonacci_interpreter_espb_end[] asm("_binary_11_fibonacci_interpreter_espb_end");
 extern const uint8_t module_11_fibonacci_jit_espb_start[] asm("_binary_11_fibonacci_jit_espb_start");
 extern const uint8_t module_11_fibonacci_jit_espb_end[] asm("_binary_11_fibonacci_jit_espb_end");
-extern const uint8_t module_12_fibonacci_performance_interpreter_espb_start[] asm("_binary_12_fibonacci_performance_interpreter_espb_start");
-extern const uint8_t module_12_fibonacci_performance_interpreter_espb_end[] asm("_binary_12_fibonacci_performance_interpreter_espb_end");
-extern const uint8_t module_12_fibonacci_performance_jit_espb_start[] asm("_binary_12_fibonacci_performance_jit_espb_start");
-extern const uint8_t module_12_fibonacci_performance_jit_espb_end[] asm("_binary_12_fibonacci_performance_jit_espb_end");
 
 static const EmbeddedModule modules[] = {
     {"01_integer32.interpreter.espb", module_01_integer32_interpreter_espb_start, (size_t)(module_01_integer32_interpreter_espb_end - module_01_integer32_interpreter_espb_start), false},
@@ -123,8 +119,6 @@ static const EmbeddedModule modules[] = {
     {"10_freertos_timer.jit.espb", module_10_freertos_timer_jit_espb_start, (size_t)(module_10_freertos_timer_jit_espb_end - module_10_freertos_timer_jit_espb_start), true},
     {"11_fibonacci.interpreter.espb", module_11_fibonacci_interpreter_espb_start, (size_t)(module_11_fibonacci_interpreter_espb_end - module_11_fibonacci_interpreter_espb_start), false},
     {"11_fibonacci.jit.espb", module_11_fibonacci_jit_espb_start, (size_t)(module_11_fibonacci_jit_espb_end - module_11_fibonacci_jit_espb_start), true},
-    {"12_fibonacci_performance.interpreter.espb", module_12_fibonacci_performance_interpreter_espb_start, (size_t)(module_12_fibonacci_performance_interpreter_espb_end - module_12_fibonacci_performance_interpreter_espb_start), false},
-    {"12_fibonacci_performance.jit.espb", module_12_fibonacci_performance_jit_espb_start, (size_t)(module_12_fibonacci_performance_jit_espb_end - module_12_fibonacci_performance_jit_espb_start), true},
 };
 
 #if CONFIG_ESP_TASK_WDT_EN
