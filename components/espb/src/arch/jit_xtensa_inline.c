@@ -9241,7 +9241,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_fastpath) {
                     for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
                         if (xtensa_nospill_map->calls[ci].offset == (uint16_t)last_off) {
-                            no_spill_call = xtensa_nospill_map->calls[ci];
+                            no_spill_call = &xtensa_nospill_map->calls[ci];
                             break;
                         }
                     }
@@ -9881,7 +9881,7 @@ if (xtensa_nospill_fastpath && no_spill_call) {
                 if (xtensa_nospill_fastpath) {
                     for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
                         if (xtensa_nospill_map->calls[ci].offset == (uint16_t)last_off) {
-                            no_spill_call = xtensa_nospill_map->calls[ci];
+                            no_spill_call = &xtensa_nospill_map->calls[ci];
                             break;
                         }
                     }
