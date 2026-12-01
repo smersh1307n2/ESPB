@@ -3613,18 +3613,23 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=before_scratch func_code=%u heap_ok=%u",
                  (unsigned)code_size, (unsigned)heap_ok);
     }
-    if (code_size > 300u) {
-        const UBaseType_t stack_free_words = uxTaskGetStackHighWaterMark(NULL);
-        ESP_LOGI(TAG, "[NO_SPILL_ALLOC] func_code=%u stack_free_words=%u scratch_bytes=%u free_8bit=%u largest_8bit=%u free_internal=%u largest_internal=%u",
-                 (unsigned)code_size, (unsigned)stack_free_words,
-                 (unsigned)sizeof(XtensaNoSpillScratch),
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-    }
+    const UBaseType_t stack_free_before_scratch =
+        code_size > 300u ? uxTaskGetStackHighWaterMark(NULL) : 0u;
     XtensaNoSpillScratch* scratch = heap_caps_calloc(1, sizeof(*scratch), MALLOC_CAP_8BIT);
-    if (!scratch) return false;
+    if (!scratch) {
+        if (code_size > 300u) {
+            ESP_LOGW(TAG, "[NO_SPILL_ALLOC] failed func_code=%u stack_free_words=%u scratch_bytes=%u",
+                     (unsigned)code_size, (unsigned)stack_free_before_scratch,
+                     (unsigned)sizeof(XtensaNoSpillScratch));
+        }
+        return false;
+    }
+    if (code_size > 300u) {
+        ESP_LOGI(TAG, "[NO_SPILL_ALLOC] success func_code=%u stack_free_before_words=%u stack_free_after_words=%u scratch_bytes=%u scratch=%p",
+                 (unsigned)code_size, (unsigned)stack_free_before_scratch,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                 (unsigned)sizeof(XtensaNoSpillScratch), (void*)scratch);
+    }
 #define XNS_RETURN_FALSE() do { if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     bool* boundary = scratch->boundary;
