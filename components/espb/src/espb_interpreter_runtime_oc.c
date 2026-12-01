@@ -904,6 +904,7 @@ static inline EspbResult push_call_frame(ExecutionContext *ctx, int return_pc, s
             ctx->call_stack, (size_t)new_capacity * sizeof(RuntimeFrame));
         if (!new_stack) {
             ESP_LOGE(TAG, "Failed to grow call stack to %d frames", new_capacity);
+            ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY;
         }
         ctx->call_stack = new_stack;
@@ -1097,7 +1098,11 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         // Используем EspbFunctionBody из common_types.h, который должен быть корректно заполнен парсером
         const EspbFunctionBody *func_body_ptr = &module->function_bodies[local_func_idx];
         uint16_t num_virtual_regs = func_body_ptr->header.num_virtual_regs;
-        uint8_t max_reg_used = func_body_ptr->header.max_reg_used; // Максимальный индекс регистра (для проверок)
+        uint8_t max_reg_used = func_body_ptr->header.max_reg_used;
+        ESP_LOGI(TAG, "ESPB_CALL_ENTRY func=%" PRIu32 " regs=%u max_reg=%u sp=%u shadow_cap=%u call_top=%d",
+                 local_func_idx, (unsigned)num_virtual_regs, (unsigned)max_reg_used,
+                 (unsigned)exec_ctx->sp, (unsigned)exec_ctx->shadow_stack_capacity,
+                 exec_ctx->call_stack_top); // Максимальный индекс регистра (для проверок)
         const uint8_t *instructions_ptr = func_body_ptr->code;
         size_t instructions_size = func_body_ptr->code_size;
         const uint8_t *instructions_end_ptr = instructions_ptr + instructions_size;
@@ -1123,7 +1128,8 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         // "Быстрый путь" - проверка стека встроена inline
         if (__builtin_expect(entry_saved_sp + frame_size_bytes > exec_ctx->shadow_stack_capacity, 0)) {
             if (_espb_grow_shadow_stack(exec_ctx, frame_size_bytes) < 0) {
-                return ESPB_ERR_OUT_OF_MEMORY;
+                ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
             }
         }
 
@@ -1546,7 +1552,8 @@ op_unhandled:
                     // 1. Проверяем, хватит ли места (быстрый путь inline)
                     if (__builtin_expect(exec_ctx->sp + saved_frame_size + callee_frame_size > exec_ctx->shadow_stack_capacity, 0)) {
                         int stack_status = _espb_grow_shadow_stack(exec_ctx, saved_frame_size + callee_frame_size);
-                        if (stack_status < 0) { return ESPB_ERR_OUT_OF_MEMORY; }
+                        if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY; }
                         if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
                             locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                         }
@@ -1686,7 +1693,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
 
         if (__builtin_expect(exec_ctx->sp + saved_frame_size + callee_frame_size > exec_ctx->shadow_stack_capacity, 0)) {
             int stack_status = _espb_grow_shadow_stack(exec_ctx, saved_frame_size + callee_frame_size);
-            if (stack_status < 0) { return ESPB_ERR_OUT_OF_MEMORY; }
+            if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY; }
             if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
             }
@@ -1912,7 +1920,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     RuntimeFrame *frame = &exec_ctx->call_stack[exec_ctx->call_stack_top - 1];
                     if (frame->alloca_count >= 32) {
                         ESP_LOGE(TAG, "ALLOCA - Too many allocations per frame (max 32)");
-                        return ESPB_ERR_OUT_OF_MEMORY;
+                        ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
                     }
                     if (frame->alloca_count >= frame->alloca_capacity) {
                         uint8_t new_capacity = frame->alloca_capacity ? (uint8_t)(frame->alloca_capacity * 2) : 4;
@@ -1920,7 +1929,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                         void **new_ptrs = (void**)realloc(frame->alloca_ptrs, (size_t)new_capacity * sizeof(void*));
                         if (!new_ptrs) {
                             ESP_LOGE(TAG, "ALLOCA - failed to grow allocation tracker");
-                            return ESPB_ERR_OUT_OF_MEMORY;
+                            ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
                         }
                         frame->alloca_ptrs = new_ptrs;
                         frame->alloca_capacity = new_capacity;
@@ -1943,7 +1953,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
 
                     if (!allocated_ptr) {
                         ESP_LOGE(TAG, "ALLOCA - heap allocation failed for %" PRIu32 " bytes", size_to_alloc);
-                        return ESPB_ERR_OUT_OF_MEMORY;
+                        ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
                     }
 
                     // Дополнительная проверка безопасности
@@ -1956,7 +1967,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                                 allocated_ptr, (void*)mem_base, (void*)mem_end);
                         // Освобождаем и возвращаем ошибку
                         espb_heap_free(instance, allocated_ptr);
-                        return ESPB_ERR_OUT_OF_MEMORY;
+                        ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
                     }
 
                     // Отслеживаем выделение
@@ -2079,7 +2091,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                         // ✅ БЫСТРЫЙ ПУТЬ (для листовых функций)
                         if (__builtin_expect(exec_ctx->sp + callee_frame_size > exec_ctx->shadow_stack_capacity, 0)) {
                             int stack_status = _espb_grow_shadow_stack(exec_ctx, callee_frame_size);
-                            if (stack_status < 0) return ESPB_ERR_OUT_OF_MEMORY;
+                            if (stack_status < 0) ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY;
                             if (stack_status > 0) {
                                 // realloc moved the shadow stack; refresh caller locals.
                                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
@@ -2099,7 +2112,8 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                         // 🐢 МЕДЛЕННЫЙ ПУТЬ
                         if (__builtin_expect(exec_ctx->sp + saved_frame_size + callee_frame_size > exec_ctx->shadow_stack_capacity, 0)) {
                             int stack_status = _espb_grow_shadow_stack(exec_ctx, saved_frame_size + callee_frame_size);
-                            if (stack_status < 0) { return ESPB_ERR_OUT_OF_MEMORY; }
+                            if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY; }
                             if (stack_status > 0) {
                                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                             }
@@ -4154,7 +4168,8 @@ op_0x3E: { // NOT.I64 (unary)
                         if (!instance->async_wrappers) {
                             instance->num_async_wrappers = module->num_imports;
                             instance->async_wrappers = (AsyncWrapper**)calloc(instance->num_async_wrappers, sizeof(AsyncWrapper*));
-                            if (!instance->async_wrappers) { return ESPB_ERR_OUT_OF_MEMORY; }
+                            if (!instance->async_wrappers) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY; }
                         }
                         
                         if (import_idx < instance->num_async_wrappers && !instance->async_wrappers[import_idx]) {
@@ -4187,7 +4202,8 @@ op_0x3E: { // NOT.I64 (unary)
                        // "Быстрый путь" - проверка стека встроена inline
                        if (__builtin_expect(exec_ctx->sp + frame_size_bytes > exec_ctx->shadow_stack_capacity, 0)) {
                            int stack_status = _espb_grow_shadow_stack(exec_ctx, frame_size_bytes);
-                           if (stack_status < 0) { return ESPB_ERR_OUT_OF_MEMORY; }
+                           if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            return ESPB_ERR_OUT_OF_MEMORY; }
                            if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
                                locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                            }
