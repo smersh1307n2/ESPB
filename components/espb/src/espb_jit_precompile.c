@@ -63,55 +63,59 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
     
     JIT_LOGI(TAG, "Precompiling %u HOT functions...", hot_count);
     
-    // Второй проход: компилируем HOT функции
+    // Compile leaf HOT functions first, then non-leaf HOT functions in reverse
+    // index order so callees expose direct/register-only JIT entry points before callers.
     uint32_t current = 0;
-    for (uint32_t i = 0; i < module->num_functions; i++) {
-        EspbFunctionBody* body = &module->function_bodies[i];
-        
-        // Проверяем флаг HOT
-        if (!(body->header.flags & ESPB_FUNC_FLAG_HOT)) {
-            continue; // Пропускаем не-HOT функции
-        }
-        
-        current++;
-        
-        // Проверяем, не скомпилирована ли уже
-        if (body->is_jit_compiled && body->jit_code != NULL) {
-            compiled_count++;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t step = 0; step < module->num_functions; step++) {
+            const uint32_t i = (pass == 0) ? step : (module->num_functions - 1u - step);
+            EspbFunctionBody* body = &module->function_bodies[i];
+
+            if (!(body->header.flags & ESPB_FUNC_FLAG_HOT)) {
+                continue;
+            }
+            const bool is_leaf = (body->header.flags & ESPB_FUNC_FLAG_IS_LEAF) != 0;
+            if ((pass == 0 && !is_leaf) || (pass == 1 && is_leaf)) {
+                continue;
+            }
+
+            current++;
+
+            if (body->is_jit_compiled && body->jit_code != NULL) {
+                compiled_count++;
+                if (progress_cb) {
+                    progress_cb(current, hot_count, NULL);
+                }
+                continue;
+            }
+
+            void* jit_code = NULL;
+            size_t jit_size = 0;
+            uint32_t global_func_idx = i + module->num_imported_funcs;
+
+            EspbResult res = espb_jit_compile_function(instance, global_func_idx, body, &jit_code, &jit_size);
+
+            if (res == ESPB_OK) {
+                body->jit_code = jit_code;
+                body->jit_code_size = jit_size;
+                body->is_jit_compiled = true;
+                compiled_count++;
+
+                if (instance->jit_cache) {
+                    espb_jit_cache_insert(instance->jit_cache, global_func_idx, jit_code, jit_size);
+                }
+
+                JIT_LOGI(TAG, "[%u/%u] Precompiled HOT function #%u (%zu bytes)",
+                        current, hot_count, i, jit_size);
+            } else {
+                JIT_LOGW(TAG, "[%u/%u] Failed to precompile HOT function #%u (error %d)",
+                        current, hot_count, i, res);
+                last_error = res;
+            }
+
             if (progress_cb) {
                 progress_cb(current, hot_count, NULL);
             }
-            continue;
-        }
-        
-        // Компилируем
-        void* jit_code = NULL;
-        size_t jit_size = 0;
-        uint32_t global_func_idx = i + module->num_imported_funcs;
-        
-        EspbResult res = espb_jit_compile_function(instance, global_func_idx, body, &jit_code, &jit_size);
-        
-        if (res == ESPB_OK) {
-            body->jit_code = jit_code;
-            body->jit_code_size = jit_size;
-            body->is_jit_compiled = true;
-            compiled_count++;
-            
-            // Добавляем в cache
-            if (instance->jit_cache) {
-                espb_jit_cache_insert(instance->jit_cache, global_func_idx, jit_code, jit_size);
-            }
-            
-            ESP_LOGI(TAG, "[%u/%u] Precompiled HOT function #%u (%zu bytes)", 
-                    current, hot_count, i, jit_size);
-        } else {
-            JIT_LOGW(TAG, "[%u/%u] Failed to precompile HOT function #%u (error %d)", 
-                    current, hot_count, i, res);
-            last_error = res;
-        }
-        
-        if (progress_cb) {
-            progress_cb(current, hot_count, NULL);
         }
     }
     

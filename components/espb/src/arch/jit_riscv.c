@@ -984,6 +984,7 @@ typedef struct {
     bool x6_dirty;
     uint8_t x5_vreg;
     uint8_t x6_vreg;
+    uint8_t last_phys;
 
     // I64 cache in x5(lo)/x6(hi) for one vreg
     bool i64_valid;
@@ -998,6 +999,7 @@ static inline void ph_reset(PeepholeRegCache* ph) {
     ph->x6_dirty = false;
     ph->x5_vreg = 0xFF;
     ph->x6_vreg = 0xFF;
+    ph->last_phys = 5;
 
     ph->i64_valid = false;
     ph->i64_dirty = false;
@@ -1019,11 +1021,13 @@ static inline void ph_set(PeepholeRegCache* ph, int phys, uint8_t vreg, bool dir
         ph->x5_valid = true;
         ph->x5_dirty = dirty;
         ph->x5_vreg = vreg;
+        ph->last_phys = 5;
     } else if (phys == 6) {
         if (ph->x5_valid && ph->x5_vreg == vreg) { ph->x5_valid = false; ph->x5_dirty = false; ph->x5_vreg = 0xFF; }
         ph->x6_valid = true;
         ph->x6_dirty = dirty;
         ph->x6_vreg = vreg;
+        ph->last_phys = 6;
     }
 }
 
@@ -1045,19 +1049,25 @@ static inline bool ph_has_i64(const PeepholeRegCache* ph, uint8_t vreg) {
     return ph->i64_valid && (ph->i64_vreg == vreg);
 }
 
+static inline uint8_t ph_pick_victim(const PeepholeRegCache* ph) {
+    if (!ph->x5_valid) return 5;
+    if (!ph->x6_valid) return 6;
+    if (!ph->x5_dirty && ph->x6_dirty) return 5;
+    if (!ph->x6_dirty && ph->x5_dirty) return 6;
+    return (ph->last_phys == 5) ? 6 : 5;
+}
+
 static inline uint8_t ph_ensure_loaded(JitContext* ctx, PeepholeRegCache* ph, uint8_t vreg, uint8_t target_phys) {
     int found = ph_find(ph, vreg);
-    if (found == 5 || found == 6) return (uint8_t)found;
+    if (found == 5 || found == 6) {
+        ph->last_phys = (uint8_t)found;
+        return (uint8_t)found;
+    }
 
-    // Loading a cache miss may evict a dirty value from the chosen physical
-    // register. Spill it before the load; spilling after the load would write
-    // the new operand over the old vreg and lose the pending result.
-    if (target_phys == 5 && ph->x5_valid && ph->x5_dirty &&
-        ph->x5_vreg != vreg) {
+    if (target_phys == 5 && ph->x5_valid && ph->x5_dirty && ph->x5_vreg != vreg) {
         emit_sw_phys(ctx, 5, (int16_t)(ph->x5_vreg * 8), 18);
         ph->x5_dirty = false;
-    } else if (target_phys == 6 && ph->x6_valid && ph->x6_dirty &&
-               ph->x6_vreg != vreg) {
+    } else if (target_phys == 6 && ph->x6_valid && ph->x6_dirty && ph->x6_vreg != vreg) {
         emit_sw_phys(ctx, 6, (int16_t)(ph->x6_vreg * 8), 18);
         ph->x6_dirty = false;
     }
@@ -1067,9 +1077,87 @@ static inline uint8_t ph_ensure_loaded(JitContext* ctx, PeepholeRegCache* ph, ui
     return target_phys;
 }
 
+static inline void ph_load_binary_operands(JitContext* ctx, PeepholeRegCache* ph,
+                                           uint8_t rs1, uint8_t rs2,
+                                           uint8_t* out_p1, uint8_t* out_p2) {
+    int f1 = ph_find(ph, rs1);
+    if (rs1 == rs2) {
+        uint8_t target = (f1 != -1) ? (uint8_t)f1 : ph_pick_victim(ph);
+        uint8_t p = ph_ensure_loaded(ctx, ph, rs1, target);
+        *out_p1 = p;
+        *out_p2 = p;
+        return;
+    }
+    int f2 = ph_find(ph, rs2);
+    if (f1 != -1 && f2 != -1) {
+        *out_p1 = (uint8_t)f1;
+        *out_p2 = (uint8_t)f2;
+        ph->last_phys = *out_p2;
+    } else if (f1 != -1) {
+        *out_p1 = (uint8_t)f1;
+        *out_p2 = ph_ensure_loaded(ctx, ph, rs2, (*out_p1 == 5) ? 6 : 5);
+    } else if (f2 != -1) {
+        *out_p2 = (uint8_t)f2;
+        *out_p1 = ph_ensure_loaded(ctx, ph, rs1, (*out_p2 == 5) ? 6 : 5);
+    } else {
+        uint8_t first = ph_pick_victim(ph);
+        *out_p1 = ph_ensure_loaded(ctx, ph, rs1, first);
+        *out_p2 = ph_ensure_loaded(ctx, ph, rs2, (first == 5) ? 6 : 5);
+    }
+}
+
+/* Choose destination physical register (x5 or x6) for writing rd while keeping
+ * dirty source operands alive when possible (3-address RISC-V encoding). */
+static inline uint8_t ph_prepare_dest(JitContext* ctx, PeepholeRegCache* ph,
+                                      uint8_t rd, uint8_t keep1, uint8_t keep2) {
+    int found = ph_find(ph, rd);
+    if (found == 5 || found == 6) {
+        return (uint8_t)found;
+    }
+    if (!ph->x5_valid && 5 != keep1 && 5 != keep2) return 5;
+    if (!ph->x6_valid && 6 != keep1 && 6 != keep2) return 6;
+    if (!ph->x5_valid) return 5;
+    if (!ph->x6_valid) return 6;
+
+    const bool c5 = !ph->x5_dirty;
+    const bool c6 = !ph->x6_dirty;
+    if (c5 && !c6) return 5;
+    if (c6 && !c5) return 6;
+    if (c5 && c6) {
+        if (5 != keep1 && 5 != keep2) return 5;
+        if (6 != keep1 && 6 != keep2) return 6;
+        return (ph->last_phys == 5) ? 6 : 5;
+    }
+
+    // Both x5 and x6 are dirty and neither holds rd: pick a non-input if possible, else LRU.
+    uint8_t victim;
+    if (5 != keep1 && 5 != keep2) victim = 5;
+    else if (6 != keep1 && 6 != keep2) victim = 6;
+    else victim = (ph->last_phys == 5) ? 6 : 5;
+
+    if (victim == 5 && ph->x5_vreg != 0xFF) {
+        emit_sw_phys(ctx, 5, (int16_t)(ph->x5_vreg * 8), 18);
+        ph->x5_dirty = false;
+    } else if (victim == 6 && ph->x6_vreg != 0xFF) {
+        emit_sw_phys(ctx, 6, (int16_t)(ph->x6_vreg * 8), 18);
+        ph->x6_dirty = false;
+    }
+    return victim;
+}
+
 static inline void ph_kill_phys(PeepholeRegCache* ph, uint8_t phys) {
     if (phys == 5) { ph->x5_valid = false; ph->x5_dirty = false; ph->x5_vreg = 0xFF; }
     if (phys == 6) { ph->x6_valid = false; ph->x6_dirty = false; ph->x6_vreg = 0xFF; }
+}
+
+static inline void ph_finish_i32(JitContext* ctx, PeepholeRegCache* ph,
+                                 uint8_t pd, uint8_t rd, bool keep_cached) {
+    if (keep_cached) {
+        ph_set(ph, pd, rd, true);
+    } else {
+        emit_sw_phys(ctx, pd, (int16_t)(rd * 8), 18);
+        ph_kill_phys(ph, pd);
+    }
 }
 
 static inline void ph_flush(JitContext* ctx, PeepholeRegCache* ph) {
@@ -1091,299 +1179,105 @@ static inline void ph_flush(JitContext* ctx, PeepholeRegCache* ph) {
     }
 }
 
-// ===== Live-in analysis for selective flush on BR/BR_IF =====
-// Conservative scanner: returns true if vreg is READ in the basic block starting at start_off
-// before being definitely overwritten. Unknown opcodes => assume READ.
-static bool bb_reads_vreg_before_write(const uint8_t* bytecode_start, const uint8_t* bytecode_end, size_t start_off, uint8_t vreg) {
-    const uint8_t* pc = bytecode_start + start_off;
-    while (pc < bytecode_end) {
-        uint8_t op = *pc++;
-        switch (op) {
-            case 0x00: // NOP (padding)
-            case 0x01: // NOP (alternative)
-                // No registers affected
-                break;
-            
-            case 0x05: // UNREACHABLE
-                return false; // terminates execution
-            
-            case 0x02: { // BR
-                pc += 2;
-                return false; // terminator: no further reads
-            }
-            case 0x03: { // BR_IF
-                pc += 1 + 2;
-                return false;
-            }
-            case 0x0F: { // END
-                return false;
-            }
+// ===== Block-entry scanner for RISC-V peephole & vcache safety =====
+static const uint8_t s_riscv_opcode_operand_bytes[256] = {
+    0x00, 0x00, 0x02, 0x03, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0x02, 0x03, 0xff, 0x03, 0xff, 0x00,
+    0x02, 0x02, 0x02, 0x02, 0xff, 0xff, 0x03, 0xff, 0x05, 0x09, 0x05, 0x09, 0x05, 0x03, 0x03, 0x03,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0xff, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0xff,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0xff,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0xff, 0xff, 0xff, 0xff,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0xff, 0x04, 0xff, 0x04, 0x04, 0x04, 0x04, 0xff, 0xff, 0xff, 0xff,
+    0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0xff, 0xff, 0xff, 0xff, 0x02, 0x03,
+    0x02, 0xff, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0xff, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0xff, 0xff, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02, 0x02, 0x04, 0x04,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+    0x03, 0x03, 0x03, 0x03, 0x04, 0x04, 0x04, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x04, 0x02, 0x02,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x02, 0x02, 0x00, 0xff,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x04, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
 
-            // MOVs: read rs, write rd
-            case 0x10: // MOV.I8
-            case 0x11: // MOV.I16
-            case 0x12: { // MOV.32
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x13: { // MOV.64
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // LDC / LD addr: write rd
-            case 0x16: pc += 1 + 2; { uint8_t rd = *(pc-3); if (rd==vreg) return false; } break;
-            case 0x18: pc += 1 + 4; { uint8_t rd = *(pc-5); if (rd==vreg) return false; } break;
-            case 0x19: pc += 1 + 8; { uint8_t rd = *(pc-9); if (rd==vreg) return false; } break;
-            case 0x1A: pc += 1 + 4; { uint8_t rd = *(pc-5); if (rd==vreg) return false; } break;
-            case 0x1B: pc += 1 + 8; { uint8_t rd = *(pc-9); if (rd==vreg) return false; } break;
-            case 0x1C: pc += 1 + 4; { uint8_t rd = *(pc-5); if (rd==vreg) return false; } break;
-            case 0x1D: pc += 1 + 2; { uint8_t rd = *(pc-3); if (rd==vreg) return false; } break;
-            case 0x1E: pc += 1 + 2; { uint8_t rd = *(pc-3); if (rd==vreg) return false; } break;
-
-            // I32 ALU rr: read rs1,rs2 write rd
-            case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x26: case 0x27:
-            case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D: {
-                uint8_t rd = *pc++; uint8_t rs1 = *pc++; uint8_t rs2 = *pc++;
-                if (rs1 == vreg || rs2 == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x2E: { // NOT.I32: read rs write rd
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            // I64 ALU rr and bitwise/shift: read rs1,rs2 write rd
-            case 0x30: case 0x31: case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: {
-                uint8_t rd = *pc++; uint8_t rs1 = *pc++; uint8_t rs2 = *pc++;
-                if (rs1 == vreg || rs2 == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x3E: { // NOT.I64: read rs write rd
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // I32 IMM8: read rs write rd
-            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
-            case 0x4A: case 0x4B: {
-                uint8_t rd = *pc++; uint8_t rs = *pc++; pc += 1;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // Float conversion: FPROMOTE F32->F64 reads rs, writes rd
-            case 0xA5: {
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            case 0xAC: { // CVT.F64.I32 reads rs, writes rd
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            case 0xB4: // CVT.I64.F32
-            case 0xB5: { // CVT.I64.F64
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            
-            // Type conversion (truncate with sign-extend): read rs write rd
-            case 0x92: // TRUNC.I64.I8
-            case 0x93: // TRUNC.I32.I16
-            case 0x94: // TRUNC.I32.I8 alias
-            case 0x95: // TRUNC.I16.I8
-            case 0x9C: // SEXT.I8.I16
-            case 0x9E: { // SEXT.I8.I64
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            
-            // Float conversion opcodes: read rs write rd
-            case 0xA4: // FPROUND (F64->F32)
-            case 0xA6: // CVT.F32.U32
-            case 0xA7: // CVT.F32.U64
-            case 0xA8: // CVT.F64.U32
-            case 0xA9: // CVT.F64.U64
-            case 0xAA: // CVT.F32.I32
-            case 0xAB: // CVT.F32.I64
-            case 0xAD: // CVT.F64.I64
-            case 0xAE: // CVT.U32.F32
-            case 0xB0: // CVT.U64.F32
-            case 0xB2: // CVT.I32.F32
-            case 0xB3: { // CVT.I32.F64
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            
-            // SELECT opcodes: read cond, rtrue, rfalse; write rd
-            case 0xBE: // SELECT.I32
-            case 0xBF: { // SELECT.I64
-                uint8_t rd = *pc++; uint8_t rcond = *pc++; uint8_t rtrue = *pc++; uint8_t rfalse = *pc++;
-                if (rcond == vreg || rtrue == vreg || rfalse == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // I64 IMM8: read rs write rd
-            case 0x50: // ADD.I64.IMM8
-            case 0x51: // SUB.I64.IMM8
-            case 0x52: // MUL.I64.IMM8
-            case 0x58: { // SHRU.I64.IMM8
-                uint8_t rd = *pc++; uint8_t rs = *pc++; pc += 1;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // F32 ops: 0x60..0x65 are binary, 0x66..0x67 are unary
-            case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: {
-                uint8_t rd = *pc++; uint8_t rs1 = *pc++; uint8_t rs2 = *pc++;
-                if (rs1 == vreg || rs2 == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x66: // ABS.F32
-            case 0x67: { // SQRT.F32
-                uint8_t rd = *pc++; uint8_t rs = *pc++;
-                if (rs == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            // LOAD: reads ra, writes rd
-            case 0x80: // LOAD.I8
-            case 0x81: // LOAD.I8U
-            case 0x82: // LOAD.I16S
-            case 0x83: // LOAD.U16
-            case 0x89: // LOAD.BOOL
-            case 0x84: { // LOAD.I32
-                uint8_t rd = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (ra == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x86: { // LOAD.F32
-                uint8_t rd = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (ra == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x87: { // LOAD.F64
-                uint8_t rd = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (ra == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x88: { // LOAD.PTR
-                uint8_t rd = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (ra == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            case 0x85: { // LOAD.I64
-                uint8_t rd = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (ra == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-            // STORE: reads rs,ra
-            case 0x70: // STORE.I8
-            case 0x71: // STORE.U8
-            case 0x72: // STORE.I16
-            case 0x73: // STORE.U16
-            case 0x7B: // STORE.BOOL
-            case 0x74: { // STORE.I32
-                uint8_t rs = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (rs == vreg || ra == vreg) return true;
-                break;
-            }
-            case 0x78: { // STORE.F32
-                uint8_t rs = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (rs == vreg || ra == vreg) return true;
-                break;
-            }
-            case 0x79: { // STORE.F64
-                uint8_t rs = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (rs == vreg || ra == vreg) return true;
-                break;
-            }
-            case 0x76: { // STORE.I64
-                uint8_t rs = *pc++; uint8_t ra = *pc++; pc += 2;
-                if (rs == vreg || ra == vreg) return true;
-                break;
-            }
-
-            // CMP* are pure reads (write rd), so for liveness we only care if vreg read
-            case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9:
-            case 0xCA: case 0xCB: case 0xCC: case 0xCD: case 0xCE: case 0xCF: case 0xD0: case 0xD1: case 0xD2: case 0xD3:
-            case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB: {
-                uint8_t rd = *pc++; uint8_t rs1 = *pc++; uint8_t rs2 = *pc++;
-                if (rs1 == vreg || rs2 == vreg) return true;
-                if (rd == vreg) return false;
-                break;
-            }
-
-            default:
-                // unknown -> conservative assume it reads vreg
-                return true;
+static bool espb_riscv_scan_block_entries(const uint8_t *code, size_t code_size, uint8_t *block_map) {
+    size_t pos = 0;
+    while (pos < code_size) {
+        const size_t source = pos;
+        const uint8_t op = code[pos++];
+        block_map[source] |= 0x80u;
+        if (op == 0x02 || op == 0x03) {
+            const size_t need = (op == 0x02) ? 2u : 3u;
+            if (need > code_size - pos) return false;
+            if (op == 0x03) ++pos;
+            int16_t rel;
+            memcpy(&rel, code + pos, sizeof(rel));
+            pos += sizeof(rel);
+            const int32_t target = (int32_t)source + (int32_t)rel;
+            if (target < 0 || target > (int32_t)code_size) return false;
+            block_map[(size_t)target] |= 0x01u;
+            continue;
         }
-    }
-    return false;
-}
-
-static inline void ph_flush_selective_for_branch(JitContext* ctx, PeepholeRegCache* ph,
-                                                const uint8_t* bytecode_start, const uint8_t* bytecode_end,
-                                                size_t target_off, size_t fallthrough_off) {
-    // i64 cached value
-    if (ph->i64_valid && ph->i64_dirty && ph->i64_vreg != 0xFF) {
-        bool need = bb_reads_vreg_before_write(bytecode_start, bytecode_end, target_off, ph->i64_vreg) ||
-                    bb_reads_vreg_before_write(bytecode_start, bytecode_end, fallthrough_off, ph->i64_vreg);
-        if (need) {
-            emit_sw_phys(ctx, 5, (int16_t)(ph->i64_vreg * 8), 18);
-            emit_sw_phys(ctx, 6, (int16_t)(ph->i64_vreg * 8 + 4), 18);
+        if (op == 0x04) {
+            if (code_size - pos < 3u) return false;
+            ++pos;
+            uint16_t count;
+            memcpy(&count, code + pos, sizeof(count));
+            pos += sizeof(count);
+            const size_t target_count = (size_t)count + 1u;
+            if (target_count > (code_size - pos) / 2u) return false;
+            const size_t table_end = pos + target_count * sizeof(int16_t);
+            for (size_t i = 0; i < target_count; ++i) {
+                int16_t rel;
+                memcpy(&rel, code + pos + i * sizeof(int16_t), sizeof(rel));
+                const int32_t target = (int32_t)table_end + (int32_t)rel;
+                if (target < 0 || target > (int32_t)code_size) return false;
+                block_map[(size_t)target] |= 0x01u;
+            }
+            pos = table_end;
+            continue;
         }
-        ph->i64_dirty = false;
-    }
-
-    if (ph->x5_valid && ph->x5_dirty && ph->x5_vreg != 0xFF) {
-        bool need = bb_reads_vreg_before_write(bytecode_start, bytecode_end, target_off, ph->x5_vreg) ||
-                    bb_reads_vreg_before_write(bytecode_start, bytecode_end, fallthrough_off, ph->x5_vreg);
-        if (need) {
-            emit_sw_phys(ctx, 5, (int16_t)(ph->x5_vreg * 8), 18);
+        if (op == 0x09) {
+            if (code_size - pos < 2u) return false;
+            pos += 2u;
+            if (pos < code_size && code[pos] == 0xAA) {
+                if (code_size - pos < 2u) return false;
+                const size_t tail_size = 2u + code[pos + 1];
+                if (tail_size > code_size - pos) return false;
+                pos += tail_size;
+            }
+            continue;
         }
-        ph->x5_dirty = false;
-    }
-
-    if (ph->x6_valid && ph->x6_dirty && ph->x6_vreg != 0xFF) {
-        bool need = bb_reads_vreg_before_write(bytecode_start, bytecode_end, target_off, ph->x6_vreg) ||
-                    bb_reads_vreg_before_write(bytecode_start, bytecode_end, fallthrough_off, ph->x6_vreg);
-        if (need) {
-            emit_sw_phys(ctx, 6, (int16_t)(ph->x6_vreg * 8), 18);
+        if (op == 0xFC) {
+            if (pos >= code_size) return false;
+            const uint8_t subop = code[pos++];
+            size_t operand_bytes;
+            switch (subop) {
+                case 0x00: operand_bytes = 7; break;
+                case 0x01: operand_bytes = 4; break;
+                case 0x05: operand_bytes = 4; break;
+                case 0x02: case 0x03: case 0x06: operand_bytes = 3; break;
+                case 0x04: operand_bytes = 8; break;
+                case 0x07: operand_bytes = 1; break;
+                case 0x08: case 0x0B: operand_bytes = 2; break;
+                case 0x09: operand_bytes = 3; break;
+                case 0x16: operand_bytes = 5; break;
+                case 0x17: operand_bytes = 4; break;
+                case 0x18: case 0x19: operand_bytes = 3; break;
+                default: return false;
+            }
+            if (operand_bytes > code_size - pos) return false;
+            pos += operand_bytes;
+            continue;
         }
-        ph->x6_dirty = false;
+        const uint8_t operand_bytes = s_riscv_opcode_operand_bytes[op];
+        if (operand_bytes == 0xFF || operand_bytes > code_size - pos) return false;
+        pos += operand_bytes;
     }
+    block_map[code_size] |= 0x80u;
+    for (size_t i = 0; i <= code_size; ++i) {
+        if ((block_map[i] & 0x01u) && !(block_map[i] & 0x80u)) return false;
+    }
+    return true;
 }
 
 // Helper функция для вызова ESPB функций из JIT кода
@@ -1548,10 +1442,7 @@ slow_path:
 //
 // ВСЕ виртуальные регистры работают через память v_regs[]
 
-static uint8_t map_vreg_to_phys(uint8_t vreg) {
-    (void)vreg;
-    return 0;  // Все регистры в памяти
-}
+// map_vreg_to_phys removed (peephole cache handles x5/x6 dynamically)
 
 static inline void jit_icache_sync(void* addr, size_t size) {
     // Ensure generated code is visible to instruction fetch.
@@ -3247,49 +3138,49 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         VCACHE_FLUSH_SLOT(vcache1, 22, 23); \
     } while(0)
 
+    uint8_t *block_map = (uint8_t*)calloc(body->code_size + 1u, 1u);
+    const bool block_scan_ok = (block_map != NULL) &&
+        espb_riscv_scan_block_entries(bytecode, body->code_size, block_map);
+
     // Генерируем код и создаем метки на лету
     while (pc < end) {
         size_t bytecode_offset = pc - bytecode_start;
-        // Создаем/обновляем метку для текущей позиции в байт-коде
-        jit_context_add_label(&ctx, bytecode_offset);
-        
         uint8_t opcode = *pc++;
-        // TEMP diagnostic: map the failing integer64 (26/47 vregs) and memory
-        // functions. Include the generated-code base so a runtime PC/return address
-        // can be translated to the exact bytecode instruction.
 
+        const bool is_block_entry = !block_scan_ok || ((block_map[bytecode_offset] & 0x01u) != 0);
+        const bool is_branch = (opcode == 0x02 || opcode == 0x03);
+        const bool is_i32_peephole = !no_spill_fastpath && block_scan_ok &&
+            ((opcode == 0x18) || (opcode >= 0x20 && opcode <= 0x24) ||
+             (opcode >= 0x26 && opcode <= 0x2E) || (opcode >= 0x40 && opcode <= 0x4B));
+        const bool is_i64_peephole = !no_spill_fastpath && block_scan_ok &&
+            (opcode == 0x30 || opcode == 0x31);
+        const bool peephole_alu = is_i32_peephole || is_i64_peephole;
 
-        // Сохраняем кеш только для группы I32 ALU/IMM8 опов.
-        // Любой другой опкод консервативно сбрасывает кеш.
-        /* TEMP diagnostic: force every I32 ALU result back to Value[] at the
-           next instruction. This isolates the x5/x6 peephole cache from opcode
-           emission and branch handling; remove after the paired benchmark run. */
-        bool peephole_alu = false;
-
-        // BR/BR_IF обрабатываем отдельно (нужен selective flush)
-        bool is_branch = (opcode == 0x02 || opcode == 0x03);
-
-        // Если сейчас в x5/x6 лежит i64 (dirty/valid), то перед любым i32-ALU/IMM8
-        // надо сделать flush+reset, иначе i32 опкод перетрёт x5/x6 и мы потеряем i64.
-        if (ph.i64_valid) {
-            bool is_i32_peephole = ((opcode >= 0x20 && opcode <= 0x2D) ||
-                                   (opcode == 0x40) || (opcode == 0x41) ||
-                                   (opcode >= 0x44 && opcode <= 0x4B));
-            if (is_i32_peephole) {
-                peephole_alu = false;
-            }
-        }
-        if (peephole_alu && (vcache0.kind != VC_NONE || vcache1.kind != VC_NONE)) {
-            VCACHE_FLUSH_ALL();
-        }
-        if (!peephole_alu && !is_branch) {
-            // Barrier: любой не-ALU опкод может читать v_regs[] напрямую или быть целью ветвления.
-            // Поэтому принудительно синхронизируем dirty значения с памятью.
+        // Flush any dirty cached values BEFORE recording branch target labels so
+        // both fallthrough and incoming jumps enter the block with coherent v_regs[].
+        if (is_block_entry) {
             ph_flush(&ctx, &ph);
             ph_reset(&ph);
-
-            // Flush stable cache
             VCACHE_FLUSH_ALL();
+        }
+
+        // Создаем/обновляем метку для текущей позиции в байт-коде
+        jit_context_add_label(&ctx, bytecode_offset);
+
+        if (!is_block_entry) {
+            if (peephole_alu && (vcache0.kind != VC_NONE || vcache1.kind != VC_NONE)) {
+                VCACHE_FLUSH_ALL();
+            }
+            if ((ph.i64_valid && is_i32_peephole) ||
+                (!ph.i64_valid && (ph.x5_valid || ph.x6_valid) && is_i64_peephole)) {
+                ph_flush(&ctx, &ph);
+                ph_reset(&ph);
+            }
+            if (!peephole_alu && !is_branch) {
+                ph_flush(&ctx, &ph);
+                ph_reset(&ph);
+                VCACHE_FLUSH_ALL();
+            }
         }
         
         // if (bytecode_offset > 350) {
@@ -3448,7 +3339,6 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
                 size_t source_bytecode_offset = (pc - bytecode_start) - 3; // Начало инструкции BR (opcode + offset)
                 size_t target_bytecode_offset = source_bytecode_offset + offset;
-                size_t fallthrough_bytecode_offset = (size_t)(pc - bytecode_start);
 
                 // Flush stable cache before branch
                 VCACHE_FLUSH_ALL();
@@ -3479,7 +3369,6 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                     memcpy(&offset, pc, sizeof(offset)); pc += sizeof(offset);
                     size_t source_bytecode_offset = (pc - bytecode_start) - 4;
                     size_t target_bytecode_offset = source_bytecode_offset + offset;
-                    size_t fallthrough_bytecode_offset = (size_t)(pc - bytecode_start);
 
                     // Keep the branch path conservative until selective live-in flushing
                     // is validated against loops and both branch successors.
@@ -3514,9 +3403,8 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
                 size_t source_bytecode_offset = (pc - bytecode_start) - 4; // Начало инструкции BR_IF (opcode + rcond + offset)
                 size_t target_bytecode_offset = source_bytecode_offset + offset;
-                size_t fallthrough_bytecode_offset = (size_t)(pc - bytecode_start);
 
-                ph_flush_selective_for_branch(&ctx, &ph, bytecode_start, end, target_bytecode_offset, fallthrough_bytecode_offset);
+                ph_flush(&ctx, &ph);
                 ph_reset(&ph);
 
                 // Целевой offset в байт-коде
@@ -3560,6 +3448,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                         free(exec_buffer);
                         *out_code = NULL;
                         *out_size = 0;
+                        free(block_map);
                         return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                     }
                     // Read type info (needed for variadic printf)
@@ -5003,6 +4892,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             case 0xA2: case 0xA3: {  // (remaining unsupported conversions)
 
                 printf("[JIT ERROR] Float/unsupported opcode 0x%02X in func_idx=%u at offset %zu\n", opcode, func_idx, bytecode_offset);
+                free(block_map);
                 free(exec_buffer);
                 *out_code = NULL;
                 *out_size = 0;
@@ -5063,6 +4953,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                     free(exec_buffer);
                     *out_code = NULL;
                     *out_size = 0;
+                    free(block_map);
                     return ESPB_ERR_INVALID_REGISTER_INDEX;
                 }
                 if (num_regs_allocated < 2048) {
@@ -5560,6 +5451,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                     printf("[JIT ERROR] DIVS.I64.IMM8: Division by zero at compile time\n");
                     *out_code = NULL;
                     *out_size = 0;
+                    free(block_map);
                     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                 }
                 
@@ -5667,6 +5559,7 @@ divs_i64_general_case:
                     printf("[JIT ERROR] DIVU.I64.IMM8: Division by zero at compile time\n");
                     *out_code = NULL;
                     *out_size = 0;
+                    free(block_map);
                     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                 }
                 
@@ -5732,6 +5625,7 @@ divs_i64_general_case:
                     printf("[JIT ERROR] REMU.I64.IMM8: Division by zero at compile time\n");
                     *out_code = NULL;
                     *out_size = 0;
+                    free(block_map);
                     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                 }
                 
@@ -6165,6 +6059,7 @@ divs_i64_general_case:
                     printf("[JIT ERROR] REMS.I64.IMM8: Division by zero at compile time\n");
                     *out_code = NULL;
                     *out_size = 0;
+                    free(block_map);
                     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                 }
                 
@@ -6555,6 +6450,7 @@ divs_i64_general_case:
                         printf("[JIT] Extended opcode 0xFC 0x%02X not yet implemented\n", ext_opcode);
                         *out_code = NULL;
                         *out_size = 0;
+                        free(block_map);
                         return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
                 }
                 
@@ -6661,32 +6557,19 @@ divs_i64_general_case:
                 uint8_t rd = *pc++;
                 int32_t imm;
                 memcpy(&imm, pc, sizeof(imm)); pc += sizeof(imm);
-                
-                // ИСПРАВЛЕНИЕ: ВСЕГДА загружаем в временный регистр и ВСЕГДА записываем в память
-                // Это нужно потому что некоторые инструкции (например ALLOCA) читают из v_regs[]
-                // напрямую, а не используют физические регистры
-                
-                // Загружаем 32-bit константу в t0
+
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, 0, 0);
                 if (imm >= -2048 && imm < 2048) {
-                    emit_addi_phys(&ctx, 5, 0, (int16_t)imm);
+                    emit_addi_phys(&ctx, pd, 0, (int16_t)imm);
                 } else {
                     uint32_t hi = (((uint32_t)imm + 0x800) & 0xFFFFF000);
                     int16_t lo = (int16_t)(imm - (int32_t)hi);
-                    emit_lui_phys(&ctx, 5, hi);
+                    emit_lui_phys(&ctx, pd, hi);
                     if (lo != 0) {
-                        emit_addi_phys(&ctx, 5, 5, lo);
+                        emit_addi_phys(&ctx, pd, pd, lo);
                     }
                 }
-                
-                // ВСЕГДА сохраняем в v_regs[rd] (даже если есть физический регистр)
-                emit_sw_phys(&ctx, 5, rd * 8, 18);
-                
-                // Если есть физический регистр - копируем туда тоже
-                uint8_t phys_rd = map_vreg_to_phys(rd);
-                if (phys_rd != 0) {
-                    emit_addi_phys(&ctx, phys_rd, 5, 0);  // mv phys_rd, t0
-                }
-                
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -6986,31 +6869,11 @@ divs_i64_general_case:
                 // Сброс CMP трекера (любая не-CMP инструкция)
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                emit_add_phys(&ctx, p1, p1, p2);
-                // peephole store-elision: откладываем запись в v_regs до барьера
-                ph_set(&ph, p1, rd, true);
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                emit_add_phys(&ctx, pd, p1, p2);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
 
                 break;
             }
@@ -7039,31 +6902,11 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                emit_sub_phys(&ctx, p1, p1, p2);
-                // peephole store-elision: откладываем запись в v_regs до барьера
-                ph_set(&ph, p1, rd, true);
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                emit_sub_phys(&ctx, pd, p1, p2);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
 
                 break;
             }
@@ -7075,34 +6918,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                // mul p1, p1, p2
-                uint32_t mul_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b000 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t mul_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b000 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, mul_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7113,34 +6934,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                // div p1, p1, p2 (signed)
-                uint32_t div_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b100 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t div_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b100 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, div_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7151,34 +6950,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                // rem p1, p1, p2 (signed)
-                uint32_t rem_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b110 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t rem_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b110 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, rem_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7189,34 +6966,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                // divu p1, p1, p2 (unsigned)
-                uint32_t divu_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t divu_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, divu_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7227,34 +6982,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                // remu p1, p1, p2 (unsigned)
-                uint32_t remu_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b111 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t remu_instr = (0b0000001 << 25) | (p2 << 20) | (p1 << 15) | (0b111 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, remu_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
@@ -7640,17 +7373,23 @@ divs_i64_general_case:
 
                 // i64 peephole: кэшируем rs1 в x5(lo)/x6(hi)
                 if (!ph_has_i64(&ph, rs1)) {
-                    // если был другой i64 dirty — он сбросится на барьере, но тут мы в i64 op; сбросим если нужно
-                    // (без сброса нельзя, иначе потеряем значения при замене кэша)
                     ph_flush(&ctx, &ph);
                     emit_lw_phys(&ctx, 5, (int16_t)(rs1 * 8), 18);
                     emit_lw_phys(&ctx, 6, (int16_t)(rs1 * 8 + 4), 18);
                     ph_set_i64(&ph, rs1, false);
+                } else if (ph.i64_dirty && rd != rs1) {
+                    // Overwriting x5/x6 with rd != rs1: materialize dirty rs1 first.
+                    ph_flush(&ctx, &ph);
                 }
 
                 // rs2 -> x7(lo)/x28(hi)
-                emit_lw_phys(&ctx, 7, (int16_t)(rs2 * 8), 18);
-                emit_lw_phys(&ctx, 28, (int16_t)(rs2 * 8 + 4), 18);
+                if (rs2 == rs1) {
+                    emit_addi_phys(&ctx, 7, 5, 0);
+                    emit_addi_phys(&ctx, 28, 6, 0);
+                } else {
+                    emit_lw_phys(&ctx, 7, (int16_t)(rs2 * 8), 18);
+                    emit_lw_phys(&ctx, 28, (int16_t)(rs2 * 8 + 4), 18);
+                }
 
                 // low: x5 = x5 + x7
                 emit_add_phys(&ctx, 5, 5, 7);
@@ -7679,11 +7418,18 @@ divs_i64_general_case:
                     emit_lw_phys(&ctx, 5, (int16_t)(rs1 * 8), 18);
                     emit_lw_phys(&ctx, 6, (int16_t)(rs1 * 8 + 4), 18);
                     ph_set_i64(&ph, rs1, false);
+                } else if (ph.i64_dirty && rd != rs1) {
+                    ph_flush(&ctx, &ph);
                 }
 
                 // rs2 -> x7(lo)/x28(hi)
-                emit_lw_phys(&ctx, 7, (int16_t)(rs2 * 8), 18);
-                emit_lw_phys(&ctx, 28, (int16_t)(rs2 * 8 + 4), 18);
+                if (rs2 == rs1) {
+                    emit_addi_phys(&ctx, 7, 5, 0);
+                    emit_addi_phys(&ctx, 28, 6, 0);
+                } else {
+                    emit_lw_phys(&ctx, 7, (int16_t)(rs2 * 8), 18);
+                    emit_lw_phys(&ctx, 28, (int16_t)(rs2 * 8 + 4), 18);
+                }
 
                 // low: x5 = x5 - x7
                 // borrow: x29 = (x5 < x7) computed BEFORE sub? we can compute borrow from original low.
@@ -7784,33 +7530,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t and_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b111 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t and_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b111 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, and_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7821,33 +7546,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t or_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b110 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t or_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b110 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, or_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7858,33 +7562,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t xor_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b100 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t xor_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b100 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, xor_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7895,33 +7578,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t sll_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b001 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t sll_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b001 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, sll_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7932,33 +7594,12 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t sra_instr = (0b0100000 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t sra_instr = (0b0100000 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, sra_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
@@ -7969,58 +7610,32 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                uint8_t p1 = 5;
-                uint8_t p2 = 6;
-                int f1 = ph_find(&ph, rs1);
-                int f2 = ph_find(&ph, rs2);
-
-                if (rs1 == rs2) {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = p1;
-                } else if (f1 != -1 && f2 != -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = (uint8_t)f2;
-                } else if (f1 != -1 && f2 == -1) {
-                    p1 = (uint8_t)f1;
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, (p1 == 5 ? 6 : 5));
-                } else if (f1 == -1 && f2 != -1) {
-                    p2 = (uint8_t)f2;
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, (p2 == 5 ? 6 : 5));
-                } else {
-                    p1 = ph_ensure_loaded(&ctx, &ph, rs1, 5);
-                    p2 = ph_ensure_loaded(&ctx, &ph, rs2, 6);
-                }
-
-                uint32_t srl_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (p1 << 7) | 0b0110011;
+                uint8_t p1, p2;
+                ph_load_binary_operands(&ctx, &ph, rs1, rs2, &p1, &p2);
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p1, p2);
+                uint32_t srl_instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b101 << 12) | (pd << 7) | 0b0110011;
                 emit_instr(&ctx, srl_instr);
-
-                // peephole store-elision
-                ph_set(&ph, p1, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
             
             case 0x2E: { // NOT.I32 Rd, Rs (bitwise NOT)
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
-                
+
                 ctx.last_cmp_result_reg = 0xFF;
-                
+
                 int fr = ph_find(&ph, rs);
-                uint8_t ps = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
-                
-                // RISC-V: NOT is implemented as XORI rd, rs, -1
-                // XORI: imm[11:0] | rs1 | 100 | rd | 0010011
+                uint8_t ps = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, ps, 0);
+
                 uint32_t imm = 0xFFF; // -1 in 12-bit immediate
-                emit_instr(&ctx, (imm << 20) | (ps << 15) | (0b100 << 12) | (ps << 7) | 0b0010011);
-                
-                // peephole store-elision
-                ph_set(&ph, ps, rd, true);
+                emit_instr(&ctx, (imm << 20) | (ps << 15) | (0b100 << 12) | (pd << 7) | 0b0010011);
+
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
-            
-
-            
             case 0x40: { // ADD.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8038,14 +7653,14 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                emit_addi_phys(&ctx, p, p, imm);
-                // peephole store-elision
-                ph_set(&ph, p, rd, true);
+                emit_addi_phys(&ctx, pd, p, imm);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x41: { // SUB.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8054,14 +7669,14 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                emit_addi_phys(&ctx, p, p, -imm);  // addi с отрицанием
-                // peephole store-elision
-                ph_set(&ph, p, rd, true);
+                emit_addi_phys(&ctx, pd, p, -imm);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x42: { // MUL.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8070,20 +7685,18 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // Load imm into a temp phys reg
-                uint8_t tmp = (p == 6) ? 7 : 6;
+                // Use x7 (t2), which is never in PeepholeRegCache.
+                const uint8_t tmp = 7;
                 emit_addi_phys(&ctx, tmp, 0, imm);
+                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x0 << 12) | (pd << 7) | 0b0110011);
 
-                // mul p, p, tmp (RV32M extension)
-                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x0 << 12) | (p << 7) | 0b0110011);
-
-                // peephole store-elision
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x43: { // DIVS.I32.IMM8 Rd, Rs, imm8 - Signed division
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8091,27 +7704,22 @@ divs_i64_general_case:
 
                 ctx.last_cmp_result_reg = 0xFF;
 
-                // Check for division by zero (should not happen with valid bytecode)
                 if (imm == 0) {
-                    // Generate trap or error - for now just load 0
-                    uint8_t p = ph_ensure_loaded(&ctx, &ph, rs, 5);
-                    emit_addi_phys(&ctx, p, 0, 0);
-                    ph_set(&ph, p, rd, true);
+                    uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, 0, 0);
+                    emit_addi_phys(&ctx, pd, 0, 0);
+                    ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                     break;
                 }
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // Load imm into a temp phys reg
-                uint8_t tmp = (p == 6) ? 7 : 6;
+                const uint8_t tmp = 7;
                 emit_addi_phys(&ctx, tmp, 0, imm);
+                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x4 << 12) | (pd << 7) | 0b0110011);
 
-                // div p, p, tmp (RV32M extension - signed division)
-                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x4 << 12) | (p << 7) | 0b0110011);
-
-                // peephole store-elision
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
@@ -8123,13 +7731,13 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // andi p, p, imm (sign-extended imm12)
-                uint32_t andi_instr = ((uint32_t)(imm & 0xFFF) << 20) | (p << 15) | (0b111 << 12) | (p << 7) | 0b0010011;
+                uint32_t andi_instr = ((uint32_t)(imm & 0xFFF) << 20) | (p << 15) | (0b111 << 12) | (pd << 7) | 0b0010011;
                 emit_instr(&ctx, andi_instr);
 
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
@@ -8141,15 +7749,14 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                uint8_t tmp = (p == 6) ? 7 : 6;
-                emit_addi_phys(&ctx, tmp, 0, imm);
+                // ori pd, p, imm (sign-extended imm12)
+                uint32_t ori_instr = ((uint32_t)(imm & 0xFFF) << 20) | (p << 15) | (0b110 << 12) | (pd << 7) | 0b0010011;
+                emit_instr(&ctx, ori_instr);
 
-                // or p, p, tmp
-                emit_instr(&ctx, (0b0000000 << 25) | (tmp << 20) | (p << 15) | (0b110 << 12) | (p << 7) | 0b0110011);
-
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
@@ -8161,16 +7768,16 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // xori p, p, imm (sign-extended imm12)
-                uint32_t xori_instr = ((uint32_t)(imm & 0xFFF) << 20) | (p << 15) | (0b100 << 12) | (p << 7) | 0b0010011;
+                uint32_t xori_instr = ((uint32_t)(imm & 0xFFF) << 20) | (p << 15) | (0b100 << 12) | (pd << 7) | 0b0010011;
                 emit_instr(&ctx, xori_instr);
 
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x44: { // DIVU.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8179,25 +7786,24 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 if (imm_u == 0) {
-                    uint8_t p = ph_ensure_loaded(&ctx, &ph, rs, 5);
-                    emit_addi_phys(&ctx, p, 0, 0);
-                    ph_set(&ph, p, rd, true);
+                    uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, 0, 0);
+                    emit_addi_phys(&ctx, pd, 0, 0);
+                    ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                     break;
                 }
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                uint8_t tmp = (p == 6) ? 7 : 6;
+                const uint8_t tmp = 7;
                 emit_addi_phys(&ctx, tmp, 0, (int16_t)imm_u);
+                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x5 << 12) | (pd << 7) | 0b0110011);
 
-                // divu p, p, tmp (RV32M extension - unsigned division)
-                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x5 << 12) | (p << 7) | 0b0110011);
-
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x45: { // REMS.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8206,25 +7812,24 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 if (imm == 0) {
-                    uint8_t p = ph_ensure_loaded(&ctx, &ph, rs, 5);
-                    emit_addi_phys(&ctx, p, 0, 0);
-                    ph_set(&ph, p, rd, true);
+                    uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, 0, 0);
+                    emit_addi_phys(&ctx, pd, 0, 0);
+                    ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                     break;
                 }
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                uint8_t tmp = (p == 6) ? 7 : 6;
+                const uint8_t tmp = 7;
                 emit_addi_phys(&ctx, tmp, 0, imm);
+                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x6 << 12) | (pd << 7) | 0b0110011);
 
-                // rem p, p, tmp (RV32M extension - signed remainder)
-                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x6 << 12) | (p << 7) | 0b0110011);
-
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x46: { // REMU.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8233,25 +7838,24 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 if (imm_u == 0) {
-                    uint8_t p = ph_ensure_loaded(&ctx, &ph, rs, 5);
-                    emit_addi_phys(&ctx, p, 0, 0);
-                    ph_set(&ph, p, rd, true);
+                    uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, 0, 0);
+                    emit_addi_phys(&ctx, pd, 0, 0);
+                    ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                     break;
                 }
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                uint8_t tmp = (p == 6) ? 7 : 6;
+                const uint8_t tmp = 7;
                 emit_addi_phys(&ctx, tmp, 0, (int16_t)imm_u);
+                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x7 << 12) | (pd << 7) | 0b0110011);
 
-                // remu p, p, tmp (RV32M extension - unsigned remainder)
-                emit_instr(&ctx, (0x01 << 25) | (tmp << 20) | (p << 15) | (0x7 << 12) | (p << 7) | 0b0110011);
-
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x47: { // SHRS.I32.IMM8 Rd, Rs, imm8
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8260,15 +7864,15 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // srai p, p, imm
-                uint32_t srai_instr = ((0b0100000 << 25) | ((imm & 0x1F) << 20) | (p << 15) | (0b101 << 12) | (p << 7) | 0b0010011);
+                uint32_t srai_instr = ((0b0100000 << 25) | ((imm & 0x1F) << 20) | (p << 15) | (0b101 << 12) | (pd << 7) | 0b0010011);
                 emit_instr(&ctx, srai_instr);
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
-            
+
             case 0x48: { // SHRU.I32.IMM8 Rd, Rs, imm8 (logical shift right)
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
@@ -8277,13 +7881,12 @@ divs_i64_general_case:
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
-                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, 5);
+                uint8_t p = (fr != -1) ? (uint8_t)fr : ph_ensure_loaded(&ctx, &ph, rs, ph_pick_victim(&ph));
+                uint8_t pd = ph_prepare_dest(&ctx, &ph, rd, p, 0);
 
-                // srli p, p, imm
-                uint32_t srli_instr = ((imm & 0x1F) << 20) | (p << 15) | (0b101 << 12) | (p << 7) | 0b0010011;
+                uint32_t srli_instr = ((imm & 0x1F) << 20) | (p << 15) | (0b101 << 12) | (pd << 7) | 0b0010011;
                 emit_instr(&ctx, srli_instr);
-                // peephole store-elision
-                ph_set(&ph, p, rd, true);
+                ph_finish_i32(&ctx, &ph, pd, rd, peephole_alu);
                 break;
             }
 
@@ -8803,6 +8406,7 @@ divs_i64_general_case:
 
             default:
                 printf("[JIT ERROR] Unsupported opcode 0x%02X at bytecode offset %zu in func_idx=%u\n", opcode, bytecode_offset, func_idx);
+                free(block_map);
                 free(exec_buffer);
                 *out_code = NULL;
                 *out_size = 0;
@@ -8810,6 +8414,9 @@ divs_i64_general_case:
         }
     }
     
+    free(block_map);
+    block_map = NULL;
+
     // Если мы дошли до конца без явного END, добавим эпилог автоматически
     // peephole: на всякий случай сбросить dirty значения
     ph_flush(&ctx, &ph);

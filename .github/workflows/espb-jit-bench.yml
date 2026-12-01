@@ -25,6 +25,7 @@ concurrency:
 jobs:
   translate:
     name: Build paired benchmark bytecode
+    timeout-minutes: 25
     runs-on: ubuntu-22.04
     container:
       image: espressif/idf:v5.4.1
@@ -119,6 +120,7 @@ jobs:
   qemu:
     name: QEMU benchmark / ${{ matrix.target }}
     needs: translate
+    timeout-minutes: 25
     runs-on: ubuntu-22.04
     container:
       image: espressif/idf:v5.4.1
@@ -185,7 +187,7 @@ jobs:
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           set +e
-          timeout --signal=INT --kill-after=5s 120s idf.py -C qemu qemu > qemu-jit-bench.log 2>&1
+          python3 tools/qemu/run_qemu.py --log-file qemu-jit-bench.log --timeout 120 -- idf.py -C qemu qemu
           qemu_status=$?
           set -e
           tr -d '\r' < qemu-jit-bench.log > qemu-jit-bench.log.tmp

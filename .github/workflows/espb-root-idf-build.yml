@@ -24,6 +24,7 @@ concurrency:
 jobs:
   build:
     name: Root ESP-IDF / ${{ matrix.target }}
+    timeout-minutes: 20
     runs-on: ubuntu-22.04
     container:
       image: espressif/idf:v5.4.1
