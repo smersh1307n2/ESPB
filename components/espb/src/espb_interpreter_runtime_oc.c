@@ -904,7 +904,7 @@ static inline EspbResult push_call_frame(ExecutionContext *ctx, int return_pc, s
             ctx->call_stack, (size_t)new_capacity * sizeof(RuntimeFrame));
         if (!new_stack) {
             ESP_LOGE(TAG, "Failed to grow call stack to %d frames", new_capacity);
-            ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
+            printf("[ESPB_OOM] site=%d\\n", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY;
         }
         ctx->call_stack = new_stack;
@@ -1106,6 +1106,9 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         const uint8_t *instructions_ptr = func_body_ptr->code;
         size_t instructions_size = func_body_ptr->code_size;
         const uint8_t *instructions_end_ptr = instructions_ptr + instructions_size;
+        /* Temporary bounded trace for the two isolated arithmetic/control-flow probes. */
+        uint16_t bench_opcode_trace_budget =
+            (instructions_size == 396u || instructions_size == 292u) ? 120u : 0u;
         
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
         #if ESPB_RUNTIME_OC_DEBUG
@@ -1432,12 +1435,26 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 #define DISPATCH() \
-    do { opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; } while(0)
+    do { \
+        if (bench_opcode_trace_budget != 0u) { \
+            --bench_opcode_trace_budget; \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\\n", \
+                   (unsigned)local_func_idx, \
+                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
+        } \
+        opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; \
+    } while(0)
 
 #define DISPATCH_CHECK() \
     do { \
         if (!(pc < instructions_end_ptr)) { \
             goto interpreter_loop_end; \
+        } \
+        if (bench_opcode_trace_budget != 0u) { \
+            --bench_opcode_trace_budget; \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\\n", \
+                   (unsigned)local_func_idx, \
+                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
         goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)
@@ -1884,6 +1901,9 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
              }
                 
                  op_0x8F: { // ALLOCA Rd(u8), Rs(u8), align(u8) - NEW HEAP-BASED IMPLEMENTATION
+                     printf("[ESPB_ALLOCA_TRACE] func=%u off=%u\\n",
+                            (unsigned)local_func_idx,
+                            (unsigned)(pc - instructions_ptr - 1));
                      uint8_t rd_alloc = READ_U8();
                      uint8_t rs_alloc_size_reg = READ_U8();
                      uint8_t align = READ_U8();
