@@ -17,11 +17,11 @@
       "name": "02_integer64",
       "qemu_group": "integer64",
       "jit": "02_integer64.jit.espb",
-      "jit_git_blob_sha": "36f57132bcfaa748f9ba6a62b3c4b7e068edacae",
-      "jit_size_bytes": 2216,
+      "jit_git_blob_sha": "8df2caf603b941689286920832f3d2fd0d5411a6",
+      "jit_size_bytes": 2401,
       "interpreter": "02_integer64.interpreter.espb",
-      "interpreter_git_blob_sha": "1d72bc70fce9b0f30fcc6c865bde43ef8363ef63",
-      "interpreter_size_bytes": 2216
+      "interpreter_git_blob_sha": "175b7c94d1791046ce89db79c8cde764c2882d8c",
+      "interpreter_size_bytes": 2401
     },
     {
       "name": "03_float",
