@@ -3699,6 +3699,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     if (rd < 8) {
                         in->write_lo |= (uint8_t)(1u << rd);
                         in->write_hi |= (uint8_t)(1u << rd);
+                        in->i32_write |= (uint8_t)(1u << rd);
                     }
                 }
                 break;
@@ -5035,8 +5036,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
                 if (xtensa_nospill_map->calls[ci].offset == off) { is_call_site = true; break; }
             }
+            /* 0x18 here is the top-level large-immediate LDC.I32,
+               not the 0xFC/0x18 TABLE.GET extended opcode. */
             const bool audited_barrier =
-                (op == 0x12u || op == 0x13u || op == 0x19u || op == 0x1Du || op == 0xD6u) ||
+                (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u || op == 0x1Du || op == 0xD6u) ||
                 (op >= 0x70u && op <= 0x88u) || op == 0x8Fu || (op >= 0xC0u && op <= 0xC9u);
             if (!is_call_site && !audited_barrier) {
                 ESP_LOGI(TAG, "[NO_SPILL-BARRIER-REJECT] func=%u offset=%u opcode=0x%02x calls=%u barriers=%u",
@@ -5950,6 +5953,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Load imm32 into a8, keeping it in vcache when the next op consumes it.
                 emit_load_imm32(&ctx, &litpool, 8, imm32);
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                /* Large LDC.I32 uses the Value[] barrier path. Keep the high
+                   word coherent with the inline NO_SPILL I32 representation. */
+                if (xtensa_nospill_fastpath)
+                    emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8u + 4u));
                 break;
             }
 
