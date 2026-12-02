@@ -3347,9 +3347,9 @@ typedef struct {
 /* Large bytecode/liveness scratch is heap-backed to keep the ESP32 task stack bounded. */
 typedef struct {
     XtensaNoSpillInsn insns[256];
-    bool boundary[2049];
+    uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
-    bool reachable[256];
+    uint8_t reachable[(256u + 7u) / 8u];
     uint8_t high_in[256], high_out[256];
     uint8_t low_live_in[256], low_live_out[256];
     uint8_t call_hi_live_out[256];
@@ -3630,10 +3630,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 #define XNS_RETURN_FALSE() do { if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
-    bool* boundary = scratch->boundary;
+    uint8_t* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
     uint8_t* in_hi = scratch->in_hi;
-    bool* reachable = scratch->reachable;
+    uint8_t* reachable = scratch->reachable;
     uint8_t* high_in = scratch->high_in;
     uint8_t* high_out = scratch->high_out;
     uint8_t* low_live_in = scratch->low_live_in;
@@ -3651,6 +3651,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if ((pos) > last[_k]) last[_k] = (uint16_t)(pos); \
     } while (0)
 #define XNS_VALID_REG(r) ((r) <= max_reg && (r) < num_regs)
+#define XNS_BIT_TEST(bits, idx) (((bits)[(unsigned)(idx) >> 3] & (uint8_t)(1u << ((unsigned)(idx) & 7u))) != 0u)
+#define XNS_BIT_SET(bits, idx) ((bits)[(unsigned)(idx) >> 3] |= (uint8_t)(1u << ((unsigned)(idx) & 7u)))
 
     bool saw_end = false;
     while (pc < end) {
@@ -3664,7 +3666,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         in->target_index = -1;
         in->call_index = 0xFFu;
         in->barrier = 0;
-        boundary[in->offset] = true;
+        XNS_BIT_SET(boundary, in->offset);
         const uint8_t op = *pc++;
         uint8_t rd = 0, r1 = 0, r2 = 0;
         int16_t rel = 0;
@@ -4358,14 +4360,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (in->write_hi & bit) XNS_TOUCH(r, 1, (uint16_t)(in->offset * 2u + 1u));
         }
     }
-    boundary[code_size] = true;
+    XNS_BIT_SET(boundary, code_size);
     if (!saw_end || count == 0) XNS_RETURN_FALSE();
 
     /* Resolve all control-flow targets to instruction boundaries. */
     for (uint16_t i = 0; i < count; ++i) {
         if (insns[i].branch_kind != 1 && insns[i].branch_kind != 2) continue;
         const uint16_t target = insns[i].target_offset;
-        if (!boundary[target]) XNS_RETURN_FALSE();
+        if (!XNS_BIT_TEST(boundary, target)) XNS_RETURN_FALSE();
         if (target == code_size) continue;
         bool found = false;
         for (uint16_t j = 0; j < count; ++j) {
@@ -4379,13 +4381,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 
     /* Forward must-analysis: identify low/high halves read before a definite write. */
-    reachable[0] = true;
+    XNS_BIT_SET(reachable, 0u);
     bool changed = true;
     unsigned iterations = 0;
     while (changed && iterations++ < MAX_INSNS * 9u) {
         changed = false;
         for (uint16_t i = 0; i < count; ++i) {
-            if (!reachable[i]) continue;
+            if (!XNS_BIT_TEST(reachable, i)) continue;
             const uint8_t out_lo = (uint8_t)(in_lo[i] | insns[i].write_lo);
             const uint8_t out_hi = (uint8_t)(in_hi[i] | insns[i].write_hi);
             int16_t succ[2] = {-1, -1};
@@ -4397,8 +4399,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
                 if (d < 0 || d >= (int16_t)count) continue;
-                if (!reachable[d]) {
-                    reachable[d] = true; in_lo[d] = out_lo; in_hi[d] = out_hi; changed = true;
+                if (!XNS_BIT_TEST(reachable, d)) {
+                    XNS_BIT_SET(reachable, d); in_lo[d] = out_lo; in_hi[d] = out_hi; changed = true;
                 } else {
                     const uint8_t ml = (uint8_t)(in_lo[d] & out_lo);
                     const uint8_t mh = (uint8_t)(in_hi[d] & out_hi);
@@ -4413,7 +4415,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] forward liveness did not converge");
         XNS_RETURN_FALSE();
     }
-    for (uint16_t i = 0; i < count; ++i) if (reachable[i]) {
+    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i)) {
         out->livein_lo |= (uint8_t)(insns[i].read_lo & (uint8_t)~in_lo[i]);
         out->livein_hi |= (uint8_t)(insns[i].read_hi & (uint8_t)~in_hi[i]);
     }
@@ -4423,7 +4425,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     while (changed && iterations++ < MAX_INSNS * 9u) {
         changed = false;
         for (int i = (int)count - 1; i >= 0; --i) {
-            if (!reachable[i]) continue;
+            if (!XNS_BIT_TEST(reachable, i)) continue;
             uint8_t out_hi = 0;
             int16_t succ[2] = {-1, -1};
             uint8_t n = 0;
@@ -4433,7 +4435,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 succ[n++] = (int16_t)(i + 1);
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
-                if (d >= 0 && d < (int16_t)count && reachable[d]) out_hi |= high_in[d];
+                if (d >= 0 && d < (int16_t)count && XNS_BIT_TEST(reachable, d)) out_hi |= high_in[d];
             }
             const uint8_t writes = (uint8_t)(insns[i].write_lo | insns[i].write_hi);
             const uint8_t in = (uint8_t)(insns[i].read_hi | (out_hi & (uint8_t)~writes));
@@ -4443,7 +4445,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
     }
     if (changed) XNS_RETURN_FALSE();
-    for (uint16_t i = 0; i < count; ++i) if (reachable[i])
+    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i))
         out->high_clear_mask |= (uint8_t)(insns[i].i32_write & high_out[i]);
 
     /* Full backward liveness is used to preserve only values crossing local CALLs. */
@@ -4451,7 +4453,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     while (changed && iterations++ < MAX_INSNS * 9u) {
         changed = false;
         for (int i = (int)count - 1; i >= 0; --i) {
-            if (!reachable[i]) continue;
+            if (!XNS_BIT_TEST(reachable, i)) continue;
             uint8_t out_lo = 0, out_hi = 0;
             int16_t succ[2] = {-1, -1};
             uint8_t n = 0;
@@ -4461,7 +4463,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 succ[n++] = (int16_t)(i + 1);
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
-                if (d >= 0 && d < (int16_t)count && reachable[d]) {
+                if (d >= 0 && d < (int16_t)count && XNS_BIT_TEST(reachable, d)) {
                     out_lo |= low_live_in[d];
                     out_hi |= high_in[d];
                 }
@@ -4518,7 +4520,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         for (uint16_t i = 0; i < count; ++i) {
             if (insns[i].offset != out->barrier_offsets[bi]) continue;
             found = true;
-            if (reachable[i]) {
+            if (XNS_BIT_TEST(reachable, i)) {
                 out->barrier_save_lo[bi] = (uint8_t)(insns[i].read_lo |
                     (low_live_out[i] & (uint8_t)~insns[i].write_lo));
                 out->barrier_save_hi[bi] = (uint8_t)(insns[i].read_hi |
@@ -4532,7 +4534,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 
     for (uint16_t i = 0; i < count; ++i) {
-        if (!reachable[i] || insns[i].call_index == 0xFFu) continue;
+        if (!XNS_BIT_TEST(reachable, i) || insns[i].call_index == 0xFFu) continue;
         XtensaNoSpillCallSite* call = &out->calls[insns[i].call_index];
         uint8_t preserved_lo = 0, preserved_hi = 0;
         for (uint8_t r = 0; r < 8; ++r) {
@@ -4565,7 +4567,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         last[k] = 0;
     }
     for (uint16_t i = 0; i < count; ++i) {
-        if (!reachable[i]) continue;
+        if (!XNS_BIT_TEST(reachable, i)) continue;
         for (uint8_t r = 0; r < 8; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (insns[i].read_lo & bit) XNS_TOUCH(r, 0, (uint16_t)(insns[i].offset * 2u));
@@ -4593,7 +4595,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (out->call_count != 0) {
                 const uint8_t bit = (uint8_t)(1u << r);
                 for (uint16_t ci = 0; ci < count; ++ci) {
-                    if (!reachable[ci]) continue;
+                    if (!XNS_BIT_TEST(reachable, ci)) continue;
                     if (insns[ci].call_index != 0xFFu) {
                         const uint8_t live_out = h ? call_hi_live_out[ci] : low_live_out[ci];
                         const uint8_t write_mask = h ? insns[ci].write_hi : insns[ci].write_lo;
@@ -4644,7 +4646,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         bool reserve_a8_scratch = false;
         bool reserve_a9_scratch = false;
         for (uint16_t ci = 0; ci < count; ++ci) {
-            if (!reachable[ci]) continue;
+            if (!XNS_BIT_TEST(reachable, ci)) continue;
             const uint16_t off = insns[ci].offset;
             const uint8_t op = body->code[off];
             if (op == 0xBE || op == 0xBF) reserve_a8_scratch = true;
@@ -4714,7 +4716,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     /* Now that physical assignments are final, elide round-trips for
        live-through values resident in call-preserved a3-a7. */
     for (uint16_t i = 0; i < count; ++i) {
-        if (!reachable[i] || insns[i].call_index == 0xFFu) continue;
+        if (!XNS_BIT_TEST(reachable, i) || insns[i].call_index == 0xFFu) continue;
         XtensaNoSpillCallSite* call = &out->calls[insns[i].call_index];
         uint8_t preserved_lo = 0, preserved_hi = 0;
         for (uint8_t r = 0; r < 8; ++r) {
@@ -4758,6 +4760,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
     for (uint8_t p = 3; p <= 15; ++p) if (out->used_phys_mask & (uint16_t)(1u << p)) ++out->phys_count;
 
+#undef XNS_BIT_SET
+#undef XNS_BIT_TEST
 #undef XNS_VALID_REG
 #undef XNS_TOUCH
     heap_caps_free(scratch);
