@@ -3635,7 +3635,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     uint8_t* in_hi = scratch->in_hi;
     uint8_t* reachable = scratch->reachable;
     uint8_t* high_in = scratch->high_in;
-    uint8_t* high_out = scratch->high_out;
     uint8_t* low_live_in = scratch->low_live_in;
     uint8_t* low_live_out = scratch->low_live_out;
     uint8_t* call_hi_live_out = scratch->call_hi_live_out;
