@@ -62,6 +62,11 @@ JIT_PROBE static uint32_t integer32_opcode_probe(
     return mix ^ comparisons;
 }
 
+JIT_HOT static int32_t integer32_nospill_probe(int32_t a, int32_t b)
+{
+    return a + b;
+}
+
 JIT_HOT static int32_t integer_mix(int32_t a, int32_t b)
 {
     return ((a + b) * 3) ^ ((a - b) << 2) ^ ((uint32_t)a >> 2);
@@ -84,6 +89,8 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int32_t neg = -17;
     const uint32_t bits = (uint32_t)arg ^ 0x12345678u;
 
+    const int32_t nospill_result = integer32_nospill_probe(1234567, 37);
+    const int ok_nospill = (nospill_result == 1234604);
     const int32_t mix = integer_mix(a, b);
     const int32_t expected_mix =
         ((a + b) * 3) ^ ((a - b) << 2) ^ ((uint32_t)a >> 2);
@@ -99,9 +106,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_bits = (bit_result == expected_bits);
     const int ok_opcode = (opcode_probe == 2286556547u);
     const int ok_bounds = (a < b + 2048) && (a != b);
-    const int ok = ok_mix && ok_signed && ok_bits && ok_opcode && ok_bounds;
+    const int ok = ok_nospill && ok_mix && ok_signed && ok_bits && ok_opcode && ok_bounds;
     printf("[ESPB_DETAIL] i32 mix=%d signed=%d bits=%d opcode=%d bounds=%d\\n",
-           ok_mix, ok_signed, ok_bits, ok_opcode, ok_bounds);
+           ok_nospill, ok_mix, ok_signed, ok_bits, ok_opcode, ok_bounds);
     printf("[ESPB_DETAIL] mix_actual=%08x mix_expected=%08x\\n",
            (unsigned)mix, (unsigned)expected_mix);
     printf("[ESPB_DETAIL] signed_actual=%08x signed_expected=%08x\\n",
