@@ -6071,30 +6071,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                // Use cached operands directly for full-width SUB/MULL RRR.
-                // Unlike ADD.N, these encodings accept the complete a8-a15 register range.
-                if (vcache_function_safe && (op == 0x21 || op == 0x22)) {
-                    int rs1_slot, rs2_slot;
-                    XTENSA_VCACHE_FIND(rs1, rs1_slot);
-                    XTENSA_VCACHE_FIND(rs2, rs2_slot);
-                    if (rs1_slot >= 0 && rs2_slot >= 0) {
-                        const uint8_t p1 = vcache[rs1_slot].phys;
-                        const uint8_t p2 = vcache[rs2_slot].phys;
-                        vcache[rs1_slot].stamp = ++vcache_clock;
-                        ++vcache_hits;
-                        if (rs2_slot != rs1_slot) {
-                            vcache[rs2_slot].stamp = ++vcache_clock;
-                            ++vcache_hits;
-                        }
-                        // RRR: byte0=(src2<<4), byte1=(dst<<4)|src1.
-                        emit_u8(&ctx, (uint8_t)(p2 << 4));
-                        emit_u8(&ctx, (uint8_t)((8u << 4) | p1));
-                        emit_u8(&ctx, op == 0x21 ? 0xC0u : 0x82u);
-                        XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
-                        break;
-                    }
-                }
-
                 // Resolve operands from the block-local vreg cache when possible.
                 XTENSA_VCACHE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
