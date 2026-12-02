@@ -107,7 +107,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_opcode = (opcode_probe == 2286556547u);
     const int ok_bounds = (a < b + 2048) && (a != b);
     const int ok = ok_nospill && ok_mix && ok_signed && ok_bits && ok_opcode && ok_bounds;
-    printf("[ESPB_DETAIL] i32 mix=%d signed=%d bits=%d opcode=%d bounds=%d\\n",
+    printf("[ESPB_DETAIL] i32 nospill=%d mix=%d signed=%d bits=%d opcode=%d bounds=%d\\n",
            ok_nospill, ok_mix, ok_signed, ok_bits, ok_opcode, ok_bounds);
     printf("[ESPB_DETAIL] mix_actual=%08x mix_expected=%08x\\n",
            (unsigned)mix, (unsigned)expected_mix);
