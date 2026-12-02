@@ -64,7 +64,7 @@ JIT_PROBE static uint32_t integer32_opcode_probe(
 
 JIT_HOT static int32_t integer32_nospill_probe(int32_t a, int32_t b)
 {
-    return a + b;
+    return a - b;
 }
 
 JIT_HOT static int32_t integer_mix(int32_t a, int32_t b)
@@ -90,7 +90,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const uint32_t bits = (uint32_t)arg ^ 0x12345678u;
 
     const int32_t nospill_result = integer32_nospill_probe(1234567, 37);
-    const int ok_nospill = (nospill_result == 1234604);
+    const int ok_nospill = (nospill_result == 1234530);
     const int32_t mix = integer_mix(a, b);
     const int32_t expected_mix =
         ((a + b) * 3) ^ ((a - b) << 2) ^ ((uint32_t)a >> 2);
