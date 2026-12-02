@@ -2385,6 +2385,14 @@ static void jit_context_free(JitContext* ctx) {
     }
 }
 
+static inline bool jit_fast_reachable_get(const uint8_t *bits, uint16_t index) {
+    return (bits[index >> 3] & (uint8_t)(1u << (index & 7u))) != 0;
+}
+
+static inline void jit_fast_reachable_set(uint8_t *bits, uint16_t index) {
+    bits[index >> 3] |= (uint8_t)(1u << (index & 7u));
+}
+
 static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
@@ -2548,8 +2556,8 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     // Forward must-analysis: a bit is set only when the vreg is initialized on
     // every path reaching the instruction. This permits safe selective zeroing.
     uint8_t in_mask[MAX_FASTPATH_INSNS] = {0};
-    bool reachable[MAX_FASTPATH_INSNS] = {false};
-    reachable[0] = true;
+    uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
+    jit_fast_reachable_set(reachable, 0);
     in_mask[0] = num_args == 8 ? 0xFF : (uint8_t)((1u << num_args) - 1u);
 
     bool changed = true;
@@ -2557,7 +2565,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
         changed = false;
         for (uint16_t i = 0; i < count; i++) {
-            if (!reachable[i]) continue;
+            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
             const uint8_t out = (uint8_t)(in_mask[i] | insns[i].write_mask);
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
@@ -2570,8 +2578,8 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             for (uint8_t s = 0; s < succ_count; s++) {
                 int16_t dst = successors[s];
                 if (dst < 0 || dst >= (int16_t)count) continue;
-                if (!reachable[dst]) {
-                    reachable[dst] = true;
+                if (!jit_fast_reachable_get(reachable, (uint16_t)dst)) {
+                    jit_fast_reachable_set(reachable, (uint16_t)dst);
                     in_mask[dst] = out;
                     changed = true;
                 } else {
@@ -2588,7 +2596,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     uint8_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (reachable[i]) zero_mask |= (uint8_t)(insns[i].read_mask & (uint8_t)~in_mask[i]);
+        if (jit_fast_reachable_get(reachable, i)) zero_mask |= (uint8_t)(insns[i].read_mask & (uint8_t)~in_mask[i]);
     }
     const uint8_t valid_mask = max_reg_used == 7 ? 0xFF : (uint8_t)((1u << (max_reg_used + 1)) - 1u);
     if (out_zero_mask) *out_zero_mask = (uint8_t)(zero_mask & valid_mask);
@@ -2602,7 +2610,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
         changed = false;
         for (int i = (int)count - 1; i >= 0; i--) {
-            if (!reachable[i]) continue;
+            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
             uint8_t out = 0;
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
@@ -2614,7 +2622,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             }
             for (uint8_t s = 0; s < succ_count; s++) {
                 int16_t dst = successors[s];
-                if (dst >= 0 && dst < (int16_t)count && reachable[dst]) out |= high_in[dst];
+                if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= high_in[dst];
             }
             const uint8_t in = (uint8_t)(insns[i].high_read_mask | (out & (uint8_t)~insns[i].write_mask));
             if (out != high_out[i] || in != high_in[i]) {
@@ -2628,7 +2636,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (reachable[i]) high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_out[i]);
+        if (jit_fast_reachable_get(reachable, i)) high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_out[i]);
     }
     if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
 
@@ -2639,7 +2647,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
         changed = false;
         for (int i = (int)count - 1; i >= 0; i--) {
-            if (!reachable[i]) continue;
+            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
             uint8_t out = 0;
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
@@ -2647,7 +2655,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count) successors[succ_count++] = (int16_t)(i + 1);
             for (uint8_t k = 0; k < succ_count; k++) {
                 int16_t dst = successors[k];
-                if (dst >= 0 && dst < (int16_t)count && reachable[dst]) out |= live_in[dst];
+                if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= live_in[dst];
             }
             const uint8_t in = (uint8_t)(insns[i].read_mask | (out & (uint8_t)~insns[i].write_mask));
             if (out != live_out[i] || in != live_in[i]) {
@@ -2660,13 +2668,13 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     if (changed) return false;
 
     uint8_t i64_mask = 0;
-    for (uint16_t i = 0; i < count; i++) if (reachable[i]) i64_mask |= insns[i].i64_mask;
+    for (uint16_t i = 0; i < count; i++) if (jit_fast_reachable_get(reachable, i)) i64_mask |= insns[i].i64_mask;
     if (out_i64_mask) *out_i64_mask = (uint8_t)(i64_mask & valid_mask);
 
     if (out_cmp_fuse_offsets && out_cmp_fuse_count) {
         uint16_t fused = 0;
         for (uint16_t i = 0; i + 1 < count; i++) {
-            if (!reachable[i] || !reachable[i + 1] || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
+            if (!jit_fast_reachable_get(reachable, i) || !jit_fast_reachable_get(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
             const uint8_t result_bit = (uint8_t)(1u << insns[i].dst_reg);
             if ((insns[i + 1].read_mask & result_bit) && !(live_out[i + 1] & result_bit)) {
                 if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
