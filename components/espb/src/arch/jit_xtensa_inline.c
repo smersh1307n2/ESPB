@@ -4344,11 +4344,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (out->barrier_count >= 192) XNS_RETURN_FALSE();
             out->barrier_offsets[out->barrier_count++] = in->offset;
         }
-        for (uint8_t r = 0; r < 8; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            /* Read phase precedes write phase; dying inputs may share a GPR
-               with the output of the same bytecode instruction. */
-        }
     }
     XNS_BIT_SET(boundary, code_size);
     if (!saw_end || count == 0) XNS_RETURN_FALSE();
