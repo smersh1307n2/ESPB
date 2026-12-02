@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: espb-work-qemu-dual-mode-recovered
+  group: espb-work-qemu-dual-mode-${{ github.sha }}
   # Keep the latest test queued instead of cancelling a QEMU run mid-flight.
   cancel-in-progress: false
 

@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: espb-jit-bench
+  group: espb-jit-bench-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
