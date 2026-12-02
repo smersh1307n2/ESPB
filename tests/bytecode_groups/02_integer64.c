@@ -41,7 +41,7 @@ JIT_PROBE static uint64_t integer64_immediate_probe(int64_t signed_value,
     uint64_t divu_imm = unsigned_value / 20u;
     uint64_t remu_imm = unsigned_value % 17u;
     uint64_t shru_imm = unsigned_value >> 3;
-    printf("[I64PROBE] add=%lld sub=%lld mul=%lld divs=%lld rems=%lld divu=%llu remu=%llu shru=%llu\\n",
+    printf("[I64PROBE] add=%lld sub=%lld mul=%lld divs=%lld rems=%lld divu=%llu remu=%llu shru=%llu\n",
            (long long)add_imm, (long long)sub_imm, (long long)mul_imm,
            (long long)divs_imm, (long long)rems_imm,
            (unsigned long long)divu_imm, (unsigned long long)remu_imm,
