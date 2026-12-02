@@ -7841,7 +7841,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x47 SHRS.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
-                // Keep the low 32-bit result in the block-local cache.
+                // In-place shifts can update a cached value directly.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_srai(&ctx, vcache_inplace_phys, vcache_inplace_phys,
+                              (uint8_t)(imm8 & 0x1F));
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_srai(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
@@ -7867,7 +7877,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x48 SHRU.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
-                // Keep the low 32-bit result in the block-local cache.
+                // In-place shifts can update a cached value directly.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_srli(&ctx, vcache_inplace_phys, vcache_inplace_phys,
+                              (uint8_t)(imm8 & 0x1F));
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_srli(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
