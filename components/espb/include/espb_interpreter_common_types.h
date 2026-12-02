@@ -235,8 +235,8 @@ typedef struct {
     uint8_t jit_internal_i32_abi; // Internal ABI uses one physical register per I32 argument
     uint8_t jit_num_args;
     uint8_t jit_max_reg_used;
-    uint8_t jit_vreg_phys_lo[8];
-    uint8_t jit_vreg_phys_hi[8];
+    uint8_t jit_vreg_phys_lo[16];
+    uint8_t jit_vreg_phys_hi[16];
     // --------------------------
 } EspbFunctionBody;
 
