@@ -2418,7 +2418,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         uint8_t branch_kind; // 0=fallthrough, 1=BR, 2=BR_IF, 3=END
     } FastInsn;
 
-    if (out_zero_mask) *out_zero_mask = 0xFF;
+    if (out_zero_mask) *out_zero_mask = 0xFFFFu;
     if (out_high_clear_mask) *out_high_clear_mask = 0xFF;
     if (out_cmp_fuse_count) *out_cmp_fuse_count = 0;
     if (out_i64_mask) *out_i64_mask = 0xFF;
@@ -2606,7 +2606,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     // explicit high-word clear when that high word is read before the next write.
     /* The forward definite-init array is dead after zero_mask extraction.
        Reuse it for high-word liveness instead of another 128-byte stack array. */
-    uint8_t *high_in = in_mask;
+    uint8_t *high_in = (uint8_t*)in_mask;
     memset(high_in, 0, count);
     changed = true;
     iterations = 0;
@@ -2655,15 +2655,15 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     /* high_in is dead after high_clear_mask extraction; reuse the same storage
        for full-register liveness. */
-    uint8_t *live_in = high_in;
-    memset(live_in, 0, count);
+    uint16_t *live_in = in_mask;
+    memset(live_in, 0, (size_t)count * sizeof(*live_in));
     changed = true;
     iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
         changed = false;
         for (int i = (int)count - 1; i >= 0; i--) {
             if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
-            uint8_t out = 0;
+            uint16_t out = 0;
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
             if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) successors[succ_count++] = insns[i].target_index;
@@ -2691,8 +2691,8 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         uint16_t fused = 0;
         for (uint16_t i = 0; i + 1 < count; i++) {
             if (!jit_fast_reachable_get(reachable, i) || !jit_fast_reachable_get(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
-            const uint8_t result_bit = (uint8_t)(1u << insns[i].dst_reg);
-            uint8_t branch_live_out = 0;
+            const uint16_t result_bit = (uint16_t)(1u << insns[i].dst_reg);
+            uint16_t branch_live_out = 0;
             const FastInsn *branch = &insns[i + 1];
             if (branch->branch_kind == 1 || branch->branch_kind == 2) {
                 int16_t dst = branch->target_index;
