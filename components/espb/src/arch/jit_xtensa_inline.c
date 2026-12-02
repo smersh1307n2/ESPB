@@ -4646,6 +4646,15 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!reserve_a9_scratch) phys_pool[alloc_count++] = 9;
         for (uint8_t p = 10; p <= 15; ++p) phys_pool[alloc_count++] = p;
     } else {
+        /* Leaf code has already copied the incoming Value[] pointer to a6.
+           With no guest CALL sites, a3-a5 and a7 become ordinary caller-saved
+           temporaries. Barrier operations spill/reload live values around
+           helpers, so these registers are available between barriers too.
+           Keep a2 reserved for helper ABI/scratch and a6 for Value[]. */
+        for (uint8_t p = 3; p <= 7; ++p) {
+            if (p == 6u) continue;
+            phys_pool[alloc_count++] = p;
+        }
         for (uint8_t p = 8; p <= 15; ++p) {
             if (p == 8u && out->reserve_a8) continue;
             if (p == 9u && reserve_a9_scratch) continue;
