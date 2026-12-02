@@ -5290,7 +5290,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             } \
             vcache[_slot].vreg = (v); vcache[_slot].valid = true; vcache[_slot].dirty = false; \
         } else if (vcache[_slot].dirty) { ++vcache_coalesced_writes; } \
-        emit_mov_n(&ctx, vcache[_slot].phys, (src)); \
+        if (vcache[_slot].phys != (src)) emit_mov_n(&ctx, vcache[_slot].phys, (src)); \
         vcache[_slot].dirty = true; vcache[_slot].stamp = ++vcache_clock; \
     } while (0)
 #define XTENSA_VCACHE_FLUSH() do { \
@@ -7904,6 +7904,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x49 AND.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                // Reuse the cached source register for in-place updates.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_movi(&ctx, 9, (int16_t)imm8);
+                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, 0x10);
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
@@ -7923,6 +7936,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x4A OR.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                // Reuse the cached source register for in-place updates.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_movi(&ctx, 9, (int16_t)imm8);
+                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, 0x20);
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
@@ -7940,6 +7966,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x4B XOR.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                }
+
+                // Reuse the cached source register for in-place updates.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_movi(&ctx, 9, (int16_t)imm8);
+                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, 0x30);
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
                 }
 
                 XTENSA_VCACHE_LOAD(r1, 8);
