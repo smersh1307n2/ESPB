@@ -10,10 +10,10 @@ Make generated code fast for ordinary workloads, not only hand-picked arithmetic
 
 - The LLVM-to-ESPB translator already performs LLVM IR liveness analysis and graph coloring. That assigns compact **ESPB virtual registers**; it does not assign physical MCU registers for the runtime JIT.
 - Runtime JIT code still treats `Value v_regs[]` as the canonical storage for most virtual registers.
-- Xtensa has a conservative four-register I32 cache (a12-a15) across selected branch-free ALU sequences. Most other bytecodes are coherence barriers.
-- RISC-V has a two-register I32 peephole cache (x5/x6), typed F32/F64 cache slots, and a restricted NO_SPILL path for verified small leaf functions. The rest of the backend flushes cached values around branches, calls, and helpers.
-- Both backends therefore pay repeated loads/stores to `v_regs` even when a value remains live in generated code.
-- The RISC-V NO_SPILL analysis is embedded in the backend and only recognizes a small bytecode subset. It is not a reusable whole-function allocator.
+- Xtensa already has a separate whole-function NO_SPILL analyzer/allocator for a small register-number range (v0-v7), with CFG reachability, low/high-word liveness, call/barrier preservation, and physical assignment. It is capped at 256 decoded instructions / 2 KiB bytecode and allocates a comparatively large temporary scratch structure. A second four-register I32 cache (a12-a15) handles selected branch-free regions outside that path.
+- RISC-V has a two-register I32 peephole cache (x5/x6), typed F32/F64 cache slots, and a separate restricted NO_SPILL path for verified small leaf functions (up to eight virtual registers and a narrow opcode subset). It does not yet provide the Xtensa allocator's general CFG/call-aware behavior.
+- The two backends duplicate bytecode decoding and dataflow logic, use different eligibility limits, and fall back to repeated `v_regs` loads/stores for most functions.
+- The current Xtensa analyzer's scratch allocation and fixed per-function limits are themselves optimization targets; simply expanding its arrays would increase compile-time RAM and is not an acceptable design.
 
 ## Target architecture
 
@@ -61,10 +61,10 @@ Xtensa emitter                 RISC-V emitter
 ## Implementation sequence
 
 1. **Stabilize the baseline.** Keep the experimental Xtensa direct-destination fastpath reverted. Fix the current RISC-V QEMU FreeRTOS-task hang without disabling that test.
-2. **Shared bytecode model.** Add a single authoritative decoder that validates instruction lengths, extracts register uses/defs and widths, and builds basic blocks/successors. Backends may retain private decoders temporarily, but the optimized path must not duplicate opcode-length tables.
-3. **Liveness and verification.** Add bounded forward reachability/definite-initialization and backward liveness across all CFG edges, including loops and branch-table successors. Add host tests for decoder and dataflow edge cases.
-4. **First register-resident backend slice.** Add a whole-function allocator for a verified I32 subset, first behind an opt-in internal switch. Keep stable mappings across CFG edges; spill only on pressure/call clobbers. Implement equivalent support on Xtensa and RISC-V before enabling it by default.
-5. **Expand coverage.** Add I64/F32/F64, memory, comparisons/selects, calls/imports/callbacks, atomics, and FreeRTOS-related boundaries in measured increments.
+2. **Shared bytecode model.** Extract the common parts of the existing Xtensa and RISC-V decoders into one authoritative decoder that validates instruction lengths, extracts register uses/defs and widths, and builds basic blocks/successors. Keep target-specific semantics (ABI barriers, helper clobbers, special lowering) outside the shared decoder.
+3. **Shared liveness and verification.** Consolidate bounded forward reachability/definite-initialization and backward liveness across all CFG edges, including loops and branch-table successors. Preserve the stronger Xtensa call/barrier analysis while removing duplicate implementations. Add host tests for decoder and dataflow edge cases.
+4. **Generalize allocation without growing scratch linearly with instruction count.** Replace the Xtensa v0-v7-only masks and the RISC-V narrow NO_SPILL eligibility with a shared allocation plan supporting the full bytecode virtual-register range. Use block bitsets plus compact live intervals/interference data; cap compile scratch and fail closed to the existing backend when the budget is exceeded. Stable assignments cross CFG edges; spills are emitted only under pressure or at call clobbers.
+5. **Bring both backends to parity.** First reproduce the existing Xtensa whole-function behavior on RISC-V, then extend both to the full supported type/opcode set. Keep the small I32/F64 caches only as fallback optimizations; do not stack another cache on top of the allocator.
 6. **Benchmark and gate.** Use paired Interpreter/JIT tests on both targets. Compare repeated samples/medians, generated code size, compile scratch peak, heap delta, stack peak, and spill counts. QEMU timings are directional only; hardware measurements are required before claiming cycle-level wins.
 
 ## Acceptance criteria
