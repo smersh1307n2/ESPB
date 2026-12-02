@@ -3350,7 +3350,7 @@ typedef struct {
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
     uint8_t reachable[(256u + 7u) / 8u];
-    uint8_t high_in[256], high_out[256];
+    uint8_t high_in[256];
     uint8_t low_live_in[256], low_live_out[256];
     uint8_t call_hi_live_out[256];
 } XtensaNoSpillScratch;
@@ -4439,15 +4439,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             }
             const uint8_t writes = (uint8_t)(insns[i].write_lo | insns[i].write_hi);
             const uint8_t in = (uint8_t)(insns[i].read_hi | (out_hi & (uint8_t)~writes));
-            if (out_hi != high_out[i] || in != high_in[i]) {
-                high_out[i] = out_hi; high_in[i] = in; changed = true;
-            }
+            if (in != high_in[i]) { high_in[i] = in; changed = true; }
         }
     }
     if (changed) XNS_RETURN_FALSE();
-    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i))
-        out->high_clear_mask |= (uint8_t)(insns[i].i32_write & high_out[i]);
-
     /* Full backward liveness is used to preserve only values crossing local CALLs. */
     changed = true; iterations = 0;
     while (changed && iterations++ < MAX_INSNS * 9u) {
@@ -4481,6 +4476,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
     if (changed) XNS_RETURN_FALSE();
 
+    /* The full liveness pass computes the same high-word live-out set that
+       the earlier high-only pass used. Reuse it instead of keeping a second
+       256-byte per-instruction array in compiler scratch. */
+    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i))
+        out->high_clear_mask |= (uint8_t)(insns[i].i32_write & call_hi_live_out[i]);
+
     /* Mark safe CMP + BR_IF pairs for direct conditional-branch lowering.
        The result vreg must be dead after BR_IF and that BR_IF must have no
        alternate predecessor; otherwise its pre-existing value is observable. */
@@ -4498,7 +4499,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             rd == r1 || rd == r2 || body->code[br_off + 1u] != rd)
             continue;
         const uint8_t bit = (uint8_t)(1u << rd);
-        if ((low_live_out[i + 1u] | high_out[i + 1u]) & bit)
+        if ((low_live_out[i + 1u] | call_hi_live_out[i + 1u]) & bit)
             continue;
         bool alternate_entry = false;
         for (uint16_t j = 0; j < count; ++j) {
@@ -4512,7 +4513,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 
     xtensa_try_detect_hardware_loop(body, count, insns,
-                                    low_live_in, low_live_out, high_out, out);
+                                    low_live_in, low_live_out, call_hi_live_out, out);
 
     /* Barriers round-trip only values read by the operation or live across it. */
     for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
