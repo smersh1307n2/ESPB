@@ -1,0 +1,124 @@
+name: Build ESPB opcode-group bitcode
+
+on:
+  push:
+    branches:
+      - ESPB_WORK
+    paths:
+      - 'tests/bytecode_groups/*.c'
+      - 'tools/bytecode_groups/**'
+      - '.github/workflows/build_opcode_groups.yml'
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: "Group stems to build (comma/space separated); blank builds all"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: espb-opcode-group-bitcode
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    container:
+      image: espressif/idf:v5.4.1
+    steps:
+      - name: Checkout ESPB_WORK and translator source project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install ESP Clang
+        shell: bash
+        run: |
+          python "$IDF_PATH/tools/idf_tools.py" install esp-clang
+          CLANG="$(find -L /opt/esp/tools/esp-clang -type f -path "*/bin/clang" -perm -111 -print -quit)"
+          test -n "$CLANG"
+          echo "$(dirname "$CLANG")" >> "$GITHUB_PATH"
+          echo "ESPB_CLANG=$CLANG" >> "$GITHUB_ENV"
+
+      - name: Select only changed opcode groups
+        id: groups
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          MANUAL_GROUPS: ${{ inputs.groups }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [[ -n "$BEFORE_SHA" && ! "$BEFORE_SHA" =~ ^0+$ ]]; then
+            if ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$BEFORE_SHA"
+            fi
+          fi
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          source_dir = Path("tests/bytecode_groups")
+          available = sorted(path.stem for path in source_dir.glob("*.c"))
+          selected = []
+          manual = os.environ.get("MANUAL_GROUPS", "").strip()
+          if manual:
+              requested = [name for name in re.split(r"[\s,]+", manual) if name]
+              unknown = sorted(set(requested) - set(available))
+              if unknown:
+                  raise SystemExit("Unknown group(s): " + ", ".join(unknown))
+              selected = list(dict.fromkeys(requested))
+          elif os.environ.get("EVENT_NAME") == "push":
+              before = os.environ.get("BEFORE_SHA", "")
+              if before and not set(before) == {"0"}:
+                  changed = subprocess.check_output(
+                      ["git", "diff", "--name-only", before, "HEAD"], text=True
+                  ).splitlines()
+                  if any(path.startswith("tools/bytecode_groups/") or
+                         path == ".github/workflows/build_opcode_groups.yml"
+                         for path in changed):
+                      selected = available
+                  else:
+                      selected = [
+                          Path(path).stem for path in changed
+                          if path.startswith("tests/bytecode_groups/")
+                          and path.endswith(".c")
+                      ]
+          if not selected:
+              selected = available
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("names=" + " ".join(selected) + "\n")
+          print("BITCODE_GROUPS_SELECTED=" + ",".join(selected), flush=True)
+          PY
+
+      - name: Build selected opcode groups as separate LLVM bitcode modules
+        shell: bash
+        env:
+          SELECTED_GROUPS: ${{ steps.groups.outputs.names }}
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          read -r -a groups <<< "$SELECTED_GROUPS"
+          python tools/bytecode_groups/build.py \
+            --output-dir "$GITHUB_WORKSPACE/.work/bytecode_groups" \
+            --groups "${groups[@]}"
+          expected="${#groups[@]}"
+          actual="$(find .work/bytecode_groups -maxdepth 1 -name '*.bc' -type f | wc -l)"
+          test "$actual" -eq "$expected"
+          echo "BITCODE_GROUPS_BUILT=$actual"
+
+      - name: Upload LLVM bitcode modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: espb-opcode-groups-bc
+          path: .work/bytecode_groups/*.bc
+          if-no-files-found: error
+          retention-days: 14
