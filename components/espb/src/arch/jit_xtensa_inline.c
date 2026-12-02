@@ -4596,19 +4596,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         XNS_ADD_CLIQUE(li);
         XNS_ADD_CLIQUE(lo);
         XNS_ADD_CLIQUE(defs);
-        /* Some Xtensa lowerings are multi-step and cannot safely overwrite
-           an operand while it is still being consumed. Constrain destinations
-           against the instruction's actual sources, not every value live at
-           block entry: the latter creates false interference with unrelated
-           live-through values and needlessly rejects otherwise colorable CFGs. */
-        uint16_t sources = 0;
-        for (uint8_t r = 0; r < 8u; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (insns[i].read_lo & bit) sources |= (uint16_t)(1u << (r * 2u));
-            if (insns[i].read_hi & bit) sources |= (uint16_t)(1u << (r * 2u + 1u));
-        }
-        for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
-            for (uint8_t v = 0; v < 16u; ++v) if (sources & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
+        /* Standard interference is def-vs-live-out. A source whose old value
+           dies at this instruction may share the destination register; native
+           ALU instructions consume their inputs before committing the result.
+           Values needed after the instruction are already protected by lo. */
         for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
             for (uint8_t v = 0; v < 16u; ++v) if (lo & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
 
