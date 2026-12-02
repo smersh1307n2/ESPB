@@ -2604,7 +2604,6 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     // Backward liveness of the high 32-bit word. An I32 write only needs an
     // explicit high-word clear when that high word is read before the next write.
     uint8_t high_in[MAX_FASTPATH_INSNS] = {0};
-    uint8_t high_out[MAX_FASTPATH_INSNS] = {0};
     changed = true;
     iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
@@ -2625,8 +2624,9 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                 if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= high_in[dst];
             }
             const uint8_t in = (uint8_t)(insns[i].high_read_mask | (out & (uint8_t)~insns[i].write_mask));
-            if (out != high_out[i] || in != high_in[i]) {
-                high_out[i] = out;
+            /* out is derived from successor high_in sets; storing it per
+             * instruction duplicates data and is unnecessary for convergence. */
+            if (in != high_in[i]) {
                 high_in[i] = in;
                 changed = true;
             }
@@ -2641,7 +2641,6 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
 
     uint8_t live_in[MAX_FASTPATH_INSNS] = {0};
-    uint8_t live_out[MAX_FASTPATH_INSNS] = {0};
     changed = true;
     iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
@@ -2658,8 +2657,9 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                 if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= live_in[dst];
             }
             const uint8_t in = (uint8_t)(insns[i].read_mask | (out & (uint8_t)~insns[i].write_mask));
-            if (out != live_out[i] || in != live_in[i]) {
-                live_out[i] = out;
+            /* live_out is the union of successor live_in sets and is
+             * recomputed above; retain only the fixed-point input set. */
+            if (in != live_in[i]) {
                 live_in[i] = in;
                 changed = true;
             }
