@@ -2396,6 +2396,7 @@ static inline void jit_fast_reachable_set(uint8_t *bits, uint16_t index) {
 static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
+                                                   bool require_i64,
                                                    uint8_t *out_zero_mask,
                                                    uint8_t *out_high_clear_mask,
                                                    uint16_t *out_cmp_fuse_offsets,
@@ -2536,7 +2537,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         }
     }
 
-    if (!saw_i64 || count == 0) return false;
+    if ((require_i64 && !saw_i64) || count == 0) return false;
 
     // Resolve branch targets to instruction indices; branches to code end are exits.
     for (uint16_t i = 0; i < count; i++) {
@@ -2846,8 +2847,8 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         }
     }
 
-    // Mixed I64 NO_SPILL is deliberately narrow: only verified leaf bytecode with
-    // the exact opcode subset implemented by the paired-register fast path.
+    // NO_SPILL is deliberately narrow: only verified leaf bytecode with the
+    // exact opcode subset implemented by the I32 or paired-register mixed-I64 path.
     // The old general NO_SPILL path remains disabled for all other functions.
     uint8_t no_spill_zero_mask = 0xFF;
     uint8_t no_spill_i32_high_clear_mask = 0xFF;
@@ -2870,29 +2871,29 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         }
     }
     bool no_spill_fastpath =
-        !i32_only &&
         no_spill &&
         is_leaf &&
         max_reg_used <= 7 &&
         num_virtual_regs > max_reg_used &&
         num_virtual_regs <= 8 &&
         jit_riscv_supports_mixed_i64_no_spill(body, max_reg_used, no_spill_num_args,
-                                               &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
+                                               !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
                                                &no_spill_i64_mask);
 
-    const bool no_spill_stackless = no_spill_fastpath && max_reg_used <= 6 && frame_size == 0 &&
-        !(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40);
+    const bool no_spill_stackless = no_spill_fastpath &&
+        (i32_only ? max_reg_used <= 7 : max_reg_used <= 6) && frame_size == 0 &&
+        (i32_only || (!(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40)));
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
     const bool no_spill_internal_abi = no_spill_stackless && no_spill_num_args <= 4 && no_spill_num_returns <= 1;
-    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
+    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !i32_only && !no_spill_stackless ?
         (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0)) : 0;
     const uint8_t no_spill_arg_mask = no_spill_num_args >= 8 ? 0xFF : (uint8_t)((1u << no_spill_num_args) - 1u);
     const uint8_t no_spill_entry_load_mask = (uint8_t)(no_spill_arg_mask | no_spill_zero_mask);
 
     if (no_spill_fastpath) {
-        printf("[JIT-OPT] mixed-I64 NO_SPILL enabled func=%u max_reg=%u vregs=%u zero_mask=0x%02x i32_hi_clear=0x%02x code_bytes=%u\n",
-               (unsigned)func_idx, (unsigned)max_reg_used,
+        printf("[JIT-OPT] %s NO_SPILL enabled func=%u max_reg=%u vregs=%u zero_mask=0x%02x i32_hi_clear=0x%02x code_bytes=%u\n",
+               i32_only ? "I32" : "mixed-I64", (unsigned)func_idx, (unsigned)max_reg_used,
                (unsigned)num_virtual_regs, (unsigned)no_spill_zero_mask,
                (unsigned)no_spill_i32_high_clear_mask, (unsigned)body->code_size);
     }
@@ -3014,7 +3015,8 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             for (uint8_t v = 0; v <= max_reg_used; v++) {
                 uint8_t phys = FP_MAP_VREG(v);
                 if (phys != 0) {
-                    emit_lw_phys(&ctx, phys, v * 8, 18);  // Загружаем младшие 32 бита
+                    if (no_spill_entry_load_mask & (uint8_t)(1u << v))
+                        emit_lw_phys(&ctx, phys, v * 8, no_spill_vregs_base_reg);  // Load low 32-bit word
                 }
             }
         } else {
