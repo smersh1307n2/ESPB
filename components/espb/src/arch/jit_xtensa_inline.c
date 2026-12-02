@@ -3643,14 +3643,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     uint16_t count = 0;
     const uint8_t* pc = body->code;
     const uint8_t* end = pc + code_size;
-    uint16_t first[16], last[16];
-    for (unsigned i = 0; i < 16; ++i) { first[i] = UINT16_MAX; last[i] = 0; }
-
-#define XNS_TOUCH(v, h, pos) do { \
-        unsigned _k = (unsigned)(v) * 2u + (unsigned)(h); \
-        if ((pos) < first[_k]) first[_k] = (uint16_t)(pos); \
-        if ((pos) > last[_k]) last[_k] = (uint16_t)(pos); \
-    } while (0)
+    
 #define XNS_VALID_REG(r) ((r) <= max_reg && (r) < num_regs)
 #define XNS_BIT_TEST(bits, idx) (((bits)[(unsigned)(idx) >> 3] & (uint8_t)(1u << ((unsigned)(idx) & 7u))) != 0u)
 #define XNS_BIT_SET(bits, idx) ((bits)[(unsigned)(idx) >> 3] |= (uint8_t)(1u << ((unsigned)(idx) & 7u)))
@@ -4355,10 +4348,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             const uint8_t bit = (uint8_t)(1u << r);
             /* Read phase precedes write phase; dying inputs may share a GPR
                with the output of the same bytecode instruction. */
-            if (in->read_lo & bit) XNS_TOUCH(r, 0, (uint16_t)(in->offset * 2u));
-            if (in->write_lo & bit) XNS_TOUCH(r, 0, (uint16_t)(in->offset * 2u + 1u));
-            if (in->read_hi & bit) XNS_TOUCH(r, 1, (uint16_t)(in->offset * 2u));
-            if (in->write_hi & bit) XNS_TOUCH(r, 1, (uint16_t)(in->offset * 2u + 1u));
         }
     }
     XNS_BIT_SET(boundary, code_size);
@@ -4566,92 +4555,79 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
        definitions of that half are represented by the bytecode liveness map. */
     if (saw_end && max_reg <= 2u && (out->livein_hi & 0x01u) == 0) XNS_RETURN_FALSE();
 
-    /* Rebuild interval bounds from reachable instructions only. The parser
-       records all syntactic uses, but dead CFG regions must not extend live
-       ranges or create artificial register pressure in the allocator. */
-    for (unsigned k = 0; k < 16; ++k) {
-        first[k] = UINT16_MAX;
-        last[k] = 0;
+
+    /* CFG interference is more accurate than one first-to-last interval per
+       vreg half: values in disjoint branches/regions can reuse the same GPR. */
+    uint16_t interference[16] = {0};
+    uint16_t present_mask = 0;
+    uint8_t crosses_call[16] = {0}, crosses_branch[16] = {0};
+    uint8_t interval_count = 0;
+#define XNS_ADD_CLIQUE(mv) do { \
+        const uint16_t _m = (uint16_t)(mv); \
+        for (uint8_t _a = 0; _a < 16u; ++_a) if (_m & (uint16_t)(1u << _a)) { \
+            present_mask |= (uint16_t)(1u << _a); \
+            for (uint8_t _b = (uint8_t)(_a + 1u); _b < 16u; ++_b) if (_m & (uint16_t)(1u << _b)) { \
+                interference[_a] |= (uint16_t)(1u << _b); \
+                interference[_b] |= (uint16_t)(1u << _a); \
+            } \
+        } \
+    } while (0)
+#define XNS_ADD_EDGE(av, bv) do { \
+        const uint8_t _a = (uint8_t)(av), _b = (uint8_t)(bv); \
+        if (_a != _b) { interference[_a] |= (uint16_t)(1u << _b); interference[_b] |= (uint16_t)(1u << _a); } \
+    } while (0)
+
+    uint16_t entry_live = 0;
+    for (uint8_t r = 0; r < 8u; ++r) {
+        const uint8_t bit = (uint8_t)(1u << r);
+        if (out->livein_lo & bit) entry_live |= (uint16_t)(1u << (r * 2u));
+        if (out->livein_hi & bit) entry_live |= (uint16_t)(1u << (r * 2u + 1u));
     }
+    XNS_ADD_CLIQUE(entry_live);
+
+    uint8_t peak_pressure = 0;
     for (uint16_t i = 0; i < count; ++i) {
         if (!XNS_BIT_TEST(reachable, i)) continue;
-        for (uint8_t r = 0; r < 8; ++r) {
+        uint16_t li = 0, lo = 0, defs = 0;
+        for (uint8_t r = 0; r < 8u; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
-            if (insns[i].read_lo & bit) XNS_TOUCH(r, 0, (uint16_t)(insns[i].offset * 2u));
-            if (insns[i].write_lo & bit) XNS_TOUCH(r, 0, (uint16_t)(insns[i].offset * 2u + 1u));
-            if (insns[i].read_hi & bit) XNS_TOUCH(r, 1, (uint16_t)(insns[i].offset * 2u));
-            if (insns[i].write_hi & bit) XNS_TOUCH(r, 1, (uint16_t)(insns[i].offset * 2u + 1u));
+            if (low_live_in[i] & bit) li |= (uint16_t)(1u << (r * 2u));
+            if (high_in[i] & bit) li |= (uint16_t)(1u << (r * 2u + 1u));
+            if (low_live_out[i] & bit) lo |= (uint16_t)(1u << (r * 2u));
+            if (call_hi_live_out[i] & bit) lo |= (uint16_t)(1u << (r * 2u + 1u));
+            if (insns[i].write_lo & bit) defs |= (uint16_t)(1u << (r * 2u));
+            if (insns[i].write_hi & bit) defs |= (uint16_t)(1u << (r * 2u + 1u));
         }
-    }
+        XNS_ADD_CLIQUE(li);
+        XNS_ADD_CLIQUE(lo);
+        XNS_ADD_CLIQUE(defs);
+        for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
+            for (uint8_t v = 0; v < 16u; ++v) if (lo & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
 
-    /* Build one conservative interval per virtual-register half. */
-    XtensaNoSpillInterval intervals[16];
-    uint8_t interval_count = 0;
-    /* The NO_SPILL allocator maps only vregs 0..7. Keep all fixed-size
-       per-half arrays and the interval vector within their 8*2 capacity. */
-    for (uint8_t r = 0; r <= max_reg && r < 8u; ++r) {
-        for (uint8_t h = 0; h < 2; ++h) {
-            const unsigned k = (unsigned)r * 2u + h;
-            if (first[k] == UINT16_MAX) continue;
-            /* Entry materialization loads all live-ins before bytecode starts.
-               Make those halves mutually interfering even if first uses differ. */
-            const uint8_t livein_mask = h ? out->livein_hi : out->livein_lo;
-            if (livein_mask & (uint8_t)(1u << r)) first[k] = 0;
-            bool crosses_call = false;
-            bool crosses_branch = false;
-            if (out->call_count != 0) {
+        const uint16_t pressure_sets[3] = {li, lo, (uint16_t)(defs | lo)};
+        for (uint8_t ps = 0; ps < 3u; ++ps) {
+            uint8_t pressure = 0;
+            for (uint8_t v = 0; v < 16u; ++v) if (pressure_sets[ps] & (uint16_t)(1u << v)) ++pressure;
+            if (pressure > peak_pressure) peak_pressure = pressure;
+        }
+        if (insns[i].call_index != 0xFFu) {
+            for (uint8_t r = 0; r < 8u; ++r) {
                 const uint8_t bit = (uint8_t)(1u << r);
-                for (uint16_t ci = 0; ci < count; ++ci) {
-                    if (!XNS_BIT_TEST(reachable, ci)) continue;
-                    if (insns[ci].call_index != 0xFFu) {
-                        const uint8_t live_out = h ? call_hi_live_out[ci] : low_live_out[ci];
-                        const uint8_t write_mask = h ? insns[ci].write_hi : insns[ci].write_lo;
-                        if ((live_out & bit) && !(write_mask & bit)) crosses_call = true;
-                    }
-                    if (insns[ci].branch_kind == 1 || insns[ci].branch_kind == 2) {
-                        const uint16_t branch_pos = (uint16_t)(insns[ci].offset * 2u);
-                        if (first[k] <= branch_pos && last[k] >= branch_pos) crosses_branch = true;
-                    }
-                    if (crosses_call && crosses_branch) break;
-                }
+                if ((low_live_out[i] & bit) && !(insns[i].write_lo & bit)) crosses_call[r * 2u] = 1u;
+                if ((call_hi_live_out[i] & bit) && !(insns[i].write_hi & bit)) crosses_call[r * 2u + 1u] = 1u;
             }
-            intervals[interval_count++] = (XtensaNoSpillInterval){
-                .start = first[k], .end = last[k], .vreg = r, .high = h,
-                .crosses_call = crosses_call ? 1u : 0u,
-                .crosses_branch = crosses_branch ? 1u : 0u
-            };
         }
+        if (insns[i].branch_kind != 0u)
+            for (uint8_t v = 0; v < 16u; ++v) if (li & (uint16_t)(1u << v)) crosses_branch[v] = 1u;
     }
-    if (interval_count == 0) XNS_RETURN_FALSE();
+    for (uint8_t v = 0; v < 16u; ++v) if (present_mask & (uint16_t)(1u << v)) ++interval_count;
+    if (interval_count == 0u) XNS_RETURN_FALSE();
 
-    /* Sort by start, then by end (stable deterministic allocation). */
-    for (uint8_t i = 1; i < interval_count; ++i) {
-        XtensaNoSpillInterval x = intervals[i];
-        int j = (int)i - 1;
-        while (j >= 0 && (intervals[j].start > x.start ||
-               (intervals[j].start == x.start && intervals[j].end < x.end))) {
-            intervals[j + 1] = intervals[j]; --j;
-        }
-        intervals[j + 1] = x;
-    }
-
-    /* Windowed callx8 preserves caller a3-a7 in the callee's hidden register
-       window. Keep those registers for values live across calls; reserve a8/a9
-       as branch/call/constant scratch and use a10-a15 for short-lived values. */
-    uint8_t phys_pool[13];
-    uint8_t alloc_count = 0;
-    uint8_t callee_saved_count = 0;
+    uint8_t phys_pool[13], alloc_count = 0, callee_saved_count = 0;
     if (out->call_count != 0) {
         out->reserve_a8 = 1u;
-        /* a6 is the persistent Value[] base used by call/barrier materialization. */
-        for (uint8_t p = 3; p <= 7; ++p) {
-            if (p != 6u) phys_pool[alloc_count++] = p;
-        }
-        /* a2 is also call-preserved; only exclude it when this function has an
-           emitter sequence that explicitly uses a2 as a temporary. */
-        bool reserve_a2_scratch = false;
-        bool reserve_a8_scratch = false;
-        bool reserve_a9_scratch = false;
+        for (uint8_t p = 3; p <= 7; ++p) if (p != 6u) phys_pool[alloc_count++] = p;
+        bool reserve_a2_scratch = false, reserve_a8_scratch = false, reserve_a9_scratch = false;
         for (uint16_t ci = 0; ci < count; ++ci) {
             if (!XNS_BIT_TEST(reachable, ci)) continue;
             const uint16_t off = insns[ci].offset;
@@ -4659,13 +4635,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (op == 0xBE || op == 0xBF) reserve_a8_scratch = true;
             if (op == 0x51 || op == 0xBE || op == 0xBF) reserve_a2_scratch = true;
             if (op == 0x51) reserve_a9_scratch = true;
-            if (op == 0x30 && off + 2u < code_size && body->code[off + 1u] == body->code[off + 2u])
-                reserve_a2_scratch = true;
+            if (op == 0x30 && off + 2u < code_size && body->code[off + 1u] == body->code[off + 2u]) reserve_a2_scratch = true;
         }
         if (!reserve_a2_scratch) phys_pool[alloc_count++] = 2;
         callee_saved_count = alloc_count;
-        /* a8 is scratch for BR_IF: use it only for intervals not spanning a
-           branch. a9 is available unless SUB.I64.IMM8 needs it as a temp. */
         if (!reserve_a8_scratch) phys_pool[alloc_count++] = 8;
         if (!reserve_a9_scratch) phys_pool[alloc_count++] = 9;
         for (uint8_t p = 10; p <= 15; ++p) phys_pool[alloc_count++] = p;
@@ -4675,51 +4648,72 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         for (uint8_t p = 8; p <= 15; ++p) phys_pool[alloc_count++] = p;
     }
 
-    bool active[13] = {false};
-    uint16_t active_end[13] = {0};
-    for (uint8_t i = 0; i < interval_count; ++i) {
-        XtensaNoSpillInterval* x = &intervals[i];
-        for (uint8_t r = 0; r < alloc_count; ++r)
-            if (active[r] && active_end[r] < x->start) active[r] = false;
-        int chosen = -1;
-        const uint8_t preferred_begin = (out->call_count && x->crosses_call) ? 0u : callee_saved_count;
-        const uint8_t preferred_end = (out->call_count && x->crosses_call) ? callee_saved_count : alloc_count;
-        for (uint8_t r = preferred_begin; r < preferred_end; ++r) {
-            const uint8_t phys = phys_pool[r];
-            if (active[r] || (phys == 8u && x->crosses_branch)) continue;
-            chosen = r; break;
-        }
-        if (chosen < 0 && out->call_count) {
-            /* Both classes may borrow the other pool when their preferred
-               registers are occupied. Callee-saved GPRs are also valid for
-               short intervals; caller-saved GPRs are round-tripped at calls. */
-            const uint8_t fallback_begin = x->crosses_call ? callee_saved_count : 0u;
-            const uint8_t fallback_end = x->crosses_call ? alloc_count : callee_saved_count;
-            for (uint8_t r = fallback_begin; r < fallback_end; ++r) {
-                const uint8_t phys = phys_pool[r];
-                if (active[r] || (phys == 8u && x->crosses_branch)) continue;
-                chosen = r; break;
+    /* DSATUR-style greedy coloring: constrained and highly connected values first. */
+    uint8_t assigned[16];
+    memset(assigned, 0xFF, sizeof(assigned));
+    uint16_t remaining = present_mask;
+    while (remaining != 0u) {
+        int best = -1;
+        uint8_t best_allowed = 0xFFu, best_sat = 0, best_degree = 0;
+        for (uint8_t v = 0; v < 16u; ++v) {
+            if (!(remaining & (uint16_t)(1u << v))) continue;
+            uint8_t allowed = alloc_count;
+            if (crosses_branch[v]) for (uint8_t p = 0; p < alloc_count; ++p)
+                if (phys_pool[p] == 8u) { --allowed; break; }
+            uint16_t colors = 0;
+            uint8_t degree = 0;
+            for (uint8_t n = 0; n < 16u; ++n) if (interference[v] & (uint16_t)(1u << n)) {
+                if (present_mask & (uint16_t)(1u << n)) ++degree;
+                if (assigned[n] != 0xFFu) colors |= (uint16_t)(1u << assigned[n]);
             }
+            uint8_t sat = 0;
+            for (uint8_t p = 0; p < 16u; ++p) if (colors & (uint16_t)(1u << p)) ++sat;
+            if (best < 0 || allowed < best_allowed ||
+                (allowed == best_allowed && sat > best_sat) ||
+                (allowed == best_allowed && sat == best_sat && degree > best_degree)) {
+                best = (int)v; best_allowed = allowed; best_sat = sat; best_degree = degree;
+            }
+        }
+        if (best < 0) XNS_RETURN_FALSE();
+        const uint8_t v = (uint8_t)best;
+        uint8_t order[13], order_count = 0;
+        if (out->call_count != 0) {
+            const uint8_t pb = crosses_call[v] ? 0u : callee_saved_count;
+            const uint8_t pe = crosses_call[v] ? callee_saved_count : alloc_count;
+            for (uint8_t p = pb; p < pe; ++p) order[order_count++] = p;
+            const uint8_t fb = crosses_call[v] ? callee_saved_count : 0u;
+            const uint8_t fe = crosses_call[v] ? alloc_count : callee_saved_count;
+            for (uint8_t p = fb; p < fe; ++p) order[order_count++] = p;
+        } else for (uint8_t p = 0; p < alloc_count; ++p) order[order_count++] = p;
+
+        int chosen = -1;
+        for (uint8_t oi = 0; oi < order_count; ++oi) {
+            const uint8_t phys = phys_pool[order[oi]];
+            if (phys == 8u && crosses_branch[v]) continue;
+            bool conflict = false;
+            for (uint8_t n = 0; n < 16u; ++n)
+                if ((interference[v] & (uint16_t)(1u << n)) && assigned[n] == phys) { conflict = true; break; }
+            if (!conflict) { chosen = (int)order[oi]; break; }
         }
         if (chosen < 0) {
-            if (code_size > 300u) {
-                ESP_LOGI(TAG, "[NO_SPILL-REJECT] pressure bytes=%u calls=%u barriers=%u intervals=%u pool=%u vreg=%u high=%u crosses_call=%u crosses_branch=%u",
+            if (code_size > 300u)
+                ESP_LOGI(TAG, "[NO_SPILL-REJECT] graph-color bytes=%u calls=%u barriers=%u values=%u pool=%u vreg=%u high=%u degree=%u allowed=%u",
                          (unsigned)code_size, (unsigned)out->call_count, (unsigned)out->barrier_count,
-                         (unsigned)interval_count, (unsigned)alloc_count, (unsigned)x->vreg,
-                         (unsigned)x->high, (unsigned)x->crosses_call, (unsigned)x->crosses_branch);
-            }
+                         (unsigned)interval_count, (unsigned)alloc_count, (unsigned)(v / 2u),
+                         (unsigned)(v & 1u), (unsigned)best_degree, (unsigned)best_allowed);
             XNS_RETURN_FALSE();
         }
-        active[chosen] = true;
-        active_end[chosen] = x->end;
         const uint8_t phys = phys_pool[chosen];
-        if (x->high) out->phys_hi[x->vreg] = phys;
-        else out->phys_lo[x->vreg] = phys;
+        assigned[v] = phys;
+        remaining &= (uint16_t)~(1u << v);
+        if (v & 1u) out->phys_hi[v / 2u] = phys;
+        else out->phys_lo[v / 2u] = phys;
         out->used_phys_mask |= (uint16_t)(1u << phys);
     }
+    out->max_pressure = peak_pressure;
+#undef XNS_ADD_EDGE
+#undef XNS_ADD_CLIQUE
 
-    /* Entry loads share physical registers only when their live-in intervals do not overlap.
-       Reject ambiguous multiple live-ins assigned to the same register. */
     /* Now that physical assignments are final, elide round-trips for
        live-through values resident in call-preserved a3-a7. */
     for (uint16_t i = 0; i < count; ++i) {
@@ -4758,19 +4752,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if ((out->high_clear_mask & (uint8_t)(1u << r)) && out->phys_hi[r] == 0xFF)
             XNS_RETURN_FALSE();
     }
-    for (uint8_t i = 0; i < interval_count; ++i) {
-        uint8_t pressure = 0;
-        const uint16_t at = intervals[i].start;
-        for (uint8_t j = 0; j < interval_count; ++j)
-            if (intervals[j].start <= at && intervals[j].end >= at) ++pressure;
-        if (pressure > out->max_pressure) out->max_pressure = pressure;
-    }
     for (uint8_t p = 3; p <= 15; ++p) if (out->used_phys_mask & (uint16_t)(1u << p)) ++out->phys_count;
 
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-#undef XNS_TOUCH
     heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
     if (code_size > 300u) {
