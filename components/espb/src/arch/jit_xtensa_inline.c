@@ -700,7 +700,7 @@ static void espb_jit_xtensa_sub_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     int64_t subtrahend = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = val - subtrahend;
-    printf("[I64IMM] sub rd=%u rs=%u imm=%d in=%lld out=%lld\\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
+    printf("[I64IMM] sub rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
 }
 
 // Helper for MUL.I64.IMM8 (0x52)
@@ -712,7 +712,7 @@ static void espb_jit_xtensa_mul_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     int64_t multiplier = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = val * multiplier;
-    printf("[I64IMM] mul rd=%u rs=%u imm=%d in=%lld out=%lld\\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
+    printf("[I64IMM] mul rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
 }
 
 // Helpers for I64 IMM8 div/rem ops (0x53-0x56)
@@ -724,7 +724,7 @@ static void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t divisor = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend / divisor);
-    printf("[I64IMM] divs rd=%u rs=%u imm=%d in=%lld out=%lld\\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
+    printf("[I64IMM] divs rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -734,7 +734,7 @@ static void espb_jit_xtensa_divu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     uint64_t divisor = (uint64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend / divisor);
-    printf("[I64IMM] divu rd=%u rs=%u imm=%u in=%llu out=%llu\\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
+    printf("[I64IMM] divu rd=%u rs=%u imm=%u in=%llu out=%llu\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -744,7 +744,7 @@ static void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t divisor = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend % divisor);
-    printf("[I64IMM] rems rd=%u rs=%u imm=%d in=%lld out=%lld\\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
+    printf("[I64IMM] rems rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -754,7 +754,7 @@ static void espb_jit_xtensa_remu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     uint64_t divisor = (uint64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend % divisor);
-    printf("[I64IMM] remu rd=%u rs=%u imm=%u in=%llu out=%llu\\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
+    printf("[I64IMM] remu rd=%u rs=%u imm=%u in=%llu out=%llu\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
 }
 
 // Forward declaration for ExecutionContext functions
