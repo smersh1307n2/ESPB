@@ -2603,7 +2603,10 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     // Backward liveness of the high 32-bit word. An I32 write only needs an
     // explicit high-word clear when that high word is read before the next write.
-    uint8_t high_in[MAX_FASTPATH_INSNS] = {0};
+    /* The forward definite-init array is dead after zero_mask extraction.
+       Reuse it for high-word liveness instead of another 128-byte stack array. */
+    uint8_t *high_in = in_mask;
+    memset(high_in, 0, count);
     changed = true;
     iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
@@ -2649,7 +2652,10 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     }
     if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
 
-    uint8_t live_in[MAX_FASTPATH_INSNS] = {0};
+    /* high_in is dead after high_clear_mask extraction; reuse the same storage
+       for full-register liveness. */
+    uint8_t *live_in = high_in;
+    memset(live_in, 0, count);
     changed = true;
     iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
