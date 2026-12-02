@@ -700,7 +700,6 @@ static void espb_jit_xtensa_sub_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     int64_t subtrahend = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = val - subtrahend;
-    printf("[I64IMM] sub rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
 }
 
 // Helper for MUL.I64.IMM8 (0x52)
@@ -712,7 +711,6 @@ static void espb_jit_xtensa_mul_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     int64_t multiplier = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = val * multiplier;
-    printf("[I64IMM] mul rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)val, (long long)V_I64(v_regs[rd]));
 }
 
 // Helpers for I64 IMM8 div/rem ops (0x53-0x56)
@@ -724,7 +722,6 @@ static void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t divisor = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend / divisor);
-    printf("[I64IMM] divs rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -734,7 +731,6 @@ static void espb_jit_xtensa_divu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     uint64_t divisor = (uint64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend / divisor);
-    printf("[I64IMM] divu rd=%u rs=%u imm=%u in=%llu out=%llu\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -744,7 +740,6 @@ static void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t divisor = (int64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend % divisor);
-    printf("[I64IMM] rems rd=%u rs=%u imm=%d in=%lld out=%lld\n", rd, r1, (int)imm8, (long long)dividend, (long long)V_I64(v_regs[rd]));
 }
 
 __attribute__((noinline))
@@ -754,7 +749,6 @@ static void espb_jit_xtensa_remu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     uint64_t divisor = (uint64_t)imm8;
     SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend % divisor);
-    printf("[I64IMM] remu rd=%u rs=%u imm=%u in=%llu out=%llu\n", rd, r1, (unsigned)imm8, (unsigned long long)dividend, (unsigned long long)(uint64_t)V_I64(v_regs[rd]));
 }
 
 // Forward declaration for ExecutionContext functions
@@ -3705,7 +3699,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     if (rd < 8) {
                         in->write_lo |= (uint8_t)(1u << rd);
                         in->write_hi |= (uint8_t)(1u << rd);
-                        in->i32_write |= (uint8_t)(1u << rd);
                     }
                 }
                 break;
@@ -5042,10 +5035,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
                 if (xtensa_nospill_map->calls[ci].offset == off) { is_call_site = true; break; }
             }
-            /* 0x18 here is the top-level large-immediate LDC.I32,
-               not the 0xFC/0x18 TABLE.GET extended opcode. */
             const bool audited_barrier =
-                (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u || op == 0x1Du || op == 0xD6u) ||
+                (op == 0x12u || op == 0x13u || op == 0x19u || op == 0x1Du || op == 0xD6u) ||
                 (op >= 0x70u && op <= 0x88u) || op == 0x8Fu || (op >= 0xC0u && op <= 0xC9u);
             if (!is_call_site && !audited_barrier) {
                 ESP_LOGI(TAG, "[NO_SPILL-BARRIER-REJECT] func=%u offset=%u opcode=0x%02x calls=%u barriers=%u",
@@ -5959,12 +5950,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Load imm32 into a8, keeping it in vcache when the next op consumes it.
                 emit_load_imm32(&ctx, &litpool, 8, imm32);
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
-                /* Large LDC.I32 uses the Value[] barrier path. Keep the high
-                   word coherent with the inline NO_SPILL I32 representation. */
-                if (xtensa_nospill_fastpath) {
-                    emit_movi_n(&ctx, 8, 0);
-                    emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8u + 4u));
-                }
                 break;
             }
 
