@@ -7647,6 +7647,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x42 MUL.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                // In-place multiply can update the cached register directly,
+                // avoiding both cache->a8 and a8->cache register moves.
+                int vcache_inplace_slot;
+                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
+                if (rd == r1 && vcache_inplace_slot >= 0) {
+                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
+                    emit_movi(&ctx, 9, (int16_t)imm8);
+                    // mull vcache_phys, vcache_phys, a9 (full-width RRR encoding).
+                    emit_u8(&ctx, 0x90);
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, 0x82);
+                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
+                    break;
+                }
+
                 XTENSA_VCACHE_LOAD(r1, 8);
 
                 // a9 = sign-extended immediate; keep the multiply result in the
