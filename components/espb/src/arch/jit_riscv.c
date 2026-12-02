@@ -2636,7 +2636,16 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (jit_fast_reachable_get(reachable, i)) high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_out[i]);
+        if (!jit_fast_reachable_get(reachable, i)) continue;
+        uint8_t high_live_out = 0;
+        if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
+            int16_t dst = insns[i].target_index;
+            if (dst >= 0 && dst < (int16_t)count &&
+                jit_fast_reachable_get(reachable, (uint16_t)dst)) high_live_out |= high_in[dst];
+        }
+        if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count &&
+            jit_fast_reachable_get(reachable, (uint16_t)(i + 1))) high_live_out |= high_in[i + 1];
+        high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_live_out);
     }
     if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
 
