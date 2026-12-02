@@ -4624,29 +4624,35 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     for (uint8_t v = 0; v < 16u; ++v) if (present_mask & (uint16_t)(1u << v)) ++interval_count;
     if (interval_count == 0u) XNS_RETURN_FALSE();
 
+    bool reserve_a2_scratch = false, reserve_a8_scratch = false, reserve_a9_scratch = false;
+    for (uint16_t ci = 0; ci < count; ++ci) {
+        if (!XNS_BIT_TEST(reachable, ci)) continue;
+        const uint16_t off = insns[ci].offset;
+        const uint8_t op = body->code[off];
+        if (op == 0xBE || op == 0xBF) reserve_a8_scratch = true;
+        if (op == 0x51 || op == 0xBE || op == 0xBF) reserve_a2_scratch = true;
+        if (op == 0x51) reserve_a9_scratch = true;
+        if (op == 0x30 && off + 2u < code_size && body->code[off + 1u] == body->code[off + 2u]) reserve_a2_scratch = true;
+    }
+    /* SELECT.I32/I64 uses a8 as an internal branch temporary even in leaf
+       functions. Reserve it independently of the call-aware ABI path. */
+    if (reserve_a8_scratch) out->reserve_a8 = 1u;
+
     uint8_t phys_pool[13], alloc_count = 0, callee_saved_count = 0;
     if (out->call_count != 0) {
         out->reserve_a8 = 1u;
         for (uint8_t p = 3; p <= 7; ++p) if (p != 6u) phys_pool[alloc_count++] = p;
-        bool reserve_a2_scratch = false, reserve_a8_scratch = false, reserve_a9_scratch = false;
-        for (uint16_t ci = 0; ci < count; ++ci) {
-            if (!XNS_BIT_TEST(reachable, ci)) continue;
-            const uint16_t off = insns[ci].offset;
-            const uint8_t op = body->code[off];
-            if (op == 0xBE || op == 0xBF) reserve_a8_scratch = true;
-            if (op == 0x51 || op == 0xBE || op == 0xBF) reserve_a2_scratch = true;
-            if (op == 0x51) reserve_a9_scratch = true;
-            if (op == 0x30 && off + 2u < code_size && body->code[off + 1u] == body->code[off + 2u]) reserve_a2_scratch = true;
-        }
         if (!reserve_a2_scratch) phys_pool[alloc_count++] = 2;
         callee_saved_count = alloc_count;
         if (!reserve_a8_scratch) phys_pool[alloc_count++] = 8;
         if (!reserve_a9_scratch) phys_pool[alloc_count++] = 9;
         for (uint8_t p = 10; p <= 15; ++p) phys_pool[alloc_count++] = p;
-    } else if (out->reserve_a8) {
-        for (uint8_t p = 9; p <= 15; ++p) phys_pool[alloc_count++] = p;
     } else {
-        for (uint8_t p = 8; p <= 15; ++p) phys_pool[alloc_count++] = p;
+        for (uint8_t p = 8; p <= 15; ++p) {
+            if (p == 8u && out->reserve_a8) continue;
+            if (p == 9u && reserve_a9_scratch) continue;
+            phys_pool[alloc_count++] = p;
+        }
     }
 
     /* DSATUR-style greedy coloring: constrained and highly connected values first. */
