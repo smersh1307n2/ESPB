@@ -3350,8 +3350,8 @@ typedef struct {
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
     uint8_t reachable[(256u + 7u) / 8u];
-    uint8_t high_in[256];
-    uint8_t low_live_in[256], low_live_out[256];
+    /* Reuse forward definite-init arrays for backward liveness after their last use. */
+    uint8_t low_live_out[256];
     uint8_t call_hi_live_out[256];
 } XtensaNoSpillScratch;
 
@@ -3634,8 +3634,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     uint8_t* in_lo = scratch->in_lo;
     uint8_t* in_hi = scratch->in_hi;
     uint8_t* reachable = scratch->reachable;
-    uint8_t* high_in = scratch->high_in;
-    uint8_t* low_live_in = scratch->low_live_in;
+    /* in_lo/in_hi are dead after definite-init/live-in extraction; reuse them
+       as high_in/low_live_in to keep the per-compilation scratch bounded. */
+    uint8_t* high_in = in_lo;
+    uint8_t* low_live_in = in_hi;
     uint8_t* low_live_out = scratch->low_live_out;
     uint8_t* call_hi_live_out = scratch->call_hi_live_out;
     uint16_t count = 0;
@@ -4418,6 +4420,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         out->livein_lo |= (uint8_t)(insns[i].read_lo & (uint8_t)~in_lo[i]);
         out->livein_hi |= (uint8_t)(insns[i].read_hi & (uint8_t)~in_hi[i]);
     }
+
+    /* Forward definite-init state is no longer needed. Reinitialize the aliased
+       arrays before using them as backward liveness sets. */
+    memset(high_in, 0, count);
+    memset(low_live_in, 0, count);
 
     /* Backward high-word liveness determines where I32 writes must clear high. */
     changed = true; iterations = 0;
