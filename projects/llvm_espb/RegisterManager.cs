@@ -369,7 +369,8 @@ namespace ESPB_Runtime
                         }
                     }
                 }
-                if (!hasCalls) return 0;
+                // R0 is reserved for the bytecode return value, including leaf functions.
+                if (!hasCalls) return 1;
                 return (int)Math.Max(8u, Math.Min(16u, maxArgs));
             }
 
@@ -382,7 +383,7 @@ namespace ESPB_Runtime
             }
 
             int callAbiReserve = GetCallAbiReserve(function);
-            bool hasCalls = callAbiReserve > 0;
+            bool hasCalls = callAbiReserve > 1;
 
             // 1) Собираем все используемые номера регистров
             HashSet<byte> usedRegs = new HashSet<byte>();
@@ -401,12 +402,12 @@ namespace ESPB_Runtime
             }
 
             // 2) Строим плотный маппинг: старый регистр → новый регистр
-            // По умолчанию резервируем R0-R7 (или R0-R(N-1) при >8 аргументах) для ABI вызовов.
-            // НО для leaf-функций (без CALL) можно использовать R0-R7 как обычные регистры — это убирает PARAM-SHUFFLE.
+            // R0 is always reserved for the bytecode return value.
+            // Calls additionally reserve R0-R7 (or a wider range for wide calls).
             Dictionary<byte, byte> remap = new Dictionary<byte, byte>();
-            byte nextReg = (byte)callAbiReserve; // leaf => start from R0, otherwise keep ABI regs free
+            byte nextReg = (byte)callAbiReserve; // leaf => start from R1; calls => start after ABI window
             if (!hasCalls)
-                _logger.WriteLine($"    [COMPACTION] Leaf function '{function.Name}': allowing R0-R7 for allocation/compaction");
+                _logger.WriteLine($"    [COMPACTION] Leaf function '{function.Name}': reserving R0 for return, allocating from R1");
             else if (callAbiReserve > 8)
                 _logger.WriteLine($"    [COMPACTION] Function '{function.Name}': reserving R0-R{callAbiReserve - 1} for wide call ABI");
             
