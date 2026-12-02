@@ -74,12 +74,21 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     uint64_t immediate_probe =
         integer64_immediate_probe(-10000000000ll, 10000000000ull);
 
-    int ok = (signed_result == 88) && (unsigned_result != 0) &&
-             (narrowed == 42) &&
-             (register_probe == 9119519501662434067ull) &&
-             (immediate_probe == 28201811865ull) &&
-             ((unsigned_value >> 4) == 0x10000002ull);
+    int check_signed = (signed_result == 88);
+    int check_unsigned = (unsigned_result != 0);
+    int check_narrowed = (narrowed == 42);
+    int check_register = (register_probe == 9119519501662434067ull);
+    int check_immediate = (immediate_probe == 28201811865ull);
+    int check_shift = ((unsigned_value >> 4) == 0x10000002ull);
+    int ok = check_signed && check_unsigned && check_narrowed &&
+             check_register && check_immediate && check_shift;
 
+    printf("[ESPB_DETAIL] i64 checks=%d,%d,%d,%d,%d,%d values=%lld,%llu,%d,%llu,%llu,%llu\n",
+           check_signed, check_unsigned, check_narrowed, check_register,
+           check_immediate, check_shift, (long long)signed_result,
+           (unsigned long long)unsigned_result, (int)narrowed,
+           (unsigned long long)register_probe, (unsigned long long)immediate_probe,
+           (unsigned long long)(unsigned_value >> 4));
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;
