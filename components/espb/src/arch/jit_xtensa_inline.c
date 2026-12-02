@@ -4596,12 +4596,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         XNS_ADD_CLIQUE(li);
         XNS_ADD_CLIQUE(lo);
         XNS_ADD_CLIQUE(defs);
-        /* Be conservative at instruction boundaries: a destination must not
-           alias any source consumed by the same instruction. Some Xtensa
-           lowering sequences are multi-step and are not uniformly
-           destructive-operand safe. */
+        /* Some Xtensa lowerings are multi-step and cannot safely overwrite
+           an operand while it is still being consumed. Constrain destinations
+           against the instruction's actual sources, not every value live at
+           block entry: the latter creates false interference with unrelated
+           live-through values and needlessly rejects otherwise colorable CFGs. */
+        uint16_t sources = 0;
+        for (uint8_t r = 0; r < 8u; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if (insns[i].read_lo & bit) sources |= (uint16_t)(1u << (r * 2u));
+            if (insns[i].read_hi & bit) sources |= (uint16_t)(1u << (r * 2u + 1u));
+        }
         for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
-            for (uint8_t v = 0; v < 16u; ++v) if (li & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
+            for (uint8_t v = 0; v < 16u; ++v) if (sources & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
         for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
             for (uint8_t v = 0; v < 16u; ++v) if (lo & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
 
