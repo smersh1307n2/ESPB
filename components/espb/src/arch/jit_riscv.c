@@ -2685,7 +2685,16 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         for (uint16_t i = 0; i + 1 < count; i++) {
             if (!jit_fast_reachable_get(reachable, i) || !jit_fast_reachable_get(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
             const uint8_t result_bit = (uint8_t)(1u << insns[i].dst_reg);
-            if ((insns[i + 1].read_mask & result_bit) && !(live_out[i + 1] & result_bit)) {
+            uint8_t branch_live_out = 0;
+            const FastInsn *branch = &insns[i + 1];
+            if (branch->branch_kind == 1 || branch->branch_kind == 2) {
+                int16_t dst = branch->target_index;
+                if (dst >= 0 && dst < (int16_t)count &&
+                    jit_fast_reachable_get(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
+            }
+            if ((branch->branch_kind == 0 || branch->branch_kind == 2) && i + 2 < count &&
+                jit_fast_reachable_get(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
+            if ((branch->read_mask & result_bit) && !(branch_live_out & result_bit)) {
                 if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
             }
         }
