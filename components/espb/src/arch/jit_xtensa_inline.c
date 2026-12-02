@@ -6182,31 +6182,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                // When both operands are already cached, consume their full-width
-                // physical registers directly. Keep the result in a8 so this path
-                // does not rely on the restricted-register ADD.N encoding.
-                if (vcache_function_safe) {
-                    int vcache_rs1_slot, vcache_rs2_slot;
-                    XTENSA_VCACHE_FIND(rs1, vcache_rs1_slot);
-                    XTENSA_VCACHE_FIND(rs2, vcache_rs2_slot);
-                    if (vcache_rs1_slot >= 0 && vcache_rs2_slot >= 0) {
-                        const uint8_t p1 = vcache[vcache_rs1_slot].phys;
-                        const uint8_t p2 = vcache[vcache_rs2_slot].phys;
-                        const uint8_t op2 = op == 0x28 ? 0x10 : (op == 0x29 ? 0x20 : 0x30);
-                        vcache[vcache_rs1_slot].stamp = ++vcache_clock;
-                        ++vcache_hits;
-                        if (vcache_rs2_slot != vcache_rs1_slot) {
-                            vcache[vcache_rs2_slot].stamp = ++vcache_clock;
-                            ++vcache_hits;
-                        }
-                        emit_u8(&ctx, (uint8_t)(p2 << 4));
-                        emit_u8(&ctx, (uint8_t)((8u << 4) | p1));
-                        emit_u8(&ctx, op2);
-                        XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
-                        break;
-                    }
-                }
-
                 // Resolve operands from the block-local vreg cache when possible.
                 XTENSA_VCACHE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
