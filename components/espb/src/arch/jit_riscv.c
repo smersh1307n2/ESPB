@@ -2915,9 +2915,14 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     jit_body->jit_num_args = no_spill_num_args;
     jit_body->jit_max_reg_used = max_reg_used;
     jit_body->jit_internal_i32_abi = i32_only ? 1 : 0;
-    for (uint8_t v = 0; v < 8; v++) {
+    /* Keep the complete I32 physical map in the function metadata. The current
+       verified fast-path still admits only v0..v7; v8..v15 are prepared for
+       the forthcoming 16-register allocator and are not enabled by this map
+       expansion alone. Mixed-I64 currently has a separate <=7 mapping. */
+    for (uint8_t v = 0; v < 16; v++) {
         jit_body->jit_vreg_phys_lo[v] = (uint8_t)FP_MAP_VREG(v);
-        jit_body->jit_vreg_phys_hi[v] = i32_only ? 0 : (uint8_t)FP_I64_HI(v);
+        jit_body->jit_vreg_phys_hi[v] = i32_only ? 0 :
+            ((v < 8) ? (uint8_t)FP_I64_HI(v) : 0);
     }
     
     // КРИТИЧНО: нужно выделить достаточно места для:
