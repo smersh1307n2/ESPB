@@ -2914,9 +2914,10 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     jit_body->jit_internal_abi = no_spill_internal_abi ? 1 : 0;
     jit_body->jit_num_args = no_spill_num_args;
     jit_body->jit_max_reg_used = max_reg_used;
+    jit_body->jit_internal_i32_abi = i32_only ? 1 : 0;
     for (uint8_t v = 0; v < 8; v++) {
-        jit_body->jit_vreg_phys_lo[v] = (uint8_t)FP_I64_LO(v);
-        jit_body->jit_vreg_phys_hi[v] = (uint8_t)FP_I64_HI(v);
+        jit_body->jit_vreg_phys_lo[v] = (uint8_t)FP_MAP_VREG(v);
+        jit_body->jit_vreg_phys_hi[v] = i32_only ? 0 : (uint8_t)FP_I64_HI(v);
     }
     
     // КРИТИЧНО: нужно выделить достаточно места для:
@@ -3618,16 +3619,16 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                         ph_reset(&ph);
 
                         for (uint8_t i = 0; i < num_args; i++) {
-                            const uint8_t arg_lo = (uint8_t)(10 + i * 2);
-                            const uint8_t arg_hi = (uint8_t)(arg_lo + 1);
                             const int16_t off = (int16_t)(i * sizeof(Value));
+                            const uint8_t arg_lo = callee->jit_vreg_phys_lo[i];
                             emit_lw_phys(&ctx, arg_lo, off, 18);
-                            emit_lw_phys(&ctx, arg_hi, (int16_t)(off + 4), 18);
+                            if (!callee->jit_internal_i32_abi)
+                                emit_lw_phys(&ctx, callee->jit_vreg_phys_hi[i], (int16_t)(off + 4), 18);
                         }
                         for (uint8_t i = num_args; i <= callee->jit_max_reg_used && i < 8; i++) {
                             if (callee->jit_call_zero_mask & (uint8_t)(1u << i)) {
                                 emit_addi_phys(&ctx, callee->jit_vreg_phys_lo[i], 0, 0);
-                                if (callee->jit_vreg_phys_hi[i] != 31)
+                                if (!callee->jit_internal_i32_abi && callee->jit_vreg_phys_hi[i] != 31)
                                     emit_addi_phys(&ctx, callee->jit_vreg_phys_hi[i], 0, 0);
                             }
                         }
@@ -3648,7 +3649,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                         }
                         if (sig->num_returns > 0) {
                             emit_sw_phys(&ctx, 10, 0, 18);
-                            emit_sw_phys(&ctx, 11, 4, 18);
+                            emit_sw_phys(&ctx, callee->jit_internal_i32_abi ? 0 : 11, 4, 18);
                         }
                         ph_reset(&ph);
                         emitted_direct_compact_call = true;
@@ -8298,7 +8299,8 @@ divs_i64_general_case:
                 if (no_spill_fastpath) {
                     if (no_spill_internal_abi) emit_beq_phys(&ctx, 31, 0, 12); // internal entry skips Value[] writeback
                     emit_sw_phys(&ctx, 10, 0, no_spill_vregs_base_reg);
-                    emit_sw_phys(&ctx, 11, 4, no_spill_vregs_base_reg);
+                    emit_sw_phys(&ctx, (i32_only && (no_spill_i32_high_clear_mask & 0x01u)) ? 0 : 11,
+                                 4, no_spill_vregs_base_reg);
                 } else {
                     emit_lw_phys(&ctx, 10, 0, 18);
                     emit_lw_phys(&ctx, 11, 4, 18);
