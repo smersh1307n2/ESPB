@@ -5955,8 +5955,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
                 /* Large LDC.I32 uses the Value[] barrier path. Keep the high
                    word coherent with the inline NO_SPILL I32 representation. */
-                if (xtensa_nospill_fastpath)
-                    emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8u + 4u));
+                if (xtensa_nospill_fastpath) {
+                    emit_movi_n(&ctx, 8, 0);
+                    emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8u + 4u));
+                }
                 break;
             }
 
