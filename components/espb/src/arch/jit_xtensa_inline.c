@@ -6071,50 +6071,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                // If the destination aliases a cached source, execute directly
-                // in that physical cache register. This avoids two cache<->a8/a9
-                // moves on common accumulator-style bytecode.
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (vcache_dest_slot >= 0 && (rd == rs1 || rd == rs2)) {
-                    uint8_t pd = vcache[vcache_dest_slot].phys;
-                    uint8_t p1, p2;
-                    int vcache_rs1_slot, vcache_rs2_slot;
-                    XTENSA_VCACHE_FIND(rs1, vcache_rs1_slot);
-                    if (vcache_rs1_slot >= 0) {
-                        p1 = vcache[vcache_rs1_slot].phys;
-                        vcache[vcache_rs1_slot].stamp = ++vcache_clock;
-                        ++vcache_hits;
-                    } else {
-                        p1 = 8;
-                        emit_l32i(&ctx, p1, 6, (uint16_t)(rs1 * 8));
-                    }
-                    if (rs2 == rs1) {
-                        p2 = p1;
-                    } else {
-                        XTENSA_VCACHE_FIND(rs2, vcache_rs2_slot);
-                        if (vcache_rs2_slot >= 0) {
-                            p2 = vcache[vcache_rs2_slot].phys;
-                            vcache[vcache_rs2_slot].stamp = ++vcache_clock;
-                            ++vcache_hits;
-                        } else {
-                            p2 = 9;
-                            emit_l32i(&ctx, p2, 6, (uint16_t)(rs2 * 8));
-                        }
-                    }
-                    if (op == 0x20) {
-                        emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x0Au));
-                        emit_u8(&ctx, (uint8_t)((p2 << 4) | pd));
-                    } else {
-                        const uint8_t op2 = op == 0x21 ? 0xC0 : 0x82;
-                        emit_u8(&ctx, (uint8_t)(p2 << 4));
-                        emit_u8(&ctx, (uint8_t)((p1 << 4) | pd));
-                        emit_u8(&ctx, op2);
-                    }
-                    XTENSA_VCACHE_FINISH(rd, pd, vcache_next);
-                    break;
-                }
-
                 // Resolve operands from the block-local vreg cache when possible.
                 XTENSA_VCACHE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
@@ -6223,44 +6179,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, op2);
                     if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
-                    break;
-                }
-
-                // Reuse a cached destination register when the result overwrites
-                // one of its operands; no intermediate moves through a8/a9.
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (vcache_dest_slot >= 0 && (rd == rs1 || rd == rs2)) {
-                    uint8_t pd = vcache[vcache_dest_slot].phys;
-                    uint8_t p1, p2;
-                    int vcache_rs1_slot, vcache_rs2_slot;
-                    XTENSA_VCACHE_FIND(rs1, vcache_rs1_slot);
-                    if (vcache_rs1_slot >= 0) {
-                        p1 = vcache[vcache_rs1_slot].phys;
-                        vcache[vcache_rs1_slot].stamp = ++vcache_clock;
-                        ++vcache_hits;
-                    } else {
-                        p1 = 8;
-                        emit_l32i(&ctx, p1, 6, (uint16_t)(rs1 * 8));
-                    }
-                    if (rs2 == rs1) {
-                        p2 = p1;
-                    } else {
-                        XTENSA_VCACHE_FIND(rs2, vcache_rs2_slot);
-                        if (vcache_rs2_slot >= 0) {
-                            p2 = vcache[vcache_rs2_slot].phys;
-                            vcache[vcache_rs2_slot].stamp = ++vcache_clock;
-                            ++vcache_hits;
-                        } else {
-                            p2 = 9;
-                            emit_l32i(&ctx, p2, 6, (uint16_t)(rs2 * 8));
-                        }
-                    }
-                    const uint8_t op2 = op == 0x28 ? 0x10 : (op == 0x29 ? 0x20 : 0x30);
-                    emit_u8(&ctx, (uint8_t)(p2 << 4));
-                    emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                    emit_u8(&ctx, op2);
-                    XTENSA_VCACHE_FINISH(rd, pd, vcache_next);
                     break;
                 }
 
