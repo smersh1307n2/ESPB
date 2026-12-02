@@ -87,11 +87,11 @@
       "name": "09_freertos_task",
       "qemu_group": "freertos_task",
       "jit": "09_freertos_task.jit.espb",
-      "jit_git_blob_sha": "0107a36639a4f10e86b703b914e86fdcaa4299c1",
-      "jit_size_bytes": 976,
+      "jit_git_blob_sha": "749951dc17b7d45feea89bccc16eac86ba54cad7",
+      "jit_size_bytes": 1392,
       "interpreter": "09_freertos_task.interpreter.espb",
-      "interpreter_git_blob_sha": "6875d6216ac025ce6bc0c244b24956ed46e2ae8e",
-      "interpreter_size_bytes": 976
+      "interpreter_git_blob_sha": "bd4e545616b4f1de0063ec0723a83c95f433f64c",
+      "interpreter_size_bytes": 1392
     },
     {
       "name": "10_freertos_timer",
