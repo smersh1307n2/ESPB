@@ -2397,7 +2397,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
                                                    bool require_i64,
-                                                   uint8_t *out_zero_mask,
+                                                   uint16_t *out_zero_mask,
                                                    uint8_t *out_high_clear_mask,
                                                    uint16_t *out_cmp_fuse_offsets,
                                                    uint16_t *out_cmp_fuse_count,
@@ -2408,10 +2408,10 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         uint16_t offset;
         uint16_t target_offset;
         int16_t target_index;
-        uint8_t read_mask;
-        uint8_t write_mask;
+        uint16_t read_mask;
+        uint16_t write_mask;
         uint8_t high_read_mask;
-        uint8_t i32_write_mask;
+        uint16_t i32_write_mask;
         uint8_t opcode;
         uint8_t dst_reg;
         uint8_t i64_mask;
@@ -2423,7 +2423,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     if (out_cmp_fuse_count) *out_cmp_fuse_count = 0;
     if (out_i64_mask) *out_i64_mask = 0xFF;
     if (!body || !body->code || body->code_size == 0 || body->code_size > 1024 ||
-        max_reg_used > 7 || num_args > 8 || num_args > (uint8_t)(max_reg_used + 1)) {
+        max_reg_used > 15 || num_args > 16 || (require_i64 && max_reg_used > 7) || num_args > (uint8_t)(max_reg_used + 1)) {
         return false;
     }
 
@@ -2462,7 +2462,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             case 0x03: // BR_IF Rcond, offset16
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
                 rs1 = *pc++;
-                in->read_mask |= (uint8_t)(1u << rs1);
+                in->read_mask |= (uint16_t)(1u << rs1);
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
                 in->branch_kind = 2;
@@ -2470,14 +2470,14 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             case 0x18: // LDC.I32.IMM Rd, imm32
                 if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) return false;
                 rd = *pc++;
-                in->write_mask |= (uint8_t)(1u << rd);
-                in->i32_write_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (uint16_t)(1u << rd);
+                in->i32_write_mask |= (uint16_t)(1u << rd);
                 pc += 4;
                 break;
             case 0x19: // LDC.I64.IMM Rd, imm64
                 if ((size_t)(end - pc) < 9 || pc[0] > max_reg_used) return false;
                 rd = *pc++;
-                in->write_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)(1u << rd);
                 pc += 8;
                 saw_i64 = true;
@@ -2485,9 +2485,9 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             case 0x13: // MOV.64 Rd, Rs
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint8_t)(1u << rs1);
+                in->read_mask |= (uint16_t)(1u << rs1);
                 in->high_read_mask |= (uint8_t)(1u << rs1);
-                in->write_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1));
                 saw_i64 = true;
                 break;
@@ -2497,29 +2497,29 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             case 0xC2: // CMP.LTS.I32 Rd, Rs1, Rs2
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++; rs2 = *pc++;
-                in->read_mask |= (uint8_t)((1u << rs1) | (1u << rs2));
-                in->write_mask |= (uint8_t)(1u << rd);
+                in->read_mask |= (uint16_t)((1u << rs1) | (1u << rs2));
+                in->write_mask |= (uint16_t)(1u << rd);
                 if (op == 0x30) {
                     in->high_read_mask |= (uint8_t)((1u << rs1) | (1u << rs2));
                     in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1) | (1u << rs2));
                     saw_i64 = true;
                 } else {
-                    in->i32_write_mask |= (uint8_t)(1u << rd);
+                    in->i32_write_mask |= (uint16_t)(1u << rd);
                 }
                 break;
             case 0x40: // ADD.I32.IMM8 Rd, Rs, imm8
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint8_t)(1u << rs1);
-                in->write_mask |= (uint8_t)(1u << rd);
-                in->i32_write_mask |= (uint8_t)(1u << rd);
+                in->read_mask |= (uint16_t)(1u << rs1);
+                in->write_mask |= (uint16_t)(1u << rd);
+                in->i32_write_mask |= (uint16_t)(1u << rd);
                 pc++;
                 break;
             case 0xA1: // SEXT.I32.I64 Rd, Rs
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint8_t)(1u << rs1);
-                in->write_mask |= (uint8_t)(1u << rd);
+                in->read_mask |= (uint16_t)(1u << rs1);
+                in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)(1u << rd);
                 saw_i64 = true;
                 break;
@@ -2556,10 +2556,10 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
 
     // Forward must-analysis: a bit is set only when the vreg is initialized on
     // every path reaching the instruction. This permits safe selective zeroing.
-    uint8_t in_mask[MAX_FASTPATH_INSNS] = {0};
+    uint16_t in_mask[MAX_FASTPATH_INSNS] = {0};
     uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
     jit_fast_reachable_set(reachable, 0);
-    in_mask[0] = num_args == 8 ? 0xFF : (uint8_t)((1u << num_args) - 1u);
+    in_mask[0] = num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
 
     bool changed = true;
     uint16_t iterations = 0;
@@ -2567,7 +2567,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
         changed = false;
         for (uint16_t i = 0; i < count; i++) {
             if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
-            const uint8_t out = (uint8_t)(in_mask[i] | insns[i].write_mask);
+            const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
             if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
@@ -2584,7 +2584,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                     in_mask[dst] = out;
                     changed = true;
                 } else {
-                    uint8_t merged = (uint8_t)(in_mask[dst] & out);
+                    uint16_t merged = (uint16_t)(in_mask[dst] & out);
                     if (merged != in_mask[dst]) {
                         in_mask[dst] = merged;
                         changed = true;
@@ -2595,12 +2595,12 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
     }
     if (changed) return false;
 
-    uint8_t zero_mask = 0;
+    uint16_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (jit_fast_reachable_get(reachable, i)) zero_mask |= (uint8_t)(insns[i].read_mask & (uint8_t)~in_mask[i]);
+        if (jit_fast_reachable_get(reachable, i)) zero_mask |= (uint16_t)(insns[i].read_mask & (uint16_t)~in_mask[i]);
     }
-    const uint8_t valid_mask = max_reg_used == 7 ? 0xFF : (uint8_t)((1u << (max_reg_used + 1)) - 1u);
-    if (out_zero_mask) *out_zero_mask = (uint8_t)(zero_mask & valid_mask);
+    const uint16_t valid_mask = max_reg_used == 15 ? 0xFFFFu : (uint16_t)((1u << (max_reg_used + 1)) - 1u);
+    if (out_zero_mask) *out_zero_mask = (uint16_t)(zero_mask & valid_mask);
 
     // Backward liveness of the high 32-bit word. An I32 write only needs an
     // explicit high-word clear when that high word is read before the next write.
@@ -2672,7 +2672,7 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                 int16_t dst = successors[k];
                 if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= live_in[dst];
             }
-            const uint8_t in = (uint8_t)(insns[i].read_mask | (out & (uint8_t)~insns[i].write_mask));
+            const uint16_t in = (uint16_t)(insns[i].read_mask | (out & (uint16_t)~insns[i].write_mask));
             /* live_out is the union of successor live_in sets and is
              * recomputed above; retain only the fixed-point input set. */
             if (in != live_in[i]) {
@@ -2850,7 +2850,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     // NO_SPILL is deliberately narrow: only verified leaf bytecode with the
     // exact opcode subset implemented by the I32 or paired-register mixed-I64 path.
     // The old general NO_SPILL path remains disabled for all other functions.
-    uint8_t no_spill_zero_mask = 0xFF;
+    uint16_t no_spill_zero_mask = 0xFFFF;
     uint8_t no_spill_i32_high_clear_mask = 0xFF;
     uint16_t no_spill_cmp_fuse_offsets[128] = {0};
     uint16_t no_spill_cmp_fuse_count = 0;
@@ -2873,9 +2873,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     bool no_spill_fastpath =
         no_spill &&
         is_leaf &&
-        max_reg_used <= 7 &&
+        max_reg_used <= 15 &&
         num_virtual_regs > max_reg_used &&
-        num_virtual_regs <= 8 &&
+        num_virtual_regs <= 16 &&
         jit_riscv_supports_mixed_i64_no_spill(body, max_reg_used, no_spill_num_args,
                                                !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
@@ -2886,10 +2886,11 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         (i32_only || (!(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40)));
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
     const bool no_spill_internal_abi = no_spill_stackless && no_spill_num_args <= 4 && no_spill_num_returns <= 1;
-    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !i32_only && !no_spill_stackless ?
-        (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0)) : 0;
-    const uint8_t no_spill_arg_mask = no_spill_num_args >= 8 ? 0xFF : (uint8_t)((1u << no_spill_num_args) - 1u);
-    const uint8_t no_spill_entry_load_mask = (uint8_t)(no_spill_arg_mask | no_spill_zero_mask);
+    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
+        (i32_only ? (max_reg_used >= 8 ? (uint8_t)(max_reg_used - 7) : 0) :
+         (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0))) : 0;
+    const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << no_spill_num_args) - 1u);
+    const uint16_t no_spill_entry_load_mask = (uint16_t)(no_spill_arg_mask | no_spill_zero_mask);
 
     if (no_spill_fastpath) {
         printf("[JIT-OPT] %s NO_SPILL enabled func=%u max_reg=%u vregs=%u zero_mask=0x%02x i32_hi_clear=0x%02x code_bytes=%u\n",
@@ -3021,7 +3022,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             for (uint8_t v = 0; v <= max_reg_used; v++) {
                 uint8_t phys = FP_MAP_VREG(v);
                 if (phys != 0) {
-                    if (no_spill_entry_load_mask & (uint8_t)(1u << v))
+                    if (no_spill_entry_load_mask & (uint16_t)(1u << v))
                         emit_lw_phys(&ctx, phys, v * 8, no_spill_vregs_base_reg);  // Load low 32-bit word
                 }
             }
