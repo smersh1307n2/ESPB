@@ -4596,6 +4596,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         XNS_ADD_CLIQUE(li);
         XNS_ADD_CLIQUE(lo);
         XNS_ADD_CLIQUE(defs);
+        /* Be conservative at instruction boundaries: a destination must not
+           alias any source consumed by the same instruction. Some Xtensa
+           lowering sequences are multi-step and are not uniformly
+           destructive-operand safe. */
+        for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
+            for (uint8_t v = 0; v < 16u; ++v) if (li & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
         for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
             for (uint8_t v = 0; v < 16u; ++v) if (lo & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
 
