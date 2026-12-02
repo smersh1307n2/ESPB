@@ -33,6 +33,7 @@ JIT_PROBE static uint64_t integer64_register_probe(
 JIT_PROBE static uint64_t integer64_immediate_probe(int64_t signed_value,
                                                      uint64_t unsigned_value)
 {
+    printf(""); // Diagnostic: force non-leaf ABI without extending value live ranges
     int64_t add_imm = signed_value + 17;
     int64_t sub_imm = signed_value - 9;
     int64_t mul_imm = signed_value * 3;
@@ -41,11 +42,6 @@ JIT_PROBE static uint64_t integer64_immediate_probe(int64_t signed_value,
     uint64_t divu_imm = unsigned_value / 20u;
     uint64_t remu_imm = unsigned_value % 17u;
     uint64_t shru_imm = unsigned_value >> 3;
-    printf("[I64PROBE] add=%lld sub=%lld mul=%lld divs=%lld rems=%lld divu=%llu remu=%llu shru=%llu\n",
-           (long long)add_imm, (long long)sub_imm, (long long)mul_imm,
-           (long long)divs_imm, (long long)rems_imm,
-           (unsigned long long)divu_imm, (unsigned long long)remu_imm,
-           (unsigned long long)shru_imm);
     return (uint64_t)add_imm ^ (uint64_t)sub_imm ^ (uint64_t)mul_imm ^
            (uint64_t)divs_imm ^ (uint64_t)rems_imm ^
            divu_imm ^ remu_imm ^ shru_imm;
