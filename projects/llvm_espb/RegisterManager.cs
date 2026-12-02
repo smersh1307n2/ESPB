@@ -350,6 +350,7 @@ namespace ESPB_Runtime
             static unsafe int GetCallAbiReserve(LLVMValueRef func)
             {
                 bool hasCalls = false;
+                bool hasI64ImmediateHelper = false;
                 uint maxArgs = 0;
                 for (LLVMBasicBlockRef bb = LLVM.GetFirstBasicBlock(func); bb.Handle != IntPtr.Zero; bb = LLVM.GetNextBasicBlock(bb))
                 {
@@ -367,10 +368,26 @@ namespace ESPB_Runtime
                             if (argCount > maxArgs)
                                 maxArgs = argCount;
                         }
+
+                        // Xtensa lowers these I64 IMM8 bytecodes through helpers that
+                        // access Value[] by virtual-register index. Keep R0 free in
+                        // otherwise-leaf functions to avoid aliasing the return slot.
+                        if (!hasI64ImmediateHelper &&
+                            (op == LLVMOpcode.LLVMSub || op == LLVMOpcode.LLVMMul ||
+                             op == LLVMOpcode.LLVMSDiv || op == LLVMOpcode.LLVMUDiv ||
+                             op == LLVMOpcode.LLVMSRem || op == LLVMOpcode.LLVMURem) &&
+                            instr.TypeOf.IntWidth == 64)
+                        {
+                            LLVMValueRef rhs = LLVM.GetOperand(instr, 1);
+                            if (LLVM.GetValueKind(rhs) == LLVMValueKind.LLVMConstantIntValueKind)
+                            {
+                                long imm = LLVM.ConstIntGetSExtValue(rhs);
+                                hasI64ImmediateHelper = imm >= sbyte.MinValue && imm <= sbyte.MaxValue;
+                            }
+                        }
                     }
                 }
-                // R0 is reserved for the bytecode return value, including leaf functions.
-                if (!hasCalls) return 1;
+                if (!hasCalls) return hasI64ImmediateHelper ? 1 : 0;
                 return (int)Math.Max(8u, Math.Min(16u, maxArgs));
             }
 
@@ -402,16 +419,18 @@ namespace ESPB_Runtime
             }
 
             // 2) Строим плотный маппинг: старый регистр → новый регистр
-            // R0 is always reserved for the bytecode return value.
-            // Calls additionally reserve R0-R7 (or a wider range for wide calls).
+            // Calls reserve the ABI argument window. Leaf functions reserve R0
+            // only when they contain Xtensa I64 IMM8 helper operations.
             Dictionary<byte, byte> remap = new Dictionary<byte, byte>();
-            byte nextReg = (byte)callAbiReserve; // leaf => start from R1; calls => start after ABI window
+            byte nextReg = (byte)callAbiReserve; // ordinary leaf => R0; I64 helper leaf => R1
             if (!hasCalls)
-                _logger.WriteLine($"    [COMPACTION] Leaf function '{function.Name}': reserving R0 for return, allocating from R1");
+                _logger.WriteLine(callAbiReserve == 1
+                    ? $"    [COMPACTION] Leaf function '{function.Name}': reserving R0 for I64 IMM8 helper ABI"
+                    : $"    [COMPACTION] Leaf function '{function.Name}': allowing R0-R7 for allocation/compaction");
             else if (callAbiReserve > 8)
                 _logger.WriteLine($"    [COMPACTION] Function '{function.Name}': reserving R0-R{callAbiReserve - 1} for wide call ABI");
             
-            // Сначала назначаем параметры функции в порядке их следования (начиная с R8)
+            // Сначала назначаем параметры функции после зарезервированного ABI диапазона.
             for (int i = 0; i < functionParams.Count; i++)
             {
                 var param = functionParams[i];
