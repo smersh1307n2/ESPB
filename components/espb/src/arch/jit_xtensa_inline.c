@@ -5277,12 +5277,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             vcache[_slot].stamp = ++vcache_clock; ++vcache_hits; \
         } else { emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); } \
     } while (0)
-#define XTENSA_VCACHE_LOAD_TO(v, dst_phys) do { \
-        int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-        if (_slot >= 0) { emit_mov_n(&ctx, (dst_phys), vcache[_slot].phys); \
-            vcache[_slot].stamp = ++vcache_clock; ++vcache_hits; \
-        } else { emit_l32i(&ctx, (dst_phys), 6, (uint16_t)((v) * 8)); } \
-    } while (0)
 #define XTENSA_VCACHE_STORE(v, src) do { \
         int _slot; XTENSA_VCACHE_FIND((v), _slot); \
         if (_slot < 0) { \
@@ -7615,16 +7609,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_addi(&ctx, vcache_dest_phys, vcache_dest_phys, imm8);
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
-                    break;
-                }
-
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_addi(&ctx, 8, 8, imm8);
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
@@ -7646,16 +7630,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
                     emit_addi(&ctx, vcache_inplace_phys, vcache_inplace_phys, (int8_t)(-imm8));
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_addi(&ctx, vcache_dest_phys, vcache_dest_phys, (int8_t)(-imm8));
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
                     break;
                 }
 
@@ -7685,19 +7659,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
                     emit_u8(&ctx, 0x82);
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90);
-                    emit_u8(&ctx, (uint8_t)((vcache_dest_phys << 4) | vcache_dest_phys));
-                    emit_u8(&ctx, 0x82);
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
                     break;
                 }
 
@@ -7906,16 +7867,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_srai(&ctx, vcache_dest_phys, vcache_dest_phys, (uint8_t)(imm8 & 0x1F));
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
-                    break;
-                }
-
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_srai(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
@@ -7952,16 +7903,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_srli(&ctx, vcache_dest_phys, vcache_dest_phys, (uint8_t)(imm8 & 0x1F));
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
-                    break;
-                }
-
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_srli(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
@@ -7988,19 +7929,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
                     emit_u8(&ctx, 0x10);
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90);
-                    emit_u8(&ctx, (uint8_t)((vcache_dest_phys << 4) | vcache_dest_phys));
-                    emit_u8(&ctx, 0x10);
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
                     break;
                 }
 
@@ -8036,19 +7964,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90);
-                    emit_u8(&ctx, (uint8_t)((vcache_dest_phys << 4) | vcache_dest_phys));
-                    emit_u8(&ctx, 0x20);
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
-                    break;
-                }
-
                 XTENSA_VCACHE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
@@ -8078,19 +7993,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
                     emit_u8(&ctx, 0x30);
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                int vcache_dest_slot;
-                XTENSA_VCACHE_FIND(rd, vcache_dest_slot);
-                if (rd != r1 && vcache_dest_slot >= 0) {
-                    const uint8_t vcache_dest_phys = vcache[vcache_dest_slot].phys;
-                    XTENSA_VCACHE_LOAD_TO(r1, vcache_dest_phys);
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90);
-                    emit_u8(&ctx, (uint8_t)((vcache_dest_phys << 4) | vcache_dest_phys));
-                    emit_u8(&ctx, 0x30);
-                    XTENSA_VCACHE_FINISH(rd, vcache_dest_phys, vcache_next);
                     break;
                 }
 
@@ -10986,7 +10888,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #undef XTENSA_VCACHE_FINISH
 #undef XTENSA_VCACHE_FLUSH
 #undef XTENSA_VCACHE_STORE
-#undef XTENSA_VCACHE_LOAD_TO
 #undef XTENSA_VCACHE_LOAD
 #undef XTENSA_VCACHE_FIND
 
