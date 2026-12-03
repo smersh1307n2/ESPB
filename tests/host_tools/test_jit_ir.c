@@ -336,9 +336,15 @@ int main(void)
             EspbJitIRDecodedInsn decoded;
         } StridedDecodedInsn;
         const StridedDecodedInsn stream[] = {
-            {0, {.branch_kind = 2, .target_index = 2}},
-            {0, {.branch_kind = 0, .target_index = -1}},
-            {0, {.branch_kind = 3, .target_index = -1}}
+            {0, {.opcode = 0x03, .operand_count = 1,
+                 .operand_reg = {0, 0, 0}, .operand_width = {32, 0, 0},
+                 .branch_kind = 2, .target_index = 2}},
+            {0, {.opcode = 0x18, .result_count = 1,
+                 .result_reg = {1, 0}, .result_width = {32, 0},
+                 .branch_kind = 0, .target_index = -1}},
+            {0, {.opcode = 0x0F, .operand_count = 1,
+                 .operand_reg = {1, 0, 0}, .operand_width = {32, 0, 0},
+                 .branch_kind = 3, .target_index = -1}}
         };
         uint8_t reachable[1], leaders[1];
         uint16_t queue[3], map[3], block_count = 0;
@@ -352,6 +358,13 @@ int main(void)
             3, reachable, queue, leaders, map, blocks, 3, &block_count));
         assert(block_count == 3);
         assert(blocks[0].succ0 == 2 && blocks[0].succ1 == 1);
+        EspbJitIRInsn lowered[3];
+        EspbJitIRInsnSemantics semantics[3];
+        assert(espb_jit_ir_lower_decoded_insns_strided(
+            stream, sizeof(stream[0]), offsetof(StridedDecodedInsn, decoded),
+            3, 2, lowered, semantics));
+        assert(lowered[0].operand_count == 1 && lowered[0].operand[0] == 0);
+        assert(lowered[1].result == 1 && semantics[1].result_width[0] == 32);
     }
 
     /* Shared CFG builder: decoded diamond, loop backedge, and bad target. */
