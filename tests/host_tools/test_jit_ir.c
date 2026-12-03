@@ -879,7 +879,7 @@ int main(void)
             cfg, 4, dense_dom, reachable, queue, dense_idom, dense_frontier));
         for (uint16_t b = 1; b < 4; ++b)
             assert(compact_idom[b] == dense_idom[b]);
-        assert(compact_idom[0] == 0u);
+        assert(compact_idom[0] == ESPB_JIT_IR_NO_BLOCK);
 
         /* Loop with a backedge: header's idom is entry, body idom is header. */
         {

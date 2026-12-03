@@ -958,15 +958,10 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
             }
         }
     }
-    return !changed;
+    if (changed) return false;
+    idom[0] = ESPB_JIT_IR_NO_BLOCK;
+    return true;
 }
-
-/*
- * Compact immediate dominators: iterative DFS reverse-postorder + CHK.
- * Scratch: visited[count], stack[count], stack_edge[count], postorder[count],
- * rpo_index[count], and idom[count]. No recursion or quadratic matrix.
- */
-
 
 /* Compact idom with legacy bitset frontier output for the existing PHI placer. */
 static inline bool espb_jit_ir_compute_cfg_dominance_compact(
