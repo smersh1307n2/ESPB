@@ -25,7 +25,13 @@ extern "C" uint64_t espb_native_bench_arithmetic(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_branches(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_memory(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_calls(uint32_t, uint32_t);
-extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);\nextern "C" uint32_t espb_native_bench_ssa_leaf_body(uint32_t, uint32_t);\n\nstatic uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)\n{\n    return (uint64_t)espb_native_bench_ssa_leaf_body(left, right);\n}
+extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);
+extern "C" uint32_t espb_native_bench_ssa_leaf_body(uint32_t, uint32_t);
+
+static uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)
+{
+    return (uint64_t)espb_native_bench_ssa_leaf_body(left, right);
+}
 
 extern const EspbEmbeddedModule espb_bench_modules[];
 extern const size_t espb_bench_module_count;
@@ -47,7 +53,8 @@ const BenchCase kCases[] = {
     {"branches", "02_branches", espb_native_bench_branches},
     {"memory", "03_memory", espb_native_bench_memory},
     {"calls", "04_calls", espb_native_bench_calls},
-    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},\n    {"ssa_leaf", "06_ssa_leaf", espb_native_bench_ssa_leaf},
+    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},
+    {"ssa_leaf", "06_ssa_leaf", espb_native_bench_ssa_leaf},
 };
 
 uint32_t median_cycles(uint32_t samples[kSamples])
@@ -116,7 +123,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
     EspbResult status = espb_load_module(module.data, module.size, &handle);
     const uint64_t load_us = (uint64_t)(esp_timer_get_time() - load_start);
     if (status != ESPB_OK) {
-        printf("[ESPB_BENCH] load_failed module=%s error=%d\n", module.name, (int)status);
+        printf("[ESPB_BENCH] load_failed module=%s error=%d
+", module.name, (int)status);
         return false;
     }
 
@@ -126,7 +134,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
         status = espb_jit_precompile_hot_functions(handle->instance, NULL);
         compile_us = (uint64_t)(esp_timer_get_time() - compile_start);
         if (status != ESPB_OK) {
-            printf("[ESPB_BENCH] compile_failed module=%s error=%d\n", module.name, (int)status);
+            printf("[ESPB_BENCH] compile_failed module=%s error=%d
+", module.name, (int)status);
             espb_unload_module(handle);
             return false;
         }
@@ -148,7 +157,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
 
     if ((jit_mode && (hot_count == 0 || compiled_count != hot_count || jit_bytes == 0)) ||
         (!jit_mode && (hot_count != 0 || compiled_count != 0))) {
-        printf("[ESPB_BENCH] mode_mismatch module=%s hot=%u compiled=%u bytes=%u\n",
+        printf("[ESPB_BENCH] mode_mismatch module=%s hot=%u compiled=%u bytes=%u
+",
                module.name, (unsigned)hot_count, (unsigned)compiled_count, (unsigned)jit_bytes);
         espb_unload_module(handle);
         return false;
@@ -159,7 +169,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
     Value output = {};
     status = espb_call_function_sync(handle, "app_main", args, 2, &output);
     if (status != ESPB_OK || V_U64(output) != expected) {
-        printf("[ESPB_BENCH] warmup_mismatch module=%s status=%d actual=0x%016llx expected=0x%016llx\n",
+        printf("[ESPB_BENCH] warmup_mismatch module=%s status=%d actual=0x%016llx expected=0x%016llx
+",
                module.name, (int)status, (unsigned long long)V_U64(output),
                (unsigned long long)expected);
         espb_unload_module(handle);
@@ -173,7 +184,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
         status = espb_call_function_sync(handle, "app_main", args, 2, &output);
         samples[i] = esp_cpu_get_cycle_count() - start;
         if (status != ESPB_OK || V_U64(output) != expected) {
-            printf("[ESPB_BENCH] result_mismatch module=%s sample=%u status=%d actual=0x%016llx expected=0x%016llx\n",
+            printf("[ESPB_BENCH] result_mismatch module=%s sample=%u status=%d actual=0x%016llx expected=0x%016llx
+",
                    module.name, (unsigned)i, (int)status,
                    (unsigned long long)V_U64(output), (unsigned long long)expected);
             espb_unload_module(handle);
@@ -197,7 +209,8 @@ bool measure_espb(const EspbEmbeddedModule &module,
     *heap_ready_out = heap_ready;
     *heap_after_out = heap_after;
 
-    printf("[ESPB_BENCH_MEM] module=%s heap_before=%u heap_ready=%u heap_after_exec=%u heap_after_unload=%u stack_peak_delta_words=%u\n",
+    printf("[ESPB_BENCH_MEM] module=%s heap_before=%u heap_ready=%u heap_after_exec=%u heap_after_unload=%u stack_peak_delta_words=%u
+",
            module.name, (unsigned)heap_before, (unsigned)heap_ready,
            (unsigned)heap_after_exec, (unsigned)heap_after, (unsigned)stack_delta);
     return true;
@@ -208,18 +221,21 @@ bool measure_espb(const EspbEmbeddedModule &module,
 extern "C" bool espb_jit_bench_run(void)
 {
     if (espb_bench_module_count == 0) {
-        printf("[ESPB_BENCH] skipped=no_benchmark_modules\n");
+        printf("[ESPB_BENCH] skipped=no_benchmark_modules
+");
         return true;
     }
 
     const size_t expected_modules = 2u * (sizeof(kCases) / sizeof(kCases[0]));
     if (espb_bench_module_count != expected_modules) {
-        printf("[ESPB_BENCH] module_count_mismatch actual=%u expected=%u\\n",
+        printf("[ESPB_BENCH] module_count_mismatch actual=%u expected=%u\
+",
                (unsigned)espb_bench_module_count, (unsigned)expected_modules);
         return false;
     }
 
-    printf("[ESPB_BENCH] suite_begin cases=%u iterations=%u samples=%u\n",
+    printf("[ESPB_BENCH] suite_begin cases=%u iterations=%u samples=%u
+",
            (unsigned)(sizeof(kCases) / sizeof(kCases[0])),
            (unsigned)kIterations, (unsigned)kSamples);
 
@@ -236,7 +252,8 @@ extern "C" bool espb_jit_bench_run(void)
         const EspbEmbeddedModule *interpreter = find_module(interpreter_name);
         const EspbEmbeddedModule *jit = find_module(jit_name);
         if (!interpreter || !jit) {
-            printf("[ESPB_BENCH] missing_pair case=%s interpreter=%s jit=%s\n",
+            printf("[ESPB_BENCH] missing_pair case=%s interpreter=%s jit=%s
+",
                    test.name, interpreter ? "yes" : "no", jit ? "yes" : "no");
             all_passed = false;
             continue;
@@ -245,7 +262,8 @@ extern "C" bool espb_jit_bench_run(void)
         uint64_t native_result = 0;
         uint32_t native_cycles = 0;
         if (!measure_native(test, &native_result, &native_cycles)) {
-            printf("[ESPB_BENCH] native_failed case=%s\n", test.name);
+            printf("[ESPB_BENCH] native_failed case=%s
+", test.name);
             all_passed = false;
             continue;
         }
@@ -269,13 +287,15 @@ extern "C" bool espb_jit_bench_run(void)
             &jit_heap_before, &jit_heap_ready, &jit_heap_after);
 
         if (!interpreter_ok || !jit_ok) {
-            printf("[ESPB_BENCH] case=%s result=FAIL native=0x%016llx\n",
+            printf("[ESPB_BENCH] case=%s result=FAIL native=0x%016llx
+",
                    test.name, (unsigned long long)native_result);
             all_passed = false;
             continue;
         }
 
-        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u native_cpi=%u interpreter_cpi=%u jit_cpi=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\n",
+        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u native_cpi=%u interpreter_cpi=%u jit_cpi=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld
+",
                test.name, (unsigned long long)native_result,
                (unsigned)native_cycles, (unsigned)interpreter_cycles, (unsigned)jit_cycles,
                (unsigned)(native_cycles / kIterations),
@@ -291,7 +311,8 @@ extern "C" bool espb_jit_bench_run(void)
     }
 
     const size_t expected_cases = sizeof(kCases) / sizeof(kCases[0]);
-    printf("[ESPB_BENCH] suite=%s passed=%u expected=%u\n",
+    printf("[ESPB_BENCH] suite=%s passed=%u expected=%u
+",
            (all_passed && passed == expected_cases) ? "PASS" : "FAIL",
            (unsigned)passed, (unsigned)expected_cases);
     return all_passed && passed == expected_cases;
