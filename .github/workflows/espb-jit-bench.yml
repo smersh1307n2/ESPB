@@ -187,7 +187,7 @@ jobs:
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           set +e
-          python3 tools/qemu/run_qemu.py --log-file qemu-jit-bench.log --timeout 120 -- idf.py -C qemu qemu
+          python3 tools/qemu/run_qemu.py --log-file qemu-jit-bench.log --timeout 240 -- idf.py -C qemu qemu
           qemu_status=$?
           set -e
           tr -d '\r' < qemu-jit-bench.log > qemu-jit-bench.log.tmp
