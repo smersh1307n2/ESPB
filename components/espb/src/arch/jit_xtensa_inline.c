@@ -3661,7 +3661,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         XtensaNoSpillInsn* in = &insns[count++];
         memset(in, 0, sizeof(*in));
         in->offset = (uint16_t)(pc - body->code);
-        in->decoded.decoded.target_index = -1;
+        in->decoded.target_index = -1;
         in->call_index = 0xFFu;
         in->barrier = 0;
         XNS_BIT_SET(boundary, in->offset);
@@ -3678,13 +3678,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
                 in->read_lo |= 0x01;
                 in->read_hi |= 0x01;
-                in->decoded.decoded.branch_kind = 3;
+                in->decoded.branch_kind = 3;
                 saw_end = true;
                 break;
             case 0x02: /* BR rel16 */
                 if ((size_t)(end - pc) < 2) XNS_RETURN_FALSE();
                 memcpy(&rel, pc, sizeof(rel)); pc += 2;
-                in->decoded.decoded.branch_kind = 1;
+                in->decoded.branch_kind = 1;
                 break;
             case 0x03: /* BR_IF cond, rel16 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
@@ -3692,7 +3692,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 /* Unmapped BR_IF operands use a2 as scratch; a8 remains allocatable. */
                 memcpy(&rel, pc, sizeof(rel)); pc += 2;
-                in->decoded.decoded.branch_kind = 2;
+                in->decoded.branch_kind = 2;
                 break;
             case 0x18: { /* LDC.I32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
@@ -4382,7 +4382,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         const uint16_t next = (uint16_t)(pc - body->code);
         in->target_offset = next;
-        if (in->decoded.decoded.branch_kind == 1 || in->decoded.decoded.branch_kind == 2) {
+        if (in->decoded.branch_kind == 1 || in->decoded.branch_kind == 2) {
             const int32_t target = (int32_t)in->offset + (int32_t)rel;
             if (target < 0 || target > (int32_t)code_size) XNS_RETURN_FALSE();
             in->target_offset = (uint16_t)target;
