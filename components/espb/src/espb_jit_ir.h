@@ -116,10 +116,24 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
     }
 
     for (uint16_t v = 0; v < ir->value_count; ++v) {
-        if (ir->values[v].def_block >= ir->block_count ||
-            (ir->values[v].def_insn != ESPB_JIT_IR_NO_VALUE &&
-             ir->values[v].def_insn >= ir->insn_count))
-            return false;
+        const EspbJitIRValue *value = &ir->values[v];
+        if (value->def_block >= ir->block_count) return false;
+        const EspbJitIRBlock *block = &ir->blocks[value->def_block];
+        if (value->def_insn != ESPB_JIT_IR_NO_VALUE) {
+            if (value->def_insn >= ir->insn_count ||
+                value->def_insn < block->first_insn ||
+                value->def_insn >= (uint32_t)block->first_insn + block->insn_count ||
+                ir->insns[value->def_insn].result != v)
+                return false;
+        } else {
+            bool found_phi = false;
+            for (uint16_t p = 0; p < block->phi_count; ++p)
+                if (ir->phis[block->first_phi + p].result == v) {
+                    if (found_phi) return false;
+                    found_phi = true;
+                }
+            if (!found_phi) return false;
+        }
     }
 
     for (uint16_t b = 0; b < ir->block_count; ++b) {
