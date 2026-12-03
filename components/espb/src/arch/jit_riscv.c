@@ -2729,10 +2729,8 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             }
         }
 
-        uint8_t assigned[16] = {0};
         uint8_t colored[16] = {0};
         /* v0 is returned in a0 by the public JIT ABI. */
-        assigned[0] = 1u;
         colored[0] = 1u;
         out_phys_map[0] = phys_pool[0];
         for (uint8_t pass = 0; pass <= max_reg_used; ++pass) {
@@ -2775,7 +2773,6 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             if (chosen == 0xFF) return false;
             out_phys_map[best] = phys_pool[chosen];
             colored[best] = 1u;
-            assigned[best] = 1u;
         }
         for (uint8_t v = 0; v <= max_reg_used; ++v)
             if (!colored[v]) return false;
@@ -2978,6 +2975,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                                                !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
                                                &no_spill_i64_mask, no_spill_phys_map);
+    /* I32 values have no live high-word register in this allocation class.
+       The public return materializes a zero high word directly to Value[]. */
+    if (no_spill_fastpath && i32_only) no_spill_i32_high_clear_mask = 0;
 
     const bool no_spill_stackless = no_spill_fastpath &&
         (i32_only ? max_reg_used <= 7 : max_reg_used <= 6) && frame_size == 0 &&
@@ -8400,8 +8400,7 @@ divs_i64_general_case:
                 if (no_spill_fastpath) {
                     if (no_spill_internal_abi) emit_beq_phys(&ctx, 31, 0, 12); // internal entry skips Value[] writeback
                     emit_sw_phys(&ctx, 10, 0, no_spill_vregs_base_reg);
-                    emit_sw_phys(&ctx, (i32_only && (no_spill_i32_high_clear_mask & 0x01u)) ? 0 : 11,
-                                 4, no_spill_vregs_base_reg);
+                    emit_sw_phys(&ctx, i32_only ? 0 : 11, 4, no_spill_vregs_base_reg);
                 } else {
                     emit_lw_phys(&ctx, 10, 0, 18);
                     emit_lw_phys(&ctx, 11, 4, 18);
