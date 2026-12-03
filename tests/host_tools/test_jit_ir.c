@@ -123,6 +123,45 @@ int main(void)
     }
 
 
+    /* Function arguments are SSA definitions at entry, not PHIs or
+       instruction results. They must not be reported as live-in values. */
+    {
+        static const EspbJitIRBlock arg_blocks[] = {
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {1, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        };
+        static const EspbJitIRInsn arg_insns[] = {
+            {1, {0, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
+            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
+        };
+        static const EspbJitIRValue arg_values[] = {
+            {0, ESPB_JIT_IR_NO_VALUE, 0, ESPB_JIT_IR_VALUE_ARGUMENT},
+            {0, 0, 0, 0},
+            {1, 1, 0, 0},
+        };
+        const EspbJitIR arg_ir = {
+            arg_blocks, arg_insns, NULL, NULL, arg_values, 2, 2, 0, 0, 3
+        };
+        uint64_t arg_scratch[6], arg_live_in[2], arg_live_out[2];
+        uint64_t arg_dom[4];
+        uint8_t arg_reachable[2];
+        assert(espb_jit_ir_validate(&arg_ir));
+        assert(espb_jit_ir_validate_dominance(&arg_ir, arg_dom, arg_reachable));
+        assert(espb_jit_ir_liveness(&arg_ir, arg_scratch,
+                                    arg_live_in, arg_live_out));
+        assert(!has(arg_live_in, 0));
+        assert(!has(arg_live_in, 1));
+        assert(has(arg_live_out, 1));
+        {
+            EspbJitIRValue invalid_values[3];
+            for (unsigned i = 0; i < 3; ++i) invalid_values[i] = arg_values[i];
+            invalid_values[0].def_block = 1;
+            EspbJitIR invalid = arg_ir;
+            invalid.values = invalid_values;
+            assert(!espb_jit_ir_validate(&invalid));
+        }
+    }
+
     /* Ordered decoded operands must preserve duplicates while the legacy
        read mask remains a set. Immediate-only definitions have no sources. */
     {

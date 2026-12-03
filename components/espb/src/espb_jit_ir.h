@@ -15,6 +15,7 @@
 
 #define ESPB_JIT_IR_NO_VALUE UINT16_MAX
 #define ESPB_JIT_IR_NO_BLOCK UINT16_MAX
+#define ESPB_JIT_IR_VALUE_ARGUMENT 0x01u
 
 typedef struct {
     uint16_t first_insn;
@@ -135,11 +136,15 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if (value->def_block >= ir->block_count) return false;
         const EspbJitIRBlock *block = &ir->blocks[value->def_block];
         if (value->def_insn != ESPB_JIT_IR_NO_VALUE) {
-            if (value->def_insn >= ir->insn_count ||
+            if ((value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) ||
+                value->def_insn >= ir->insn_count ||
                 value->def_insn < block->first_insn ||
                 value->def_insn >= (uint32_t)block->first_insn + block->insn_count ||
                 ir->insns[value->def_insn].result != v)
                 return false;
+        } else if (value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) {
+            /* Function arguments are definitions at entry-block position 0. */
+            if (value->def_block != 0u) return false;
         } else {
             bool found_phi = false;
             for (uint16_t p = 0; p < block->phi_count; ++p)
@@ -217,6 +222,13 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
         uint64_t *b_def = def + (size_t)b * words;
         uint64_t *b_phi = phi_def + (size_t)b * words;
 
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            const EspbJitIRValue *value = &ir->values[v];
+            if (value->def_block == b &&
+                (value->flags & ESPB_JIT_IR_VALUE_ARGUMENT)) {
+                b_def[v >> 6] |= UINT64_C(1) << (v & 63u);
+            }
+        }
         for (uint16_t p = 0; p < block->phi_count; ++p) {
             const uint16_t result = ir->phis[block->first_phi + p].result;
             const uint64_t bit = UINT64_C(1) << (result & 63u);
