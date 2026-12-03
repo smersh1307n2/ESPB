@@ -590,9 +590,10 @@ static inline bool espb_jit_ir_build_rpo_live_intervals(
                    place its use at the predecessor's exit, not the
                    successor's exit. This is essential for loop backedges
                    and keeps the interval consistent with SSA edge semantics. */
+                /* Positions are: block entry, N instruction slots,
+                   then one edge slot before the next block's entry. */
                 const uint32_t edge_position =
-                    block_positions[input->pred] + 1u +
-                    pred->insn_count + 1u;
+                    block_positions[input->pred] + pred->insn_count + 1u;
                 const uint16_t value = input->value;
                 if (value >= ir->value_count ||
                     intervals[value].first > edge_position) return false;
