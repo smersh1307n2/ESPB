@@ -36,7 +36,7 @@ int main(void)
     uint8_t reachable[4];
 
     assert(espb_jit_ir_validate(&ir));
-    assert(espb_jit_ir_dominance_scratch_words(4) == 2u);
+    assert(espb_jit_ir_dominance_scratch_words(4) == 8u);
     assert(espb_jit_ir_validate_dominance(&ir, dom_scratch, reachable));
     assert(espb_jit_ir_liveness(&ir, scratch, live_in, live_out));
     assert(has(live_out + 1, 0)); /* left edge carries left's PHI input */
