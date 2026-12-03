@@ -575,7 +575,7 @@ int main(void)
             rename_blocks, 4, rename_insns, 3, rename_phis, rename_phi_count,
             rename_inputs, rename_input_count, rename_values, 4, 2, 0,
             rename_types, rename_widths, rename_idom, rename_phi_regs, rename_current,
-            rename_out, rename_processed, &rename_value_count, &renamed));
+            rename_out, rename_processed, &rename_value_count, &renamed, NULL));
         assert(rename_value_count == 4);
         assert(rename_phis[0].result == 2);
         assert((renamed.values[0].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
@@ -631,7 +631,7 @@ int main(void)
             loop_blocks, 4, loop_insns, 4, loop_phis, 1,
             loop_inputs, 2, loop_values, 4, 1, 0,
             loop_types, loop_widths, loop_idom, loop_phi_regs, loop_current,
-            loop_out, loop_processed, &loop_value_count, &loop_ir));
+            loop_out, loop_processed, &loop_value_count, &loop_ir, NULL));
         assert(loop_value_count == 3);
         assert(loop_phis[0].result == 1);
         assert((loop_ir.values[1].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
@@ -768,7 +768,7 @@ int main(void)
             blocks, block_count, ir_insns, 6, phis, phi_count,
             phi_inputs, phi_input_count, values, 8, 2, 1u,
             reg_types, reg_widths, idom, phi_regs, current, out_values, processed,
-            &value_count, &ir));
+            &value_count, &ir, NULL));
         assert(value_count == 4);
         assert(phis[0].result == 3);
         assert(phi_inputs[0].value != ESPB_JIT_IR_NO_VALUE);
