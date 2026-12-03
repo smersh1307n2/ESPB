@@ -848,6 +848,8 @@ int main(void)
         uint32_t frontier_offsets[5], frontier_cursor[4];
         uint16_t frontier_blocks[16], frontier_marks[4];
         uint16_t queue[6], insn_to_block[6], idom[4];
+        uint8_t cfg_visited[4], cfg_stack_edge[4];
+        uint16_t cfg_stack[4], cfg_postorder[4], rpo_index[4];
         uint16_t def_mask[4], phi_mask[4], phi_worklist[4];
         uint16_t phi_regs[4], current[2], out_values[8];
         EspbJitIRPhi phis[4];
@@ -903,8 +905,11 @@ int main(void)
         assert(phi_inputs[0].value != phi_inputs[1].value);
         assert(insns[5].operand[0] == phis[0].result);
         assert(espb_jit_ir_validate(&ir));
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            blocks, block_count, cfg_visited, cfg_stack, cfg_stack_edge,
+            cfg_postorder, rpo_index, idom));
         assert(espb_jit_ir_build_rpo_live_intervals(
-            &ir, insn_to_block, 4, block_positions, 4, intervals, 8,
+            &ir, rpo_index, 4, block_positions, 4, intervals, 8,
             &position_count));
         assert(position_count == 14u);
         for (uint16_t v = 0; v < value_count; ++v)
