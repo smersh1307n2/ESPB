@@ -19,9 +19,9 @@ int main(void)
         {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
     };
     static const EspbJitIRInsn insns[] = {
-        {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0},
-        {1, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0},
-        {3, {2, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
+        {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0, 0},
+        {1, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0, 0},
+        {3, {2, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0, 0},
     };
     static const EspbJitIRPhi phis[] = {{2, 0, 2}};
     static const EspbJitIRPhiInput inputs[] = {{1, 0}, {2, 1}};
@@ -118,9 +118,9 @@ int main(void)
             {2, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
         };
         static const EspbJitIRInsn loop_insns[] = {
-            {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0},
-            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
-            {3, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 3, 0, 0},
+            {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0, 0},
+            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0, 0},
+            {3, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 3, 0, 0, 0},
         };
         static const EspbJitIRPhi loop_phis[] = {{1, 0, 2}};
         static const EspbJitIRPhiInput loop_inputs[] = {{0, 0}, {2, 2}};
@@ -176,8 +176,8 @@ int main(void)
             {1, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
         };
         static const EspbJitIRInsn arg_insns[] = {
-            {1, {0, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
-            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
+            {1, {0, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0, 0},
+            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0, 0},
         };
         static const EspbJitIRValue arg_values[] = {
             {0, ESPB_JIT_IR_NO_VALUE, 0, ESPB_JIT_IR_VALUE_ARGUMENT},
