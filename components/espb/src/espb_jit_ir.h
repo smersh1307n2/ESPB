@@ -464,11 +464,11 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
  */
 static inline bool espb_jit_ir_compute_cfg_dominance(
     const EspbJitIRBlock *blocks, uint16_t block_count,
-    uint64_t *dom_scratch, uint8_t *reachable,
+    uint64_t *dom_scratch, uint8_t *reachable, uint16_t *queue,
     uint16_t *idom, uint64_t *frontier)
 {
-    if (!blocks || !dom_scratch || !reachable || !idom || !frontier ||
-        block_count == 0) return false;
+    if (!blocks || !dom_scratch || !reachable || !queue || !idom ||
+        !frontier || block_count == 0) return false;
 
     const size_t words = ((size_t)block_count + 63u) / 64u;
     const size_t plane = (size_t)block_count * words;
@@ -478,7 +478,6 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
     memset(reachable, 0, bit_bytes);
 
     /* Validate edges and prove every block is reachable from entry. */
-    uint16_t queue[block_count];
     uint16_t head = 0, tail = 0;
     for (uint16_t b = 0; b < block_count; ++b) {
         const uint16_t succ[2] = {blocks[b].succ0, blocks[b].succ1};
@@ -530,6 +529,7 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
     const uint32_t limit = (uint32_t)block_count * 9u;
     while (changed && iterations++ < limit) {
         changed = false;
+        next[0] = UINT64_C(1);
         for (uint16_t b = 1; b < block_count; ++b) {
             uint64_t *row = next + (size_t)b * words;
             bool has_pred = false;

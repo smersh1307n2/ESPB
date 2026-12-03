@@ -64,11 +64,12 @@ int main(void)
 
     /* CFG dominance must be available before constructing an SSA IR. */
     {
-        uint16_t cfg_idom[4];
+        uint16_t cfg_idom[4], cfg_queue[4];
         uint64_t cfg_dom[8], cfg_frontier[4];
         uint8_t cfg_reachable[1];
         assert(espb_jit_ir_compute_cfg_dominance(
-            blocks, 4, cfg_dom, cfg_reachable, cfg_idom, cfg_frontier));
+            blocks, 4, cfg_dom, cfg_reachable, cfg_queue, cfg_idom,
+            cfg_frontier));
         assert(cfg_idom[0] == ESPB_JIT_IR_NO_BLOCK);
         assert(cfg_idom[1] == 0 && cfg_idom[2] == 0 && cfg_idom[3] == 0);
         assert(memcmp(cfg_frontier, frontier, sizeof(frontier)) == 0);
