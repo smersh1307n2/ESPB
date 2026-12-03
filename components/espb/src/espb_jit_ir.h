@@ -113,6 +113,22 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
     }
 
     for (uint16_t i = 0; i < ir->insn_count; ++i) {
+        /*
+         * CFG construction deliberately omits unreachable bytecode. Such
+         * instructions remain in the decoded array for stable indices, but
+         * are not part of the SSA graph and must not be validated as SSA uses.
+         */
+        uint16_t owner = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t b = 0; b < ir->block_count; ++b) {
+            const EspbJitIRBlock *block = &ir->blocks[b];
+            if (i >= block->first_insn &&
+                i < (uint32_t)block->first_insn + block->insn_count) {
+                if (owner != ESPB_JIT_IR_NO_BLOCK) return false;
+                owner = b;
+            }
+        }
+        if (owner == ESPB_JIT_IR_NO_BLOCK) continue;
+
         const EspbJitIRInsn *in = &ir->insns[i];
         if (in->operand_count > 3u ||
             (in->result != ESPB_JIT_IR_NO_VALUE && in->result >= ir->value_count))
@@ -127,17 +143,6 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
             if (in->operand[op] == ESPB_JIT_IR_NO_VALUE ||
                 in->operand[op] >= ir->value_count) return false;
 
-        /* Every instruction belongs to exactly one block; definitions are unique. */
-        uint16_t owner = ESPB_JIT_IR_NO_BLOCK;
-        for (uint16_t b = 0; b < ir->block_count; ++b) {
-            const EspbJitIRBlock *block = &ir->blocks[b];
-            if (i >= block->first_insn &&
-                i < (uint32_t)block->first_insn + block->insn_count) {
-                if (owner != ESPB_JIT_IR_NO_BLOCK) return false;
-                owner = b;
-            }
-        }
-        if (owner == ESPB_JIT_IR_NO_BLOCK) return false;
         if (in->result != ESPB_JIT_IR_NO_VALUE &&
             (ir->values[in->result].def_block != owner ||
              ir->values[in->result].def_insn != i)) return false;
