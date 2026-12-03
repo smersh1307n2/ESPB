@@ -528,18 +528,26 @@ static inline bool espb_jit_ir_build_reachable_strided(
  * unreachable instructions are excluded and insn_to_block marks them NO_BLOCK.
  * All work arrays are caller-owned and sized for instruction_count.
  */
-static inline bool espb_jit_ir_build_blocks(
-    const EspbJitIRDecodedInsn *decoded,
+static inline bool espb_jit_ir_build_blocks_strided(
+    const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t instruction_count, uint8_t *reachable, uint16_t *queue,
     uint8_t *leaders, uint16_t *insn_to_block, EspbJitIRBlock *blocks,
     uint16_t block_capacity, uint16_t *out_block_count)
 {
     if (out_block_count) *out_block_count = 0;
-    if (!decoded || !reachable || !queue || !leaders ||
+    if (!records || !reachable || !queue || !leaders ||
+        record_stride < sizeof(EspbJitIRDecodedInsn) ||
+        decoded_offset > record_stride - sizeof(EspbJitIRDecodedInsn) ||
+        (instruction_count > 1u &&
+         (size_t)(instruction_count - 1u) >
+             (SIZE_MAX - decoded_offset - sizeof(EspbJitIRDecodedInsn)) / record_stride) ||
         !insn_to_block || !blocks || !out_block_count ||
         instruction_count == 0 || instruction_count == UINT16_MAX ||
         block_capacity == 0) return false;
 
+#define ESPB_JIT_IR_DECODED_AT(index) \
+    (*(const EspbJitIRDecodedInsn *)((const uint8_t *)records + \
+        (size_t)(index) * record_stride + decoded_offset))
     const size_t bytes = ((size_t)instruction_count + 7u) / 8u;
     memset(reachable, 0, bytes);
     memset(leaders, 0, bytes);
@@ -547,8 +555,8 @@ static inline bool espb_jit_ir_build_blocks(
     uint16_t head = 0, tail = 0;
     queue[tail++] = 0;
     for (uint16_t i = 0; i < instruction_count; ++i) {
-        const uint8_t kind = decoded[i].branch_kind;
-        const int16_t target = decoded[i].target_index;
+        const uint8_t kind = ESPB_JIT_IR_DECODED_AT(i).branch_kind;
+        const int16_t target = ESPB_JIT_IR_DECODED_AT(i).target_index;
         /* target_index is meaningful only for explicit branches. */
         if (kind > 3u ||
             ((kind == 1u || kind == 2u) && target >= 0 &&
@@ -558,9 +566,9 @@ static inline bool espb_jit_ir_build_blocks(
 
     while (head < tail) {
         const uint16_t i = queue[head++];
-        const uint8_t kind = decoded[i].branch_kind;
-        if ((kind == 1u || kind == 2u) && decoded[i].target_index >= 0) {
-            const uint16_t dst = (uint16_t)decoded[i].target_index;
+        const uint8_t kind = ESPB_JIT_IR_DECODED_AT(i).branch_kind;
+        if ((kind == 1u || kind == 2u) && ESPB_JIT_IR_DECODED_AT(i).target_index >= 0) {
+            const uint16_t dst = (uint16_t)ESPB_JIT_IR_DECODED_AT(i).target_index;
             const uint8_t bit = (uint8_t)(1u << (dst & 7u));
             if (!(reachable[dst >> 3] & bit)) {
                 reachable[dst >> 3] |= bit;
@@ -583,9 +591,9 @@ static inline bool espb_jit_ir_build_blocks(
     leaders[0] = 1u;
     for (uint16_t i = 0; i < instruction_count; ++i) {
         if (!(reachable[i >> 3] & (uint8_t)(1u << (i & 7u)))) continue;
-        const uint8_t kind = decoded[i].branch_kind;
-        if ((kind == 1u || kind == 2u) && decoded[i].target_index >= 0) {
-            const uint16_t dst = (uint16_t)decoded[i].target_index;
+        const uint8_t kind = ESPB_JIT_IR_DECODED_AT(i).branch_kind;
+        if ((kind == 1u || kind == 2u) && ESPB_JIT_IR_DECODED_AT(i).target_index >= 0) {
+            const uint16_t dst = (uint16_t)ESPB_JIT_IR_DECODED_AT(i).target_index;
             leaders[dst >> 3] |= (uint8_t)(1u << (dst & 7u));
         }
         if ((kind == 1u || kind == 2u || kind == 3u) &&
@@ -621,7 +629,7 @@ static inline bool espb_jit_ir_build_blocks(
                  (uint8_t)(1u << (cursor & 7u))) == 0u)) {
             insn_to_block[cursor] = b;
             ++block->insn_count;
-            if (decoded[cursor].branch_kind != 0u ||
+            if (ESPB_JIT_IR_DECODED_AT(cursor).branch_kind != 0u ||
                 (uint16_t)(cursor + 1u) >= instruction_count) break;
             ++cursor;
         }
@@ -630,11 +638,11 @@ static inline bool espb_jit_ir_build_blocks(
     for (uint16_t b = 0; b < count; ++b) {
         const uint16_t last = (uint16_t)(blocks[b].first_insn +
                                          blocks[b].insn_count - 1u);
-        const uint8_t kind = decoded[last].branch_kind;
+        const uint8_t kind = ESPB_JIT_IR_DECODED_AT(last).branch_kind;
         uint16_t target = ESPB_JIT_IR_NO_BLOCK;
         uint16_t fallthrough = ESPB_JIT_IR_NO_BLOCK;
-        if ((kind == 1u || kind == 2u) && decoded[last].target_index >= 0) {
-            target = insn_to_block[(uint16_t)decoded[last].target_index];
+        if ((kind == 1u || kind == 2u) && ESPB_JIT_IR_DECODED_AT(last).target_index >= 0) {
+            target = insn_to_block[(uint16_t)ESPB_JIT_IR_DECODED_AT(last).target_index];
             if (target == ESPB_JIT_IR_NO_BLOCK) return false;
         }
         if ((kind == 0u || kind == 2u) &&
@@ -652,7 +660,19 @@ static inline bool espb_jit_ir_build_blocks(
         }
     }
     *out_block_count = count;
+#undef ESPB_JIT_IR_DECODED_AT
     return count != 0u;
+}
+
+static inline bool espb_jit_ir_build_blocks(
+    const EspbJitIRDecodedInsn *decoded,
+    uint16_t instruction_count, uint8_t *reachable, uint16_t *queue,
+    uint8_t *leaders, uint16_t *insn_to_block, EspbJitIRBlock *blocks,
+    uint16_t block_capacity, uint16_t *out_block_count)
+{
+    return espb_jit_ir_build_blocks_strided(
+        decoded, sizeof(*decoded), 0u, instruction_count, reachable, queue,
+        leaders, insn_to_block, blocks, block_capacity, out_block_count);
 }
 
 /*
