@@ -499,10 +499,10 @@ static inline bool espb_jit_ir_build_blocks(
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t kind = decoded[i].branch_kind;
         const int16_t target = decoded[i].target_index;
+        /* target_index is meaningful only for explicit branches. */
         if (kind > 3u ||
             ((kind == 1u || kind == 2u) && target >= 0 &&
-             (uint16_t)target >= instruction_count) ||
-            ((kind != 1u && kind != 2u) && target >= 0))
+             (uint16_t)target >= instruction_count))
             return false;
     }
 
