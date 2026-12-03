@@ -3586,6 +3586,134 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
 }
 
 /*
+ * Bounded Xtensa SSA analysis-only path. It runs beside the legacy allocator
+ * for tiny functions and never changes the emitted code. All scratch is
+ * heap-backed, caller-owned by the workspace, and freed before returning.
+ */
+typedef struct {
+    EspbJitIRBuildWorkspace ws;
+    EspbJitIRBlock blocks[16];
+    uint8_t reachable_insns[2], leaders[2], phi_queued[16], processed[16];
+    uint16_t queue[16], insn_to_block[16], idom[16];
+    uint16_t def_mask[16], phi_mask[16], phi_worklist[16];
+    uint16_t phi_regs[128], current[8], out_values[128];
+    uint32_t frontier_offsets[17], frontier_cursor[16];
+    uint16_t frontier_blocks[64], frontier_marks[16];
+    EspbJitIRInsn ir_insns[16];
+    EspbJitIRInsnSemantics semantics[16];
+    EspbJitIRPhi phis[128];
+    EspbJitIRPhiInput phi_inputs[256];
+    EspbJitIRValue values[168];
+    uint8_t register_types[8], register_widths[8];
+    uint32_t block_positions[16];
+    EspbJitIRLiveInterval intervals[168];
+    uint16_t order[168], active[168], spill_slots[168];
+    uint8_t physical_map[168], crosses_call[168], crosses_branch[168];
+} XtensaSsaAnalysisScratch;
+
+static void xtensa_try_ssa_analysis_only(
+    const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
+    uint8_t max_reg, const XtensaNoSpillMap *legacy_map)
+{
+    if (!legacy || !legacy_map || instruction_count == 0u ||
+        instruction_count > 16u || max_reg > 7u) return;
+    XtensaSsaAnalysisScratch *scratch =
+        (XtensaSsaAnalysisScratch *)heap_caps_calloc(
+            1u, sizeof(*scratch), MALLOC_CAP_8BIT);
+    if (!scratch) return;
+
+    const uint8_t register_count = (uint8_t)(max_reg + 1u);
+    for (uint8_t r = 0; r < register_count; ++r) {
+        scratch->register_types[r] = 1u;
+        scratch->register_widths[r] = 32u;
+    }
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint8_t wide = (uint8_t)(legacy->insns[i].read_hi |
+                                       legacy->insns[i].write_hi);
+        for (uint8_t r = 0; r < register_count; ++r)
+            if (wide & (uint8_t)(1u << r)) scratch->register_widths[r] = 64u;
+    }
+
+    scratch->ws = (EspbJitIRBuildWorkspace){
+        .blocks = scratch->blocks, .block_capacity = 16u,
+        .instruction_capacity = 16u, .queue_capacity = 16u,
+        .register_capacity = 8u, .out_value_capacity = 128u,
+        .frontier_offset_capacity = 17u, .frontier_edge_capacity = 64u,
+        .frontier_cursor_capacity = 16u, .frontier_mark_capacity = 16u,
+        .reachable_insns = scratch->reachable_insns,
+        .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
+        .processed = scratch->processed, .queue = scratch->queue,
+        .insn_to_block = scratch->insn_to_block, .idom = scratch->idom,
+        .def_mask = scratch->def_mask, .phi_mask = scratch->phi_mask,
+        .phi_worklist = scratch->phi_worklist, .phi_regs = scratch->phi_regs,
+        .current = scratch->current, .out_values = scratch->out_values,
+        .frontier_offsets = scratch->frontier_offsets,
+        .frontier_cursor = scratch->frontier_cursor,
+        .frontier_blocks = scratch->frontier_blocks,
+        .frontier_marks = scratch->frontier_marks,
+        .insns = scratch->ir_insns, .semantics = scratch->semantics,
+        .phis = scratch->phis, .phi_capacity = 128u,
+        .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 256u,
+        .values = scratch->values, .value_capacity = 168u
+    };
+
+    uint16_t block_count = 0u, value_count = 0u;
+    EspbJitIR ir;
+    bool ready = espb_jit_ir_build_ssa_strided(
+        legacy->insns, sizeof(legacy->insns[0]),
+        offsetof(XtensaNoSpillInsn, decoded), instruction_count,
+        register_count, legacy_map->livein_lo,
+        scratch->register_types, scratch->register_widths, &scratch->ws,
+        &block_count, &value_count, &ir);
+    uint32_t position_count = 0u;
+    if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
+        &ir, scratch->insn_to_block, 16u, scratch->block_positions, 16u,
+        scratch->intervals, 168u, &position_count);
+
+    if (ready) {
+        for (uint16_t b = 0; b < block_count; ++b) {
+            const EspbJitIRBlock *block = &scratch->blocks[b];
+            for (uint16_t n = 0; n < block->insn_count; ++n) {
+                const uint16_t index = (uint16_t)(block->first_insn + n);
+                const uint32_t pos = scratch->block_positions[b] + 1u + n;
+                const XtensaNoSpillInsn *in = &legacy->insns[index];
+                const bool branch = in->decoded.branch_kind != 0u;
+                for (uint16_t v = 0; v < value_count; ++v) {
+                    if (scratch->intervals[v].first < pos &&
+                        scratch->intervals[v].last > pos) {
+                        if (in->barrier) scratch->crosses_call[v] = 1u;
+                        if (branch) scratch->crosses_branch[v] = 1u;
+                    }
+                }
+            }
+        }
+    }
+
+    uint8_t pool[13], pool_count = 0u;
+    uint32_t call_preserved = 0u, branch_scratch = 0u;
+    uint16_t spill_count = 0u;
+    uint32_t used_preserved = 0u;
+    if (ready) ready = espb_xtensa_ssa_build_pool(
+        legacy_map->call_count != 0u, true, legacy_map->reserve_a8 != 0u,
+        true, pool, 13u, &pool_count, &call_preserved, &branch_scratch);
+    if (ready) ready = espb_xtensa_ssa_allocate_i32(
+        scratch->intervals, value_count, scratch->crosses_call,
+        scratch->crosses_branch, pool, pool_count, call_preserved,
+        branch_scratch, scratch->order, 168u, scratch->active, 168u,
+        scratch->physical_map, 168u, scratch->spill_slots, 168u,
+        &spill_count, &used_preserved);
+#if ESPB_JIT_DEBUG
+    if (ready) {
+        JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x",
+                 (unsigned)instruction_count, (unsigned)block_count,
+                 (unsigned)value_count, (unsigned)position_count,
+                 (unsigned)spill_count, (unsigned)used_preserved);
+    }
+#endif
+    heap_caps_free(scratch);
+}
+
+/*
  * Conservative automatic Xtensa register allocation (NO_SPILL).
  * No leaf/NO_SPILL annotation is required: decoding the entire function below
  * proves that every instruction is inline-lowerable and helper-free; calls,
@@ -4827,6 +4955,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
+    if (count <= 16u && max_reg < 8u)
+        xtensa_try_ssa_analysis_only(scratch, count, max_reg, out);
     heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
     if (code_size > 300u) {
