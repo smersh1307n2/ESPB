@@ -25,7 +25,7 @@ extern "C" uint64_t espb_native_bench_arithmetic(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_branches(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_memory(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_calls(uint32_t, uint32_t);
-extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);\nextern "C" uint32_t espb_native_bench_ssa_leaf_body(uint32_t, uint32_t);\n\nstatic uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)\n{\n    return (uint64_t)espb_native_bench_ssa_leaf_body(left, right);\n}
 
 extern const EspbEmbeddedModule espb_bench_modules[];
 extern const size_t espb_bench_module_count;
@@ -47,7 +47,7 @@ const BenchCase kCases[] = {
     {"branches", "02_branches", espb_native_bench_branches},
     {"memory", "03_memory", espb_native_bench_memory},
     {"calls", "04_calls", espb_native_bench_calls},
-    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},
+    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},\n    {"ssa_leaf", "06_ssa_leaf", espb_native_bench_ssa_leaf},
 };
 
 uint32_t median_cycles(uint32_t samples[kSamples])
