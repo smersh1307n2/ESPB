@@ -2402,7 +2402,8 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                                                    uint16_t *out_cmp_fuse_offsets,
                                                    uint16_t *out_cmp_fuse_count,
                                                    uint8_t *out_i64_mask,
-                                                   uint8_t *out_phys_map)
+                                                   uint8_t *out_phys_map,
+                                                   uint8_t *out_saved_reg_count)
 {
     enum { MAX_FASTPATH_INSNS = 128 };
     typedef struct {
@@ -2694,10 +2695,14 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
        simultaneously-live values get distinct physical registers, while
        disjoint live ranges reuse them. Keep a0 fixed for the ABI return v0. */
     if (!require_i64 && out_phys_map) {
-        static const uint8_t phys_pool[8] = {10, 11, 12, 13, 14, 15, 16, 17};
+        static const uint8_t phys_pool[16] = {
+            10, 11, 12, 13, 14, 15, 16, 17,
+            19, 20, 21, 22, 23, 24, 25, 26
+        };
         uint16_t interference[16] = {0};
         uint16_t active_mask = (uint16_t)((1u << (max_reg_used + 1u)) - 1u);
         memset(out_phys_map, 0, 16);
+        if (out_saved_reg_count) *out_saved_reg_count = 0;
         live_in[0] |= (uint16_t)((num_args >= 16) ? 0xFFFFu : ((1u << num_args) - 1u));
 
         for (uint16_t i = 0; i < count; ++i) {
@@ -2744,13 +2749,13 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
                     if (interference[v] & (uint16_t)(1u << n)) {
                         degree++;
                         if (colored[n]) {
-                            for (uint8_t c = 0; c < 8; ++c)
+                            for (uint8_t c = 0; c < 16; ++c)
                                 if (out_phys_map[n] == phys_pool[c]) neighbor_colors |= (uint16_t)(1u << c);
                         }
                     }
                 }
                 uint8_t saturation = 0;
-                for (uint8_t c = 0; c < 8; ++c)
+                for (uint8_t c = 0; c < 16; ++c)
                     if (neighbor_colors & (uint16_t)(1u << c)) saturation++;
                 if (best < 0 || saturation > best_sat ||
                     (saturation == best_sat && degree > best_degree)) {
@@ -2763,19 +2768,26 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             uint16_t unavailable = 0;
             for (uint8_t n = 0; n <= max_reg_used; ++n) {
                 if (!(interference[best] & (uint16_t)(1u << n)) || !colored[n]) continue;
-                for (uint8_t c = 0; c < 8; ++c)
+                for (uint8_t c = 0; c < 16; ++c)
                     if (out_phys_map[n] == phys_pool[c]) unavailable |= (uint16_t)(1u << c);
             }
             uint8_t chosen = 0xFF;
-            for (uint8_t c = 0; c < 8; ++c) {
+            for (uint8_t c = 0; c < 16; ++c) {
                 if (!(unavailable & (uint16_t)(1u << c))) { chosen = c; break; }
             }
             if (chosen == 0xFF) return false;
             out_phys_map[best] = phys_pool[chosen];
             colored[best] = 1u;
         }
-        for (uint8_t v = 0; v <= max_reg_used; ++v)
+        uint8_t max_saved = 0;
+        for (uint8_t v = 0; v <= max_reg_used; ++v) {
             if (!colored[v]) return false;
+            if (out_phys_map[v] >= 19u) {
+                const uint8_t count = (uint8_t)(out_phys_map[v] - 18u);
+                if (count > max_saved) max_saved = count;
+            }
+        }
+        if (out_saved_reg_count) *out_saved_reg_count = max_saved;
     }
 
     if (out_cmp_fuse_offsets && out_cmp_fuse_count) {
@@ -2947,6 +2959,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     uint16_t no_spill_cmp_fuse_count = 0;
     uint8_t no_spill_i64_mask = 0xFF;
     uint8_t no_spill_phys_map[16] = {0};
+    uint8_t no_spill_i32_saved_reg_count = 0;
     // Use the actual function signature: arguments are live at entry; the verifier
     // adds any non-argument vregs that are read before their first definition.
     uint8_t no_spill_num_args = 0;
@@ -2968,24 +2981,27 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         /* The current RISC-V emitter still uses a fixed v0..v7 physical
            assignment. Do not admit v8..v15 until the allocator owns their
            lifetimes and high-half interference as well as their I32 mapping. */
-        max_reg_used <= 7 &&
+        max_reg_used <= 15 &&
         num_virtual_regs > max_reg_used &&
         num_virtual_regs <= 16 &&
         jit_riscv_supports_mixed_i64_no_spill(body, max_reg_used, no_spill_num_args,
                                                !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
-                                               &no_spill_i64_mask, no_spill_phys_map);
+                                               &no_spill_i64_mask, no_spill_phys_map,
+                                               &no_spill_i32_saved_reg_count);
     /* I32 values have no live high-word register in this allocation class.
        The public return materializes a zero high word directly to Value[]. */
     if (no_spill_fastpath && i32_only) no_spill_i32_high_clear_mask = 0;
 
     const bool no_spill_stackless = no_spill_fastpath &&
-        (i32_only ? max_reg_used <= 7 : max_reg_used <= 6) && frame_size == 0 &&
+        (i32_only ? no_spill_i32_saved_reg_count == 0 : max_reg_used <= 6) && frame_size == 0 &&
         (i32_only || (!(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40)));
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
-    const bool no_spill_internal_abi = no_spill_stackless && no_spill_num_args <= 4 && no_spill_num_returns <= 1;
-    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless && !i32_only ?
-        (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0)) : 0;
+    const bool no_spill_internal_abi = no_spill_stackless && max_reg_used <= 7 &&
+        no_spill_num_args <= 4 && no_spill_num_returns <= 1;
+    uint8_t no_spill_saved_reg_count = no_spill_fastpath ?
+        (i32_only ? no_spill_i32_saved_reg_count :
+         (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0))) : 0;
     const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << no_spill_num_args) - 1u);
     const uint16_t no_spill_entry_load_mask = (uint16_t)(no_spill_arg_mask | no_spill_zero_mask);
 
