@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "espb_jit_ir.h"
 #include "espb_jit_analysis.h"
+#include "arch/jit_riscv_ssa_alloc.h"
 
 static bool has(const uint64_t *bits, uint16_t value)
 {
@@ -995,6 +996,58 @@ int main(void)
             4, 1, defs, offsets, frontier_blocks, edge_count,
             phi_mask, worklist, queued));
         assert(phi_mask[1] == 1u);
+    }
+
+    /* RISC-V SSA allocator: ABI reservation, call preservation and spilling. */
+    {
+        const EspbJitIRLiveInterval ranges[] = {
+            {0, 10, 1, 32, 0, 0},
+            {1, 5, 1, 32, 0, 0},
+            {2, 4, 1, 32, 0, 0}
+        };
+        const uint8_t crosses_call[] = {0, 0, 0};
+        const uint8_t pool[] = {10, 11, 19};
+        uint16_t order[3], active[3], spill_slots[3], spill_count = 0;
+        uint8_t physical[3];
+        uint32_t used_callee = 0;
+        assert(espb_riscv_ssa_allocate_i32(
+            ranges, 3, crosses_call, pool, 3, (UINT32_C(1) << 19),
+            true, 10, order, 3, active, 3, physical, 3, spill_slots, 3,
+            &spill_count, &used_callee));
+        assert(spill_count == 1u);
+        assert(physical[0] == ESPB_RISCV_SSA_NO_PHYS && spill_slots[0] == 0u);
+        assert(physical[1] == 19u && physical[2] == 11u);
+        assert(used_callee == (UINT32_C(1) << 19));
+
+        {
+            const EspbJitIRLiveInterval call_ranges[] = {
+                {0, 10, 1, 32, 0, 0}, {1, 3, 1, 32, 0, 0}
+            };
+            const uint8_t call_flags[] = {1, 0};
+            const uint8_t call_pool[] = {10, 11, 19, 20};
+            uint16_t call_order[2], call_active[2], call_spills[2], call_spill_count;
+            uint8_t call_phys[2];
+            uint32_t call_saved;
+            assert(espb_riscv_ssa_allocate_i32(
+                call_ranges, 2, call_flags, call_pool, 4,
+                (UINT32_C(1) << 19) | (UINT32_C(1) << 20),
+                true, 10, call_order, 2, call_active, 2, call_phys, 2,
+                call_spills, 2, &call_spill_count, &call_saved));
+            assert(call_spill_count == 0u);
+            assert(call_phys[0] == 19u && call_phys[1] == 11u);
+            assert(call_saved == (UINT32_C(1) << 19));
+        }
+        {
+            EspbJitIRLiveInterval unsupported[] = {{0, 1, 1, 64, 0, 0}};
+            const uint8_t one_call[] = {0}, one_pool[] = {11};
+            uint16_t one_order[1], one_active[1], one_spill[1], one_spill_count;
+            uint8_t one_phys[1];
+            uint32_t one_saved;
+            assert(!espb_riscv_ssa_allocate_i32(
+                unsupported, 1, one_call, one_pool, 1, 0, false, 0,
+                one_order, 1, one_active, 1, one_phys, 1, one_spill, 1,
+                &one_spill_count, &one_saved));
+        }
     }
 
     puts("ESPB JIT IR liveness tests: PASS");

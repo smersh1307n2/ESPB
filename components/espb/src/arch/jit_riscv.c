@@ -18,6 +18,7 @@
 #include "espb_interpreter_common_types.h"
 #include "espb_jit_analysis.h"
 #include "espb_jit_ir.h"
+#include "jit_riscv_ssa_alloc.h"
 #include <alloca.h>
 #include "espb_api.h"
 #include "espb_interpreter_runtime_oc.h"
