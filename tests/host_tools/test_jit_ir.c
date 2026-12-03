@@ -281,20 +281,22 @@ int main(void)
     {
         const EspbJitAnalysisInsn decoded[] = {
             { .read_mask = (uint16_t)(1u << 3), .write_mask = (uint16_t)(1u << 4),
-              .opcode = 0x21, .dst_reg = 4, .src_reg = {3, 3, 0},
-              .src_count = 2, .dst_valid = 1 },
-            { .write_mask = (uint16_t)(1u << 5), .opcode = 0x18,
-              .dst_reg = 5, .src_count = 0, .dst_valid = 1 },
+              .decoded = {.opcode = 0x21, .result_reg = {4, 0},
+                          .operand_reg = {3, 3, 0}, .operand_count = 2,
+                          .result_count = 1} },
+            { .write_mask = (uint16_t)(1u << 5),
+              .decoded = {.opcode = 0x18, .result_reg = {5, 0},
+                          .result_count = 1} },
         };
         assert(espb_jit_analysis_validate_operands(decoded, 2, 5));
         {
             EspbJitAnalysisInsn invalid[2];
             invalid[0] = decoded[0];
             invalid[1] = decoded[1];
-            invalid[0].src_reg[1] = 2; /* mask omitted a real source */
+            invalid[0].decoded.operand_reg[1] = 2; /* mask omitted a real source */
             assert(!espb_jit_analysis_validate_operands(invalid, 2, 5));
             invalid[0] = decoded[0];
-            invalid[0].dst_reg = 6; /* destination and write set disagree */
+            invalid[0].decoded.result_reg[0] = 6; /* destination and write set disagree */
             assert(!espb_jit_analysis_validate_operands(invalid, 2, 6));
         }
     }
@@ -306,24 +308,22 @@ int main(void)
         EspbJitAnalysisInsn insn = {
             .high_read_mask = (uint8_t)(1u << 3),
             .i64_mask = (uint8_t)(1u << 4),
-            .dst_reg = 4,
-            .src_reg = {3, 3, 0},
-            .src_count = 2,
-            .dst_valid = 1
+            .decoded = {.result_reg = {4, 0}, .operand_reg = {3, 3, 0},
+                        .operand_count = 2, .result_count = 1}
         };
         assert(espb_jit_analysis_materialize_widths(&insn, 7));
-        assert(insn.src_width[0] == 64 && insn.src_width[1] == 64);
-        assert(insn.dst_width == 64);
+        assert(insn.decoded.operand_width[0] == 64 && insn.decoded.operand_width[1] == 64);
+        assert(insn.decoded.result_width[0] == 64);
         /* A branch to code end synthesizes the function result operand after
            opcode decoding; width materialization must happen after that. */
-        insn.branch_kind = 2;
-        insn.src_reg[0] = 0;
-        insn.src_count = 1;
+        insn.decoded.branch_kind = 2;
+        insn.decoded.operand_reg[0] = 0;
+        insn.decoded.operand_count = 1;
         insn.high_read_mask = 1u;
         assert(espb_jit_analysis_materialize_widths(&insn, 7));
-        assert(insn.src_width[0] == 64);
-        insn.src_reg[1] = 8;
-        insn.src_count = 2;
+        assert(insn.decoded.operand_width[0] == 64);
+        insn.decoded.operand_reg[1] = 8;
+        insn.decoded.operand_count = 2;
         assert(!espb_jit_analysis_materialize_widths(&insn, 7));
     }
 
