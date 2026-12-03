@@ -48,7 +48,6 @@
 
 #include "espb_jit.h"
 #include "espb_interpreter_common_types.h"
-#include "espb_jit_analysis.h"
 #include "espb_jit_dispatcher.h"
 #include "espb_jit_import_call.h"
 #include "espb_jit_globals.h"
@@ -3348,8 +3347,6 @@ typedef struct {
 /* Large bytecode/liveness scratch is heap-backed to keep the ESP32 task stack bounded. */
 typedef struct {
     XtensaNoSpillInsn insns[256];
-    EspbJitAnalysisInsn analysis[256];
-    uint16_t cfg_queue[256];
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
     uint8_t reachable[(256u + 7u) / 8u];
@@ -4368,19 +4365,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!found) XNS_RETURN_FALSE();
     }
 
-    /* Use the shared architecture-neutral CFG walker. Xtensa retains its
-       own decoder and per-half dataflow because its ABI tracks Value halves. */
-    for (uint16_t i = 0; i < count; ++i) {
-        scratch->analysis[i].offset = insns[i].offset;
-        scratch->analysis[i].target_offset = insns[i].target_offset;
-        scratch->analysis[i].target_index = insns[i].target_index;
-        scratch->analysis[i].branch_kind = insns[i].branch_kind;
-    }
-    if (!espb_jit_analysis_build_reachable(scratch->analysis, count,
-                                            reachable, scratch->cfg_queue))
-        XNS_RETURN_FALSE();
-
     /* Forward must-analysis: identify low/high halves read before a definite write. */
+    XNS_BIT_SET(reachable, 0u);
     bool changed = true;
     unsigned iterations = 0;
     while (changed && iterations++ < MAX_INSNS * 9u) {
