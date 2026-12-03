@@ -587,11 +587,11 @@ int main(void)
        and the join consumes it. */
     {
         const EspbJitIRDecodedInsn decoded[6] = {
-            {.opcode = 0x00, .operand_count = 0, .result_count = 0},
+            {.opcode = 0x00, .operand_count = 0, .result_count = 0, .target_index = -1},
             {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
              .operand_width = {32, 0, 0}, .branch_kind = 2, .target_index = 4},
             {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
-             .result_width = {32, 0}},
+             .result_width = {32, 0}, .target_index = -1},
             {.opcode = 0x02, .branch_kind = 1, .target_index = 5},
             {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
              .result_width = {32, 0}},
@@ -670,15 +670,15 @@ int main(void)
     {
         const EspbJitIRDecodedInsn decoded[7] = {
             {.opcode = 0x18, .result_count = 1, .result_reg = {0, 0},
-             .result_width = {32, 0}},
+             .result_width = {32, 0}, .target_index = -1},
             {.opcode = 0x02, .branch_kind = 1, .target_index = 2},
             {.opcode = 0x21, .operand_count = 1, .operand_reg = {0, 0, 0},
-             .operand_width = {32, 0, 0}},
+             .operand_width = {32, 0, 0}, .target_index = -1},
             {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
              .operand_width = {32, 0, 0}, .branch_kind = 2, .target_index = 6},
             {.opcode = 0x40, .operand_count = 1, .result_count = 1,
              .operand_reg = {0, 0, 0}, .result_reg = {0, 0},
-             .operand_width = {32, 0, 0}, .result_width = {32, 0}},
+             .operand_width = {32, 0, 0}, .result_width = {32, 0}, .target_index = -1},
             {.opcode = 0x02, .branch_kind = 1, .target_index = 2},
             {.opcode = 0x0F, .operand_count = 1, .operand_reg = {0, 0, 0},
              .operand_width = {32, 0, 0}, .branch_kind = 3, .target_index = -1}
