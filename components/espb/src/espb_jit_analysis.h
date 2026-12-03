@@ -77,6 +77,69 @@ static inline bool espb_jit_analysis_build_reachable(const EspbJitAnalysisInsn *
 }
 
 /*
+ * Forward definite-initialization analysis. A bit is set at an instruction
+ * only when that virtual register is initialized on every reachable path.
+ * All work arrays are supplied by the caller.
+ */
+static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *insns,
+                                                    uint16_t count,
+                                                    const uint8_t *reachable,
+                                                    uint16_t entry_mask,
+                                                    uint16_t *in_mask,
+                                                    uint8_t *initialized)
+{
+    if (!insns || !reachable || !in_mask || !initialized || count == 0) return false;
+    memset(in_mask, 0, (size_t)count * sizeof(*in_mask));
+    memset(initialized, 0, (size_t)((count + 7u) / 8u));
+    in_mask[0] = entry_mask;
+    espb_jit_analysis_set_reachable(initialized, 0);
+
+    bool changed = true;
+    uint32_t iterations = 0;
+    const uint32_t iteration_limit = (uint32_t)count * 9u;
+    while (changed && iterations++ < iteration_limit) {
+        changed = false;
+        for (uint16_t i = 0; i < count; ++i) {
+            if (!espb_jit_analysis_reachable(reachable, i) ||
+                !espb_jit_analysis_reachable(initialized, i)) continue;
+
+            const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
+            int16_t successors[2] = {-1, -1};
+            uint8_t successor_count = 0;
+            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2)
+                successors[successor_count++] = insns[i].target_index;
+            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+                (uint16_t)(i + 1u) < count)
+                successors[successor_count++] = (int16_t)(i + 1u);
+
+            for (uint8_t edge = 0; edge < successor_count; ++edge) {
+                const int16_t dst = successors[edge];
+                if (dst < 0 || dst >= (int16_t)count ||
+                    !espb_jit_analysis_reachable(reachable, (uint16_t)dst)) continue;
+
+                if (!espb_jit_analysis_reachable(initialized, (uint16_t)dst)) {
+                    espb_jit_analysis_set_reachable(initialized, (uint16_t)dst);
+                    in_mask[dst] = out;
+                    changed = true;
+                } else {
+                    const uint16_t merged = (uint16_t)(in_mask[dst] & out);
+                    if (merged != in_mask[dst]) {
+                        in_mask[dst] = merged;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if (changed) return false;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (espb_jit_analysis_reachable(reachable, i) &&
+            !espb_jit_analysis_reachable(initialized, i)) return false;
+    }
+    return true;
+}
+
+/*
  * Backward liveness for the upper 32-bit halves of virtual registers.
  * The caller may reuse the same storage after extracting the result.
  */
