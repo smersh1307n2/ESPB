@@ -3618,6 +3618,11 @@ static void xtensa_try_ssa_analysis_only(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
     uint8_t max_reg, const XtensaNoSpillMap *legacy_map)
 {
+#if !ESPB_JIT_DEBUG
+    /* Keep experimental SSA analysis off the production compile path. */
+    (void)legacy; (void)instruction_count; (void)max_reg; (void)legacy_map;
+    return;
+#endif
     if (!legacy || !legacy_map || instruction_count == 0u ||
         instruction_count > 16u || max_reg > 7u) return;
     XtensaSsaAnalysisScratch *scratch =

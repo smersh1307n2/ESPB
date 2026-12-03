@@ -2422,6 +2422,11 @@ static void jit_riscv_try_ssa_analysis_only(
     const EspbJitAnalysisInsn *insns, uint16_t instruction_count,
     uint8_t max_reg_used, uint8_t num_args)
 {
+#if !defined(ESPB_JIT_DEBUG) || !ESPB_JIT_DEBUG
+    /* Keep experimental SSA analysis off the production compile path. */
+    (void)insns; (void)instruction_count; (void)max_reg_used; (void)num_args;
+    return;
+#endif
     if (!insns || instruction_count == 0u || instruction_count > 16u ||
         max_reg_used > 7u || num_args > 8u) return;
     RiscvSsaAnalysisScratch *scratch =
