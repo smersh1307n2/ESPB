@@ -940,6 +940,33 @@ int main(void)
                compact_idom[3] == 1u);
     }
 
+    /* Sparse frontier preserves the loop-header self-frontier edge. */
+    {
+        const EspbJitIRBlock loop_cfg[] = {
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, 2, 3},
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+        };
+        uint8_t visited[4], stack_edge[4];
+        uint16_t stack[4], postorder[4], rpo_index[4], idom[4], marks[4];
+        uint16_t frontier_blocks[4], phi_mask[4], defs[4] = {0, 0, 1, 0};
+        uint16_t worklist[4];
+        uint8_t queued[4];
+        uint32_t offsets[5], cursor[4], edge_count = 0;
+        assert(espb_jit_ir_compute_cfg_dominance_sparse(
+            loop_cfg, 4, visited, stack, stack_edge, postorder, rpo_index,
+            idom, offsets, 5, frontier_blocks, 4, marks, 4, cursor, 4,
+            &edge_count));
+        assert(idom[1] == 0u && idom[2] == 1u && idom[3] == 1u);
+        assert(edge_count == 1u && offsets[2] == 0u && offsets[3] == 1u);
+        assert(frontier_blocks[0] == 1u);
+        assert(espb_jit_ir_place_phis_sparse(
+            4, 1, defs, offsets, frontier_blocks, edge_count,
+            phi_mask, worklist, queued));
+        assert(phi_mask[1] == 1u);
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }

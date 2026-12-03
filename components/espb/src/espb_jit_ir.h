@@ -1682,10 +1682,10 @@ static inline bool espb_jit_ir_rename_registers(
 /*
  * Caller-owned workspace for the complete decoder-record -> CFG -> SSA path.
  * Allocate block arrays for block_capacity, instruction arrays for
- * instruction_count, out_values for block_capacity * register_count,
- * frontier for block_capacity * ceil(block_capacity/64) words. Immediate
- * dominators use O(block_capacity) caller-owned scratch, and PHI/value
- * arrays at their explicitly supplied capacities. No staging decoded array,
+ * instruction_count, out_values for block_capacity * register_count, CSR
+ * offsets/cursors/marks for block_capacity, and frontier IDs up to the
+ * explicit frontier_edge_capacity. Immediate dominators use O(block_capacity)
+ * scratch; sparse frontier storage scales with actual frontier edges. No staging decoded array,
  * heap allocation, recursion, or VLA is used.
  */
 typedef struct {
