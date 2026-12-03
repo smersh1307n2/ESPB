@@ -280,6 +280,121 @@ static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
  * read_mask is retained for legacy dataflow, but it must agree with the
  * ordered source list (including repeated operands such as x = x + x).
  */
+
+/* Compact architecture-neutral basic blocks built from decoded branch metadata. */
+#define ESPB_JIT_ANALYSIS_NO_BLOCK UINT16_MAX
+
+typedef struct {
+    uint16_t first_insn;
+    uint16_t insn_count;
+    uint16_t succ0;
+    uint16_t succ1;
+} EspbJitAnalysisBlock;
+
+/*
+ * Partition a decoded instruction stream into reachable basic blocks.
+ * All arrays are caller-owned and sized for count:
+ * reachable/leaders: ceil(count / 8) bytes
+ * queue/insn_to_block/blocks: count entries
+ * A target_index of -1 on a branch denotes a function-exit edge.
+ */
+static inline bool espb_jit_analysis_build_blocks(
+    const uint8_t *branch_kind, const int16_t *target_index, uint16_t count,
+    uint8_t *reachable, uint16_t *queue, uint8_t *leaders,
+    uint16_t *insn_to_block, EspbJitAnalysisBlock *blocks,
+    uint16_t block_capacity, uint16_t *out_block_count)
+{
+    if (out_block_count) *out_block_count = 0;
+    if (!branch_kind || !target_index || !reachable || !queue || !leaders ||
+        !insn_to_block || !blocks || !out_block_count ||
+        count == 0 || count == UINT16_MAX || block_capacity == 0) return false;
+
+    const size_t bit_bytes = ((size_t)count + 7u) / 8u;
+    memset(leaders, 0, bit_bytes);
+    for (uint16_t i = 0; i < count; ++i) {
+        const uint8_t kind = branch_kind[i];
+        const int16_t target = target_index[i];
+        if (kind > 3u) return false;
+        if ((kind == 1u || kind == 2u) && target >= 0 &&
+            (uint16_t)target >= count) return false;
+        if (kind != 1u && kind != 2u && target >= 0) return false;
+    }
+
+    if (!espb_jit_analysis_build_reachable_edges(branch_kind, target_index,
+                                                  count, reachable, queue))
+        return false;
+
+    espb_jit_analysis_set_reachable(leaders, 0);
+    for (uint16_t i = 0; i < count; ++i) {
+        if (!espb_jit_analysis_reachable(reachable, i)) continue;
+        const uint8_t kind = branch_kind[i];
+        if ((kind == 1u || kind == 2u) && target_index[i] >= 0)
+            espb_jit_analysis_set_reachable(leaders, (uint16_t)target_index[i]);
+        if ((kind == 1u || kind == 2u || kind == 3u) &&
+            (uint16_t)(i + 1u) < count &&
+            espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1u)))
+            espb_jit_analysis_set_reachable(leaders, (uint16_t)(i + 1u));
+    }
+
+    for (uint16_t i = 0; i < count; ++i)
+        insn_to_block[i] = ESPB_JIT_ANALYSIS_NO_BLOCK;
+
+    uint16_t block_count = 0;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (!espb_jit_analysis_reachable(reachable, i) ||
+            !espb_jit_analysis_reachable(leaders, i)) continue;
+        if (block_count >= block_capacity) return false;
+
+        const uint16_t block_id = block_count++;
+        EspbJitAnalysisBlock *block = &blocks[block_id];
+        block->first_insn = i;
+        block->insn_count = 0;
+        block->succ0 = ESPB_JIT_ANALYSIS_NO_BLOCK;
+        block->succ1 = ESPB_JIT_ANALYSIS_NO_BLOCK;
+
+        uint16_t cursor = i;
+        while (cursor < count &&
+               espb_jit_analysis_reachable(reachable, cursor) &&
+               (cursor == i || !espb_jit_analysis_reachable(leaders, cursor))) {
+            insn_to_block[cursor] = block_id;
+            ++block->insn_count;
+            const uint8_t kind = branch_kind[cursor];
+            if (kind != 0u || (uint16_t)(cursor + 1u) >= count) break;
+            ++cursor;
+        }
+    }
+
+    for (uint16_t b = 0; b < block_count; ++b) {
+        EspbJitAnalysisBlock *block = &blocks[b];
+        const uint16_t last = (uint16_t)(block->first_insn +
+                                         block->insn_count - 1u);
+        const uint8_t kind = branch_kind[last];
+        uint16_t target_block = ESPB_JIT_ANALYSIS_NO_BLOCK;
+        uint16_t fallthrough_block = ESPB_JIT_ANALYSIS_NO_BLOCK;
+
+        if ((kind == 1u || kind == 2u) && target_index[last] >= 0) {
+            target_block = insn_to_block[(uint16_t)target_index[last]];
+            if (target_block == ESPB_JIT_ANALYSIS_NO_BLOCK) return false;
+        }
+        if ((kind == 0u || kind == 2u) && (uint16_t)(last + 1u) < count &&
+            espb_jit_analysis_reachable(reachable, (uint16_t)(last + 1u))) {
+            fallthrough_block = insn_to_block[(uint16_t)(last + 1u)];
+            if (fallthrough_block == ESPB_JIT_ANALYSIS_NO_BLOCK) return false;
+        }
+
+        if (kind == 0u) block->succ0 = fallthrough_block;
+        else if (kind == 1u) block->succ0 = target_block;
+        else if (kind == 2u) {
+            block->succ0 = target_block;
+            if (fallthrough_block != target_block)
+                block->succ1 = fallthrough_block;
+        }
+    }
+
+    *out_block_count = block_count;
+    return block_count != 0u;
+}
+
 static inline bool espb_jit_analysis_validate_operands(const EspbJitAnalysisInsn *insns,
                                                         uint16_t count,
                                                         uint8_t max_reg)

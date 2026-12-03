@@ -185,6 +185,46 @@ int main(void)
         }
     }
 
+
+    /* Shared CFG builder: decoded diamond, loop backedge, and bad target. */
+    {
+        const uint8_t kinds[] = {2, 1, 0, 3};
+        const int16_t targets[] = {2, 3, -1, -1};
+        uint8_t reachable[1], leaders[1];
+        uint16_t queue[4], map[4], block_count = 0;
+        EspbJitAnalysisBlock blocks[4];
+        assert(espb_jit_analysis_build_blocks(kinds, targets, 4,
+            reachable, queue, leaders, map, blocks, 4, &block_count));
+        assert(block_count == 4);
+        assert(map[0] == 0 && map[1] == 1 && map[2] == 2 && map[3] == 3);
+        assert(blocks[0].succ0 == 2 && blocks[0].succ1 == 1);
+        assert(blocks[1].succ0 == 3);
+        assert(blocks[2].succ0 == 3);
+        assert(blocks[3].succ0 == ESPB_JIT_ANALYSIS_NO_BLOCK);
+
+        {
+            const uint8_t loop_kinds[] = {0, 2, 3};
+            const int16_t loop_targets[] = {-1, 1, -1};
+            uint8_t loop_reachable[1], loop_leaders[1];
+            uint16_t loop_queue[3], loop_map[3], loop_count = 0;
+            EspbJitAnalysisBlock loop_blocks[3];
+            assert(espb_jit_analysis_build_blocks(loop_kinds, loop_targets, 3,
+                loop_reachable, loop_queue, loop_leaders, loop_map,
+                loop_blocks, 3, &loop_count));
+            assert(loop_count == 3);
+            assert(loop_blocks[0].succ0 == 1);
+            assert(loop_blocks[1].succ0 == 1 && loop_blocks[1].succ1 == 2);
+            assert(loop_blocks[2].succ0 == ESPB_JIT_ANALYSIS_NO_BLOCK);
+        }
+        {
+            const uint8_t bad_kinds[] = {1, 3};
+            const int16_t bad_targets[] = {9, -1};
+            assert(!espb_jit_analysis_build_blocks(bad_kinds, bad_targets, 2,
+                reachable, queue, leaders, map, blocks, 4, &block_count));
+            assert(block_count == 0);
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
