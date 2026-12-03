@@ -140,6 +140,7 @@ set(ESPB_NATIVE_SOURCE_TESTS
     "${ESPB_REPO_ROOT}/tests/jit_bench/03_memory.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/04_calls.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/05_mul_imm.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/06_ssa_leaf.c"
 )
 
 idf_component_register(
@@ -183,4 +184,9 @@ set_source_files_properties(
 set_source_files_properties(
     "${ESPB_REPO_ROOT}/tests/jit_bench/05_mul_imm.c"
     PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_mul_imm"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/06_ssa_leaf.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_ssa_leaf_body"
 )
