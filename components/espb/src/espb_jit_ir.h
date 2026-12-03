@@ -585,6 +585,79 @@ static inline bool espb_jit_ir_place_phis(
 
 
 
+/*
+ * Common decoded-instruction contract shared by architecture frontends.
+ * Register IDs remain bytecode-register numbers until SSA renaming; widths
+ * travel beside the logical IR so lowering never has to reconstruct them from
+ * lossy read/write masks. A decoded instruction may define up to two results.
+ */
+typedef struct {
+    uint8_t opcode;
+    uint8_t operand_count;
+    uint8_t result_count;
+    uint8_t operand_reg[3];
+    uint8_t result_reg[2];
+    uint8_t operand_width[3]; /* 32 or 64 bits */
+    uint8_t result_width[2];  /* 32 or 64 bits */
+} EspbJitIRDecodedInsn;
+
+typedef struct {
+    uint8_t operand_width[3];
+    uint8_t result_width[2];
+} EspbJitIRInsnSemantics;
+
+/* Convert architecture-decoded register operands into the common IR input.
+ * This is intentionally a representation conversion only: CFG construction,
+ * SSA renaming, and physical-register policy remain separate stages.
+ */
+static inline bool espb_jit_ir_lower_decoded_insns(
+    const EspbJitIRDecodedInsn *decoded, uint16_t count,
+    uint8_t register_count, EspbJitIRInsn *insns,
+    EspbJitIRInsnSemantics *semantics)
+{
+    if (!decoded || !insns || !semantics || count == 0 ||
+        register_count == 0 || register_count > 16u) return false;
+
+    for (uint16_t i = 0; i < count; ++i) {
+        const EspbJitIRDecodedInsn *src = &decoded[i];
+        if (src->operand_count > 3u || src->result_count > 2u) return false;
+
+        EspbJitIRInsn *dst = &insns[i];
+        dst->result = ESPB_JIT_IR_NO_VALUE;
+        dst->operand[0] = ESPB_JIT_IR_NO_VALUE;
+        dst->operand[1] = ESPB_JIT_IR_NO_VALUE;
+        dst->operand[2] = ESPB_JIT_IR_NO_VALUE;
+        dst->operand_count = src->operand_count;
+        dst->opcode = src->opcode;
+        dst->flags = 0;
+        dst->reserved = 0;
+        dst->result2 = ESPB_JIT_IR_NO_VALUE;
+        memset(&semantics[i], 0, sizeof(semantics[i]));
+
+        for (uint8_t op = 0; op < src->operand_count; ++op) {
+            if (src->operand_reg[op] >= register_count ||
+                (src->operand_width[op] != 32u &&
+                 src->operand_width[op] != 64u)) return false;
+            dst->operand[op] = src->operand_reg[op];
+            semantics[i].operand_width[op] = src->operand_width[op];
+        }
+        for (uint8_t result = 0; result < src->result_count; ++result) {
+            const uint8_t reg = src->result_reg[result];
+            if (reg >= register_count ||
+                (src->result_width[result] != 32u &&
+                 src->result_width[result] != 64u) ||
+                (result != 0u && reg == src->result_reg[0])) return false;
+            if (result == 0u) dst->result = reg;
+            else {
+                dst->flags = ESPB_JIT_IR_INSN_HAS_RESULT2;
+                dst->result2 = reg;
+            }
+            semantics[i].result_width[result] = src->result_width[result];
+        }
+    }
+    return true;
+}
+
 /* Collect per-block definitions from register-number instruction records. */
 static inline bool espb_jit_ir_collect_def_masks(
     const EspbJitIRBlock *blocks, uint16_t block_count,

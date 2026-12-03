@@ -432,6 +432,59 @@ int main(void)
                                                loop_reachable));
     }
 
+    /* normalized decoded-instruction ABI: Xtensa dual-result and RISC-V
+       single-result records preserve ordered registers and operand widths. */
+    {
+        const EspbJitIRDecodedInsn decoded[] = {
+            {
+                .opcode = 0xD5, .operand_count = 3, .result_count = 2,
+                .operand_reg = {1, 2, 3}, .result_reg = {4, 5},
+                .operand_width = {64, 64, 32}, .result_width = {64, 32}
+            },
+            {
+                .opcode = 0x21, .operand_count = 2, .result_count = 1,
+                .operand_reg = {6, 6, 0}, .result_reg = {7, 0},
+                .operand_width = {32, 32, 0}, .result_width = {32, 0}
+            },
+            {
+                .opcode = 0x18, .operand_count = 0, .result_count = 1,
+                .result_reg = {8, 0}, .result_width = {32, 0}
+            }
+        };
+        EspbJitIRInsn lowered[3];
+        EspbJitIRInsnSemantics semantics[3];
+        assert(espb_jit_ir_lower_decoded_insns(
+            decoded, 3, 9, lowered, semantics));
+        assert(lowered[0].operand_count == 3 && lowered[0].operand[0] == 1 &&
+               lowered[0].operand[1] == 2 && lowered[0].operand[2] == 3);
+        assert(lowered[0].result == 4 &&
+               (lowered[0].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) &&
+               lowered[0].result2 == 5);
+        assert(semantics[0].operand_width[0] == 64 &&
+               semantics[0].operand_width[2] == 32 &&
+               semantics[0].result_width[0] == 64 &&
+               semantics[0].result_width[1] == 32);
+        assert(lowered[1].operand[0] == 6 && lowered[1].operand[1] == 6 &&
+               lowered[1].result == 7 && lowered[1].flags == 0 &&
+               lowered[1].result2 == ESPB_JIT_IR_NO_VALUE);
+        assert(lowered[2].operand_count == 0 && lowered[2].result == 8);
+        {
+            EspbJitIRDecodedInsn invalid[3];
+            memcpy(invalid, decoded, sizeof(decoded));
+            invalid[0].result_reg[1] = invalid[0].result_reg[0];
+            assert(!espb_jit_ir_lower_decoded_insns(
+                invalid, 3, 9, lowered, semantics));
+            memcpy(invalid, decoded, sizeof(decoded));
+            invalid[0].operand_width[1] = 16;
+            assert(!espb_jit_ir_lower_decoded_insns(
+                invalid, 3, 9, lowered, semantics));
+            memcpy(invalid, decoded, sizeof(decoded));
+            invalid[2].result_reg[0] = 9;
+            assert(!espb_jit_ir_lower_decoded_insns(
+                invalid, 3, 9, lowered, semantics));
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
