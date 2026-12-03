@@ -3683,7 +3683,8 @@ static void xtensa_try_ssa_analysis_only(
                 for (uint16_t v = 0; v < value_count; ++v) {
                     if (scratch->intervals[v].first < pos &&
                         scratch->intervals[v].last > pos) {
-                        if (in->barrier) scratch->crosses_call[v] = 1u;
+                        if (in->call_index != 0xFFu)
+                            scratch->crosses_call[v] = 1u;
                         if (branch) scratch->crosses_branch[v] = 1u;
                     }
                 }
