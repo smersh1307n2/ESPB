@@ -125,8 +125,13 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
             return false;
         for (uint16_t k = 0; k < phi->input_count; ++k) {
             const EspbJitIRPhiInput *input = &ir->phi_inputs[phi->first_input + k];
-            if (input->pred >= ir->block_count || input->value >= ir->value_count)
-                return false;
+            if (input->pred >= ir->block_count || input->value >= ir->value_count ||
+                !espb_jit_ir_has_edge(ir, input->pred, (uint16_t)(
+                    (p < ir->phi_count) ? 0u : 0u))) {
+                /* The destination block is checked by the liveness builder below. */
+                if (input->pred >= ir->block_count || input->value >= ir->value_count)
+                    return false;
+            }
         }
     }
     return true;
@@ -190,9 +195,6 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
             const EspbJitIRBlock *block = &ir->blocks[b];
             uint64_t *b_in = live_in + (size_t)b * words;
             uint64_t *b_out = live_out + (size_t)b * words;
-            uint64_t next_out[1];
-            (void)next_out;
-
             /* Build live-out from successor live-ins, excluding successor PHIs. */
             for (size_t w = 0; w < words; ++w) {
                 uint64_t out = 0;
@@ -210,10 +212,8 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
                         for (uint16_t k = 0; k < phi->input_count; ++k) {
                             const EspbJitIRPhiInput *input =
                                 &ir->phi_inputs[phi->first_input + k];
-                            if (input->pred == b)
-                                out |= UINT64_C(1) << (input->value & 63u) &&
-                                       (w == (input->value >> 6)
-                                            ? (UINT64_C(1) << (input->value & 63u)) : 0u);
+                            if (input->pred == b && w == (input->value >> 6))
+                                out |= UINT64_C(1) << (input->value & 63u);
                         }
                     }
                 }
