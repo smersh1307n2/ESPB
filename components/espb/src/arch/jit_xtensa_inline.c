@@ -3296,7 +3296,11 @@ typedef struct {
     uint8_t read_hi, write_hi;
     uint8_t i32_write;
     uint8_t src_reg[3]; /* ordered decoded bytecode sources */
+    uint8_t src_width[3]; /* semantic source width: 32 or 64 bits */
     uint8_t src_count;
+    uint8_t dst_reg[2]; /* mapped destinations; multi-result ops stay explicit */
+    uint8_t dst_width[2];
+    uint8_t dst_count;
     uint8_t dst_valid;
     uint8_t branch_kind; /* 0=fallthrough, 1=BR, 2=BR_IF, 3=END */
     uint8_t call_index;  /* 0xFF when this instruction is not a call */
@@ -4341,7 +4345,27 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 XNS_RETURN_FALSE();
         }
 
-        in->dst_valid = (uint8_t)((in->write_lo | in->write_hi) != 0u);
+        /*
+         * Materialize the ordered semantic operands before any allocator
+         * consumes the legacy bitsets. The bitsets remain useful for liveness,
+         * but are sets: they cannot encode duplicate sources or result order.
+         * A source uses the high half iff this opcode reads the full Value.
+         */
+        for (uint8_t si = 0; si < in->src_count; ++si) {
+            const uint8_t sr = in->src_reg[si];
+            in->src_width[si] = (uint8_t)(
+                (sr < 8u && (in->read_hi & (uint8_t)(1u << sr))) ? 64u : 32u);
+        }
+        const uint8_t written = (uint8_t)(in->write_lo | in->write_hi);
+        for (uint8_t vr = 0; vr < 8u; ++vr) {
+            if (!(written & (uint8_t)(1u << vr))) continue;
+            if (in->dst_count >= 2u) XNS_RETURN_FALSE();
+            const uint8_t di = in->dst_count++;
+            in->dst_reg[di] = vr;
+            in->dst_width[di] = (uint8_t)(
+                (in->write_hi & (uint8_t)(1u << vr)) ? 64u : 32u);
+        }
+        in->dst_valid = (uint8_t)(in->dst_count != 0u);
         const uint16_t next = (uint16_t)(pc - body->code);
         in->target_offset = next;
         if (in->branch_kind == 1 || in->branch_kind == 2) {
