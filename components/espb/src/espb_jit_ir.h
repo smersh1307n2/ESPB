@@ -26,6 +26,8 @@ typedef struct {
     uint16_t succ1;
 } EspbJitIRBlock;
 
+#define ESPB_JIT_IR_INSN_HAS_RESULT2 0x01u
+
 typedef struct {
     uint16_t result;
     uint16_t operand[3];
@@ -33,6 +35,9 @@ typedef struct {
     uint8_t opcode;
     uint8_t flags;
     uint8_t reserved;
+    /* Optional second definition for decoded multi-result instructions.
+       It is meaningful only when HAS_RESULT2 is set, preserving old initializers. */
+    uint16_t result2;
 } EspbJitIRInsn;
 
 typedef struct {
@@ -111,6 +116,12 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if (in->operand_count > 3u ||
             (in->result != ESPB_JIT_IR_NO_VALUE && in->result >= ir->value_count))
             return false;
+        if (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2) return false;
+        if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
+            if (in->result2 == ESPB_JIT_IR_NO_VALUE ||
+                in->result2 >= ir->value_count || in->result2 == in->result)
+                return false;
+        }
         for (uint8_t op = 0; op < in->operand_count; ++op)
             if (in->operand[op] == ESPB_JIT_IR_NO_VALUE ||
                 in->operand[op] >= ir->value_count) return false;
@@ -129,6 +140,9 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if (in->result != ESPB_JIT_IR_NO_VALUE &&
             (ir->values[in->result].def_block != owner ||
              ir->values[in->result].def_insn != i)) return false;
+        if ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) &&
+            (ir->values[in->result2].def_block != owner ||
+             ir->values[in->result2].def_insn != i)) return false;
     }
 
     for (uint16_t v = 0; v < ir->value_count; ++v) {
@@ -140,7 +154,9 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
                 value->def_insn >= ir->insn_count ||
                 value->def_insn < block->first_insn ||
                 value->def_insn >= (uint32_t)block->first_insn + block->insn_count ||
-                ir->insns[value->def_insn].result != v)
+                (ir->insns[value->def_insn].result != v &&
+                 !((ir->insns[value->def_insn].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) &&
+                   ir->insns[value->def_insn].result2 == v)))
                 return false;
         } else if (value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) {
             /* Function arguments are definitions at entry-block position 0. */
@@ -250,6 +266,12 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
             }
             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                 const uint16_t value = in->result;
+                b_def[value >> 6] |= UINT64_C(1) << (value & 63u);
+            }
+            if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
+                const uint16_t value = in->result2;
+                if (ir->values[value].def_block != b ||
+                    ir->values[value].def_insn != insn_index) return false;
                 b_def[value >> 6] |= UINT64_C(1) << (value & 63u);
             }
         }

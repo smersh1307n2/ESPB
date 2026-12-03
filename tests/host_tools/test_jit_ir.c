@@ -270,6 +270,55 @@ int main(void)
         }
     }
 
+    /* A decoded instruction may define two independent SSA values.
+       The second result is opt-in so legacy zero-initialized fields stay inert. */
+    {
+        static const EspbJitIRBlock multi_blocks[] = {
+            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        };
+        static const EspbJitIRInsn multi_insns[] = {
+            {
+                .result = 0,
+                .operand = {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE,
+                            ESPB_JIT_IR_NO_VALUE},
+                .operand_count = 0, .opcode = 0x40,
+                .flags = ESPB_JIT_IR_INSN_HAS_RESULT2, .result2 = 1
+            },
+            {
+                .result = 2,
+                .operand = {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE},
+                .operand_count = 1, .opcode = 0x41
+            },
+        };
+        static const EspbJitIRValue multi_values[] = {
+            {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 1, 0, 0},
+        };
+        const EspbJitIR multi_ir = {
+            multi_blocks, multi_insns, NULL, NULL, multi_values,
+            1, 2, 0, 0, 3
+        };
+        uint64_t multi_scratch[3], multi_in[1], multi_out[1];
+        assert(espb_jit_ir_validate(&multi_ir));
+        assert(espb_jit_ir_liveness(&multi_ir, multi_scratch,
+                                    multi_in, multi_out));
+        assert(!has(multi_in, 1));
+        assert(!has(multi_out, 1));
+        {
+            EspbJitIRInsn invalid_insns[2] = {multi_insns[0], multi_insns[1]};
+            EspbJitIRValue invalid_values[3] = {
+                multi_values[0], multi_values[1], multi_values[2]
+            };
+            invalid_insns[0].result2 = 3;
+            EspbJitIR invalid = multi_ir;
+            invalid.insns = invalid_insns;
+            assert(!espb_jit_ir_validate(&invalid));
+            invalid_insns[0].result2 = 1;
+            invalid_values[1].def_insn = 1;
+            invalid.values = invalid_values;
+            assert(!espb_jit_ir_validate(&invalid));
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
