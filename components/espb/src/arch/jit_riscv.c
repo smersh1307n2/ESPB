@@ -2413,7 +2413,7 @@ typedef struct {
     uint32_t block_positions[16];
     EspbJitIRLiveInterval intervals[168];
     uint16_t order[168], active[168], spill_slots[168];
-    uint8_t physical_map[168], crosses_call[168];
+    uint8_t physical_map[168], physical_hi[168], crosses_call[168];
 } RiscvSsaAnalysisScratch;
 _Static_assert(sizeof(RiscvSsaAnalysisScratch) <= 12u * 1024u,
                "bounded SSA analysis scratch exceeds 12 KiB");
@@ -2486,10 +2486,11 @@ static void jit_riscv_try_ssa_analysis_only(
         /* Until call-site positions are part of the decoded ABI, use the
            safe worst-case classification: every live interval crosses calls. */
         memset(scratch->crosses_call, 1, value_count);
-        ready = espb_riscv_ssa_allocate(
+        ready = espb_riscv_ssa_allocate_native(
             scratch->intervals, value_count, scratch->crosses_call,
             scratch->order, 168u, scratch->active, 168u,
-            scratch->physical_map, 168u, scratch->spill_slots, 168u,
+            scratch->physical_map, scratch->physical_hi, 168u,
+            scratch->spill_slots, 168u,
             &spill_count, &used_callee_saved);
     }
 #if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
@@ -2852,8 +2853,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
         *out_cmp_fuse_count = fused;
     }
-    if (!require_i64 && !saw_i64)
-        jit_riscv_try_ssa_analysis_only(insns, count, max_reg_used, num_args);
+    jit_riscv_try_ssa_analysis_only(insns, count, max_reg_used, num_args);
     return true;
 }
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
