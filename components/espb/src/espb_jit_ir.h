@@ -118,18 +118,24 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
                 in->operand[op] >= ir->value_count) return false;
     }
 
-    for (uint16_t p = 0; p < ir->phi_count; ++p) {
-        const EspbJitIRPhi *phi = &ir->phis[p];
-        if (phi->result >= ir->value_count || phi->input_count == 0 ||
-            (uint32_t)phi->first_input + phi->input_count > ir->phi_input_count)
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        if (ir->values[v].def_block >= ir->block_count ||
+            (ir->values[v].def_insn != ESPB_JIT_IR_NO_VALUE &&
+             ir->values[v].def_insn >= ir->insn_count))
             return false;
-        for (uint16_t k = 0; k < phi->input_count; ++k) {
-            const EspbJitIRPhiInput *input = &ir->phi_inputs[phi->first_input + k];
-            if (input->pred >= ir->block_count || input->value >= ir->value_count ||
-                !espb_jit_ir_has_edge(ir, input->pred, (uint16_t)(
-                    (p < ir->phi_count) ? 0u : 0u))) {
-                /* The destination block is checked by the liveness builder below. */
-                if (input->pred >= ir->block_count || input->value >= ir->value_count)
+    }
+
+    for (uint16_t b = 0; b < ir->block_count; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
+            if (phi->result >= ir->value_count || phi->input_count == 0 ||
+                (uint32_t)phi->first_input + phi->input_count > ir->phi_input_count)
+                return false;
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *input = &ir->phi_inputs[phi->first_input + k];
+                if (input->pred >= ir->block_count || input->value >= ir->value_count ||
+                    !espb_jit_ir_has_edge(ir, input->pred, b))
                     return false;
             }
         }
