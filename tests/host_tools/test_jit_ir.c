@@ -37,13 +37,15 @@ int main(void)
             {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
         };
         EspbJitIRInsn reachable_insns[] = {
-            {0x21u, {0u, 1u, ESPB_JIT_IR_NO_VALUE}, 2u, 2u,
-             ESPB_JIT_IR_NO_VALUE, 0u, 0u},
-            {0x0Fu, {2u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1u,
-             ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, 0u, 0u},
+            {2u, {0u, 1u, ESPB_JIT_IR_NO_VALUE}, 2u, 0x21u, 0u, 0u,
+             ESPB_JIT_IR_NO_VALUE},
+            {ESPB_JIT_IR_NO_VALUE,
+             {2u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE},
+             1u, 0x0Fu, 0u, 0u, ESPB_JIT_IR_NO_VALUE},
             /* This trailing END is unreachable after the preceding END. */
-            {0x0Fu, {0u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1u,
-             ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, 0u, 0u}
+            {ESPB_JIT_IR_NO_VALUE,
+             {0u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE},
+             1u, 0x0Fu, 0u, 0u, ESPB_JIT_IR_NO_VALUE}
         };
         const EspbJitIRValue reachable_values[] = {
             {0u, ESPB_JIT_IR_NO_VALUE, 0u, ESPB_JIT_IR_VALUE_ARGUMENT},
