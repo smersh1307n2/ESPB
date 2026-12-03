@@ -2392,8 +2392,8 @@ static void jit_context_free(JitContext* ctx) {
  * Bounded analysis-only SSA experiment. It deliberately admits only tiny
  * RV32 functions (<=16 instructions, <=8 bytecode registers), uses explicit
  * caller-owned workspace, and leaves the existing code generator untouched.
- * Every value is conservatively treated as live across calls until exact call
- * positions are represented in the shared decoded ABI.
+ * Call crossings are classified conservatively from the bytecode opcodes
+ * whose RV32 lowering may emit helpers or direct calls.
  */
 typedef struct {
     EspbJitIRBuildWorkspace ws;
