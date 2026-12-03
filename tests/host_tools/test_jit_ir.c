@@ -85,6 +85,30 @@ int main(void)
         assert(has(loop_live_in + 3, 1)); /* exit consumes the current PHI value */
     }
 
+
+    /* Ordered decoded operands must preserve duplicates while the legacy
+       read mask remains a set. Immediate-only definitions have no sources. */
+    {
+        const EspbJitAnalysisInsn decoded[] = {
+            { .read_mask = (uint16_t)(1u << 3), .write_mask = (uint16_t)(1u << 4),
+              .opcode = 0x21, .dst_reg = 4, .src_reg = {3, 3, 0},
+              .src_count = 2, .dst_valid = 1 },
+            { .write_mask = (uint16_t)(1u << 5), .opcode = 0x18,
+              .dst_reg = 5, .src_count = 0, .dst_valid = 1 },
+        };
+        assert(espb_jit_analysis_validate_operands(decoded, 2, 5));
+        {
+            EspbJitAnalysisInsn invalid[2];
+            invalid[0] = decoded[0];
+            invalid[1] = decoded[1];
+            invalid[0].src_reg[1] = 2; /* mask omitted a real source */
+            assert(!espb_jit_analysis_validate_operands(invalid, 2, 5));
+            invalid[0] = decoded[0];
+            invalid[0].dst_reg = 6; /* destination and write set disagree */
+            assert(!espb_jit_analysis_validate_operands(invalid, 2, 6));
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }

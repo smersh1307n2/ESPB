@@ -2534,6 +2534,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     }
 
     if ((require_i64 && !saw_i64) || count == 0) return false;
+    if (!espb_jit_analysis_validate_operands(insns, count, max_reg_used)) return false;
 
     // Resolve branch targets to instruction indices; branches to code end are exits.
     for (uint16_t i = 0; i < count; i++) {

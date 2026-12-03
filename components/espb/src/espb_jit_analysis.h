@@ -275,4 +275,33 @@ static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
     return !changed;
 }
 
+
+/* Validate the ordered operand contract before an allocator consumes it.
+ * read_mask is retained for legacy dataflow, but it must agree with the
+ * ordered source list (including repeated operands such as x = x + x).
+ */
+static inline bool espb_jit_analysis_validate_operands(const EspbJitAnalysisInsn *insns,
+                                                        uint16_t count,
+                                                        uint8_t max_reg)
+{
+    if (!insns || count == 0 || max_reg >= 16u) return false;
+    for (uint16_t i = 0; i < count; ++i) {
+        const EspbJitAnalysisInsn *in = &insns[i];
+        if (in->src_count > 3u) return false;
+        uint16_t source_mask = 0;
+        for (uint8_t s = 0; s < in->src_count; ++s) {
+            if (in->src_reg[s] > max_reg) return false;
+            source_mask |= (uint16_t)(1u << in->src_reg[s]);
+        }
+        if (source_mask != in->read_mask) return false;
+        if (in->dst_valid) {
+            if (in->dst_reg > max_reg ||
+                in->write_mask != (uint16_t)(1u << in->dst_reg)) return false;
+        } else if (in->write_mask != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 #endif /* ESPB_JIT_ANALYSIS_H */
