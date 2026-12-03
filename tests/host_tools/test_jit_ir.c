@@ -917,8 +917,7 @@ int main(void)
                 &phi_inputs[phis[0].first_input + k];
             const EspbJitIRBlock *pred = &blocks[input->pred];
             const uint32_t edge_position =
-                block_positions[input->pred] + 1u +
-                pred->insn_count + 1u;
+                block_positions[input->pred] + pred->insn_count + 1u;
             assert(intervals[input->value].last >= edge_position);
         }
         /* A value used only by the second predecessor's PHI edge must not
@@ -927,7 +926,7 @@ int main(void)
             const uint16_t edge_value = phi_inputs[1].value;
             const uint16_t edge_pred = phi_inputs[1].pred;
             const uint32_t edge_position =
-                block_positions[edge_pred] + 1u +
+                block_positions[edge_pred] +
                 blocks[edge_pred].insn_count + 1u;
             assert(intervals[edge_value].last == edge_position);
         }
