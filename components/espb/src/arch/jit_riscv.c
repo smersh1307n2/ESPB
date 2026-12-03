@@ -2422,9 +2422,9 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         FastInsn *in = &insns[count++];
         memset(in, 0, sizeof(*in));
         in->offset = (uint16_t)(pc - body->code);
-        in->decoded.decoded.target_index = -1;
+        in->decoded.target_index = -1;
         const uint8_t op = *pc++;
-        in->decoded.decoded.opcode = op;
+        in->decoded.opcode = op;
         uint8_t rd = 0, rs1 = 0, rs2 = 0;
         int16_t rel = 0;
 
@@ -2437,13 +2437,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
                 in->high_read_mask |= 0x01;
                 in->i64_mask |= 0x01;
-                in->decoded.decoded.branch_kind = 3;
+                in->decoded.branch_kind = 3;
                 break;
             case 0x02: // BR offset16
                 if ((size_t)(end - pc) < 2) return false;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
-                in->decoded.decoded.branch_kind = 1;
+                in->decoded.branch_kind = 1;
                 break;
             case 0x03: // BR_IF Rcond, offset16
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
@@ -2452,7 +2452,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
-                in->decoded.decoded.branch_kind = 2;
+                in->decoded.branch_kind = 2;
                 break;
             case 0x18: // LDC.I32.IMM Rd, imm32
                 if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) return false;
@@ -2521,7 +2521,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         in->decoded.result_reg[0] = rd;
         in->decoded.result_count = (in->write_mask != 0u);
         in->target_offset = (uint16_t)(pc - body->code);
-        if (in->decoded.decoded.branch_kind == 1 || in->decoded.decoded.branch_kind == 2) {
+        if (in->decoded.branch_kind == 1 || in->decoded.branch_kind == 2) {
             int32_t target = (int32_t)in->offset + (int32_t)rel;
             if (target < 0 || target > (int32_t)body->code_size) return false;
             in->target_offset = (uint16_t)target;
@@ -2722,12 +2722,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             const uint16_t result_bit = (uint16_t)(1u << insns[i].decoded.result_reg[0]);
             uint16_t branch_live_out = 0;
             const FastInsn *branch = &insns[i + 1];
-            if (branch->decoded.decoded.branch_kind == 1 || branch->decoded.decoded.branch_kind == 2) {
-                int16_t dst = branch->decoded.decoded.target_index;
+            if (branch->decoded.branch_kind == 1 || branch->decoded.branch_kind == 2) {
+                int16_t dst = branch->decoded.target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
                     espb_jit_analysis_reachable(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
             }
-            if ((branch->decoded.decoded.branch_kind == 0 || branch->decoded.decoded.branch_kind == 2) && i + 2 < count &&
+            if ((branch->decoded.branch_kind == 0 || branch->decoded.branch_kind == 2) && i + 2 < count &&
                 espb_jit_analysis_reachable(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
             if ((branch->read_mask & result_bit) && !(branch_live_out & result_bit)) {
                 if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
