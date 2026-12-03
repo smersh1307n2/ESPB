@@ -387,7 +387,8 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
             for (uint8_t op = 0; op < in->operand_count; ++op) {
                 const EspbJitIRValue *value = &ir->values[in->operand[op]];
                 if (value->def_block == b) {
-                    if (value->def_insn == ESPB_JIT_IR_NO_VALUE ||
+                    /* PHI definitions are available at block entry. */
+                    if (value->def_insn != ESPB_JIT_IR_NO_VALUE &&
                         value->def_insn >= index) return false;
                 } else {
                     const uint64_t *row = dom + (size_t)b * words;
