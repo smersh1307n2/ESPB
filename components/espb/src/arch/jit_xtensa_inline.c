@@ -4116,7 +4116,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2]) || !XNS_VALID_REG(pc[3])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2; {
-                    const uint8_t rf = *pc++;
+                    const uint8_t rf = *pc++; in->src_reg[2] = rf; in->src_count = 3;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                     if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                     if (rf < 8) { in->read_lo |= (uint8_t)(1u << rf); in->read_hi |= (uint8_t)(1u << rf); }
@@ -4156,7 +4156,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x04: { /* TABLE.INIT table, elem_idx, Rd, Rs, Rn */
                         if ((size_t)(end - pc) < 8) XNS_RETURN_FALSE();
                         pc += 5;
-                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2;
+                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_reg[2] = rd; in->src_count = 3;
                         if (!XNS_VALID_REG(rd) || !XNS_VALID_REG(r1) || !XNS_VALID_REG(r2)) XNS_RETURN_FALSE();
                         if (rd < 8) in->read_lo |= (uint8_t)(1u << rd);
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
@@ -4212,7 +4212,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x16: { /* TABLE.COPY tableD, tableS, Rd, Rs, Rn */
                         if ((size_t)(end - pc) < 5) XNS_RETURN_FALSE();
                         pc += 2;
-                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2;
+                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_reg[2] = rd; in->src_count = 3;
                         if (!XNS_VALID_REG(rd) || !XNS_VALID_REG(r1) || !XNS_VALID_REG(r2)) XNS_RETURN_FALSE();
                         if (rd < 8) in->read_lo |= (uint8_t)(1u << rd);
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
@@ -4223,7 +4223,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x17: { /* TABLE.FILL table, Rd, Rval, Rn */
                         if ((size_t)(end - pc) < 4) XNS_RETURN_FALSE();
                         pc++;
-                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2;
+                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_reg[2] = rd; in->src_count = 3;
                         if (!XNS_VALID_REG(rd) || !XNS_VALID_REG(r1) || !XNS_VALID_REG(r2)) XNS_RETURN_FALSE();
                         if (rd < 8) in->read_lo |= (uint8_t)(1u << rd);
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
