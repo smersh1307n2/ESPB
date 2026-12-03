@@ -47,6 +47,21 @@ int main(void)
     assert(has(live_in + 3, 2) == false);
 
 
+
+    /* Immediate dominators and dominance frontiers drive SSA phi placement. */
+    {
+        uint16_t idom[4];
+        uint64_t frontier[4];
+        assert(espb_jit_ir_frontier_scratch_words(4) == 4u);
+        assert(espb_jit_ir_compute_idom_frontier(&ir, dom_scratch, idom,
+                                                  frontier));
+        assert(idom[0] == ESPB_JIT_IR_NO_BLOCK);
+        assert(idom[1] == 0 && idom[2] == 0 && idom[3] == 0);
+        assert((frontier[1] & (UINT64_C(1) << 3)) != 0);
+        assert((frontier[2] & (UINT64_C(1) << 3)) != 0);
+        assert((frontier[0] & (UINT64_C(1) << 3)) == 0);
+    }
+
     /* A definition from one arm must not be used in the other arm. */
     {
         EspbJitIRInsn bad_insns[3];
@@ -120,6 +135,15 @@ int main(void)
         assert(has(loop_live_out + 2, 2)); /* backedge carries next iteration value */
         assert(has(loop_live_in + 2, 1)); /* body consumes the current PHI value */
         assert(has(loop_live_in + 3, 1)); /* exit consumes the current PHI value */
+
+        uint16_t loop_idom[4];
+        uint64_t loop_frontier[4];
+        assert(espb_jit_ir_compute_idom_frontier(&loop_ir, loop_dom,
+                                                  loop_idom, loop_frontier));
+        assert(loop_idom[1] == 0 && loop_idom[2] == 1 && loop_idom[3] == 1);
+        assert((loop_frontier[2] & (UINT64_C(1) << 1)) != 0);
+        assert((loop_frontier[1] & (UINT64_C(1) << 1)) != 0);
+
     }
 
 

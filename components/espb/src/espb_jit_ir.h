@@ -430,4 +430,78 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
     return true;
 }
 
+
+/*
+ * Dominance-frontier support for Cytron-style SSA phi placement.
+ * The caller first runs espb_jit_ir_validate_dominance() and supplies its
+ * dominator matrix. frontier is a block_count x ceil(block_count/64) bitset.
+ */
+static inline size_t espb_jit_ir_frontier_scratch_words(uint16_t block_count)
+{
+    return (size_t)block_count * (((size_t)block_count + 63u) / 64u);
+}
+
+static inline bool espb_jit_ir_compute_idom_frontier(
+    const EspbJitIR *ir, const uint64_t *dom, uint16_t *idom,
+    uint64_t *frontier)
+{
+    if (!ir || !dom || !idom || !frontier ||
+        !espb_jit_ir_validate(ir)) return false;
+
+    const uint16_t count = ir->block_count;
+    const size_t words = ((size_t)count + 63u) / 64u;
+    memset(frontier, 0, (size_t)count * words * sizeof(uint64_t));
+    idom[0] = ESPB_JIT_IR_NO_BLOCK;
+
+    /* The immediate dominator is the strict dominator dominated by every
+       other strict dominator. A valid CFG has exactly one such block. */
+    for (uint16_t b = 1; b < count; ++b) {
+        const uint64_t *b_dom = dom + (size_t)b * words;
+        uint16_t candidate = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t d = 0; d < count; ++d) {
+            if (d == b || !(b_dom[d >> 6] & (UINT64_C(1) << (d & 63u))))
+                continue;
+            bool deepest = true;
+            const uint64_t *d_dom = dom + (size_t)d * words;
+            for (uint16_t other = 0; other < count; ++other) {
+                if (other == b || other == d ||
+                    !(b_dom[other >> 6] & (UINT64_C(1) << (other & 63u))))
+                    continue;
+                if (!(d_dom[other >> 6] & (UINT64_C(1) << (other & 63u)))) {
+                    deepest = false;
+                    break;
+                }
+            }
+            if (deepest) {
+                if (candidate != ESPB_JIT_IR_NO_BLOCK) return false;
+                candidate = d;
+            }
+        }
+        if (candidate == ESPB_JIT_IR_NO_BLOCK) return false;
+        idom[b] = candidate;
+    }
+
+    /* Standard runner algorithm, including loop self-frontiers. */
+    for (uint16_t b = 0; b < count; ++b) {
+        uint16_t predecessor_count = 0;
+        for (uint16_t p = 0; p < count; ++p)
+            if (espb_jit_ir_has_edge(ir, p, b)) ++predecessor_count;
+        if (predecessor_count < 2u) continue;
+
+        for (uint16_t p = 0; p < count; ++p) {
+            if (!espb_jit_ir_has_edge(ir, p, b)) continue;
+            uint16_t runner = p;
+            uint16_t steps = 0;
+            while (runner != idom[b]) {
+                if (runner >= count || ++steps > count) return false;
+                frontier[(size_t)runner * words + (b >> 6)] |=
+                    UINT64_C(1) << (b & 63u);
+                runner = idom[runner];
+                if (runner == ESPB_JIT_IR_NO_BLOCK) return false;
+            }
+        }
+    }
+    return true;
+}
+
 #endif /* ESPB_JIT_IR_H */

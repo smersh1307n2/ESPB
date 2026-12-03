@@ -314,7 +314,7 @@ static inline bool espb_jit_analysis_build_blocks(
     for (uint16_t i = 0; i < count; ++i) {
         const uint8_t kind = branch_kind[i];
         const int16_t target = target_index[i];
-        if (kind > 3u || target < -1) return false;
+        if (kind > 3u) return false;
         if ((kind == 1u || kind == 2u) && target >= 0 &&
             (uint16_t)target >= count) return false;
         if (kind != 1u && kind != 2u && target >= 0) return false;
@@ -385,15 +385,9 @@ static inline bool espb_jit_analysis_build_blocks(
         if (kind == 0u) block->succ0 = fallthrough_block;
         else if (kind == 1u) block->succ0 = target_block;
         else if (kind == 2u) {
-            if (target_block != ESPB_JIT_ANALYSIS_NO_BLOCK)
-                block->succ0 = target_block;
-            if (fallthrough_block != ESPB_JIT_ANALYSIS_NO_BLOCK &&
-                fallthrough_block != target_block) {
-                if (block->succ0 == ESPB_JIT_ANALYSIS_NO_BLOCK)
-                    block->succ0 = fallthrough_block;
-                else
-                    block->succ1 = fallthrough_block;
-            }
+            block->succ0 = target_block;
+            if (fallthrough_block != target_block)
+                block->succ1 = fallthrough_block;
         }
     }
 
