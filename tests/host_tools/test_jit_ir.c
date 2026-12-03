@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include "espb_jit_ir.h"
 #include "espb_jit_analysis.h"
@@ -325,6 +326,32 @@ int main(void)
         insn.decoded.operand_reg[1] = 8;
         insn.decoded.operand_count = 2;
         assert(!espb_jit_analysis_materialize_widths(&insn, 7));
+    }
+
+    /* Strided backend records expose their embedded common decode without
+       allocating a second contiguous instruction array. */
+    {
+        typedef struct {
+            uint32_t backend_cookie;
+            EspbJitIRDecodedInsn decoded;
+        } StridedDecodedInsn;
+        const StridedDecodedInsn stream[] = {
+            {0, {.branch_kind = 2, .target_index = 2}},
+            {0, {.branch_kind = 0, .target_index = -1}},
+            {0, {.branch_kind = 3, .target_index = -1}}
+        };
+        uint8_t reachable[1], leaders[1];
+        uint16_t queue[3], map[3], block_count = 0;
+        EspbJitIRBlock blocks[3];
+        assert(espb_jit_ir_build_reachable_strided(
+            stream, sizeof(stream[0]), offsetof(StridedDecodedInsn, decoded),
+            3, reachable, queue));
+        assert((reachable[0] & 0x07u) == 0x07u);
+        assert(espb_jit_ir_build_blocks_strided(
+            stream, sizeof(stream[0]), offsetof(StridedDecodedInsn, decoded),
+            3, reachable, queue, leaders, map, blocks, 3, &block_count));
+        assert(block_count == 3);
+        assert(blocks[0].succ0 == 2 && blocks[0].succ1 == 1);
     }
 
     /* Shared CFG builder: decoded diamond, loop backedge, and bad target. */
