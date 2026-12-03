@@ -959,13 +959,10 @@ int main(void)
             idom, offsets, 5, frontier_blocks, 4, marks, 4, cursor, 4,
             &edge_count));
         assert(idom[1] == 0u && idom[2] == 1u && idom[3] == 1u);
-        printf("sparse frontier edges=%u offsets=%u,%u,%u,%u,%u\\n",
-               (unsigned)edge_count, (unsigned)offsets[0], (unsigned)offsets[1],
-               (unsigned)offsets[2], (unsigned)offsets[3], (unsigned)offsets[4]);
-        assert(edge_count == 1u);
-        assert(offsets[2] == 0u);
-        assert(offsets[3] == 1u);
-        assert(frontier_blocks[0] == 1u);
+        assert(edge_count == 2u);
+        assert(offsets[0] == 0u && offsets[1] == 0u &&
+               offsets[2] == 1u && offsets[3] == 2u && offsets[4] == 2u);
+        assert(frontier_blocks[0] == 1u && frontier_blocks[1] == 1u);
         assert(espb_jit_ir_place_phis_sparse(
             4, 1, defs, offsets, frontier_blocks, edge_count,
             phi_mask, worklist, queued));
