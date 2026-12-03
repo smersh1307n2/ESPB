@@ -454,6 +454,139 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
 
 
 /*
+ * Build IR basic blocks from architecture-decoder branch metadata. The
+ * instruction stream and its operand/result records remain in decoder order;
+ * unreachable instructions are excluded and insn_to_block marks them NO_BLOCK.
+ * All work arrays are caller-owned and sized for instruction_count.
+ */
+static inline bool espb_jit_ir_build_blocks(
+    const uint8_t *branch_kind, const int16_t *target_index,
+    uint16_t instruction_count, uint8_t *reachable, uint16_t *queue,
+    uint8_t *leaders, uint16_t *insn_to_block, EspbJitIRBlock *blocks,
+    uint16_t block_capacity, uint16_t *out_block_count)
+{
+    if (out_block_count) *out_block_count = 0;
+    if (!branch_kind || !target_index || !reachable || !queue || !leaders ||
+        !insn_to_block || !blocks || !out_block_count ||
+        instruction_count == 0 || instruction_count == UINT16_MAX ||
+        block_capacity == 0) return false;
+
+    const size_t bytes = ((size_t)instruction_count + 7u) / 8u;
+    memset(reachable, 0, bytes);
+    memset(leaders, 0, bytes);
+    reachable[0] = 1u;
+    uint16_t head = 0, tail = 0;
+    queue[tail++] = 0;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint8_t kind = branch_kind[i];
+        const int16_t target = target_index[i];
+        if (kind > 3u ||
+            ((kind == 1u || kind == 2u) && target >= 0 &&
+             (uint16_t)target >= instruction_count) ||
+            ((kind != 1u && kind != 2u) && target >= 0))
+            return false;
+    }
+
+    while (head < tail) {
+        const uint16_t i = queue[head++];
+        const uint8_t kind = branch_kind[i];
+        if ((kind == 1u || kind == 2u) && target_index[i] >= 0) {
+            const uint16_t dst = (uint16_t)target_index[i];
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+        }
+        if ((kind == 0u || kind == 2u) &&
+            (uint16_t)(i + 1u) < instruction_count) {
+            const uint16_t dst = (uint16_t)(i + 1u);
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+        }
+    }
+
+    leaders[0] = 1u;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (!(reachable[i >> 3] & (uint8_t)(1u << (i & 7u)))) continue;
+        const uint8_t kind = branch_kind[i];
+        if ((kind == 1u || kind == 2u) && target_index[i] >= 0) {
+            const uint16_t dst = (uint16_t)target_index[i];
+            leaders[dst >> 3] |= (uint8_t)(1u << (dst & 7u));
+        }
+        if ((kind == 1u || kind == 2u || kind == 3u) &&
+            (uint16_t)(i + 1u) < instruction_count &&
+            (reachable[(i + 1u) >> 3] &
+             (uint8_t)(1u << ((i + 1u) & 7u))) != 0u) {
+            const uint16_t dst = (uint16_t)(i + 1u);
+            leaders[dst >> 3] |= (uint8_t)(1u << (dst & 7u));
+        }
+    }
+
+    for (uint16_t i = 0; i < instruction_count; ++i)
+        insn_to_block[i] = ESPB_JIT_IR_NO_BLOCK;
+    uint16_t count = 0;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (!(reachable[i >> 3] & (uint8_t)(1u << (i & 7u))) ||
+            !(leaders[i >> 3] & (uint8_t)(1u << (i & 7u)))) continue;
+        if (count >= block_capacity) return false;
+        const uint16_t b = count++;
+        EspbJitIRBlock *block = &blocks[b];
+        block->first_insn = i;
+        block->insn_count = 0;
+        block->first_phi = 0;
+        block->phi_count = 0;
+        block->succ0 = ESPB_JIT_IR_NO_BLOCK;
+        block->succ1 = ESPB_JIT_IR_NO_BLOCK;
+        uint16_t cursor = i;
+        while (cursor < instruction_count &&
+               (reachable[cursor >> 3] &
+                (uint8_t)(1u << (cursor & 7u))) != 0u &&
+               (cursor == i ||
+                (leaders[cursor >> 3] &
+                 (uint8_t)(1u << (cursor & 7u))) == 0u)) {
+            insn_to_block[cursor] = b;
+            ++block->insn_count;
+            if (branch_kind[cursor] != 0u ||
+                (uint16_t)(cursor + 1u) >= instruction_count) break;
+            ++cursor;
+        }
+    }
+
+    for (uint16_t b = 0; b < count; ++b) {
+        const uint16_t last = (uint16_t)(blocks[b].first_insn +
+                                         blocks[b].insn_count - 1u);
+        const uint8_t kind = branch_kind[last];
+        uint16_t target = ESPB_JIT_IR_NO_BLOCK;
+        uint16_t fallthrough = ESPB_JIT_IR_NO_BLOCK;
+        if ((kind == 1u || kind == 2u) && target_index[last] >= 0) {
+            target = insn_to_block[(uint16_t)target_index[last]];
+            if (target == ESPB_JIT_IR_NO_BLOCK) return false;
+        }
+        if ((kind == 0u || kind == 2u) &&
+            (uint16_t)(last + 1u) < instruction_count &&
+            (reachable[(last + 1u) >> 3] &
+             (uint8_t)(1u << ((last + 1u) & 7u))) != 0u) {
+            fallthrough = insn_to_block[(uint16_t)(last + 1u)];
+            if (fallthrough == ESPB_JIT_IR_NO_BLOCK) return false;
+        }
+        if (kind == 0u) blocks[b].succ0 = fallthrough;
+        else if (kind == 1u) blocks[b].succ0 = target;
+        else if (kind == 2u) {
+            blocks[b].succ0 = target;
+            if (fallthrough != target) blocks[b].succ1 = fallthrough;
+        }
+    }
+    *out_block_count = count;
+    return count != 0u;
+}
+
+/*
  * Compute dominators, immediate dominators, and dominance frontiers directly
  * from a backend-neutral CFG. Unlike validate_dominance(), this entry point
  * runs before SSA values exist and is therefore suitable for the real decoder

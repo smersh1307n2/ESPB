@@ -62,6 +62,28 @@ int main(void)
     }
 
 
+    /* Decoder branch metadata builds a compact CFG without an existing IR. */
+    {
+        const uint8_t kinds[] = {2, 0, 0, 3};
+        const int16_t targets[] = {2, -1, -1, -1};
+        uint8_t cfg_reachable[1], cfg_leaders[1];
+        uint16_t cfg_queue[4], cfg_map[4], cfg_count = 0;
+        EspbJitIRBlock cfg_blocks[4];
+        assert(espb_jit_ir_build_blocks(
+            kinds, targets, 4, cfg_reachable, cfg_queue, cfg_leaders,
+            cfg_map, cfg_blocks, 4, &cfg_count));
+        assert(cfg_count == 3);
+        assert(cfg_blocks[0].first_insn == 0 &&
+               cfg_blocks[0].insn_count == 1 &&
+               cfg_blocks[0].succ0 == 2 && cfg_blocks[0].succ1 == 1);
+        assert(cfg_blocks[1].first_insn == 1 &&
+               cfg_blocks[1].insn_count == 1 && cfg_blocks[1].succ0 == 2);
+        assert(cfg_blocks[2].first_insn == 2 &&
+               cfg_blocks[2].insn_count == 2);
+        assert(cfg_map[0] == 0 && cfg_map[1] == 1 &&
+               cfg_map[2] == 2 && cfg_map[3] == 2);
+    }
+
     /* CFG dominance must be available before constructing an SSA IR. */
     {
         uint16_t cfg_idom[4], cfg_queue[4];
