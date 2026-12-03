@@ -1018,6 +1018,17 @@ int main(void)
         assert(physical[0] == ESPB_RISCV_SSA_NO_PHYS && spill_slots[0] == 0u);
         assert(physical[1] == 19u && physical[2] == 11u);
         assert(used_callee == (UINT32_C(1) << 19));
+        {
+            const EspbJitIRLiveInterval one[] = {{0, 2, 1, 32, 0, 0}};
+            const uint8_t no_call[] = {0};
+            uint16_t one_order[1], one_active[1], one_spill[1], one_spill_count;
+            uint8_t one_phys[1];
+            uint32_t one_saved;
+            assert(espb_riscv_ssa_allocate(
+                one, 1, no_call, one_order, 1, one_active, 1,
+                one_phys, 1, one_spill, 1, &one_spill_count, &one_saved));
+            assert(one_spill_count == 0u && one_phys[0] == 11u);
+        }
 
         {
             const EspbJitIRLiveInterval call_ranges[] = {
