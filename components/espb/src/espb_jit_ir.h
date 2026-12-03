@@ -2004,6 +2004,13 @@ static inline bool espb_jit_ir_validate_register_widths(
             if ((in->opcode == 0x0Fu || in->opcode == 0x02u || in->opcode == 0x03u) &&
                 reg == 0u && register_widths[reg] == 32u &&
                 sem->operand_width[op] == 64u) continue;
+            /*
+             * An explicitly I32 opcode may read the low word of an I64
+             * bytecode register. The interpreter's V_I32 access has the same
+             * semantics; this does not narrow or redefine the SSA value.
+             */
+            if (register_widths[reg] == 64u &&
+                sem->operand_width[op] == 32u) continue;
             if (sem->operand_width[op] != register_widths[reg]) return false;
         }
         const uint16_t results[2] = {
