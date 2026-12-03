@@ -3203,10 +3203,6 @@ static bool jit_riscv_try_compile_ssa_native(
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
                (unsigned)insn_count, (unsigned)reg_count);
-        printf("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\\n",
-               (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
-               (unsigned)sc->ws.failure_detail,
-               (unsigned)insn_count, (unsigned)reg_count);
         heap_caps_free(sc);
         RISCV_SSA_REJECT();
     }
