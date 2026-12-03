@@ -148,7 +148,9 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
 
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const EspbJitIRValue *value = &ir->values[v];
-        if (value->def_block >= ir->block_count) return false;
+        if (value->def_block >= ir->block_count ||
+            (value->flags & (uint8_t)~(ESPB_JIT_IR_VALUE_ARGUMENT |
+                                       ESPB_JIT_IR_VALUE_WIDTH64))) return false;
         const EspbJitIRBlock *block = &ir->blocks[value->def_block];
         if (value->def_insn != ESPB_JIT_IR_NO_VALUE) {
             if ((value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) ||

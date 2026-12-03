@@ -781,7 +781,7 @@ int main(void)
         assert(espb_jit_ir_rename_registers(
             blocks, block_count, ir_insns, 7, phis, phi_count,
             phi_inputs, phi_input_count, values, 4, 1, 0,
-            reg_types, idom, phi_regs, current, out_values, processed,
+            reg_types, reg_widths, idom, phi_regs, current, out_values, processed,
             &value_count, &ir));
         assert(value_count == 3);
         assert(phis[0].result == 1);
@@ -831,6 +831,7 @@ int main(void)
         EspbJitIRPhiInput phi_inputs[8];
         EspbJitIRValue values[8];
         const uint8_t reg_types[2] = {1, 1};
+        const uint8_t reg_widths[2] = {32, 32};
         EspbJitIRBuildWorkspace ws = {
             .blocks = blocks, .block_capacity = 4,
             .instruction_capacity = 6, .queue_capacity = 6,
@@ -886,7 +887,8 @@ int main(void)
         block_count = value_count = 99;
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, &ws, &block_count, &value_count, &ir));
+            6, 2, 1u, reg_types, reg_widths, &ws,
+            &block_count, &value_count, &ir));
         assert(block_count == 0 && value_count == 0);
     }
 
