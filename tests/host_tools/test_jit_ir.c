@@ -914,7 +914,7 @@ int main(void)
         assert(espb_jit_ir_compute_cfg_dominance(
             cfg, 4, dense_dom, reachable, queue, dense_idom, dense_frontier));
         for (uint16_t b = 1; b < 4; ++b) assert(compact_idom[b] == dense_idom[b]);
-        assert(compact_idom[0] == 0u);
+        assert(compact_idom[0] == ESPB_JIT_IR_NO_BLOCK);
         const EspbJitIRBlock loop[] = {
             {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
             {0, 0, 0, 0, 2, 3}, {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
