@@ -857,14 +857,9 @@ int main(void)
         uint32_t block_positions[4], position_count = 0;
         EspbJitIRLiveInterval intervals[8];
         EspbJitIR ir;
-        for (uint16_t wi = 0; wi < 6; ++wi)
-            printf("width-check i=%u ops=%u r=%u r2=%u flags=%u ow=%u rw=%u regw=%u\\n",
-                (unsigned)wi, (unsigned)insns[wi].operand_count,
-                (unsigned)insns[wi].result, (unsigned)insns[wi].result2,
-                (unsigned)insns[wi].flags,
-                (unsigned)semantics[wi].operand_width[0],
-                (unsigned)semantics[wi].result_width[0],
-                (unsigned)reg_widths[0]);
+        assert(espb_jit_ir_lower_decoded_insns_strided(
+            records, sizeof(records[0]), offsetof(BackendInsn, decoded),
+            6, 2, insns, semantics));
         assert(espb_jit_ir_validate_register_widths(
             insns, semantics, 6, 2, reg_widths));
         {
