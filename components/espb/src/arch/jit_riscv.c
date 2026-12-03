@@ -3001,7 +3001,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
     const bool no_spill_internal_abi = no_spill_stackless && max_reg_used <= 7 &&
         no_spill_num_args <= 4 && no_spill_num_returns <= 1;
-    uint8_t no_spill_saved_reg_count = no_spill_fastpath ?
+    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
         (i32_only ? no_spill_i32_saved_reg_count :
          (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0))) : 0;
     const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << no_spill_num_args) - 1u);
