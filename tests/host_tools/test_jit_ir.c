@@ -810,19 +810,19 @@ int main(void)
         };
         EspbJitIRInsn insns[6];
         EspbJitIRInsnSemantics semantics[6];
-        EspbJitIRBlock blocks[6];
+        EspbJitIRBlock blocks[4];
         uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
-        uint8_t phi_queued[6], processed[6];
-        uint16_t queue[6], insn_to_block[6], idom[6];
-        uint16_t def_mask[6], phi_mask[6], phi_worklist[6];
-        uint16_t phi_regs[6], current[2], out_values[12];
+        uint8_t phi_queued[4], processed[4];
+        uint16_t queue[6], insn_to_block[6], idom[4];
+        uint16_t def_mask[4], phi_mask[4], phi_worklist[4];
+        uint16_t phi_regs[4], current[2], out_values[8];
         uint64_t dom_scratch[8], frontier[4];
-        EspbJitIRPhi phis[6];
-        EspbJitIRPhiInput phi_inputs[12];
+        EspbJitIRPhi phis[4];
+        EspbJitIRPhiInput phi_inputs[8];
         EspbJitIRValue values[8];
         const uint8_t reg_types[2] = {1, 1};
         EspbJitIRBuildWorkspace ws = {
-            .blocks = blocks, .block_capacity = 6,
+            .blocks = blocks, .block_capacity = 4,
             .reachable_insns = reachable_insns, .leaders = leaders,
             .reachable_blocks = reachable_blocks, .phi_queued = phi_queued,
             .processed = processed, .queue = queue,
@@ -832,8 +832,8 @@ int main(void)
             .current = current, .out_values = out_values,
             .dom_scratch = dom_scratch, .frontier = frontier,
             .insns = insns, .semantics = semantics,
-            .phis = phis, .phi_capacity = 6,
-            .phi_inputs = phi_inputs, .phi_input_capacity = 12,
+            .phis = phis, .phi_capacity = 4,
+            .phi_inputs = phi_inputs, .phi_input_capacity = 8,
             .values = values, .value_capacity = 8
         };
         uint16_t block_count = 0, value_count = 0;
