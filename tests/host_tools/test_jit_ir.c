@@ -305,6 +305,14 @@ int main(void)
         assert(espb_jit_analysis_materialize_widths(&insn, 7));
         assert(insn.src_width[0] == 64 && insn.src_width[1] == 64);
         assert(insn.dst_width == 64);
+        /* A branch to code end synthesizes the function result operand after
+           opcode decoding; width materialization must happen after that. */
+        insn.branch_kind = 2;
+        insn.src_reg[0] = 0;
+        insn.src_count = 1;
+        insn.high_read_mask = 1u;
+        assert(espb_jit_analysis_materialize_widths(&insn, 7));
+        assert(insn.src_width[0] == 64);
         insn.src_reg[1] = 8;
         assert(!espb_jit_analysis_materialize_widths(&insn, 7));
     }

@@ -2520,10 +2520,6 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
         in->dst_reg = rd;
         in->dst_valid = (in->write_mask != 0u);
-        /* Keep semantic widths beside the ordered decode record. This is the
-           lossless input consumed by the shared SSA lowering, not a guess
-           reconstructed later from the legacy read/write masks. */
-        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) return false;
         in->target_offset = (uint16_t)(pc - body->code);
         if (in->branch_kind == 1 || in->branch_kind == 2) {
             int32_t target = (int32_t)in->offset + (int32_t)rel;
@@ -2535,6 +2531,10 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 in->high_read_mask |= 0x01;
             }
         }
+        /* Materialize widths only after control-flow decoding has added
+           synthetic exit operands. Otherwise a branch to function exit could
+           reach SSA lowering with a source slot whose width is still zero. */
+        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) return false;
     }
 
     if ((require_i64 && !saw_i64) || count == 0) return false;
