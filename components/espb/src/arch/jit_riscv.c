@@ -2509,6 +2509,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
+                in->src_reg[0] = rs1; in->src_count = 1;
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)(1u << rd);
                 saw_i64 = true;
