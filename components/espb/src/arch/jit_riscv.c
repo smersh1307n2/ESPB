@@ -2557,49 +2557,10 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     uint16_t reach_queue[MAX_FASTPATH_INSNS];
     if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) return false;
 
-    in_mask[0] = num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
-    jit_fast_reachable_set(initialized, 0);
-
-    bool changed = true;
-    uint16_t iterations = 0;
-    while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
-        changed = false;
-        for (uint16_t i = 0; i < count; i++) {
-            if (!jit_fast_reachable_get(reachable, i) ||
-                !jit_fast_reachable_get(initialized, i)) continue;
-
-            const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
-            int16_t successors[2] = {-1, -1};
-            uint8_t succ_count = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2)
-                successors[succ_count++] = insns[i].target_index;
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count)
-                successors[succ_count++] = (int16_t)(i + 1);
-
-            for (uint8_t edge = 0; edge < succ_count; edge++) {
-                const int16_t dst = successors[edge];
-                if (dst < 0 || dst >= (int16_t)count ||
-                    !jit_fast_reachable_get(reachable, (uint16_t)dst)) continue;
-
-                if (!jit_fast_reachable_get(initialized, (uint16_t)dst)) {
-                    jit_fast_reachable_set(initialized, (uint16_t)dst);
-                    in_mask[dst] = out;
-                    changed = true;
-                } else {
-                    const uint16_t merged = (uint16_t)(in_mask[dst] & out);
-                    if (merged != in_mask[dst]) {
-                        in_mask[dst] = merged;
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    if (changed) return false;
-    for (uint16_t i = 0; i < count; i++) {
-        if (jit_fast_reachable_get(reachable, i) &&
-            !jit_fast_reachable_get(initialized, i)) return false;
-    }
+    const uint16_t entry_mask = num_args >= 16
+        ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
+    if (!espb_jit_analysis_definite_init(insns, count, reachable,
+                                         entry_mask, in_mask, initialized)) return false;
 
     uint16_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
