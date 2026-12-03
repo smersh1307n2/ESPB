@@ -939,9 +939,13 @@ int main(void)
             assert(!espb_jit_ir_validate_register_widths(
                 insns, semantics, 6, 2, mixed_widths));
         }
-        assert(espb_jit_ir_build_ssa_strided(
+        const bool built_cfg = espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir));
+            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir);
+        if (!built_cfg)
+            fprintf(stderr, "SSA builder failure: stage=%u detail=%u\\n",
+                    (unsigned)ws.failure_stage, (unsigned)ws.failure_detail);
+        assert(built_cfg);
         assert(block_count == 4 && value_count == 4);
         assert(ir.phi_count == 1 && ir.phi_input_count == 2);
         assert(ws.frontier_edge_count == 2u);
