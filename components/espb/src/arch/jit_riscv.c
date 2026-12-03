@@ -2418,36 +2418,6 @@ typedef struct {
 _Static_assert(sizeof(RiscvSsaAnalysisScratch) <= 12u * 1024u,
                "bounded SSA analysis scratch exceeds 12 KiB");
 
-/* Bytecodes that can lower to a helper or function call on either backend. */
-static bool jit_riscv_ssa_opcode_may_call(uint8_t opcode)
-{
-    switch (opcode) {
-        case 0x00: case 0x01: case 0x02: case 0x03: case 0x04:
-        case 0x06: case 0x07: case 0x08: case 0x09: case 0x0A:
-        case 0x0B: case 0x0D: case 0x16: case 0x17: case 0x18:
-        case 0x19: case 0x1D: case 0x1E: case 0x1F:
-        case 0x27: case 0x32: case 0x33: case 0x34: case 0x36:
-        case 0x37: case 0x43: case 0x44: case 0x45: case 0x46:
-        case 0x52: case 0x53: case 0x54: case 0x55: case 0x56:
-        case 0x60: case 0x61: case 0x62: case 0x63: case 0x64:
-        case 0x65: case 0x67: case 0x68: case 0x69: case 0x6A:
-        case 0x6B: case 0x6C: case 0x6D: case 0x6F:
-        case 0x74: case 0x76: case 0x78: case 0x79:
-        case 0x84: case 0x85: case 0x86: case 0x87: case 0x8F:
-        case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0xA8:
-        case 0xA9: case 0xAA: case 0xAB: case 0xAC: case 0xAD:
-        case 0xAE: case 0xAF: case 0xB0: case 0xB1: case 0xB2:
-        case 0xB3: case 0xB4: case 0xB5: case 0xCC: case 0xD0:
-        case 0xD3: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
-        case 0xE0: case 0xE5: case 0xE6: case 0xEB: case 0xEC:
-        case 0xED: case 0xEE: case 0xF0: case 0xF1: case 0xF2:
-        case 0xF3: case 0xF4: case 0xF5: case 0xF6:
-            return true;
-        default:
-            return false;
-    }
-}
-
 static void jit_riscv_try_ssa_analysis_only(
     const EspbJitAnalysisInsn *insns, uint16_t instruction_count,
     uint8_t max_reg_used, uint8_t num_args)
@@ -2518,7 +2488,7 @@ static void jit_riscv_try_ssa_analysis_only(
             const EspbJitIRBlock *block = &scratch->blocks[b];
             for (uint16_t n = 0; n < block->insn_count; ++n) {
                 const uint16_t index = (uint16_t)(block->first_insn + n);
-                if (!jit_riscv_ssa_opcode_may_call(scratch->ir_insns[index].opcode))
+                if (!espb_jit_ir_opcode_may_call(scratch->ir_insns[index].opcode))
                     continue;
                 const uint32_t call_position =
                     scratch->block_positions[b] + 1u + n;
