@@ -2070,7 +2070,54 @@ static inline bool espb_jit_ir_build_ssa_strided(
     ws->failure_stage = 2u;
     if (!espb_jit_ir_validate_register_widths(
             ws->insns, ws->semantics, instruction_count,
-            register_count, register_widths)) return false;
+            register_count, register_widths)) {
+        ws->failure_detail = 0x7FFFu;
+        for (uint8_t r = 0; r < register_count; ++r) {
+            if (register_widths[r] != 32u && register_widths[r] != 64u) {
+                ws->failure_detail = (uint16_t)(0x3000u | r);
+                break;
+            }
+        }
+        for (uint16_t i = 0; i < instruction_count &&
+             ws->failure_detail == 0x7FFFu; ++i) {
+            const EspbJitIRInsn *in = &ws->insns[i];
+            const EspbJitIRInsnSemantics *sem = &ws->semantics[i];
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const uint16_t reg = in->operand[op];
+                if (reg >= register_count) {
+                    ws->failure_detail = (uint16_t)(0x4000u | (i & 0xFFu));
+                    break;
+                }
+                if (!((in->opcode == 0x0Fu || in->opcode == 0x02u ||
+                       in->opcode == 0x03u) && reg == 0u &&
+                      register_widths[reg] == 32u &&
+                      sem->operand_width[op] == 64u) &&
+                    sem->operand_width[op] != register_widths[reg]) {
+                    ws->failure_detail = (uint16_t)(0x1000u |
+                        ((i & 0x7Fu) << 5) | ((op & 0x3u) << 3) |
+                        (reg & 0x7u));
+                    break;
+                }
+            }
+            if (ws->failure_detail != 0x7FFFu) break;
+            const uint16_t results[2] = {
+                in->result,
+                (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                    in->result2 : ESPB_JIT_IR_NO_VALUE
+            };
+            for (uint8_t d = 0; d < 2u; ++d) {
+                const uint16_t reg = results[d];
+                if (reg != ESPB_JIT_IR_NO_VALUE &&
+                    (reg >= register_count ||
+                     sem->result_width[d] != register_widths[reg])) {
+                    ws->failure_detail = (uint16_t)(0x2000u |
+                        ((i & 0x7Fu) << 1) | d);
+                    break;
+                }
+            }
+        }
+        return false;
+    }
     ws->failure_stage = 3u;
     if (!espb_jit_ir_build_blocks_strided(
             records, record_stride, decoded_offset, instruction_count,
