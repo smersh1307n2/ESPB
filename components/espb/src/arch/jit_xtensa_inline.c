@@ -3352,7 +3352,6 @@ typedef struct {
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
     uint8_t reachable[(256u + 7u) / 8u];
-    int16_t cfg_target_index[256];
     uint16_t cfg_queue[256];
     /* Reuse forward definite-init arrays for backward liveness after their last use. */
     uint8_t low_live_out[256];
@@ -4410,16 +4409,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!found) XNS_RETURN_FALSE();
     }
 
-    /* Build CFG reachability independently from dataflow initialization.
-       boundary[] is dead after target resolution, so reuse it for compact
-       branch-kind storage and then for the first-predecessor bitmap. */
-    uint8_t* cfg_branch_kind = boundary;
-    for (uint16_t i = 0; i < count; ++i) {
-        cfg_branch_kind[i] = insns[i].decoded.branch_kind;
-        scratch->cfg_target_index[i] = insns[i].decoded.target_index;
-    }
-    if (!espb_jit_analysis_build_reachable_edges(cfg_branch_kind,
-            scratch->cfg_target_index, count, reachable, scratch->cfg_queue))
+    /* Build reachability directly from the persistent common records.
+       No branch-kind or target-index mirror arrays are needed. */
+    if (!espb_jit_ir_build_reachable_strided(
+            insns, sizeof(*insns), offsetof(XtensaNoSpillInsn, decoded),
+            count, reachable, scratch->cfg_queue))
         XNS_RETURN_FALSE();
 
     /* Forward must-analysis: identify low/high halves read before a definite write.

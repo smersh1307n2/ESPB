@@ -473,6 +473,56 @@ typedef struct {
 } EspbJitIRDecodedInsn;
 
 /*
+ * Reachability over a strided backend record containing an embedded decoded
+ * instruction. This lets backends retain ISA-specific analysis fields beside
+ * the shared record without copying branch metadata into parallel arrays.
+ */
+static inline bool espb_jit_ir_build_reachable_strided(
+    const void *records, size_t record_stride, size_t decoded_offset,
+    uint16_t instruction_count, uint8_t *reachable, uint16_t *queue)
+{
+    if (!records || !reachable || !queue || instruction_count == 0 ||
+        record_stride < sizeof(EspbJitIRDecodedInsn) ||
+        decoded_offset > record_stride - sizeof(EspbJitIRDecodedInsn))
+        return false;
+    memset(reachable, 0, ((size_t)instruction_count + 7u) / 8u);
+    uint16_t head = 0, tail = 0;
+    reachable[0] = 1u;
+    queue[tail++] = 0;
+    while (head < tail) {
+        const uint16_t index = queue[head++];
+        const EspbJitIRDecodedInsn *insn =
+            (const EspbJitIRDecodedInsn *)((const uint8_t *)records +
+                (size_t)index * record_stride + decoded_offset);
+        const uint8_t kind = insn->branch_kind;
+        const int16_t target = insn->target_index;
+        if (kind > 3u ||
+            ((kind == 1u || kind == 2u) && target >= 0 &&
+             (uint16_t)target >= instruction_count)) return false;
+        if ((kind == 1u || kind == 2u) && target >= 0) {
+            const uint16_t dst = (uint16_t)target;
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+        }
+        if ((kind == 0u || kind == 2u) &&
+            (uint16_t)(index + 1u) < instruction_count) {
+            const uint16_t dst = (uint16_t)(index + 1u);
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Build IR basic blocks from architecture-decoder branch metadata. The
  * instruction stream and its operand/result records remain in decoder order;
  * unreachable instructions are excluded and insn_to_block marks them NO_BLOCK.
