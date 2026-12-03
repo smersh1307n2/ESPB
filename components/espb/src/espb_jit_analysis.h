@@ -77,6 +77,49 @@ static inline bool espb_jit_analysis_build_reachable(const EspbJitAnalysisInsn *
 }
 
 /*
+ * Backward liveness for the upper 32-bit halves of virtual registers.
+ * The caller may reuse the same storage after extracting the result.
+ */
+static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *insns,
+                                                    uint16_t count,
+                                                    const uint8_t *reachable,
+                                                    uint8_t *live_in)
+{
+    if (!insns || !reachable || !live_in || count == 0) return false;
+    memset(live_in, 0, (size_t)count);
+
+    bool changed = true;
+    uint32_t iterations = 0;
+    const uint32_t iteration_limit = (uint32_t)count * 9u;
+    while (changed && iterations++ < iteration_limit) {
+        changed = false;
+        for (int32_t i = (int32_t)count - 1; i >= 0; --i) {
+            if (!espb_jit_analysis_reachable(reachable, (uint16_t)i)) continue;
+
+            uint8_t out = 0;
+            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
+                const int16_t target = insns[i].target_index;
+                if (target >= 0 && target < (int16_t)count &&
+                    espb_jit_analysis_reachable(reachable, (uint16_t)target))
+                    out |= live_in[target];
+            }
+            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+                (uint16_t)(i + 1) < count &&
+                espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)))
+                out |= live_in[i + 1];
+
+            const uint8_t in = (uint8_t)(insns[i].high_read_mask |
+                                         (out & (uint8_t)~insns[i].write_mask));
+            if (in != live_in[i]) {
+                live_in[i] = in;
+                changed = true;
+            }
+        }
+    }
+    return !changed;
+}
+
+/*
  * Backward whole-function liveness over a predecoded CFG.
  * Caller owns all storage: no heap allocation and no target-specific policy.
  * Returns false if the supplied CFG does not converge within the bounded pass.
