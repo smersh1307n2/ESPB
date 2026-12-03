@@ -29,6 +29,13 @@ int main(void)
         end_insn.opcode = 0x21u;
         assert(!espb_jit_ir_validate_register_widths(
             &end_insn, &end_semantics, 1u, 1u, i32_widths));
+
+        /* An I32 comparison reads the low word of an I64 register. */
+        const uint8_t i64_widths[] = {64u};
+        end_insn.opcode = 0xC0u;
+        end_semantics.operand_width[0] = 32u;
+        assert(espb_jit_ir_validate_register_widths(
+            &end_insn, &end_semantics, 1u, 1u, i64_widths));
     }
 
     /* Unreachable decoded instructions remain outside the SSA CFG. */
