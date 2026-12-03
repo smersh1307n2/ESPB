@@ -1071,6 +1071,12 @@ int main(void)
                     &wide_spill_count, &wide_saved));
                 assert(wide_spill_count == 0u);
                 assert(wide_lo[0] == 19u && wide_hi[0] == 20u);
+                assert(!espb_riscv_ssa_allocate_values(
+                    pair_ranges, 1, wide_call, pair_pool, 4,
+                    (UINT32_C(1) << 19) | (UINT32_C(1) << 20),
+                    (UINT32_C(1) << 30), wide_order, 1, wide_active, 1,
+                    wide_lo, wide_hi, 1, wide_spills, 1,
+                    &wide_spill_count, &wide_saved));
             }
         }
         }
