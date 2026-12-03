@@ -454,6 +454,53 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
 
 
 /*
+ * Validate SSA dominance by walking the immediate-dominator tree, avoiding
+ * a reconstructed block_count-squared dominator matrix.
+ */
+static inline bool espb_jit_ir_validate_dominance_idom(
+    const EspbJitIR *ir, const uint16_t *idom)
+{
+    if (!idom || !espb_jit_ir_validate(ir) || idom[0] != 0u) return false;
+    const uint16_t count = ir->block_count;
+    for (uint16_t b = 1; b < count; ++b) {
+        if (idom[b] >= count || idom[b] == b) return false;
+        uint16_t r = b, steps = 0u;
+        while (r != 0u && ++steps <= count) r = idom[r];
+        if (r != 0u) return false;
+    }
+    for (uint16_t b = 0; b < count; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t n = 0; n < block->insn_count; ++n) {
+            uint16_t index = (uint16_t)(block->first_insn + n);
+            const EspbJitIRInsn *in = &ir->insns[index];
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                uint16_t def = ir->values[in->operand[op]].def_block;
+                if (def == b) {
+                    uint16_t di = ir->values[in->operand[op]].def_insn;
+                    if (di != ESPB_JIT_IR_NO_VALUE && di >= index) return false;
+                } else {
+                    uint16_t r = b, steps = 0u;
+                    while (r != def && r != 0u && ++steps <= count) r = idom[r];
+                    if (r != def) return false;
+                }
+            }
+        }
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *in = &ir->phi_inputs[phi->first_input + k];
+                uint16_t def = ir->values[in->value].def_block;
+                if (def == in->pred) continue;
+                uint16_t r = in->pred, steps = 0u;
+                while (r != def && r != 0u && ++steps <= count) r = idom[r];
+                if (r != def) return false;
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Common decoded-instruction contract shared by architecture frontends.
  * Register IDs remain bytecode-register numbers until SSA renaming; widths
  * travel beside the logical IR so lowering never has to reconstruct them from
@@ -912,6 +959,113 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
         }
     }
     return !changed;
+}
+
+/*
+ * Compact immediate dominators: iterative DFS reverse-postorder + CHK.
+ * Scratch: visited[count], stack[count], stack_edge[count], postorder[count],
+ * rpo_index[count], and idom[count]. No recursion or quadratic matrix.
+ */
+static inline bool espb_jit_ir_compute_cfg_idom_compact(
+    const EspbJitIRBlock *blocks, uint16_t count, uint8_t *visited,
+    uint16_t *stack, uint8_t *stack_edge, uint16_t *postorder,
+    uint16_t *rpo_index, uint16_t *idom)
+{
+    if (!blocks || !visited || !stack || !stack_edge || !postorder ||
+        !rpo_index || !idom || count == 0u) return false;
+    memset(visited, 0, count);
+    for (uint16_t b = 0; b < count; ++b) {
+        idom[b] = ESPB_JIT_IR_NO_BLOCK;
+        uint16_t a = blocks[b].succ0, c = blocks[b].succ1;
+        if ((a != ESPB_JIT_IR_NO_BLOCK && a >= count) ||
+            (c != ESPB_JIT_IR_NO_BLOCK && c >= count) ||
+            (a != ESPB_JIT_IR_NO_BLOCK && a == c) ||
+            (b != 0u && (a == 0u || c == 0u))) return false;
+    }
+    uint16_t depth = 1u, post_count = 0u;
+    stack[0] = 0u; stack_edge[0] = 0u; visited[0] = 1u;
+    while (depth) {
+        uint16_t node = stack[depth - 1u];
+        uint8_t edge = stack_edge[depth - 1u];
+        if (edge < 2u) {
+            stack_edge[depth - 1u] = (uint8_t)(edge + 1u);
+            uint16_t succ = edge == 0u ? blocks[node].succ0 : blocks[node].succ1;
+            if (succ == ESPB_JIT_IR_NO_BLOCK) continue;
+            if (!visited[succ]) {
+                if (depth >= count) return false;
+                visited[succ] = 1u; stack[depth] = succ;
+                stack_edge[depth] = 0u; ++depth;
+            }
+        } else {
+            if (post_count >= count) return false;
+            postorder[post_count++] = node; --depth;
+        }
+    }
+    if (post_count != count) return false;
+    for (uint16_t i = 0; i < count; ++i)
+        rpo_index[postorder[count - 1u - i]] = i;
+    idom[0] = 0u;
+    bool changed = true;
+    uint32_t iterations = 0u, limit = (uint32_t)count * count + 1u;
+    while (changed && iterations++ < limit) {
+        changed = false;
+        for (uint16_t ri = 1u; ri < count; ++ri) {
+            uint16_t block = postorder[count - 1u - ri];
+            uint16_t next_idom = ESPB_JIT_IR_NO_BLOCK;
+            for (uint16_t pred = 0; pred < count; ++pred) {
+                if (idom[pred] == ESPB_JIT_IR_NO_BLOCK ||
+                    (blocks[pred].succ0 != block && blocks[pred].succ1 != block))
+                    continue;
+                if (next_idom == ESPB_JIT_IR_NO_BLOCK) { next_idom = pred; continue; }
+                uint16_t a = pred, b = next_idom, steps = 0u;
+                while (a != b) {
+                    while (rpo_index[a] > rpo_index[b]) {
+                        a = idom[a];
+                        if (a == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
+                    }
+                    while (rpo_index[b] > rpo_index[a]) {
+                        b = idom[b];
+                        if (b == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
+                    }
+                }
+                next_idom = a;
+            }
+            if (next_idom == ESPB_JIT_IR_NO_BLOCK) return false;
+            if (idom[block] != next_idom) { idom[block] = next_idom; changed = true; }
+        }
+    }
+    return !changed;
+}
+
+/* Compact idom with legacy bitset frontier output for the existing PHI placer. */
+static inline bool espb_jit_ir_compute_cfg_dominance_compact(
+    const EspbJitIRBlock *blocks, uint16_t count, uint8_t *visited,
+    uint16_t *stack, uint8_t *stack_edge, uint16_t *postorder,
+    uint16_t *rpo_index, uint16_t *idom, uint64_t *frontier)
+{
+    if (!frontier || !espb_jit_ir_compute_cfg_idom_compact(
+            blocks, count, visited, stack, stack_edge, postorder,
+            rpo_index, idom)) return false;
+    size_t words = ((size_t)count + 63u) / 64u;
+    memset(frontier, 0, (size_t)count * words * sizeof(uint64_t));
+    for (uint16_t join = 0; join < count; ++join) {
+        uint16_t preds = 0u;
+        for (uint16_t p = 0; p < count; ++p)
+            if (blocks[p].succ0 == join || blocks[p].succ1 == join) ++preds;
+        if (preds < 2u) continue;
+        for (uint16_t p = 0; p < count; ++p) {
+            if (blocks[p].succ0 != join && blocks[p].succ1 != join) continue;
+            uint16_t runner = p, steps = 0u;
+            while (runner != idom[join]) {
+                if (runner >= count || ++steps > count) return false;
+                frontier[(size_t)runner * words + (join >> 6)] |=
+                    UINT64_C(1) << (join & 63u);
+                runner = idom[runner];
+                if (runner == ESPB_JIT_IR_NO_BLOCK) return false;
+            }
+        }
+    }
+    return true;
 }
 
 /*
@@ -1390,14 +1544,13 @@ typedef struct {
     uint16_t queue_capacity;
     uint8_t register_capacity;
     uint32_t out_value_capacity;
-    size_t dom_scratch_word_capacity;
     size_t frontier_word_capacity;
-    uint8_t *reachable_insns, *leaders, *reachable_blocks;
+    uint8_t *reachable_insns, *leaders;
     uint8_t *phi_queued, *processed;
     uint16_t *queue, *insn_to_block, *idom;
     uint16_t *def_mask, *phi_mask, *phi_worklist;
     uint16_t *phi_regs, *current, *out_values;
-    uint64_t *dom_scratch, *frontier;
+    uint64_t *frontier;
     EspbJitIRInsn *insns;
     EspbJitIRInsnSemantics *semantics;
     EspbJitIRPhi *phis;
@@ -1431,11 +1584,11 @@ static inline bool espb_jit_ir_build_ssa_strided(
         ws->queue_capacity < (instruction_count > ws->block_capacity ?
                              instruction_count : ws->block_capacity) ||
         !ws->blocks || !ws->reachable_insns || !ws->leaders ||
-        !ws->reachable_blocks || !ws->phi_queued || !ws->processed ||
+        !ws->phi_queued || !ws->processed ||
         !ws->queue || !ws->insn_to_block || !ws->idom ||
         !ws->def_mask || !ws->phi_mask || !ws->phi_worklist ||
         !ws->phi_regs || !ws->current || !ws->out_values ||
-        !ws->dom_scratch || !ws->frontier || !ws->insns ||
+        !ws->frontier || !ws->insns ||
         !ws->semantics || !ws->phis || !ws->phi_inputs || !ws->values)
         return false;
 
@@ -1449,9 +1602,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
         (size_t)ws->block_capacity > SIZE_MAX / block_words)
         return false;
     const size_t block_bit_words = (size_t)ws->block_capacity * block_words;
-    if (block_bit_words > SIZE_MAX / 2u ||
-        ws->dom_scratch_word_capacity < block_bit_words * 2u ||
-        ws->frontier_word_capacity < block_bit_words ||
+    if (ws->frontier_word_capacity < block_bit_words ||
         (uint64_t)ws->block_capacity * register_count >
             ws->out_value_capacity)
         return false;
@@ -1464,9 +1615,10 @@ static inline bool espb_jit_ir_build_ssa_strided(
             records, record_stride, decoded_offset, instruction_count,
             ws->reachable_insns, ws->queue, ws->leaders, ws->insn_to_block,
             ws->blocks, ws->block_capacity, &block_count) ||
-        !espb_jit_ir_compute_cfg_dominance(
-            ws->blocks, block_count, ws->dom_scratch,
-            ws->reachable_blocks, ws->queue, ws->idom, ws->frontier) ||
+        !espb_jit_ir_compute_cfg_dominance_compact(
+            ws->blocks, block_count, ws->processed, ws->queue,
+            ws->phi_queued, ws->phi_worklist, ws->insn_to_block,
+            ws->idom, ws->frontier) ||
         !espb_jit_ir_collect_def_masks(
             ws->blocks, block_count, ws->insns, instruction_count,
             register_count, ws->def_mask) ||
@@ -1501,8 +1653,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
             ws->values, ws->value_capacity, register_count, argument_mask,
             register_types, ws->idom, ws->phi_regs, ws->current,
             ws->out_values, ws->processed, out_value_count, out_ir) ||
-        !espb_jit_ir_validate_dominance(
-            out_ir, ws->dom_scratch, ws->reachable_blocks))
+        !espb_jit_ir_validate_dominance_idom(out_ir, ws->idom))
         return false;
 
     *out_block_count = block_count;

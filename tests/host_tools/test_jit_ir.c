@@ -643,7 +643,7 @@ int main(void)
         EspbJitIRBlock blocks[6];
         uint8_t reachable_insns[1], leaders[1];
         uint16_t queue[6], insn_to_block[6], block_count = 0;
-        uint64_t dom_scratch[8], frontier[4];
+        uint64_t frontier[4];
         uint8_t reachable_blocks[1];
         uint16_t idom[6], def_mask[6], phi_mask[6], phi_work[6];
         uint8_t phi_queued[6];
@@ -726,7 +726,7 @@ int main(void)
         EspbJitIRInsn ir_insns[7];
         EspbJitIRInsnSemantics semantics[7];
         EspbJitIRBlock blocks[7];
-        uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
+        uint8_t reachable_insns[1], leaders[1];
         uint16_t queue[7], insn_to_block[7], block_count = 0;
         uint64_t dom_scratch[8], frontier[4];
         uint16_t idom[7], def_mask[7], phi_mask[7], phi_work[7];
@@ -825,16 +825,15 @@ int main(void)
             .blocks = blocks, .block_capacity = 4,
             .instruction_capacity = 6, .queue_capacity = 6,
             .register_capacity = 2, .out_value_capacity = 8,
-            .dom_scratch_word_capacity = 8,
             .frontier_word_capacity = 4,
             .reachable_insns = reachable_insns, .leaders = leaders,
-            .reachable_blocks = reachable_blocks, .phi_queued = phi_queued,
+            .phi_queued = phi_queued,
             .processed = processed, .queue = queue,
             .insn_to_block = insn_to_block, .idom = idom,
             .def_mask = def_mask, .phi_mask = phi_mask,
             .phi_worklist = phi_worklist, .phi_regs = phi_regs,
             .current = current, .out_values = out_values,
-            .dom_scratch = dom_scratch, .frontier = frontier,
+            .frontier = frontier,
             .insns = insns, .semantics = semantics,
             .phis = phis, .phi_capacity = 4,
             .phi_inputs = phi_inputs, .phi_input_capacity = 8,
@@ -853,7 +852,7 @@ int main(void)
         assert(espb_jit_ir_validate(&ir));
 
         /* Reject undersized caller-owned scratch before touching buffers. */
-        ws.dom_scratch_word_capacity = 7;
+        ws.frontier_word_capacity = 3;
         block_count = value_count = 99;
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
@@ -896,6 +895,35 @@ int main(void)
             assert(compact_idom[2] == 1u);
             assert(compact_idom[3] == 1u);
         }
+    }
+
+    /* Compact CHK immediate dominators agree with the reference solver. */
+    {
+        const EspbJitIRBlock cfg[] = {
+            {0, 0, 0, 0, 1, 2}, {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+        };
+        uint8_t visited[4], edge[4];
+        uint16_t stack[4], postorder[4], rpo_index[4], compact_idom[4];
+        uint16_t queue[4], dense_idom[4];
+        uint64_t dense_dom[8], dense_frontier[4];
+        uint8_t reachable[1];
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            cfg, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
+        assert(espb_jit_ir_compute_cfg_dominance(
+            cfg, 4, dense_dom, reachable, queue, dense_idom, dense_frontier));
+        for (uint16_t b = 1; b < 4; ++b) assert(compact_idom[b] == dense_idom[b]);
+        assert(compact_idom[0] == 0u);
+        const EspbJitIRBlock loop[] = {
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, 2, 3}, {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+        };
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            loop, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
+        assert(compact_idom[1] == 0u && compact_idom[2] == 1u &&
+               compact_idom[3] == 1u);
     }
 
     puts("ESPB JIT IR liveness tests: PASS");
