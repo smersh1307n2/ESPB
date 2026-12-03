@@ -3199,6 +3199,18 @@ static bool jit_riscv_try_compile_ssa_native(
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
                (unsigned)insn_count, (unsigned)reg_count);
+        if (sc->ws.failure_stage == 2u &&
+            (sc->ws.failure_detail & 0xF000u) == 0x1000u) {
+            const uint16_t wi = (uint16_t)((sc->ws.failure_detail >> 5) & 0x7Fu);
+            const uint8_t wo = (uint8_t)((sc->ws.failure_detail >> 3) & 0x3u);
+            if (wi < insn_count && wo < sc->ir_insns[wi].operand_count) {
+                const uint16_t wr = sc->ir_insns[wi].operand[wo];
+                printf("[SSA-WIDTH-REJECT] insn=%u opcode=0x%02x operand=%u reg_width=%u operand_width=%u\\n",
+                       (unsigned)wi, (unsigned)sc->ir_insns[wi].opcode,
+                       (unsigned)wr, (unsigned)sc->register_widths[wr],
+                       (unsigned)sc->semantics[wi].operand_width[wo]);
+            }
+        }
         if (sc->ws.failure_stage == 9u &&
             (sc->ws.failure_detail & 0x8000u) != 0u) {
             const uint16_t pi = (uint16_t)((sc->ws.failure_detail >> 8) & 0x3Fu);
