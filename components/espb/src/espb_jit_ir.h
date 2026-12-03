@@ -454,6 +454,158 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
 
 
 /*
+ * Compute dominators, immediate dominators, and dominance frontiers directly
+ * from a backend-neutral CFG. Unlike validate_dominance(), this entry point
+ * runs before SSA values exist and is therefore suitable for the real decoder
+ * -> CFG -> PHI placement -> SSA construction pipeline.
+ *
+ * dom_scratch holds two block_count x ceil(block_count/64) planes; on success
+ * the first plane contains the dominator matrix. reachable is a bitset.
+ */
+static inline bool espb_jit_ir_compute_cfg_dominance(
+    const EspbJitIRBlock *blocks, uint16_t block_count,
+    uint64_t *dom_scratch, uint8_t *reachable,
+    uint16_t *idom, uint64_t *frontier)
+{
+    if (!blocks || !dom_scratch || !reachable || !idom || !frontier ||
+        block_count == 0) return false;
+
+    const size_t words = ((size_t)block_count + 63u) / 64u;
+    const size_t plane = (size_t)block_count * words;
+    uint64_t *dom = dom_scratch;
+    uint64_t *next = dom_scratch + plane;
+    const size_t bit_bytes = ((size_t)block_count + 7u) / 8u;
+    memset(reachable, 0, bit_bytes);
+
+    /* Validate edges and prove every block is reachable from entry. */
+    uint16_t queue[block_count];
+    uint16_t head = 0, tail = 0;
+    for (uint16_t b = 0; b < block_count; ++b) {
+        const uint16_t succ[2] = {blocks[b].succ0, blocks[b].succ1};
+        if (succ[0] != ESPB_JIT_IR_NO_BLOCK && succ[0] >= block_count)
+            return false;
+        if (succ[1] != ESPB_JIT_IR_NO_BLOCK && succ[1] >= block_count)
+            return false;
+        if (succ[0] != ESPB_JIT_IR_NO_BLOCK && succ[0] == succ[1])
+            return false;
+    }
+    reachable[0] = 1u;
+    queue[tail++] = 0;
+    while (head < tail) {
+        const uint16_t b = queue[head++];
+        const uint16_t succ[2] = {blocks[b].succ0, blocks[b].succ1};
+        for (uint8_t e = 0; e < 2u; ++e) {
+            const uint16_t dst = succ[e];
+            if (dst == ESPB_JIT_IR_NO_BLOCK) continue;
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= block_count) return false;
+                queue[tail++] = dst;
+            }
+        }
+    }
+    for (uint16_t b = 0; b < block_count; ++b)
+        if (!(reachable[b >> 3] & (uint8_t)(1u << (b & 7u))))
+            return false;
+
+    /* Entry must be the unique CFG root. */
+    for (uint16_t b = 0; b < block_count; ++b)
+        if (b != 0u &&
+            (blocks[b].succ0 == 0u || blocks[b].succ1 == 0u))
+            return false;
+
+    memset(dom, 0, plane * sizeof(uint64_t));
+    memset(next, 0, plane * sizeof(uint64_t));
+    dom[0] = UINT64_C(1);
+    for (uint16_t b = 1; b < block_count; ++b) {
+        uint64_t *row = dom + (size_t)b * words;
+        for (size_t w = 0; w < words; ++w) row[w] = UINT64_MAX;
+        if ((block_count & 63u) != 0u)
+            row[words - 1u] &= (UINT64_C(1) << (block_count & 63u)) - 1u;
+    }
+
+    bool changed = true;
+    uint32_t iterations = 0;
+    const uint32_t limit = (uint32_t)block_count * 9u;
+    while (changed && iterations++ < limit) {
+        changed = false;
+        for (uint16_t b = 1; b < block_count; ++b) {
+            uint64_t *row = next + (size_t)b * words;
+            bool has_pred = false;
+            for (size_t w = 0; w < words; ++w) row[w] = UINT64_MAX;
+            for (uint16_t p = 0; p < block_count; ++p) {
+                if (blocks[p].succ0 != b && blocks[p].succ1 != b) continue;
+                const uint64_t *pred_row = dom + (size_t)p * words;
+                for (size_t w = 0; w < words; ++w) row[w] &= pred_row[w];
+                has_pred = true;
+            }
+            if (!has_pred) return false;
+            row[b >> 6] |= UINT64_C(1) << (b & 63u);
+            const uint64_t *old = dom + (size_t)b * words;
+            for (size_t w = 0; w < words; ++w)
+                if (row[w] != old[w]) changed = true;
+        }
+        uint64_t *swap = dom;
+        dom = next;
+        next = swap;
+    }
+    if (changed) return false;
+    if (dom != dom_scratch)
+        memcpy(dom_scratch, dom, plane * sizeof(uint64_t));
+    dom = dom_scratch;
+
+    idom[0] = ESPB_JIT_IR_NO_BLOCK;
+    for (uint16_t b = 1; b < block_count; ++b) {
+        const uint64_t *b_dom = dom + (size_t)b * words;
+        uint16_t candidate = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t d = 0; d < block_count; ++d) {
+            if (d == b || !(b_dom[d >> 6] &
+                            (UINT64_C(1) << (d & 63u)))) continue;
+            bool deepest = true;
+            const uint64_t *d_dom = dom + (size_t)d * words;
+            for (uint16_t other = 0; other < block_count; ++other) {
+                if (other == b || other == d ||
+                    !(b_dom[other >> 6] &
+                      (UINT64_C(1) << (other & 63u)))) continue;
+                if (!(d_dom[other >> 6] &
+                      (UINT64_C(1) << (other & 63u)))) {
+                    deepest = false;
+                    break;
+                }
+            }
+            if (deepest) {
+                if (candidate != ESPB_JIT_IR_NO_BLOCK) return false;
+                candidate = d;
+            }
+        }
+        if (candidate == ESPB_JIT_IR_NO_BLOCK) return false;
+        idom[b] = candidate;
+    }
+
+    memset(frontier, 0, plane * sizeof(uint64_t));
+    for (uint16_t b = 0; b < block_count; ++b) {
+        uint16_t pred_count = 0;
+        for (uint16_t p = 0; p < block_count; ++p)
+            if (blocks[p].succ0 == b || blocks[p].succ1 == b) ++pred_count;
+        if (pred_count < 2u) continue;
+        for (uint16_t p = 0; p < block_count; ++p) {
+            if (blocks[p].succ0 != b && blocks[p].succ1 != b) continue;
+            uint16_t runner = p, steps = 0;
+            while (runner != idom[b]) {
+                if (runner >= block_count || ++steps > block_count)
+                    return false;
+                frontier[(size_t)runner * words + (b >> 6)] |=
+                    UINT64_C(1) << (b & 63u);
+                runner = idom[runner];
+                if (runner == ESPB_JIT_IR_NO_BLOCK) return false;
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Dominance-frontier support for Cytron-style SSA phi placement.
  * The caller first runs espb_jit_ir_validate_dominance() and supplies its
  * dominator matrix. frontier is a block_count x ceil(block_count/64) bitset.
