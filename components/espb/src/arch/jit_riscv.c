@@ -2413,7 +2413,7 @@ typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitAnalysisInsn insns[RISCV_SSA_MAX_INSNS];
     EspbJitIRBlock blocks[RISCV_SSA_MAX_BLOCKS];
-    uint8_t reachable_insns[32], leaders[32];
+    uint8_t reachable_insns[32], leaders[32], initialized[32];
     uint8_t phi_queued[RISCV_SSA_MAX_BLOCKS], processed[RISCV_SSA_MAX_BLOCKS];
     uint16_t queue[RISCV_SSA_MAX_INSNS], insn_to_block[RISCV_SSA_MAX_INSNS];
     uint16_t idom[RISCV_SSA_MAX_BLOCKS];
@@ -2426,7 +2426,7 @@ typedef struct {
     uint16_t current[RISCV_SSA_MAX_REGS];
     uint16_t out_values[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
     uint32_t frontier_offsets[RISCV_SSA_MAX_BLOCKS + 1u];
-    uint16_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
+    uint32_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
     uint16_t frontier_marks[RISCV_SSA_MAX_BLOCKS];
     EspbJitIRInsn ir_insns[RISCV_SSA_MAX_INSNS];
@@ -3127,7 +3127,7 @@ static bool jit_riscv_try_compile_ssa_native(
 
     /* Identify uninitialized locals read before any definite write. */
     const uint16_t arg_mask = (num_args >= 16u) ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
-    if (!espb_jit_analysis_definite_init(sc->insns, insn_count, sc->reachable_insns, arg_mask, sc->in_mask)) {
+    if (!espb_jit_analysis_definite_init(sc->insns, insn_count, sc->reachable_insns, arg_mask, sc->in_mask, sc->initialized)) {
         heap_caps_free(sc);
         return false;
     }
