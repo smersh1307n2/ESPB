@@ -4374,6 +4374,29 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 (in->write_hi & (uint8_t)(1u << vr)) ? 64u : 32u);
         }
         in->dst_valid = (uint8_t)(in->dst_count != 0u);
+        /* Normalize the real Xtensa decode record, including ordered
+           operands and both destinations, through the common SSA lowering.
+           Larger legacy frames remain on the existing fallback path because
+           the first shared IR register namespace is intentionally 16 entries. */
+        if (max_reg < 16u) {
+            EspbJitIRDecodedInsn decoded = {0};
+            EspbJitIRInsn lowered;
+            EspbJitIRInsnSemantics semantics;
+            decoded.opcode = op;
+            decoded.operand_count = in->src_count;
+            decoded.result_count = in->dst_count;
+            for (uint8_t op_index = 0; op_index < in->src_count; ++op_index) {
+                decoded.operand_reg[op_index] = in->src_reg[op_index];
+                decoded.operand_width[op_index] = in->src_width[op_index];
+            }
+            for (uint8_t result_index = 0; result_index < in->dst_count; ++result_index) {
+                decoded.result_reg[result_index] = in->dst_reg[result_index];
+                decoded.result_width[result_index] = in->dst_width[result_index];
+            }
+            if (!espb_jit_ir_lower_decoded_insns(
+                    &decoded, 1u, (uint8_t)(max_reg + 1u),
+                    &lowered, &semantics)) XNS_RETURN_FALSE();
+        }
         const uint16_t next = (uint16_t)(pc - body->code);
         in->target_offset = next;
         if (in->branch_kind == 1 || in->branch_kind == 2) {

@@ -2535,6 +2535,28 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
            synthetic exit operands. Otherwise a branch to function exit could
            reach SSA lowering with a source slot whose width is still zero. */
         if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) return false;
+        /* Feed the real RISC-V decoder record through the shared normalized
+           SSA input contract. This is deliberately one-instruction-at-a-time:
+           no second MAX_FASTPATH_INSNS-sized scratch array is added here. */
+        {
+            EspbJitIRDecodedInsn decoded = {0};
+            EspbJitIRInsn lowered;
+            EspbJitIRInsnSemantics semantics;
+            decoded.opcode = in->opcode;
+            decoded.operand_count = in->src_count;
+            decoded.result_count = in->dst_valid ? 1u : 0u;
+            for (uint8_t op_index = 0; op_index < in->src_count; ++op_index) {
+                decoded.operand_reg[op_index] = in->src_reg[op_index];
+                decoded.operand_width[op_index] = in->src_width[op_index];
+            }
+            if (in->dst_valid) {
+                decoded.result_reg[0] = in->dst_reg;
+                decoded.result_width[0] = in->dst_width;
+            }
+            if (!espb_jit_ir_lower_decoded_insns(
+                    &decoded, 1u, (uint8_t)(max_reg_used + 1u),
+                    &lowered, &semantics)) return false;
+        }
     }
 
     if ((require_i64 && !saw_i64) || count == 0) return false;
