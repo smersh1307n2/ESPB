@@ -3676,6 +3676,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x00: case 0x01: /* NOP */
                 break;
             case 0x0F: /* END returns v0 as a full Value */
+                in->src_reg[0] = 0; in->src_count = 1;
                 in->read_lo |= 0x01;
                 in->read_hi |= 0x01;
                 in->branch_kind = 3;
@@ -4104,7 +4105,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) ||
                     !XNS_VALID_REG(pc[2]) || !XNS_VALID_REG(pc[3])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2; {
-                    const uint8_t rf = *pc++;
+                    const uint8_t rf = *pc++; in->src_reg[2] = rf; in->src_count = 3;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                     if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                     if (rf < 8) { in->read_lo |= (uint8_t)(1u << rf); in->read_hi |= (uint8_t)(1u << rf); }
@@ -4130,7 +4131,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x00: { /* MEMORY.INIT data_idx, Rd, Rs, Rn */
                         if ((size_t)(end - pc) < 7) XNS_RETURN_FALSE();
                         pc += 4;
-                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2;
+                        rd = *pc++; r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_reg[2] = rd; in->src_count = 3;
                         if (!XNS_VALID_REG(rd) || !XNS_VALID_REG(r1) || !XNS_VALID_REG(r2)) XNS_RETURN_FALSE();
                         if (rd < 8) in->read_lo |= (uint8_t)(1u << rd);
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
@@ -4145,7 +4146,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x02: case 0x03: { /* MEMORY.COPY / MEMORY.FILL: three input vregs */
                         if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                             !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
-                        r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_count = 2; rd = *pc++;
+                        r1 = *pc++; in->src_reg[0] = r1; in->src_count = 1; r2 = *pc++; in->src_reg[1] = r2; in->src_reg[2] = rd = *pc++; in->src_count = 3;
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                         if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
                         if (rd < 8) in->read_lo |= (uint8_t)(1u << rd);
