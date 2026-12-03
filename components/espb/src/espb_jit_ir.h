@@ -720,7 +720,8 @@ static inline bool espb_jit_ir_rename_registers(
             for (uint16_t pred = 0; pred < block_count; ++pred)
                 if (blocks[pred].succ0 == b || blocks[pred].succ1 == b)
                     ++pred_count;
-            if (phis[pi].input_count != pred_count ||
+            if (phis[pi].first_input != total_inputs ||
+                phis[pi].input_count != pred_count ||
                 (uint32_t)phis[pi].first_input + pred_count > phi_input_capacity)
                 return false;
             total_inputs += pred_count;

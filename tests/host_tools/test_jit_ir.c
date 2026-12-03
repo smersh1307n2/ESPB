@@ -366,6 +366,56 @@ int main(void)
                                                rename_reachable));
     }
 
+
+    /* Loop-header PHI receives the backedge's final version. */
+    {
+        EspbJitIRBlock loop_blocks[] = {
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {1, 1, 0, 1, 2, 3},
+            {2, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {3, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        };
+        EspbJitIRInsn loop_insns[] = {
+            {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, .opcode = 20},
+            {.result = ESPB_JIT_IR_NO_VALUE, .operand = {0,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE},
+                .operand_count = 1, .opcode = 21},
+            {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, .opcode = 22},
+            {.result = ESPB_JIT_IR_NO_VALUE, .operand = {0,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE},
+                .operand_count = 1, .opcode = 23},
+        };
+        EspbJitIRPhi loop_phis[] = {{0, 0, 2}};
+        EspbJitIRPhiInput loop_inputs[2];
+        EspbJitIRValue loop_values[4];
+        const uint8_t loop_types[] = {1};
+        const uint16_t loop_idom[] = {
+            ESPB_JIT_IR_NO_BLOCK, 0, 1, 1
+        };
+        uint16_t loop_phi_regs[1], loop_current[1];
+        uint16_t loop_out[4], loop_value_count;
+        uint8_t loop_processed[4];
+        EspbJitIR loop_ir;
+        uint64_t loop_dom[2];
+        uint8_t loop_reachable[4];
+
+        assert(espb_jit_ir_rename_registers(
+            loop_blocks, 4, loop_insns, 4, loop_phis, 1,
+            loop_inputs, 2, loop_values, 4, 1, 0,
+            loop_types, loop_idom, loop_phi_regs, loop_current,
+            loop_out, loop_processed, &loop_value_count, &loop_ir));
+        assert(loop_value_count == 4);
+        assert(loop_phis[0].result == 1);
+        assert(loop_inputs[0].pred == 0 && loop_inputs[0].value == 0);
+        assert(loop_inputs[1].pred == 2 && loop_inputs[1].value == 2);
+        assert(loop_insns[1].operand[0] == 1);
+        assert(loop_insns[3].operand[0] == 1);
+        assert(espb_jit_ir_validate_dominance(&loop_ir, loop_dom,
+                                               loop_reachable));
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
