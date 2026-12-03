@@ -319,6 +319,53 @@ int main(void)
         }
     }
 
+
+    /* Rename register-number IR through a diamond dominator tree. */
+    {
+        EspbJitIRBlock rename_blocks[] = {
+            {0, 0, 0, 0, 1, 2},
+            {0, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {1, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        };
+        EspbJitIRInsn rename_insns[] = {
+            {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, .opcode = 10},
+            {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
+                ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, .opcode = 11},
+            {.result = 1, .operand = {0, ESPB_JIT_IR_NO_VALUE,
+                ESPB_JIT_IR_NO_VALUE}, .operand_count = 1, .opcode = 12},
+        };
+        EspbJitIRPhi rename_phis[] = {{0, 0, 2}};
+        EspbJitIRPhiInput rename_inputs[2];
+        EspbJitIRValue rename_values[4];
+        const uint8_t rename_types[] = {1, 1};
+        const uint16_t rename_idom[] = {
+            ESPB_JIT_IR_NO_BLOCK, 0, 0, 0
+        };
+        uint16_t rename_phi_regs[1], rename_current[2];
+        uint16_t rename_out[8], rename_value_count;
+        uint8_t rename_processed[4];
+        EspbJitIR renamed;
+        uint64_t rename_dom[8];
+        uint8_t rename_reachable[4];
+
+        assert(espb_jit_ir_rename_registers(
+            rename_blocks, 4, rename_insns, 3, rename_phis, 1,
+            rename_inputs, 2, rename_values, 4, 2, 0,
+            rename_types, rename_idom, rename_phi_regs, rename_current,
+            rename_out, rename_processed, &rename_value_count, &renamed));
+        assert(rename_value_count == 4);
+        assert(rename_phis[0].result == 2);
+        assert(rename_inputs[0].pred == 1 && rename_inputs[0].value == 0);
+        assert(rename_inputs[1].pred == 2 && rename_inputs[1].value == 1);
+        assert(rename_insns[2].operand[0] == 2);
+        assert(rename_insns[2].result == 3);
+        assert(espb_jit_ir_validate(&renamed));
+        assert(espb_jit_ir_validate_dominance(&renamed, rename_dom,
+                                               rename_reachable));
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
