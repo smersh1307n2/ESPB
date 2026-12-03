@@ -2546,6 +2546,10 @@ static bool jit_riscv_try_ssa_native_register_map(
         }
         if (argument_index != num_args) ready = false;
         for (uint16_t i = 0; i < instruction_count && ready; ++i) {
+            /* The SSA builder preserves bytecode indices but deliberately
+               leaves unreachable instructions outside the CFG. Do not inspect
+               their unrenamed operands/results when admitting the native map. */
+            if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
             const uint8_t op = insns[i].decoded.opcode;
             if ((insns[i].decoded.branch_kind != 0u &&
                  insns[i].decoded.branch_kind != 3u) ||
