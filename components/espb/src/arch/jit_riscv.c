@@ -3147,6 +3147,9 @@ static bool jit_riscv_try_compile_ssa_native(
      * no reaching SSA value even though the interpreter/JIT semantics are 0.
      */
     const uint16_t entry_mask = valid_mask;
+    /* Emit the same zero initialization performed by the dispatcher for every
+     * non-argument register, not only registers detected by the linear scan. */
+    zero_mask = (uint16_t)(valid_mask & (uint16_t)~arg_mask);
 
     /* 2. Build pruned SSA IR. */
     sc->ws = (EspbJitIRBuildWorkspace){
