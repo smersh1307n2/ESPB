@@ -2117,11 +2117,14 @@ static inline bool espb_jit_ir_build_ssa_strided(
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
             ws->values, ws->value_capacity, register_count, argument_mask,
             register_types, register_widths, ws->idom, ws->phi_regs, ws->current,
-            ws->out_values, ws->processed, out_value_count, out_ir) ||
-        !espb_jit_ir_validate_dominance_idom(out_ir, ws->idom))
+            ws->out_values, ws->processed, out_value_count, out_ir))
         return false;
 
     ws->failure_stage = 10u;
+    if (!espb_jit_ir_validate_dominance_idom(out_ir, ws->idom))
+        return false;
+
+    ws->failure_stage = 11u;
     *out_block_count = block_count;
     return true;
 }
