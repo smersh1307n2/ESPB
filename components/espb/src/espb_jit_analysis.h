@@ -20,11 +20,37 @@ typedef struct {
     uint8_t opcode;
     uint8_t dst_reg;
     uint8_t src_reg[3]; /* ordered bytecode operands; independent of read_mask */
+    uint8_t src_width[3]; /* semantic source width: 32 or 64 bits */
     uint8_t src_count;
     uint8_t dst_valid;
+    uint8_t dst_width; /* semantic destination width: 32 or 64 bits */
     uint8_t i64_mask;
     uint8_t branch_kind; /* 0=fallthrough, 1=BR, 2=BR_IF, 3=END */
 } EspbJitAnalysisInsn;
+
+/* Materialize operand/result widths once the decoder has finalized its
+ * semantic read/write metadata. Ordered source slots are preserved (including
+ * duplicates); masks are consulted only for width, never for operand order.
+ */
+static inline bool espb_jit_analysis_materialize_widths(EspbJitAnalysisInsn *insn,
+                                                         uint8_t max_reg)
+{
+    if (!insn || max_reg > 15u || insn->src_count > 3u) return false;
+    for (uint8_t i = 0; i < insn->src_count; ++i) {
+        const uint8_t reg = insn->src_reg[i];
+        if (reg > max_reg) return false;
+        insn->src_width[i] = (uint8_t)(
+            (insn->high_read_mask & (uint8_t)(1u << reg)) ? 64u : 32u);
+    }
+    if (insn->dst_valid) {
+        if (insn->dst_reg > max_reg) return false;
+        insn->dst_width = (uint8_t)(
+            (insn->i64_mask & (uint8_t)(1u << insn->dst_reg)) ? 64u : 32u);
+    } else {
+        insn->dst_width = 0u;
+    }
+    return true;
+}
 
 static inline bool espb_jit_analysis_reachable(const uint8_t *bits, uint16_t index)
 {

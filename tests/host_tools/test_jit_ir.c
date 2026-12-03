@@ -291,6 +291,24 @@ int main(void)
     }
 
 
+    /* RISC-V decoder width materialization preserves ordered duplicate
+       operands and distinguishes a 64-bit result from 32-bit sources. */
+    {
+        EspbJitAnalysisInsn insn = {
+            .high_read_mask = (uint8_t)(1u << 3),
+            .i64_mask = (uint8_t)(1u << 4),
+            .dst_reg = 4,
+            .src_reg = {3, 3, 0},
+            .src_count = 2,
+            .dst_valid = 1
+        };
+        assert(espb_jit_analysis_materialize_widths(&insn, 7));
+        assert(insn.src_width[0] == 64 && insn.src_width[1] == 64);
+        assert(insn.dst_width == 64);
+        insn.src_reg[1] = 8;
+        assert(!espb_jit_analysis_materialize_widths(&insn, 7));
+    }
+
     /* Shared CFG builder: decoded diamond, loop backedge, and bad target. */
     {
         const uint8_t kinds[] = {2, 1, 0, 3};
