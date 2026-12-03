@@ -48,6 +48,43 @@ int main(void)
         bad.phi_inputs = bad_inputs;
         assert(!espb_jit_ir_validate(&bad));
     }
+    /* Loop: entry -> header -> body -> header, with an exit edge. The loop
+       PHI receives the initial value and the value produced on the backedge. */
+    {
+        static const EspbJitIRBlock loop_blocks[] = {
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {1, 0, 0, 1, 2, 3},
+            {1, 1, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+            {2, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        };
+        static const EspbJitIRInsn loop_insns[] = {
+            {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0},
+            {2, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0},
+            {3, {1, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 3, 0, 0},
+        };
+        static const EspbJitIRPhi loop_phis[] = {{1, 0, 2}};
+        static const EspbJitIRPhiInput loop_inputs[] = {{0, 0}, {2, 2}};
+        static const EspbJitIRValue loop_values[] = {
+            {0, 0, 0, 0},
+            {1, ESPB_JIT_IR_NO_VALUE, 0, 0},
+            {2, 1, 0, 0},
+            {3, 2, 0, 0},
+        };
+        const EspbJitIR loop_ir = {
+            loop_blocks, loop_insns, loop_phis, loop_inputs, loop_values,
+            4, 3, 1, 2, 4
+        };
+        uint64_t loop_scratch[3 * 4], loop_live_in[4], loop_live_out[4];
+        assert(espb_jit_ir_validate(&loop_ir));
+        assert(espb_jit_ir_liveness(&loop_ir, loop_scratch,
+                                    loop_live_in, loop_live_out));
+        assert(has(loop_live_out + 0, 0)); /* entry value travels into the PHI */
+        assert(!has(loop_live_in + 1, 1)); /* PHI defines its result at header */
+        assert(has(loop_live_out + 2, 2)); /* backedge carries next iteration value */
+        assert(has(loop_live_in + 2, 1)); /* body consumes the current PHI value */
+        assert(has(loop_live_in + 3, 1)); /* exit consumes the current PHI value */
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
