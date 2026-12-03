@@ -2386,14 +2386,6 @@ static void jit_context_free(JitContext* ctx) {
     }
 }
 
-static inline bool jit_fast_reachable_get(const uint8_t *bits, uint16_t index) {
-    return (bits[index >> 3] & (uint8_t)(1u << (index & 7u))) != 0;
-}
-
-static inline void jit_fast_reachable_set(uint8_t *bits, uint16_t index) {
-    bits[index >> 3] |= (uint8_t)(1u << (index & 7u));
-}
-
 static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
@@ -2564,7 +2556,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
     uint16_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (jit_fast_reachable_get(reachable, i)) zero_mask |= (uint16_t)(insns[i].read_mask & (uint16_t)~in_mask[i]);
+        if (espb_jit_analysis_reachable(reachable, i)) zero_mask |= (uint16_t)(insns[i].read_mask & (uint16_t)~in_mask[i]);
     }
     const uint16_t valid_mask = max_reg_used == 15 ? 0xFFFFu : (uint16_t)((1u << (max_reg_used + 1)) - 1u);
     if (out_zero_mask) *out_zero_mask = (uint16_t)(zero_mask & valid_mask);
@@ -2578,15 +2570,15 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (!jit_fast_reachable_get(reachable, i)) continue;
+        if (!espb_jit_analysis_reachable(reachable, i)) continue;
         uint8_t high_live_out = 0;
         if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
             int16_t dst = insns[i].target_index;
             if (dst >= 0 && dst < (int16_t)count &&
-                jit_fast_reachable_get(reachable, (uint16_t)dst)) high_live_out |= high_in[dst];
+                espb_jit_analysis_reachable(reachable, (uint16_t)dst)) high_live_out |= high_in[dst];
         }
         if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count &&
-            jit_fast_reachable_get(reachable, (uint16_t)(i + 1))) high_live_out |= high_in[i + 1];
+            espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1))) high_live_out |= high_in[i + 1];
         high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_live_out);
     }
     if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
@@ -2597,7 +2589,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) return false;
 
     uint8_t i64_mask = 0;
-    for (uint16_t i = 0; i < count; i++) if (jit_fast_reachable_get(reachable, i)) i64_mask |= insns[i].i64_mask;
+    for (uint16_t i = 0; i < count; i++) if (espb_jit_analysis_reachable(reachable, i)) i64_mask |= insns[i].i64_mask;
     if (out_i64_mask) *out_i64_mask = (uint8_t)(i64_mask & valid_mask);
 
     /* For the I32-only subset, build a real whole-function register
@@ -2616,7 +2608,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         live_in[0] |= (uint16_t)((num_args >= 16) ? 0xFFFFu : ((1u << num_args) - 1u));
 
         for (uint16_t i = 0; i < count; ++i) {
-            if (!jit_fast_reachable_get(reachable, i)) continue;
+            if (!espb_jit_analysis_reachable(reachable, i)) continue;
             uint16_t live = live_in[i] & active_mask;
             for (uint8_t v = 0; v <= max_reg_used; ++v) {
                 if (!(live & (uint16_t)(1u << v))) continue;
@@ -2626,10 +2618,10 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
                 int16_t dst = insns[i].target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
-                    jit_fast_reachable_get(reachable, (uint16_t)dst)) live_out |= live_in[dst];
+                    espb_jit_analysis_reachable(reachable, (uint16_t)dst)) live_out |= live_in[dst];
             }
             if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
-                i + 1u < count && jit_fast_reachable_get(reachable, (uint16_t)(i + 1u))) {
+                i + 1u < count && espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1u))) {
                 live_out |= live_in[i + 1u];
             }
             live_out &= active_mask;
@@ -2703,17 +2695,17 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     if (out_cmp_fuse_offsets && out_cmp_fuse_count) {
         uint16_t fused = 0;
         for (uint16_t i = 0; i + 1 < count; i++) {
-            if (!jit_fast_reachable_get(reachable, i) || !jit_fast_reachable_get(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
+            if (!espb_jit_analysis_reachable(reachable, i) || !espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
             const uint16_t result_bit = (uint16_t)(1u << insns[i].dst_reg);
             uint16_t branch_live_out = 0;
             const FastInsn *branch = &insns[i + 1];
             if (branch->branch_kind == 1 || branch->branch_kind == 2) {
                 int16_t dst = branch->target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
-                    jit_fast_reachable_get(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
+                    espb_jit_analysis_reachable(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
             }
             if ((branch->branch_kind == 0 || branch->branch_kind == 2) && i + 2 < count &&
-                jit_fast_reachable_get(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
+                espb_jit_analysis_reachable(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
             if ((branch->read_mask & result_bit) && !(branch_live_out & result_bit)) {
                 if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
             }
