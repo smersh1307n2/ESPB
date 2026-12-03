@@ -234,8 +234,14 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     
     // Вызываем JIT-скомпилированный код
     ESP_LOGD("espb_jit", "Calling JIT function at %p with instance=%p, v_regs=%p", jit_func, instance, v_regs);
-    
+    const bool ssa_loop_probe = args && num_args == 1u && V_I32(args[0]) == 10;
+    if (ssa_loop_probe)
+        printf("[SSA-LOOP-RUNTIME] entry_arg=%ld code=%p\\n",
+               (long)V_I32(args[0]), jit_code);
+
     jit_func(instance, v_regs);
+    if (ssa_loop_probe)
+        printf("[SSA-LOOP-RUNTIME] return_value=%ld\\n", (long)V_I32(v_regs[0]));
     ESP_LOGD("espb_jit", "JIT function returned");
     
     // Копируем результаты из регистров обратно (R0 содержит возвращаемое значение)
