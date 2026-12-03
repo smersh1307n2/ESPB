@@ -32,7 +32,7 @@ int main(void)
         blocks, insns, phis, inputs, values, 4, 3, 1, 2, 4
     };
     uint64_t scratch[3 * 4], live_in[4], live_out[4];
-    uint64_t dom_scratch[2 * 4];
+    uint64_t dom_scratch[2 * 4], frontier[4];
     uint8_t reachable[4];
 
     assert(espb_jit_ir_validate(&ir));
@@ -51,7 +51,6 @@ int main(void)
     /* Immediate dominators and dominance frontiers drive SSA phi placement. */
     {
         uint16_t idom[4];
-        uint64_t frontier[4];
         assert(espb_jit_ir_frontier_scratch_words(4) == 4u);
         assert(espb_jit_ir_compute_idom_frontier(&ir, dom_scratch, idom,
                                                   frontier));
