@@ -589,17 +589,15 @@ int main(void)
         const EspbJitIRDecodedInsn decoded[6] = {
             {.opcode = 0x00, .operand_count = 0, .result_count = 0},
             {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
-             .operand_width = {32, 0, 0}},
+             .operand_width = {32, 0, 0}, .branch_kind = 2, .target_index = 4},
             {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
              .result_width = {32, 0}},
-            {.opcode = 0x02},
+            {.opcode = 0x02, .branch_kind = 1, .target_index = 5},
             {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
              .result_width = {32, 0}},
             {.opcode = 0x0F, .operand_count = 1, .operand_reg = {1, 0, 0},
-             .operand_width = {32, 0, 0}}
+             .operand_width = {32, 0, 0}, .branch_kind = 3, .target_index = -1}
         };
-        const uint8_t branch_kind[6] = {0, 2, 0, 1, 0, 3};
-        const int16_t target_index[6] = {-1, 4, -1, 5, -1, -1};
         EspbJitIRInsn ir_insns[6];
         EspbJitIRInsnSemantics semantics[6];
         EspbJitIRBlock blocks[6];
@@ -621,7 +619,7 @@ int main(void)
         assert(espb_jit_ir_lower_decoded_insns(
             decoded, 6, 2, ir_insns, semantics));
         assert(espb_jit_ir_build_blocks(
-            branch_kind, target_index, 6, reachable_insns, queue, leaders,
+            decoded, 6, reachable_insns, queue, leaders,
             insn_to_block, blocks, 6, &block_count));
         assert(block_count == 4);
         assert(espb_jit_ir_compute_cfg_dominance(
@@ -673,20 +671,18 @@ int main(void)
         const EspbJitIRDecodedInsn decoded[7] = {
             {.opcode = 0x18, .result_count = 1, .result_reg = {0, 0},
              .result_width = {32, 0}},
-            {.opcode = 0x02},
+            {.opcode = 0x02, .branch_kind = 1, .target_index = 2},
             {.opcode = 0x21, .operand_count = 1, .operand_reg = {0, 0, 0},
              .operand_width = {32, 0, 0}},
             {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
-             .operand_width = {32, 0, 0}},
+             .operand_width = {32, 0, 0}, .branch_kind = 2, .target_index = 6},
             {.opcode = 0x40, .operand_count = 1, .result_count = 1,
              .operand_reg = {0, 0, 0}, .result_reg = {0, 0},
              .operand_width = {32, 0, 0}, .result_width = {32, 0}},
-            {.opcode = 0x02},
+            {.opcode = 0x02, .branch_kind = 1, .target_index = 2},
             {.opcode = 0x0F, .operand_count = 1, .operand_reg = {0, 0, 0},
-             .operand_width = {32, 0, 0}}
+             .operand_width = {32, 0, 0}, .branch_kind = 3, .target_index = -1}
         };
-        const uint8_t branch_kind[7] = {0, 1, 0, 2, 0, 1, 3};
-        const int16_t target_index[7] = {-1, 2, -1, 6, -1, 2, -1};
         EspbJitIRInsn ir_insns[7];
         EspbJitIRInsnSemantics semantics[7];
         EspbJitIRBlock blocks[7];
@@ -707,7 +703,7 @@ int main(void)
         assert(espb_jit_ir_lower_decoded_insns(
             decoded, 7, 1, ir_insns, semantics));
         assert(espb_jit_ir_build_blocks(
-            branch_kind, target_index, 7, reachable_insns, queue, leaders,
+            decoded, 7, reachable_insns, queue, leaders,
             insn_to_block, blocks, 7, &block_count));
         assert(block_count == 4);
         assert(espb_jit_ir_compute_cfg_dominance(
