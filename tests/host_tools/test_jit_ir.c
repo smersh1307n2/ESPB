@@ -857,6 +857,13 @@ int main(void)
         uint32_t block_positions[4], position_count = 0;
         EspbJitIRLiveInterval intervals[8];
         EspbJitIR ir;
+        assert(espb_jit_ir_validate_register_widths(
+            insns, semantics, 6, 2, reg_widths));
+        {
+            const uint8_t mixed_widths[2] = {64, 32};
+            assert(!espb_jit_ir_validate_register_widths(
+                insns, semantics, 6, 2, mixed_widths));
+        }
         assert(espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
             6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir));

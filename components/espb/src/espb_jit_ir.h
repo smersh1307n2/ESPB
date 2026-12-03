@@ -1739,6 +1739,42 @@ typedef struct {
 } EspbJitIRBuildWorkspace;
 
 /*
+ * A bytecode register has one static width in this SSA model. Reject mixed
+ * width definitions/uses rather than silently assigning an invalid physical
+ * register shape; callers can retain the legacy fallback for such functions.
+ */
+static inline bool espb_jit_ir_validate_register_widths(
+    const EspbJitIRInsn *insns, const EspbJitIRInsnSemantics *semantics,
+    uint16_t instruction_count, uint8_t register_count,
+    const uint8_t *register_widths)
+{
+    if (!insns || !semantics || !register_widths || register_count == 0u ||
+        register_count > 16u) return false;
+    for (uint8_t r = 0; r < register_count; ++r)
+        if (register_widths[r] != 32u && register_widths[r] != 64u) return false;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const EspbJitIRInsn *in = &insns[i];
+        const EspbJitIRInsnSemantics *sem = &semantics[i];
+        for (uint8_t op = 0; op < in->operand_count; ++op) {
+            const uint16_t reg = in->operand[op];
+            if (reg >= register_count ||
+                sem->operand_width[op] != register_widths[reg]) return false;
+        }
+        const uint16_t results[2] = {
+            in->result,
+            (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                in->result2 : ESPB_JIT_IR_NO_VALUE
+        };
+        for (uint8_t d = 0; d < 2u; ++d) {
+            if (results[d] == ESPB_JIT_IR_NO_VALUE) continue;
+            if (results[d] >= register_count ||
+                sem->result_width[d] != register_widths[results[d]]) return false;
+        }
+    }
+    return true;
+}
+
+/*
  * Run CFG construction, dominance/frontier, PHI placement and SSA renaming
  * directly from backend records containing an embedded decoded instruction.
  * All capacities are explicit so target backends can bound RAM before use.
@@ -1786,6 +1822,9 @@ static inline bool espb_jit_ir_build_ssa_strided(
     if (!espb_jit_ir_lower_decoded_insns_strided(
             records, record_stride, decoded_offset, instruction_count,
             register_count, ws->insns, ws->semantics) ||
+        !espb_jit_ir_validate_register_widths(
+            ws->insns, ws->semantics, instruction_count,
+            register_count, register_widths) ||
         !espb_jit_ir_build_blocks_strided(
             records, record_stride, decoded_offset, instruction_count,
             ws->reachable_insns, ws->queue, ws->leaders, ws->insn_to_block,
