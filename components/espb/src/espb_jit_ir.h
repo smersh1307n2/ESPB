@@ -1914,6 +1914,7 @@ typedef struct {
     EspbJitIRValue *values;
     uint16_t value_capacity;
     uint32_t frontier_edge_count;
+    uint8_t failure_stage; /* Diagnostic stage for backend fallback decisions. */
 } EspbJitIRBuildWorkspace;
 
 /*
@@ -2056,39 +2057,47 @@ static inline bool espb_jit_ir_build_ssa_strided(
         return false;
 
     uint16_t block_count = 0;
+    ws->failure_stage = 1u;
     if (!espb_jit_ir_lower_decoded_insns_strided(
             records, record_stride, decoded_offset, instruction_count,
-            register_count, ws->insns, ws->semantics) ||
-        !espb_jit_ir_validate_register_widths(
+            register_count, ws->insns, ws->semantics)) return false;
+    ws->failure_stage = 2u;
+    if (!espb_jit_ir_validate_register_widths(
             ws->insns, ws->semantics, instruction_count,
-            register_count, register_widths) ||
-        !espb_jit_ir_build_blocks_strided(
+            register_count, register_widths)) return false;
+    ws->failure_stage = 3u;
+    if (!espb_jit_ir_build_blocks_strided(
             records, record_stride, decoded_offset, instruction_count,
             ws->reachable_insns, ws->queue, ws->leaders, ws->insn_to_block,
-            ws->blocks, ws->block_capacity, &block_count) ||
-        !espb_jit_ir_compute_cfg_dominance_sparse(
+            ws->blocks, ws->block_capacity, &block_count)) return false;
+    ws->failure_stage = 4u;
+    if (!espb_jit_ir_compute_cfg_dominance_sparse(
             ws->blocks, block_count, ws->processed, ws->queue,
             ws->phi_queued, ws->phi_worklist, ws->insn_to_block,
             ws->idom, ws->frontier_offsets, ws->frontier_offset_capacity,
             ws->frontier_blocks, ws->frontier_edge_capacity,
             ws->frontier_marks, ws->frontier_mark_capacity,
-            ws->frontier_cursor, ws->frontier_cursor_capacity, &ws->frontier_edge_count) ||
-        !espb_jit_ir_collect_def_masks(
+            ws->frontier_cursor, ws->frontier_cursor_capacity, &ws->frontier_edge_count))
+        return false;
+    ws->failure_stage = 5u;
+    if (!espb_jit_ir_collect_def_masks(
             ws->blocks, block_count, ws->insns, instruction_count,
-            register_count, ws->def_mask) ||
-        !espb_jit_ir_place_phis_sparse(
+            register_count, ws->def_mask)) return false;
+    ws->failure_stage = 6u;
+    if (!espb_jit_ir_place_phis_sparse(
             block_count, register_count, ws->def_mask, ws->frontier_offsets,
             ws->frontier_blocks, ws->frontier_edge_count, ws->phi_mask,
-            ws->phi_worklist, ws->phi_queued))
-        return false;
+            ws->phi_worklist, ws->phi_queued)) return false;
 
     uint16_t phi_count = 0, phi_input_count = 0;
+    ws->failure_stage = 7u;
     if (!espb_jit_ir_build_phi_layout(
             ws->blocks, block_count, register_count, ws->phi_mask,
             ws->phis, ws->phi_capacity, ws->phi_inputs,
             ws->phi_input_capacity, &phi_count, &phi_input_count))
         return false;
 
+    ws->failure_stage = 8u;
     /* PHIs are emitted in block/register order; attach their owning ranges. */
     uint16_t first_phi = 0;
     for (uint16_t b = 0; b < block_count; ++b) {
@@ -2102,6 +2111,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
     }
     if (first_phi != phi_count) return false;
 
+    ws->failure_stage = 9u;
     if (!espb_jit_ir_rename_registers(
             ws->blocks, block_count, ws->insns, instruction_count,
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
@@ -2111,6 +2121,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
         !espb_jit_ir_validate_dominance_idom(out_ir, ws->idom))
         return false;
 
+    ws->failure_stage = 10u;
     *out_block_count = block_count;
     return true;
 }
