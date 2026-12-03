@@ -3636,7 +3636,9 @@ static void xtensa_try_ssa_analysis_only(
 
     scratch->ws = (EspbJitIRBuildWorkspace){
         .blocks = scratch->blocks, .block_capacity = 16u,
-        .instruction_capacity = 16u, .queue_capacity = 16u,
+        .instruction_capacity = 16u,
+        .reachable_insns_byte_capacity = 2u, .leaders_byte_capacity = 2u,
+        .queue_capacity = 16u,
         .register_capacity = 8u, .out_value_capacity = 128u,
         .frontier_offset_capacity = 17u, .frontier_edge_capacity = 64u,
         .frontier_cursor_capacity = 16u, .frontier_mark_capacity = 16u,

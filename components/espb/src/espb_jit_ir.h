@@ -1713,6 +1713,8 @@ typedef struct {
     EspbJitIRBlock *blocks;
     uint16_t block_capacity;
     uint16_t instruction_capacity;
+    size_t reachable_insns_byte_capacity;
+    size_t leaders_byte_capacity;
     uint16_t queue_capacity;
     uint8_t register_capacity;
     uint32_t out_value_capacity;
@@ -1793,6 +1795,10 @@ static inline bool espb_jit_ir_build_ssa_strided(
         register_count == 0 || register_count > 16u ||
         ws->block_capacity == 0 ||
         instruction_count > ws->instruction_capacity ||
+        ws->reachable_insns_byte_capacity <
+            (((size_t)instruction_count + 7u) / 8u) ||
+        ws->leaders_byte_capacity <
+            (((size_t)instruction_count + 7u) / 8u) ||
         register_count > ws->register_capacity ||
         ws->queue_capacity < (instruction_count > ws->block_capacity ?
                              instruction_count : ws->block_capacity) ||
@@ -1808,8 +1814,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
 
     /*
      * Validate every caller-owned workspace extent before the first write.
-     * Dominators use O(B) scratch; only the legacy frontier bitset is
-     * quadratic and is explicitly capacity-checked.
+     * Dominators use O(B) scratch and the frontier is sparse CSR; bitset
+     * capacities for instruction reachability/leaders are checked separately.
      */
     if (ws->frontier_offset_capacity < (uint32_t)ws->block_capacity + 1u ||
         ws->frontier_cursor_capacity < ws->block_capacity ||

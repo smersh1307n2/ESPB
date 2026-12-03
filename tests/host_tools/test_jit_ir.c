@@ -836,7 +836,9 @@ int main(void)
         const uint8_t reg_widths[2] = {32, 32};
         EspbJitIRBuildWorkspace ws = {
             .blocks = blocks, .block_capacity = 4,
-            .instruction_capacity = 6, .queue_capacity = 6,
+            .instruction_capacity = 6,
+            .reachable_insns_byte_capacity = 1, .leaders_byte_capacity = 1,
+            .queue_capacity = 6,
             .register_capacity = 2, .out_value_capacity = 8,
             .frontier_offset_capacity = 5, .frontier_edge_capacity = 16,
             .frontier_cursor_capacity = 4, .frontier_mark_capacity = 4,
@@ -894,6 +896,15 @@ int main(void)
             &position_count));
         assert(position_count == 0u);
 
+        /* Bitset capacities are independently checked before first write. */
+        ws.reachable_insns_byte_capacity = 0;
+        block_count = value_count = 99;
+        assert(!espb_jit_ir_build_ssa_strided(
+            records, sizeof(records[0]), offsetof(BackendInsn, decoded),
+            6, 2, 1u, reg_types, reg_widths, &ws,
+            &block_count, &value_count, &ir));
+        assert(block_count == 0 && value_count == 0);
+        ws.reachable_insns_byte_capacity = 1;
         /* Reject undersized caller-owned scratch before touching buffers. */
         ws.frontier_edge_capacity = 1;
         block_count = value_count = 99;
