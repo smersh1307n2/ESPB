@@ -159,6 +159,37 @@ static inline bool espb_riscv_ssa_allocate_i32(
 }
 
 /*
+ * Native SSA ABI wrapper. Both a0/a1 are reserved for the return value pair;
+ * code generation performs the final scalar/pair move at function exit.
+ */
+static inline bool espb_riscv_ssa_allocate_native(
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *crosses_call,
+    uint16_t *order, uint16_t order_capacity,
+    uint16_t *active, uint16_t active_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint16_t *spill_slots, uint16_t spill_capacity,
+    uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
+{
+    static const uint8_t pool[16] = {
+        10, 11, 12, 13, 14, 15, 16, 17,
+        19, 20, 21, 22, 23, 24, 25, 26
+    };
+    const uint32_t callee_saved =
+        (UINT32_C(1) << 19) | (UINT32_C(1) << 20) |
+        (UINT32_C(1) << 21) | (UINT32_C(1) << 22) |
+        (UINT32_C(1) << 23) | (UINT32_C(1) << 24) |
+        (UINT32_C(1) << 25) | (UINT32_C(1) << 26);
+    const uint32_t reserved_return_pair =
+        (UINT32_C(1) << 10) | (UINT32_C(1) << 11);
+    return espb_riscv_ssa_allocate_values(
+        intervals, value_count, crosses_call, pool, 16u, callee_saved,
+        reserved_return_pair, order, order_capacity, active, active_capacity,
+        physical_lo, physical_hi, physical_capacity, spill_slots,
+        spill_capacity, out_spill_count, out_used_callee_saved);
+}
+
+/*
  * Concrete ESPB RV32 register policy. x10/a0 is reserved for the function
  * return move; x19-x26/s3-s10 are callee-saved and the remaining pool entries
  * are caller-saved argument/temporary registers.

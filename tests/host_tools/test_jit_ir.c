@@ -1040,6 +1040,39 @@ int main(void)
                 one, 1, no_call, one_order, 1, one_active, 1,
                 one_phys, 1, one_spill, 1, &one_spill_count, &one_saved));
             assert(one_spill_count == 0u && one_phys[0] == 11u);
+        {
+            const EspbJitIRLiveInterval pair_ranges[] = {
+                {0, 8, 1, 64, 0, 0}, {1, 2, 1, 32, 0, 0}
+            };
+            const uint8_t pair_calls[] = {1, 0};
+            const uint8_t pair_pool[] = {10, 11, 19, 20};
+            uint16_t pair_order[2], pair_active[2], pair_spills[2], pair_spill_count;
+            uint8_t pair_lo[2], pair_hi[2];
+            uint32_t pair_saved;
+            assert(espb_riscv_ssa_allocate_values(
+                pair_ranges, 2, pair_calls, pair_pool, 4,
+                (UINT32_C(1) << 19) | (UINT32_C(1) << 20),
+                (UINT32_C(1) << 10) | (UINT32_C(1) << 11),
+                pair_order, 2, pair_active, 2, pair_lo, pair_hi, 2,
+                pair_spills, 2, &pair_spill_count, &pair_saved));
+            assert(pair_spill_count == 1u && pair_spills[0] == 0u);
+            assert(pair_lo[0] == ESPB_RISCV_SSA_NO_PHYS &&
+                   pair_hi[0] == ESPB_RISCV_SSA_NO_PHYS);
+            assert(pair_lo[1] == 19u && pair_hi[1] == ESPB_RISCV_SSA_NO_PHYS);
+            assert(pair_saved == (UINT32_C(1) << 19));
+            {
+                const uint8_t wide_call[] = {1};
+                uint16_t wide_order[1], wide_active[1], wide_spills[1], wide_spill_count;
+                uint8_t wide_lo[1], wide_hi[1];
+                uint32_t wide_saved;
+                assert(espb_riscv_ssa_allocate_native(
+                    pair_ranges, 1, wide_call, wide_order, 1, wide_active, 1,
+                    wide_lo, wide_hi, 1, wide_spills, 1,
+                    &wide_spill_count, &wide_saved));
+                assert(wide_spill_count == 0u);
+                assert(wide_lo[0] == 19u && wide_hi[0] == 20u);
+            }
+        }
         }
 
         {
