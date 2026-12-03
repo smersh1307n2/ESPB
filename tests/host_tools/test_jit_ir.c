@@ -314,6 +314,7 @@ int main(void)
         assert(espb_jit_analysis_materialize_widths(&insn, 7));
         assert(insn.src_width[0] == 64);
         insn.src_reg[1] = 8;
+        insn.src_count = 2;
         assert(!espb_jit_analysis_materialize_widths(&insn, 7));
     }
 
