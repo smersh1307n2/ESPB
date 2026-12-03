@@ -1332,7 +1332,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
     if (!records || !register_types || !ws || !out_block_count ||
         !out_value_count || !out_ir || instruction_count == 0 ||
         register_count == 0 || register_count > 16u ||
-        ws->block_capacity < instruction_count ||
+        ws->block_capacity == 0 ||
         !ws->blocks || !ws->reachable_insns || !ws->leaders ||
         !ws->reachable_blocks || !ws->phi_queued || !ws->processed ||
         !ws->queue || !ws->insn_to_block || !ws->idom ||
