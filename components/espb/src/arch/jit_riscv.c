@@ -3193,6 +3193,35 @@ static bool jit_riscv_try_compile_ssa_native(
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
                (unsigned)insn_count, (unsigned)reg_count);
+        if (sc->ws.failure_stage == 9u &&
+            (sc->ws.failure_detail & 0x8000u) != 0u) {
+            const uint16_t pi = (uint16_t)((sc->ws.failure_detail >> 8) & 0x3Fu);
+            const uint16_t pred = (uint16_t)((sc->ws.failure_detail >> 4) & 0x0Fu);
+            const uint8_t reg = (uint8_t)(sc->ws.failure_detail & 0x0Fu);
+            uint16_t owner = UINT16_MAX;
+            for (uint16_t b = 0; b < block_count; ++b) {
+                if (pi >= sc->blocks[b].first_phi &&
+                    pi < (uint32_t)sc->blocks[b].first_phi + sc->blocks[b].phi_count) {
+                    owner = b;
+                    break;
+                }
+            }
+            printf("[SSA-PHI-REJECT] func=%u phi=%u owner=%u pred=%u reg=%u entry=0x%04x pred_def=0x%04x pred_out=%u\\n",
+                   (unsigned)func_idx, (unsigned)pi, (unsigned)owner,
+                   (unsigned)pred, (unsigned)reg, (unsigned)entry_mask,
+                   (pred < block_count) ? (unsigned)sc->def_mask[pred] : 0u,
+                   (pred < block_count) ?
+                       (unsigned)sc->out_values[(size_t)pred * reg_count + reg] :
+                       (unsigned)ESPB_JIT_IR_NO_VALUE);
+            for (uint16_t b = 0; b < block_count; ++b) {
+                printf("[SSA-PHI-BLOCK] b=%u idom=%u succ=%u,%u insn=%u+%u def=0x%04x phi=0x%04x\\n",
+                       (unsigned)b, (unsigned)sc->idom[b],
+                       (unsigned)sc->blocks[b].succ0, (unsigned)sc->blocks[b].succ1,
+                       (unsigned)sc->blocks[b].first_insn,
+                       (unsigned)sc->blocks[b].insn_count,
+                       (unsigned)sc->def_mask[b], (unsigned)sc->phi_mask[b]);
+            }
+        }
         heap_caps_free(sc);
         RISCV_SSA_REJECT();
     }
