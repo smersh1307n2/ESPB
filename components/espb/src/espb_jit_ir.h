@@ -288,4 +288,133 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
     return !changed;
 }
 
+
+/*
+ * Dominance validation scratch:
+ *   dominators: 2 * block_count * ceil(block_count / 64) uint64_t words
+ *   reachable:  block_count bytes
+ *
+ * Entry block 0 is the sole root. Unreachable blocks and edges back into the
+ * entry are rejected deliberately; lowering must not emit dead CFG regions.
+ */
+static inline size_t espb_jit_ir_dominance_scratch_words(uint16_t block_count)
+{
+    const size_t words = ((size_t)block_count + 63u) / 64u;
+    return (size_t)block_count * words * 2u;
+}
+
+static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
+                                                  uint64_t *dom,
+                                                  uint8_t *reachable)
+{
+    if (!dom || !reachable || !espb_jit_ir_validate(ir)) return false;
+
+    const uint16_t count = ir->block_count;
+    const size_t words = ((size_t)count + 63u) / 64u;
+    const size_t total = (size_t)count * words;
+    uint64_t *current = dom;
+    uint64_t *next_dom = dom + total;
+    memset(dom, 0, total * 2u * sizeof(uint64_t));
+    memset(reachable, 0, (size_t)count);
+
+    /* Reachability fixed point from entry block 0. */
+    reachable[0] = 1;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (uint16_t b = 0; b < count; ++b) {
+            if (!reachable[b]) continue;
+            const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
+            for (uint8_t e = 0; e < 2; ++e) {
+                const uint16_t s = succ[e];
+                if (s == ESPB_JIT_IR_NO_BLOCK || (e == 1 && s == succ[0])) continue;
+                if (s == 0) return false;
+                if (!reachable[s]) {
+                    reachable[s] = 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+    for (uint16_t b = 0; b < count; ++b)
+        if (!reachable[b]) return false;
+
+    /* dom(entry) = {entry}; all other reachable blocks start at the universe. */
+    current[0] = UINT64_C(1);
+    for (uint16_t b = 1; b < count; ++b) {
+        uint64_t *row = current + (size_t)b * words;
+        for (size_t w = 0; w < words; ++w) row[w] = UINT64_MAX;
+        if ((count & 63u) != 0u)
+            row[words - 1u] &= (UINT64_C(1) << (count & 63u)) - 1u;
+    }
+
+    /* Iterative set intersection; double-buffered caller scratch avoids VLAs. */
+    changed = true;
+    uint32_t iterations = 0;
+    const uint32_t limit = (uint32_t)count * count + 1u;
+    while (changed && iterations++ < limit) {
+        changed = false;
+        memcpy(next_dom, current, total * sizeof(uint64_t));
+        for (uint16_t b = 1; b < count; ++b) {
+            uint64_t *row = next_dom + (size_t)b * words;
+            for (size_t w = 0; w < words; ++w) row[w] = UINT64_MAX;
+            bool has_pred = false;
+            for (uint16_t pred = 0; pred < count; ++pred) {
+                if (!espb_jit_ir_has_edge(ir, pred, b)) continue;
+                const uint64_t *pred_row = current + (size_t)pred * words;
+                for (size_t w = 0; w < words; ++w) row[w] &= pred_row[w];
+                has_pred = true;
+            }
+            if (!has_pred) return false;
+            row[b >> 6] |= UINT64_C(1) << (b & 63u);
+        }
+        for (size_t i = 0; i < total; ++i)
+            if (current[i] != next_dom[i]) changed = true;
+        uint64_t *swap = current;
+        current = next_dom;
+        next_dom = swap;
+    }
+    if (changed) return false;
+    if (current != dom) memcpy(dom, current, total * sizeof(uint64_t));
+
+    /* Ordinary instruction operands: definitions dominate uses, and a
+       same-block definition must occur strictly earlier in instruction order. */
+    for (uint16_t b = 0; b < count; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t n = 0; n < block->insn_count; ++n) {
+            const uint16_t index = (uint16_t)(block->first_insn + n);
+            const EspbJitIRInsn *in = &ir->insns[index];
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const EspbJitIRValue *value = &ir->values[in->operand[op]];
+                if (value->def_block == b) {
+                    if (value->def_insn == ESPB_JIT_IR_NO_VALUE ||
+                        value->def_insn >= index) return false;
+                } else {
+                    const uint64_t *row = dom + (size_t)b * words;
+                    if (!(row[value->def_block >> 6] &
+                          (UINT64_C(1) << (value->def_block & 63u)))) return false;
+                }
+            }
+        }
+    }
+
+    /* PHI operands are uses on predecessor edges, not in the PHI block. */
+    for (uint16_t b = 0; b < count; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *input =
+                    &ir->phi_inputs[phi->first_input + k];
+                const EspbJitIRValue *value = &ir->values[input->value];
+                if (value->def_block == input->pred) continue;
+                const uint64_t *row = dom + (size_t)input->pred * words;
+                if (!(row[value->def_block >> 6] &
+                      (UINT64_C(1) << (value->def_block & 63u)))) return false;
+            }
+        }
+    }
+    return true;
+}
+
 #endif /* ESPB_JIT_IR_H */

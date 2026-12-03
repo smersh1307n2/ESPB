@@ -32,8 +32,12 @@ int main(void)
         blocks, insns, phis, inputs, values, 4, 3, 1, 2, 4
     };
     uint64_t scratch[3 * 4], live_in[4], live_out[4];
+    uint64_t dom_scratch[2 * 4];
+    uint8_t reachable[4];
 
     assert(espb_jit_ir_validate(&ir));
+    assert(espb_jit_ir_dominance_scratch_words(4) == 2u);
+    assert(espb_jit_ir_validate_dominance(&ir, dom_scratch, reachable));
     assert(espb_jit_ir_liveness(&ir, scratch, live_in, live_out));
     assert(has(live_out + 1, 0)); /* left edge carries left's PHI input */
     assert(!has(live_out + 1, 1));
@@ -41,6 +45,35 @@ int main(void)
     assert(!has(live_out + 2, 0));
     assert(!has(live_in + 3, 2)); /* PHI result is defined at block entry */
     assert(has(live_in + 3, 2) == false);
+
+
+    /* A definition from one arm must not be used in the other arm. */
+    {
+        EspbJitIRInsn bad_insns[3];
+        EspbJitIR bad = ir;
+        for (unsigned i = 0; i < 3; ++i) bad_insns[i] = insns[i];
+        bad_insns[1].operand[0] = 0;
+        bad_insns[1].operand_count = 1;
+        bad.insns = bad_insns;
+        assert(espb_jit_ir_validate(&bad));
+        assert(!espb_jit_ir_validate_dominance(&bad, dom_scratch, reachable));
+    }
+    /* A same-block use before its definition is invalid even when the value
+       and instruction ownership metadata are structurally consistent. */
+    {
+        EspbJitIRInsn bad_insns[3];
+        EspbJitIRValue bad_values[4];
+        EspbJitIR bad = ir;
+        for (unsigned i = 0; i < 3; ++i) bad_insns[i] = insns[i];
+        for (unsigned i = 0; i < 4; ++i) bad_values[i] = values[i];
+        bad_insns[2].operand[0] = 3;
+        bad_values[3].def_block = 3;
+        bad_values[3].def_insn = 2;
+        bad.insns = bad_insns;
+        bad.values = bad_values;
+        assert(espb_jit_ir_validate(&bad));
+        assert(!espb_jit_ir_validate_dominance(&bad, dom_scratch, reachable));
+    }
 
     /* A PHI input must correspond to a real incoming CFG edge. */
     {
@@ -76,7 +109,10 @@ int main(void)
             4, 3, 1, 2, 4
         };
         uint64_t loop_scratch[3 * 4], loop_live_in[4], loop_live_out[4];
+        uint64_t loop_dom[2 * 4];
+        uint8_t loop_reachable[4];
         assert(espb_jit_ir_validate(&loop_ir));
+        assert(espb_jit_ir_validate_dominance(&loop_ir, loop_dom, loop_reachable));
         assert(espb_jit_ir_liveness(&loop_ir, loop_scratch,
                                     loop_live_in, loop_live_out));
         assert(has(loop_live_out + 0, 0)); /* entry value travels into the PHI */
