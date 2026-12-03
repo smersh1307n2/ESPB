@@ -504,4 +504,61 @@ static inline bool espb_jit_ir_compute_idom_frontier(
     return true;
 }
 
+
+/*
+ * Iterated dominance-frontier phi placement for up to 16 bytecode registers.
+ * def_mask[b] identifies registers assigned in block b. phi_mask is the
+ * resulting per-block placement mask. worklist and queued each hold
+ * block_count entries; all storage is caller-owned.
+ */
+static inline bool espb_jit_ir_place_phis(
+    uint16_t block_count, uint8_t register_count,
+    const uint16_t *def_mask, const uint64_t *frontier,
+    uint16_t *phi_mask, uint16_t *worklist, uint8_t *queued)
+{
+    if (!def_mask || !frontier || !phi_mask || !worklist || !queued ||
+        block_count == 0 || register_count == 0 || register_count > 16u)
+        return false;
+
+    const size_t words = ((size_t)block_count + 63u) / 64u;
+    const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
+        (uint16_t)((1u << register_count) - 1u);
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if (def_mask[b] & (uint16_t)~valid_mask) return false;
+        phi_mask[b] = 0;
+    }
+
+    for (uint8_t reg = 0; reg < register_count; ++reg) {
+        const uint16_t bit = (uint16_t)(1u << reg);
+        memset(queued, 0, (size_t)block_count);
+        uint16_t head = 0, tail = 0;
+
+        for (uint16_t b = 0; b < block_count; ++b) {
+            if (def_mask[b] & bit) {
+                if (tail >= block_count) return false;
+                worklist[tail++] = b;
+                queued[b] = 1;
+            }
+        }
+
+        while (head < tail) {
+            const uint16_t source = worklist[head++];
+            const uint64_t *row = frontier + (size_t)source * words;
+            for (uint16_t target = 0; target < block_count; ++target) {
+                if (!(row[target >> 6] & (UINT64_C(1) << (target & 63u))))
+                    continue;
+                if (phi_mask[target] & bit) continue;
+
+                phi_mask[target] |= bit;
+                if (!(def_mask[target] & bit) && !queued[target]) {
+                    if (tail >= block_count) return false;
+                    worklist[tail++] = target;
+                    queued[target] = 1;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 #endif /* ESPB_JIT_IR_H */

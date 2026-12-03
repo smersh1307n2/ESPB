@@ -62,6 +62,18 @@ int main(void)
         assert((frontier[0] & (UINT64_C(1) << 3)) == 0);
     }
 
+
+    /* Iterated dominance-frontier placement for diamond and loop variables. */
+    {
+        const uint16_t defs[] = {0, 1, 1, 0};
+        uint16_t phi_masks[4], worklist[4];
+        uint8_t queued[4];
+        assert(espb_jit_ir_place_phis(4, 2, defs, frontier,
+                                     phi_masks, worklist, queued));
+        assert((phi_masks[3] & 0x02u) != 0u);
+        assert((phi_masks[1] & 0x02u) == 0u);
+    }
+
     /* A definition from one arm must not be used in the other arm. */
     {
         EspbJitIRInsn bad_insns[3];
@@ -143,6 +155,16 @@ int main(void)
         assert(loop_idom[1] == 0 && loop_idom[2] == 1 && loop_idom[3] == 1);
         assert((loop_frontier[2] & (UINT64_C(1) << 1)) != 0);
         assert((loop_frontier[1] & (UINT64_C(1) << 1)) != 0);
+
+        {
+            const uint16_t loop_defs[] = {0x01u, 0, 0x01u, 0};
+            uint16_t loop_phi_masks[4], loop_worklist[4];
+            uint8_t loop_queued[4];
+            assert(espb_jit_ir_place_phis(4, 1, loop_defs, loop_frontier,
+                loop_phi_masks, loop_worklist, loop_queued));
+            assert((loop_phi_masks[1] & 0x01u) != 0u);
+        }
+
 
     }
 
