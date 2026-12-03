@@ -2400,6 +2400,8 @@ typedef struct {
     EspbJitIRBlock blocks[16];
     uint8_t reachable_insns[2], leaders[2], phi_queued[16], processed[16];
     uint16_t queue[16], insn_to_block[16], idom[16];
+    uint8_t cfg_visited[16], cfg_stack_edge[16];
+    uint16_t cfg_stack[16], cfg_postorder[16], rpo_index[16];
     uint16_t def_mask[16], phi_mask[16], phi_worklist[16];
     uint16_t phi_regs[128], current[8], out_values[128];
     uint32_t frontier_offsets[17], frontier_cursor[16];
@@ -2481,8 +2483,14 @@ static void jit_riscv_try_ssa_analysis_only(
         scratch->register_types, scratch->register_widths, &scratch->ws,
         &block_count, &value_count, &ir);
     uint32_t position_count = 0u;
+    /* Live-interval layout requires block -> RPO indices. insn_to_block is
+       instruction -> block and must never be passed in its place. */
+    if (ready) ready = espb_jit_ir_compute_cfg_idom_compact(
+        scratch->blocks, block_count, scratch->cfg_visited,
+        scratch->cfg_stack, scratch->cfg_stack_edge, scratch->cfg_postorder,
+        scratch->rpo_index, scratch->idom);
     if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
-        &ir, scratch->insn_to_block, 16u, scratch->block_positions, 16u,
+        &ir, scratch->rpo_index, 16u, scratch->block_positions, 16u,
         scratch->intervals, 168u, &position_count);
 
     uint16_t spill_count = 0u;
