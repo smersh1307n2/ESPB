@@ -19,6 +19,9 @@ typedef struct {
     uint16_t i32_write_mask;
     uint8_t opcode;
     uint8_t dst_reg;
+    uint8_t src_reg[3]; /* ordered bytecode operands; independent of read_mask */
+    uint8_t src_count;
+    uint8_t dst_valid;
     uint8_t i64_mask;
     uint8_t branch_kind; /* 0=fallthrough, 1=BR, 2=BR_IF, 3=END */
 } EspbJitAnalysisInsn;
