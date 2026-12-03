@@ -4357,8 +4357,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 (sr < 8u && (in->read_hi & (uint8_t)(1u << sr))) ? 64u : 32u);
         }
         const uint8_t written = (uint8_t)(in->write_lo | in->write_hi);
+        /* rd is the primary bytecode result; preserve it ahead of secondary
+           results (for example CMPXCHG's updated expected-value register). */
+        if (rd < 8u && (written & (uint8_t)(1u << rd))) {
+            in->dst_reg[in->dst_count] = rd;
+            in->dst_width[in->dst_count] = (uint8_t)(
+                (in->write_hi & (uint8_t)(1u << rd)) ? 64u : 32u);
+            ++in->dst_count;
+        }
         for (uint8_t vr = 0; vr < 8u; ++vr) {
-            if (!(written & (uint8_t)(1u << vr))) continue;
+            if (vr == rd || !(written & (uint8_t)(1u << vr))) continue;
             if (in->dst_count >= 2u) XNS_RETURN_FALSE();
             const uint8_t di = in->dst_count++;
             in->dst_reg[di] = vr;
