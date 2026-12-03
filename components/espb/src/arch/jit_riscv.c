@@ -3188,6 +3188,9 @@ static bool jit_riscv_try_compile_ssa_native(
             sc->insns, sizeof(sc->insns[0]), offsetof(EspbJitAnalysisInsn, decoded),
             insn_count, reg_count, entry_mask, sc->register_types, sc->register_widths,
             &sc->ws, &block_count, &value_count, &ir)) {
+        printf("[SSA-BUILD-REJECT] func=%u stage=%u insns=%u regs=%u\\n",
+               (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
+               (unsigned)insn_count, (unsigned)reg_count);
         heap_caps_free(sc);
         RISCV_SSA_REJECT();
     }
