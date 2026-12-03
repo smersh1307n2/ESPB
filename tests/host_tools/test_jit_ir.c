@@ -942,7 +942,7 @@ int main(void)
         assert(espb_jit_ir_validate_register_widths(
             insns, semantics, 6, 2, reg_widths));
         {
-            const uint8_t mixed_widths[2] = {64, 32};
+            const uint8_t mixed_widths[2] = {32, 64};
             assert(!espb_jit_ir_validate_register_widths(
                 insns, semantics, 6, 2, mixed_widths));
         }
