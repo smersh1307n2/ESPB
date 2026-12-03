@@ -2613,36 +2613,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     /* The forward definite-init array is dead after zero_mask extraction.
        Reuse it for high-word liveness instead of another 128-byte stack array. */
     uint8_t *high_in = (uint8_t*)in_mask;
-    memset(high_in, 0, count);
-    changed = true;
-    iterations = 0;
-    while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
-        changed = false;
-        for (int i = (int)count - 1; i >= 0; i--) {
-            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
-            uint8_t out = 0;
-            int16_t successors[2] = {-1, -1};
-            uint8_t succ_count = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
-                successors[succ_count++] = insns[i].target_index;
-            }
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count) {
-                successors[succ_count++] = (int16_t)(i + 1);
-            }
-            for (uint8_t s = 0; s < succ_count; s++) {
-                int16_t dst = successors[s];
-                if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= high_in[dst];
-            }
-            const uint8_t in = (uint8_t)(insns[i].high_read_mask | (out & (uint8_t)~insns[i].write_mask));
-            /* out is derived from successor high_in sets; storing it per
-             * instruction duplicates data and is unnecessary for convergence. */
-            if (in != high_in[i]) {
-                high_in[i] = in;
-                changed = true;
-            }
-        }
-    }
-    if (changed) return false;
+    if (!espb_jit_analysis_high_liveness(insns, count, reachable, high_in)) return false;
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
