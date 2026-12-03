@@ -338,7 +338,7 @@ int main(void)
         };
         EspbJitIRPhi rename_phis[1];
         EspbJitIRPhiInput rename_inputs[2];
-        const uint16_t rename_defs[] = {0, 1, 1, 2};
+        uint16_t rename_defs[4];
         uint16_t rename_phi_mask[4], rename_work[4];
         uint8_t rename_queued[4];
         uint16_t rename_phi_count, rename_input_count;
@@ -354,6 +354,10 @@ int main(void)
         uint64_t rename_dom[8];
         uint8_t rename_reachable[4];
 
+        assert(espb_jit_ir_collect_def_masks(
+            rename_blocks, 4, rename_insns, 3, 2, rename_defs));
+        assert(rename_defs[0] == 0u && rename_defs[1] == 1u &&
+               rename_defs[2] == 1u && rename_defs[3] == 2u);
         assert(espb_jit_ir_place_phis(4, 2, rename_defs, frontier,
                                      rename_phi_mask, rename_work,
                                      rename_queued));
