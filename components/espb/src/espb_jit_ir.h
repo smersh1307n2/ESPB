@@ -1911,7 +1911,7 @@ typedef struct {
     uint16_t frontier_mark_capacity;
     uint8_t *reachable_insns, *leaders;
     uint8_t *phi_queued, *processed;
-    uint16_t *queue, *insn_to_block, *idom;
+    uint16_t *queue, *insn_to_block, *rpo_index, *idom;
     uint16_t *def_mask, *phi_mask, *phi_worklist;
     uint16_t *phi_regs, *current, *out_values;
     uint32_t *frontier_offsets, *frontier_cursor;
@@ -2048,7 +2048,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
                              instruction_count : ws->block_capacity) ||
         !ws->blocks || !ws->reachable_insns || !ws->leaders ||
         !ws->phi_queued || !ws->processed ||
-        !ws->queue || !ws->insn_to_block || !ws->idom ||
+        !ws->queue || !ws->insn_to_block || !ws->rpo_index || !ws->idom ||
         !ws->def_mask || !ws->phi_mask || !ws->phi_worklist ||
         !ws->phi_regs || !ws->current || !ws->out_values ||
         !ws->frontier_offsets || !ws->frontier_cursor ||
@@ -2132,7 +2132,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
     ws->failure_stage = 4u;
     if (!espb_jit_ir_compute_cfg_dominance_sparse(
             ws->blocks, block_count, ws->processed, ws->queue,
-            ws->phi_queued, ws->phi_worklist, ws->insn_to_block,
+            ws->phi_queued, ws->phi_worklist, ws->rpo_index,
             ws->idom, ws->frontier_offsets, ws->frontier_offset_capacity,
             ws->frontier_blocks, ws->frontier_edge_capacity,
             ws->frontier_marks, ws->frontier_mark_capacity,
