@@ -2441,8 +2441,10 @@ static bool jit_riscv_try_ssa_native_register_map(
         scratch->register_widths[r] = 32u;
     }
     for (uint16_t i = 0; i < instruction_count; ++i) {
-        const uint8_t wide = (uint8_t)(insns[i].i64_mask |
-                                       insns[i].high_read_mask);
+        /* END observes the ABI high return half, but that does not make
+           the bytecode value itself I64. Width comes from typed I64 ops. */
+        const uint8_t wide = insns[i].i64_mask &
+            (insns[i].decoded.opcode == 0x0Fu ? (uint8_t)~1u : 0xFFu);
         for (uint8_t r = 0; r < register_count; ++r)
             if (wide & (uint8_t)(1u << r)) scratch->register_widths[r] = 64u;
     }
