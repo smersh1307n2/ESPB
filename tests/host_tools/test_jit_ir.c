@@ -861,6 +861,43 @@ int main(void)
         assert(block_count == 0 && value_count == 0);
     }
 
+    /* Compact CHK immediate dominators agree with the reference CFG solver. */
+    {
+        const EspbJitIRBlock cfg[] = {
+            {0, 0, 0, 0, 1, 2},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+        };
+        uint8_t visited[4], edge[4];
+        uint16_t stack[4], postorder[4], rpo_index[4], compact_idom[4];
+        uint16_t queue[4], dense_idom[4];
+        uint64_t dense_dom[8], dense_frontier[4];
+        uint8_t reachable[1];
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            cfg, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
+        assert(espb_jit_ir_compute_cfg_dominance(
+            cfg, 4, dense_dom, reachable, queue, dense_idom, dense_frontier));
+        for (uint16_t b = 1; b < 4; ++b)
+            assert(compact_idom[b] == dense_idom[b]);
+        assert(compact_idom[0] == 0u);
+
+        /* Loop with a backedge: header's idom is entry, body idom is header. */
+        {
+            const EspbJitIRBlock loop[] = {
+                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+                {0, 0, 0, 0, 2, 3},
+                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
+                {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            };
+            assert(espb_jit_ir_compute_cfg_idom_compact(
+                loop, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
+            assert(compact_idom[1] == 0u);
+            assert(compact_idom[2] == 1u);
+            assert(compact_idom[3] == 1u);
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }

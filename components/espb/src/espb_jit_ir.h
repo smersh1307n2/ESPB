@@ -828,6 +828,93 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
 }
 
 /*
+ * Compact immediate-dominator construction using reverse-postorder and the
+ * Cooper-Harvey-Kennedy intersect algorithm. Working storage is O(block_count).
+ */
+static inline bool espb_jit_ir_compute_cfg_idom_compact(
+    const EspbJitIRBlock *blocks, uint16_t count, uint8_t *visited,
+    uint16_t *stack, uint8_t *stack_edge, uint16_t *postorder,
+    uint16_t *rpo_index, uint16_t *idom)
+{
+    if (!blocks || !visited || !stack || !stack_edge || !postorder ||
+        !rpo_index || !idom || count == 0u) return false;
+    memset(visited, 0, count);
+    for (uint16_t b = 0; b < count; ++b) {
+        idom[b] = ESPB_JIT_IR_NO_BLOCK;
+        const uint16_t s0 = blocks[b].succ0, s1 = blocks[b].succ1;
+        if ((s0 != ESPB_JIT_IR_NO_BLOCK && s0 >= count) ||
+            (s1 != ESPB_JIT_IR_NO_BLOCK && s1 >= count) ||
+            (s0 != ESPB_JIT_IR_NO_BLOCK && s0 == s1) ||
+            (b != 0u && (s0 == 0u || s1 == 0u))) return false;
+    }
+    uint16_t depth = 1u, post_count = 0u;
+    stack[0] = 0u;
+    stack_edge[0] = 0u;
+    visited[0] = 1u;
+    while (depth != 0u) {
+        const uint16_t node = stack[depth - 1u];
+        const uint8_t edge = stack_edge[depth - 1u];
+        if (edge < 2u) {
+            stack_edge[depth - 1u] = (uint8_t)(edge + 1u);
+            const uint16_t succ = edge == 0u ? blocks[node].succ0 : blocks[node].succ1;
+            if (succ == ESPB_JIT_IR_NO_BLOCK) continue;
+            if (!visited[succ]) {
+                if (depth >= count) return false;
+                visited[succ] = 1u;
+                stack[depth] = succ;
+                stack_edge[depth] = 0u;
+                ++depth;
+            }
+        } else {
+            if (post_count >= count) return false;
+            postorder[post_count++] = node;
+            --depth;
+        }
+    }
+    if (post_count != count) return false;
+    for (uint16_t i = 0; i < count; ++i)
+        rpo_index[postorder[count - 1u - i]] = i;
+    idom[0] = 0u;
+    bool changed = true;
+    uint32_t iterations = 0u;
+    const uint32_t limit = (uint32_t)count * count + 1u;
+    while (changed && iterations++ < limit) {
+        changed = false;
+        for (uint16_t ri = 1u; ri < count; ++ri) {
+            const uint16_t block = postorder[count - 1u - ri];
+            uint16_t next_idom = ESPB_JIT_IR_NO_BLOCK;
+            for (uint16_t pred = 0; pred < count; ++pred) {
+                if (idom[pred] == ESPB_JIT_IR_NO_BLOCK ||
+                    (blocks[pred].succ0 != block && blocks[pred].succ1 != block))
+                    continue;
+                if (next_idom == ESPB_JIT_IR_NO_BLOCK) {
+                    next_idom = pred;
+                    continue;
+                }
+                uint16_t a = pred, b = next_idom, steps = 0u;
+                while (a != b) {
+                    while (rpo_index[a] > rpo_index[b]) {
+                        a = idom[a];
+                        if (a == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
+                    }
+                    while (rpo_index[b] > rpo_index[a]) {
+                        b = idom[b];
+                        if (b == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
+                    }
+                }
+                next_idom = a;
+            }
+            if (next_idom == ESPB_JIT_IR_NO_BLOCK) return false;
+            if (idom[block] != next_idom) {
+                idom[block] = next_idom;
+                changed = true;
+            }
+        }
+    }
+    return !changed;
+}
+
+/*
  * Dominance-frontier support for Cytron-style SSA phi placement.
  * The caller first runs espb_jit_ir_validate_dominance() and supplies its
  * dominator matrix. frontier is a block_count x ceil(block_count/64) bitset.
