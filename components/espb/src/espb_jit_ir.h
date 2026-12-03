@@ -1405,6 +1405,136 @@ static inline bool espb_jit_ir_place_phis_sparse(
 }
 
 /*
+ * Compute block-level liveness before PHI placement. frontier_marks and
+ * frontier_cursor are reused after dominance/frontier construction, so this
+ * adds no per-function workspace allocation.
+ */
+static inline bool espb_jit_ir_compute_block_live_in_masks(
+    const EspbJitIRBlock *blocks, uint16_t block_count,
+    const EspbJitIRInsn *insns, uint16_t instruction_count,
+    uint8_t register_count, const uint16_t *def_mask,
+    uint16_t *use_masks, uint32_t *live_in_masks)
+{
+    if (!blocks || !insns || !def_mask || !use_masks || !live_in_masks ||
+        block_count == 0u || register_count == 0u || register_count > 16u)
+        return false;
+    const uint32_t valid_mask = register_count == 16u ? 0xFFFFu :
+        ((1u << register_count) - 1u);
+    for (uint16_t b = 0; b < block_count; ++b) {
+        const uint32_t first = blocks[b].first_insn;
+        const uint32_t end = first + blocks[b].insn_count;
+        if (end > instruction_count || (def_mask[b] & ~valid_mask))
+            return false;
+        uint16_t defined = 0u, use = 0u;
+        for (uint32_t i = first; i < end; ++i) {
+            const EspbJitIRInsn *in = &insns[i];
+            if (in->operand_count > 3u) return false;
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const uint16_t reg = in->operand[op];
+                if (reg >= register_count) return false;
+                const uint16_t bit = (uint16_t)(1u << reg);
+                if (!(defined & bit)) use |= bit;
+            }
+            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                if (in->result >= register_count) return false;
+                defined |= (uint16_t)(1u << in->result);
+            }
+            if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
+                if (in->result2 >= register_count) return false;
+                defined |= (uint16_t)(1u << in->result2);
+            }
+        }
+        use_masks[b] = use;
+        live_in_masks[b] = use;
+    }
+
+    const uint32_t iteration_limit =
+        (uint32_t)block_count * (uint32_t)register_count + 1u;
+    for (uint32_t iteration = 0; iteration < iteration_limit; ++iteration) {
+        bool changed = false;
+        for (uint16_t rev = block_count; rev > 0u; --rev) {
+            const uint16_t b = (uint16_t)(rev - 1u);
+            uint32_t live_out = 0u;
+            const uint16_t succ0 = blocks[b].succ0;
+            const uint16_t succ1 = blocks[b].succ1;
+            if (succ0 != ESPB_JIT_IR_NO_BLOCK) {
+                if (succ0 >= block_count) return false;
+                live_out |= live_in_masks[succ0];
+            }
+            if (succ1 != ESPB_JIT_IR_NO_BLOCK) {
+                if (succ1 >= block_count) return false;
+                live_out |= live_in_masks[succ1];
+            }
+            const uint32_t next_in = (uint32_t)use_masks[b] |
+                (live_out & ~(uint32_t)def_mask[b]);
+            if (next_in != live_in_masks[b]) {
+                live_in_masks[b] = next_in;
+                changed = true;
+            }
+        }
+        if (!changed) return true;
+    }
+    return false;
+}
+
+/*
+ * Pruned Cytron PHI placement: only place a PHI where the original bytecode
+ * register is live-in. This avoids dead PHIs requiring undefined predecessor
+ * values and keeps entry initialization limited to genuinely read-before-
+ * write registers.
+ */
+static inline bool espb_jit_ir_place_phis_pruned_sparse(
+    uint16_t block_count, uint8_t register_count, const uint16_t *def_mask,
+    const uint32_t *frontier_offsets, const uint16_t *frontier_blocks,
+    uint32_t frontier_edge_count, const uint32_t *live_in_masks,
+    uint16_t *phi_mask, uint16_t *worklist, uint8_t *queued)
+{
+    if (!live_in_masks || !def_mask || !frontier_offsets || !frontier_blocks ||
+        !phi_mask || !worklist || !queued || block_count == 0u ||
+        register_count == 0u || register_count > 16u ||
+        frontier_offsets[0] != 0u ||
+        frontier_offsets[block_count] != frontier_edge_count) return false;
+    const uint32_t valid_mask = register_count == 16u ? 0xFFFFu :
+        ((1u << register_count) - 1u);
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if ((def_mask[b] & ~valid_mask) ||
+            (live_in_masks[b] & ~valid_mask) ||
+            frontier_offsets[b] > frontier_offsets[b + 1u] ||
+            frontier_offsets[b + 1u] > frontier_edge_count) return false;
+        phi_mask[b] = 0u;
+    }
+    for (uint8_t reg = 0; reg < register_count; ++reg) {
+        const uint16_t bit = (uint16_t)(1u << reg);
+        memset(queued, 0, block_count);
+        uint16_t head = 0u, tail = 0u;
+        for (uint16_t b = 0; b < block_count; ++b) {
+            if (def_mask[b] & bit) {
+                if (tail >= block_count) return false;
+                worklist[tail++] = b;
+                queued[b] = 1u;
+            }
+        }
+        while (head < tail) {
+            const uint16_t source = worklist[head++];
+            for (uint32_t i = frontier_offsets[source];
+                 i < frontier_offsets[source + 1u]; ++i) {
+                const uint16_t target = frontier_blocks[i];
+                if (target >= block_count) return false;
+                if (!(live_in_masks[target] & bit) ||
+                    (phi_mask[target] & bit)) continue;
+                phi_mask[target] |= bit;
+                if (!(def_mask[target] & bit) && !queued[target]) {
+                    if (tail >= block_count) return false;
+                    worklist[tail++] = target;
+                    queued[target] = 1u;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Dominance-frontier support for Cytron-style SSA phi placement.
  * The caller first runs espb_jit_ir_validate_dominance() and supplies its
  * dominator matrix. frontier is a block_count x ceil(block_count/64) bitset.
@@ -2149,11 +2279,15 @@ static inline bool espb_jit_ir_build_ssa_strided(
     if (!espb_jit_ir_collect_def_masks(
             ws->blocks, block_count, ws->insns, instruction_count,
             register_count, ws->def_mask)) return false;
+    if (!espb_jit_ir_compute_block_live_in_masks(
+            ws->blocks, block_count, ws->insns, instruction_count,
+            register_count, ws->def_mask, ws->frontier_marks,
+            ws->frontier_cursor)) return false;
     ws->failure_stage = 6u;
-    if (!espb_jit_ir_place_phis_sparse(
+    if (!espb_jit_ir_place_phis_pruned_sparse(
             block_count, register_count, ws->def_mask, ws->frontier_offsets,
-            ws->frontier_blocks, ws->frontier_edge_count, ws->phi_mask,
-            ws->phi_worklist, ws->phi_queued)) return false;
+            ws->frontier_blocks, ws->frontier_edge_count, ws->frontier_cursor,
+            ws->phi_mask, ws->phi_worklist, ws->phi_queued)) return false;
 
     uint16_t phi_count = 0, phi_input_count = 0;
     ws->failure_stage = 7u;
