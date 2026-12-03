@@ -480,6 +480,7 @@ int main(void)
         uint16_t rename_phi_count, rename_input_count;
         EspbJitIRValue rename_values[4];
         const uint8_t rename_types[] = {1, 1};
+        const uint8_t rename_widths[] = {64, 32};
         const uint16_t rename_idom[] = {
             ESPB_JIT_IR_NO_BLOCK, 0, 0, 0
         };
@@ -505,10 +506,14 @@ int main(void)
         assert(espb_jit_ir_rename_registers(
             rename_blocks, 4, rename_insns, 3, rename_phis, rename_phi_count,
             rename_inputs, rename_input_count, rename_values, 4, 2, 0,
-            rename_types, rename_idom, rename_phi_regs, rename_current,
+            rename_types, rename_widths, rename_idom, rename_phi_regs, rename_current,
             rename_out, rename_processed, &rename_value_count, &renamed));
         assert(rename_value_count == 4);
         assert(rename_phis[0].result == 2);
+        assert((renamed.values[0].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
+        assert((renamed.values[1].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
+        assert((renamed.values[2].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
+        assert((renamed.values[3].flags & ESPB_JIT_IR_VALUE_WIDTH64) == 0u);
         assert(rename_inputs[0].pred == 1 && rename_inputs[0].value == 0);
         assert(rename_inputs[1].pred == 2 && rename_inputs[1].value == 1);
         assert(rename_insns[2].operand[0] == 2);
@@ -543,6 +548,7 @@ int main(void)
         EspbJitIRPhiInput loop_inputs[2];
         EspbJitIRValue loop_values[3];
         const uint8_t loop_types[] = {1};
+        const uint8_t loop_widths[] = {64};
         const uint16_t loop_idom[] = {
             ESPB_JIT_IR_NO_BLOCK, 0, 1, 1
         };
@@ -556,10 +562,11 @@ int main(void)
         assert(espb_jit_ir_rename_registers(
             loop_blocks, 4, loop_insns, 4, loop_phis, 1,
             loop_inputs, 2, loop_values, 4, 1, 0,
-            loop_types, loop_idom, loop_phi_regs, loop_current,
+            loop_types, loop_widths, loop_idom, loop_phi_regs, loop_current,
             loop_out, loop_processed, &loop_value_count, &loop_ir));
         assert(loop_value_count == 3);
         assert(loop_phis[0].result == 1);
+        assert((loop_ir.values[1].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u);
         assert(loop_inputs[0].pred == 0 && loop_inputs[0].value == 0);
         assert(loop_inputs[1].pred == 2 && loop_inputs[1].value == 2);
         assert(loop_insns[1].operand[0] == 1);
@@ -652,6 +659,7 @@ int main(void)
         uint16_t phi_count = 0, phi_input_count = 0;
         EspbJitIRValue values[8];
         uint8_t reg_types[2] = {1, 1};
+        const uint8_t reg_widths[2] = {32, 32};
         uint16_t phi_regs[6], current[2], out_values[8], value_count = 0;
         uint8_t processed[6];
         EspbJitIR ir;
@@ -691,7 +699,7 @@ int main(void)
         assert(espb_jit_ir_rename_registers(
             blocks, block_count, ir_insns, 6, phis, phi_count,
             phi_inputs, phi_input_count, values, 8, 2, 1u,
-            reg_types, idom, phi_regs, current, out_values, processed,
+            reg_types, reg_widths, idom, phi_regs, current, out_values, processed,
             &value_count, &ir));
         assert(value_count == 4);
         assert(phis[0].result == 3);
@@ -736,6 +744,7 @@ int main(void)
         uint16_t phi_count = 0, phi_input_count = 0;
         EspbJitIRValue values[4];
         const uint8_t reg_types[1] = {1};
+        const uint8_t reg_widths[1] = {32};
         uint16_t phi_regs[7], current[1], out_values[8], value_count = 0;
         uint8_t processed[7];
         EspbJitIR ir;
@@ -849,7 +858,7 @@ int main(void)
         EspbJitIR ir;
         assert(espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, &ws, &block_count, &value_count, &ir));
+            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir));
         assert(block_count == 4 && value_count == 4);
         assert(ir.phi_count == 1 && ir.phi_input_count == 2);
         assert(ws.frontier_edge_count == 2u);
