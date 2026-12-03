@@ -921,15 +921,15 @@ int main(void)
                 pred->insn_count + 1u;
             assert(intervals[input->value].last >= edge_position);
         }
-        /* The loop/backedge-only value must not be extended to the
-           successor block's exit position. */
+        /* A value used only by the second predecessor's PHI edge must not
+           be extended to the successor block's exit position. */
         {
-            const uint16_t backedge_value = phi_inputs[1].value;
-            const uint16_t backedge_pred = phi_inputs[1].pred;
-            const uint32_t backedge_position =
-                block_positions[backedge_pred] + 1u +
-                blocks[backedge_pred].insn_count + 1u;
-            assert(intervals[backedge_value].last == backedge_position);
+            const uint16_t edge_value = phi_inputs[1].value;
+            const uint16_t edge_pred = phi_inputs[1].pred;
+            const uint32_t edge_position =
+                block_positions[edge_pred] + 1u +
+                blocks[edge_pred].insn_count + 1u;
+            assert(intervals[edge_value].last == edge_position);
         }
         position_count = 99u;
         assert(!espb_jit_ir_build_rpo_live_intervals(
