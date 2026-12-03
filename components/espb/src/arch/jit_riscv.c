@@ -2434,6 +2434,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 break;
             case 0x0F: // END returns v0; low and high halves are observable
                 in->read_mask |= 0x0001u;
+                in->src_reg[0] = 0; in->src_count = 1;
                 in->high_read_mask |= 0x01;
                 in->i64_mask |= 0x01;
                 in->branch_kind = 3;
@@ -2525,6 +2526,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             in->target_offset = (uint16_t)target;
             if (target == (int32_t)body->code_size) {
                 in->read_mask |= 0x0001u;
+                in->src_reg[0] = 0; in->src_count = 1;
                 in->high_read_mask |= 0x01;
             }
         }
