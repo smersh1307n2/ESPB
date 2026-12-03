@@ -16,6 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "espb_interpreter_common_types.h"
+#include "espb_jit_analysis.h"
 #include <alloca.h>
 #include "espb_api.h"
 #include "espb_interpreter_runtime_oc.h"
@@ -2406,19 +2407,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                                                    uint8_t *out_saved_reg_count)
 {
     enum { MAX_FASTPATH_INSNS = 128 };
-    typedef struct {
-        uint16_t offset;
-        uint16_t target_offset;
-        int16_t target_index;
-        uint16_t read_mask;
-        uint16_t write_mask;
-        uint8_t high_read_mask;
-        uint16_t i32_write_mask;
-        uint8_t opcode;
-        uint8_t dst_reg;
-        uint8_t i64_mask;
-        uint8_t branch_kind; // 0=fallthrough, 1=BR, 2=BR_IF, 3=END
-    } FastInsn;
+    typedef EspbJitAnalysisInsn FastInsn;
 
     if (out_zero_mask) *out_zero_mask = 0xFFFFu;
     if (out_high_clear_mask) *out_high_clear_mask = 0xFF;
@@ -2662,32 +2651,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     /* high_in is dead after high_clear_mask extraction; reuse the same storage
        for full-register liveness. */
     uint16_t *live_in = in_mask;
-    memset(live_in, 0, (size_t)count * sizeof(*live_in));
-    changed = true;
-    iterations = 0;
-    while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
-        changed = false;
-        for (int i = (int)count - 1; i >= 0; i--) {
-            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
-            uint16_t out = 0;
-            int16_t successors[2] = {-1, -1};
-            uint8_t succ_count = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) successors[succ_count++] = insns[i].target_index;
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count) successors[succ_count++] = (int16_t)(i + 1);
-            for (uint8_t k = 0; k < succ_count; k++) {
-                int16_t dst = successors[k];
-                if (dst >= 0 && dst < (int16_t)count && jit_fast_reachable_get(reachable, (uint16_t)dst)) out |= live_in[dst];
-            }
-            const uint16_t in = (uint16_t)(insns[i].read_mask | (out & (uint16_t)~insns[i].write_mask));
-            /* live_out is the union of successor live_in sets and is
-             * recomputed above; retain only the fixed-point input set. */
-            if (in != live_in[i]) {
-                live_in[i] = in;
-                changed = true;
-            }
-        }
-    }
-    if (changed) return false;
+    if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) return false;
 
     uint8_t i64_mask = 0;
     for (uint16_t i = 0; i < count; i++) if (jit_fast_reachable_get(reachable, i)) i64_mask |= insns[i].i64_mask;
