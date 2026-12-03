@@ -336,8 +336,12 @@ int main(void)
             {.result = 1, .operand = {0, ESPB_JIT_IR_NO_VALUE,
                 ESPB_JIT_IR_NO_VALUE}, .operand_count = 1, .opcode = 12},
         };
-        EspbJitIRPhi rename_phis[] = {{0, 0, 2}};
+        EspbJitIRPhi rename_phis[1];
         EspbJitIRPhiInput rename_inputs[2];
+        const uint16_t rename_defs[] = {0, 1, 1, 2};
+        uint16_t rename_phi_mask[4], rename_work[4];
+        uint8_t rename_queued[4];
+        uint16_t rename_phi_count, rename_input_count;
         EspbJitIRValue rename_values[4];
         const uint8_t rename_types[] = {1, 1};
         const uint16_t rename_idom[] = {
@@ -350,9 +354,17 @@ int main(void)
         uint64_t rename_dom[8];
         uint8_t rename_reachable[4];
 
+        assert(espb_jit_ir_place_phis(4, 2, rename_defs, frontier,
+                                     rename_phi_mask, rename_work,
+                                     rename_queued));
+        assert(rename_phi_mask[3] == 1u);
+        assert(espb_jit_ir_build_phi_layout(
+            rename_blocks, 4, 2, rename_phi_mask, rename_phis, 1,
+            rename_inputs, 2, &rename_phi_count, &rename_input_count));
+        assert(rename_phi_count == 1 && rename_input_count == 2);
         assert(espb_jit_ir_rename_registers(
-            rename_blocks, 4, rename_insns, 3, rename_phis, 1,
-            rename_inputs, 2, rename_values, 4, 2, 0,
+            rename_blocks, 4, rename_insns, 3, rename_phis, rename_phi_count,
+            rename_inputs, rename_input_count, rename_values, 4, 2, 0,
             rename_types, rename_idom, rename_phi_regs, rename_current,
             rename_out, rename_processed, &rename_value_count, &renamed));
         assert(rename_value_count == 4);

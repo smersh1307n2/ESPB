@@ -584,6 +584,89 @@ static inline bool espb_jit_ir_place_phis(
 }
 
 
+
+/* Collect per-block definitions from register-number instruction records. */
+static inline bool espb_jit_ir_collect_def_masks(
+    const EspbJitIRBlock *blocks, uint16_t block_count,
+    const EspbJitIRInsn *insns, uint16_t insn_count,
+    uint8_t register_count, uint16_t *def_mask)
+{
+    if (!blocks || !insns || !def_mask || block_count == 0 ||
+        register_count == 0 || register_count > 16u) return false;
+    const uint16_t valid = register_count == 16u ? UINT16_MAX :
+        (uint16_t)((1u << register_count) - 1u);
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if ((uint32_t)blocks[b].first_insn + blocks[b].insn_count > insn_count)
+            return false;
+        def_mask[b] = 0;
+        for (uint16_t n = 0; n < blocks[b].insn_count; ++n) {
+            const EspbJitIRInsn *in = &insns[blocks[b].first_insn + n];
+            if (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2) return false;
+            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                if (in->result >= register_count) return false;
+                def_mask[b] |= (uint16_t)(1u << in->result);
+            }
+            if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
+                if (in->result2 >= register_count ||
+                    in->result2 == in->result) return false;
+                def_mask[b] |= (uint16_t)(1u << in->result2);
+            }
+            if (def_mask[b] & (uint16_t)~valid) return false;
+        }
+    }
+    return true;
+}
+
+/* Materialize PHI descriptors and contiguous predecessor-input reservations
+ * from the placement masks produced by espb_jit_ir_place_phis(). */
+static inline bool espb_jit_ir_build_phi_layout(
+    const EspbJitIRBlock *blocks, uint16_t block_count,
+    uint8_t register_count, const uint16_t *phi_mask,
+    EspbJitIRPhi *phis, uint16_t phi_capacity,
+    EspbJitIRPhiInput *inputs, uint16_t input_capacity,
+    uint16_t *out_phi_count, uint16_t *out_input_count)
+{
+    if (!blocks || !phi_mask || !out_phi_count || !out_input_count ||
+        (phi_capacity && !phis) || (input_capacity && !inputs) ||
+        block_count == 0 || register_count == 0 || register_count > 16u)
+        return false;
+    *out_phi_count = 0;
+    *out_input_count = 0;
+    const uint16_t valid = register_count == 16u ? UINT16_MAX :
+        (uint16_t)((1u << register_count) - 1u);
+    uint32_t phi_total = 0, input_total = 0;
+
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if (phi_mask[b] & (uint16_t)~valid) return false;
+        uint16_t predecessors = 0;
+        for (uint16_t p = 0; p < block_count; ++p) {
+            if ((blocks[p].succ0 != ESPB_JIT_IR_NO_BLOCK &&
+                 blocks[p].succ0 >= block_count) ||
+                (blocks[p].succ1 != ESPB_JIT_IR_NO_BLOCK &&
+                 blocks[p].succ1 >= block_count)) return false;
+            if (blocks[p].succ0 == b || blocks[p].succ1 == b) ++predecessors;
+        }
+        if (phi_mask[b] && predecessors < 2u) return false;
+        for (uint8_t reg = 0; reg < register_count; ++reg) {
+            if (!(phi_mask[b] & (uint16_t)(1u << reg))) continue;
+            if (++phi_total > phi_capacity ||
+                input_total + predecessors > input_capacity ||
+                input_total + predecessors > UINT16_MAX) return false;
+            phis[phi_total - 1u] = (EspbJitIRPhi){
+                reg, (uint16_t)input_total, predecessors
+            };
+            for (uint16_t k = 0; k < predecessors; ++k)
+                inputs[input_total + k] = (EspbJitIRPhiInput){
+                    ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_VALUE
+                };
+            input_total += predecessors;
+        }
+    }
+    *out_phi_count = (uint16_t)phi_total;
+    *out_input_count = (uint16_t)input_total;
+    return true;
+}
+
 /* Iterative SSA renaming from bytecode-register IDs to SSA value IDs.
  * Input instruction operands/results and PHI results are register numbers.
  * PHI input ranges must be reserved and sized to each block's predecessor
