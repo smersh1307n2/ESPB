@@ -113,6 +113,21 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         for (uint8_t op = 0; op < in->operand_count; ++op)
             if (in->operand[op] == ESPB_JIT_IR_NO_VALUE ||
                 in->operand[op] >= ir->value_count) return false;
+
+        /* Every instruction belongs to exactly one block; definitions are unique. */
+        uint16_t owner = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t b = 0; b < ir->block_count; ++b) {
+            const EspbJitIRBlock *block = &ir->blocks[b];
+            if (i >= block->first_insn &&
+                i < (uint32_t)block->first_insn + block->insn_count) {
+                if (owner != ESPB_JIT_IR_NO_BLOCK) return false;
+                owner = b;
+            }
+        }
+        if (owner == ESPB_JIT_IR_NO_BLOCK) return false;
+        if (in->result != ESPB_JIT_IR_NO_VALUE &&
+            (ir->values[in->result].def_block != owner ||
+             ir->values[in->result].def_insn != i)) return false;
     }
 
     for (uint16_t v = 0; v < ir->value_count; ++v) {
@@ -145,13 +160,32 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
                 ir->values[phi->result].def_block != b ||
                 ir->values[phi->result].def_insn != ESPB_JIT_IR_NO_VALUE)
                 return false;
+            /* Each incoming predecessor appears once, and every CFG predecessor
+               is represented. This keeps PHI edge semantics unambiguous. */
+            uint16_t predecessor_count = 0;
+            for (uint16_t pred = 0; pred < ir->block_count; ++pred) {
+                if (espb_jit_ir_has_edge(ir, pred, b)) ++predecessor_count;
+            }
+            if (phi->input_count != predecessor_count) return false;
             for (uint16_t k = 0; k < phi->input_count; ++k) {
                 const EspbJitIRPhiInput *input = &ir->phi_inputs[phi->first_input + k];
                 if (input->pred >= ir->block_count || input->value >= ir->value_count ||
                     !espb_jit_ir_has_edge(ir, input->pred, b))
                     return false;
+                for (uint16_t prior = 0; prior < k; ++prior)
+                    if (ir->phi_inputs[phi->first_input + prior].pred == input->pred)
+                        return false;
             }
         }
+    }
+    for (uint16_t p = 0; p < ir->phi_count; ++p) {
+        uint16_t owners = 0;
+        for (uint16_t b = 0; b < ir->block_count; ++b) {
+            const EspbJitIRBlock *block = &ir->blocks[b];
+            if (p >= block->first_phi &&
+                p < (uint32_t)block->first_phi + block->phi_count) ++owners;
+        }
+        if (owners != 1) return false;
     }
     return true;
 }
