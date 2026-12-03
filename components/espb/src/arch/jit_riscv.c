@@ -2475,7 +2475,7 @@ static bool jit_riscv_try_ssa_native_register_map(
     const uint16_t argument_mask = num_args == 0u ? 0u :
         (uint16_t)((1u << num_args) - 1u);
     uint16_t block_count = 0u, value_count = 0u;
-    EspbJitIR ir;
+    EspbJitIR ir = {0};
     bool ready = espb_jit_ir_build_ssa_strided(
         insns, sizeof(*insns), offsetof(EspbJitAnalysisInsn, decoded),
         instruction_count, register_count, argument_mask,
