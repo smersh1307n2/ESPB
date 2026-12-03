@@ -786,6 +786,69 @@ int main(void)
             &ir, dom_scratch, reachable_blocks));
     }
 
+    /* End-to-end strided backend record -> SSA orchestration. */
+    {
+        typedef struct {
+            uint32_t backend_cookie;
+            EspbJitIRDecodedInsn decoded;
+        } BackendInsn;
+        const BackendInsn records[6] = {
+            {0xA0u, {.opcode = 0x00, .target_index = -1}},
+            {0xA1u, {.opcode = 0x03, .operand_count = 1,
+                     .operand_reg = {0, 0, 0}, .operand_width = {32, 0, 0},
+                     .branch_kind = 2, .target_index = 4}},
+            {0xA2u, {.opcode = 0x18, .result_count = 1,
+                     .result_reg = {1, 0}, .result_width = {32, 0},
+                     .target_index = -1}},
+            {0xA3u, {.opcode = 0x02, .branch_kind = 1, .target_index = 5}},
+            {0xA4u, {.opcode = 0x18, .result_count = 1,
+                     .result_reg = {1, 0}, .result_width = {32, 0},
+                     .target_index = -1}},
+            {0xA5u, {.opcode = 0x0F, .operand_count = 1,
+                     .operand_reg = {1, 0, 0}, .operand_width = {32, 0, 0},
+                     .branch_kind = 3, .target_index = -1}}
+        };
+        EspbJitIRInsn insns[6];
+        EspbJitIRInsnSemantics semantics[6];
+        EspbJitIRBlock blocks[6];
+        uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
+        uint8_t phi_queued[6], processed[6];
+        uint16_t queue[6], insn_to_block[6], idom[6];
+        uint16_t def_mask[6], phi_mask[6], phi_worklist[6];
+        uint16_t phi_regs[6], current[2], out_values[12];
+        uint64_t dom_scratch[8], frontier[4];
+        EspbJitIRPhi phis[6];
+        EspbJitIRPhiInput phi_inputs[12];
+        EspbJitIRValue values[8];
+        const uint8_t reg_types[2] = {1, 1};
+        EspbJitIRBuildWorkspace ws = {
+            .blocks = blocks, .block_capacity = 6,
+            .reachable_insns = reachable_insns, .leaders = leaders,
+            .reachable_blocks = reachable_blocks, .phi_queued = phi_queued,
+            .processed = processed, .queue = queue,
+            .insn_to_block = insn_to_block, .idom = idom,
+            .def_mask = def_mask, .phi_mask = phi_mask,
+            .phi_worklist = phi_worklist, .phi_regs = phi_regs,
+            .current = current, .out_values = out_values,
+            .dom_scratch = dom_scratch, .frontier = frontier,
+            .insns = insns, .semantics = semantics,
+            .phis = phis, .phi_capacity = 6,
+            .phi_inputs = phi_inputs, .phi_input_capacity = 12,
+            .values = values, .value_capacity = 8
+        };
+        uint16_t block_count = 0, value_count = 0;
+        EspbJitIR ir;
+        assert(espb_jit_ir_build_ssa_strided(
+            records, sizeof(records[0]), offsetof(BackendInsn, decoded),
+            6, 2, 1u, reg_types, &ws, &block_count, &value_count, &ir));
+        assert(block_count == 4 && value_count == 4);
+        assert(ir.phi_count == 1 && ir.phi_input_count == 2);
+        assert(phis[0].result == 3);
+        assert(phi_inputs[0].value != phi_inputs[1].value);
+        assert(insns[5].operand[0] == phis[0].result);
+        assert(espb_jit_ir_validate(&ir));
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }

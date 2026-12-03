@@ -1286,4 +1286,113 @@ static inline bool espb_jit_ir_rename_registers(
     return espb_jit_ir_validate(out_ir);
 }
 
+
+/*
+ * Caller-owned workspace for the complete decoder-record -> CFG -> SSA path.
+ * Allocate block arrays for block_capacity, instruction arrays for
+ * instruction_count, out_values for block_capacity * register_count,
+ * dom_scratch for 2 * block_capacity * ceil(block_capacity/64) words,
+ * frontier for block_capacity * ceil(block_capacity/64) words, and PHI/value
+ * arrays at their explicitly supplied capacities. No staging decoded array,
+ * heap allocation, recursion, or VLA is used.
+ */
+typedef struct {
+    EspbJitIRBlock *blocks;
+    uint16_t block_capacity;
+    uint8_t *reachable_insns, *leaders, *reachable_blocks;
+    uint8_t *phi_queued, *processed;
+    uint16_t *queue, *insn_to_block, *idom;
+    uint16_t *def_mask, *phi_mask, *phi_worklist;
+    uint16_t *phi_regs, *current, *out_values;
+    uint64_t *dom_scratch, *frontier;
+    EspbJitIRInsn *insns;
+    EspbJitIRInsnSemantics *semantics;
+    EspbJitIRPhi *phis;
+    uint16_t phi_capacity;
+    EspbJitIRPhiInput *phi_inputs;
+    uint16_t phi_input_capacity;
+    EspbJitIRValue *values;
+    uint16_t value_capacity;
+} EspbJitIRBuildWorkspace;
+
+/*
+ * Run CFG construction, dominance/frontier, PHI placement and SSA renaming
+ * directly from backend records containing an embedded decoded instruction.
+ * All capacities are explicit so target backends can bound RAM before use.
+ */
+static inline bool espb_jit_ir_build_ssa_strided(
+    const void *records, size_t record_stride, size_t decoded_offset,
+    uint16_t instruction_count, uint8_t register_count,
+    uint16_t argument_mask, const uint8_t *register_types,
+    EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
+    uint16_t *out_value_count, EspbJitIR *out_ir)
+{
+    if (out_block_count) *out_block_count = 0;
+    if (out_value_count) *out_value_count = 0;
+    if (!records || !register_types || !ws || !out_block_count ||
+        !out_value_count || !out_ir || instruction_count == 0 ||
+        register_count == 0 || register_count > 16u ||
+        ws->block_capacity < instruction_count ||
+        !ws->blocks || !ws->reachable_insns || !ws->leaders ||
+        !ws->reachable_blocks || !ws->phi_queued || !ws->processed ||
+        !ws->queue || !ws->insn_to_block || !ws->idom ||
+        !ws->def_mask || !ws->phi_mask || !ws->phi_worklist ||
+        !ws->phi_regs || !ws->current || !ws->out_values ||
+        !ws->dom_scratch || !ws->frontier || !ws->insns ||
+        !ws->semantics || !ws->phis || !ws->phi_inputs || !ws->values)
+        return false;
+
+    uint16_t block_count = 0;
+    if (!espb_jit_ir_lower_decoded_insns_strided(
+            records, record_stride, decoded_offset, instruction_count,
+            register_count, ws->insns, ws->semantics) ||
+        !espb_jit_ir_build_blocks_strided(
+            records, record_stride, decoded_offset, instruction_count,
+            ws->reachable_insns, ws->queue, ws->leaders, ws->insn_to_block,
+            ws->blocks, ws->block_capacity, &block_count) ||
+        !espb_jit_ir_compute_cfg_dominance(
+            ws->blocks, block_count, ws->dom_scratch,
+            ws->reachable_blocks, ws->queue, ws->idom, ws->frontier) ||
+        !espb_jit_ir_collect_def_masks(
+            ws->blocks, block_count, ws->insns, instruction_count,
+            register_count, ws->def_mask) ||
+        !espb_jit_ir_place_phis(
+            block_count, register_count, ws->def_mask, ws->frontier,
+            ws->phi_mask, ws->phi_worklist, ws->phi_queued))
+        return false;
+
+    uint16_t phi_count = 0, phi_input_count = 0;
+    if (!espb_jit_ir_build_phi_layout(
+            ws->blocks, block_count, register_count, ws->phi_mask,
+            ws->phis, ws->phi_capacity, ws->phi_inputs,
+            ws->phi_input_capacity, &phi_count, &phi_input_count))
+        return false;
+
+    /* PHIs are emitted in block/register order; attach their owning ranges. */
+    uint16_t first_phi = 0;
+    for (uint16_t b = 0; b < block_count; ++b) {
+        uint16_t count = 0;
+        for (uint8_t reg = 0; reg < register_count; ++reg)
+            if (ws->phi_mask[b] & (uint16_t)(1u << reg)) ++count;
+        if ((uint32_t)first_phi + count > phi_count) return false;
+        ws->blocks[b].first_phi = first_phi;
+        ws->blocks[b].phi_count = count;
+        first_phi = (uint16_t)(first_phi + count);
+    }
+    if (first_phi != phi_count) return false;
+
+    if (!espb_jit_ir_rename_registers(
+            ws->blocks, block_count, ws->insns, instruction_count,
+            ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
+            ws->values, ws->value_capacity, register_count, argument_mask,
+            register_types, ws->idom, ws->phi_regs, ws->current,
+            ws->out_values, ws->processed, out_value_count, out_ir) ||
+        !espb_jit_ir_validate_dominance(
+            out_ir, ws->dom_scratch, ws->reachable_blocks))
+        return false;
+
+    *out_block_count = block_count;
+    return true;
+}
+
 #endif /* ESPB_JIT_IR_H */
