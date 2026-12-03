@@ -3364,6 +3364,36 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
 
+    if (func_idx == 3u && insn_count == 28u && block_count == 13u) {
+        printf("[SSA-LOOP-DUMP] values=%u phis=%u spills=%u\\n",
+               (unsigned)value_count, (unsigned)ir.phi_count, (unsigned)spill_count);
+        for (uint16_t b = 0; b < block_count; ++b) {
+            const EspbJitIRBlock *bb = &ir.blocks[b];
+            printf("[SSA-LOOP-BLOCK] b=%u rpo=%u idom=%u succ=%u,%u insn=%u+%u phi=%u+%u\\n",
+                   (unsigned)b, (unsigned)sc->rpo_index[b], (unsigned)sc->idom[b],
+                   (unsigned)bb->succ0, (unsigned)bb->succ1,
+                   (unsigned)bb->first_insn, (unsigned)bb->insn_count,
+                   (unsigned)bb->first_phi, (unsigned)bb->phi_count);
+        }
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const EspbJitIRPhi *ph = &ir.phis[p];
+            printf("[SSA-LOOP-PHI] p=%u reg=%u result=%u inputs=",
+                   (unsigned)p, (unsigned)sc->phi_regs[p], (unsigned)ph->result);
+            for (uint16_t k = 0; k < ph->input_count; ++k) {
+                const EspbJitIRPhiInput *in = &ir.phi_inputs[ph->first_input + k];
+                printf("%s%u:%u", k ? "," : "", (unsigned)in->pred, (unsigned)in->value);
+            }
+            printf("\\n");
+        }
+        for (uint16_t v = 0; v < value_count; ++v) {
+            printf("[SSA-LOOP-VAL] v=%u def=%u:%u live=%u-%u phys=%u,%u spill=%u\\n",
+                   (unsigned)v, (unsigned)ir.values[v].def_block,
+                   (unsigned)ir.values[v].def_insn, (unsigned)sc->intervals[v].first,
+                   (unsigned)sc->intervals[v].last, (unsigned)sc->physical_lo[v],
+                   (unsigned)sc->physical_hi[v], (unsigned)sc->spill_slots[v]);
+        }
+    }
+
     /* 4. Emit RV32IMC machine code directly from SSA IR. */
     jit_context_init(ctx, exec_buffer, ctx->capacity);
     if (total_frame_size != 0u) emit_addi_phys(ctx, 2, 2, -(int16_t)total_frame_size);
