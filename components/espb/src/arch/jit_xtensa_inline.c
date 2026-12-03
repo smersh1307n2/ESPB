@@ -3611,6 +3611,8 @@ typedef struct {
     uint8_t physical_map[168], physical_hi[168];
     uint8_t crosses_call[168], crosses_branch[168];
 } XtensaSsaAnalysisScratch;
+_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 12u * 1024u,
+               "bounded Xtensa SSA analysis scratch exceeds 12 KiB");
 
 static void xtensa_try_ssa_analysis_only(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
