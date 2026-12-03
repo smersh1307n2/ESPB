@@ -3203,47 +3203,10 @@ static bool jit_riscv_try_compile_ssa_native(
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
                (unsigned)insn_count, (unsigned)reg_count);
-        if (sc->ws.failure_stage == 2u &&
-            (sc->ws.failure_detail & 0xF000u) == 0x1000u) {
-            const uint16_t wi = (uint16_t)((sc->ws.failure_detail >> 5) & 0x7Fu);
-            const uint8_t wo = (uint8_t)((sc->ws.failure_detail >> 3) & 0x3u);
-            if (wi < insn_count && wo < sc->ir_insns[wi].operand_count) {
-                const uint16_t wr = sc->ir_insns[wi].operand[wo];
-                printf("[SSA-WIDTH-REJECT] insn=%u opcode=0x%02x operand=%u reg_width=%u operand_width=%u\\n",
-                       (unsigned)wi, (unsigned)sc->ir_insns[wi].opcode,
-                       (unsigned)wr, (unsigned)sc->register_widths[wr],
-                       (unsigned)sc->semantics[wi].operand_width[wo]);
-            }
-        }
-        if (sc->ws.failure_stage == 9u &&
-            (sc->ws.failure_detail & 0x8000u) != 0u) {
-            const uint16_t pi = (uint16_t)((sc->ws.failure_detail >> 8) & 0x3Fu);
-            const uint16_t pred = (uint16_t)((sc->ws.failure_detail >> 4) & 0x0Fu);
-            const uint8_t reg = (uint8_t)(sc->ws.failure_detail & 0x0Fu);
-            uint16_t owner = UINT16_MAX;
-            for (uint16_t b = 0; b < block_count; ++b) {
-                if (pi >= sc->blocks[b].first_phi &&
-                    pi < (uint32_t)sc->blocks[b].first_phi + sc->blocks[b].phi_count) {
-                    owner = b;
-                    break;
-                }
-            }
-            printf("[SSA-PHI-REJECT] func=%u phi=%u owner=%u pred=%u reg=%u entry=0x%04x pred_def=0x%04x pred_out=%u\\n",
-                   (unsigned)func_idx, (unsigned)pi, (unsigned)owner,
-                   (unsigned)pred, (unsigned)reg, (unsigned)entry_mask,
-                   (pred < block_count) ? (unsigned)sc->def_mask[pred] : 0u,
-                   (pred < block_count) ?
-                       (unsigned)sc->out_values[(size_t)pred * reg_count + reg] :
-                       (unsigned)ESPB_JIT_IR_NO_VALUE);
-            for (uint16_t b = 0; b < block_count; ++b) {
-                printf("[SSA-PHI-BLOCK] b=%u idom=%u succ=%u,%u insn=%u+%u def=0x%04x phi=0x%04x\\n",
-                       (unsigned)b, (unsigned)sc->idom[b],
-                       (unsigned)sc->blocks[b].succ0, (unsigned)sc->blocks[b].succ1,
-                       (unsigned)sc->blocks[b].first_insn,
-                       (unsigned)sc->blocks[b].insn_count,
-                       (unsigned)sc->def_mask[b], (unsigned)sc->phi_mask[b]);
-            }
-        }
+        printf("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\\n",
+               (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
+               (unsigned)sc->ws.failure_detail,
+               (unsigned)insn_count, (unsigned)reg_count);
         heap_caps_free(sc);
         RISCV_SSA_REJECT();
     }
@@ -3361,77 +3324,6 @@ static bool jit_riscv_try_compile_ssa_native(
             if (sc->register_widths[a] == 64u && sc->physical_hi[ev] == ESPB_RISCV_SSA_NO_PHYS) {
                 internal_abi = false;
                 break;
-            }
-        }
-    }
-
-    if (func_idx == 3u && insn_count == 28u && block_count == 13u) {
-        printf("[SSA-LOOP-DUMP] values=%u phis=%u spills=%u\\n",
-               (unsigned)value_count, (unsigned)ir.phi_count, (unsigned)spill_count);
-        for (uint16_t i = 0; i < insn_count; ++i) {
-            const EspbJitAnalysisInsn *an = &sc->insns[i];
-            const EspbJitIRInsn *in = &ir.insns[i];
-            printf("[SSA-LOOP-INST] i=%u off=%u op=0x%02x kind=%u target=%d operands=%u:%u,%u:%u result=%u\\n",
-                   (unsigned)i, (unsigned)an->offset,
-                   (unsigned)an->decoded.opcode,
-                   (unsigned)an->decoded.branch_kind,
-                   (int)an->decoded.target_index,
-                   (unsigned)(in->operand_count > 0u ? in->operand[0] : UINT16_MAX),
-                   (unsigned)(in->operand_count > 0u ? sc->intervals[in->operand[0]].first : 0u),
-                   (unsigned)(in->operand_count > 1u ? in->operand[1] : UINT16_MAX),
-                   (unsigned)(in->operand_count > 1u ? sc->intervals[in->operand[1]].first : 0u),
-                   (unsigned)in->result);
-        }
-        for (uint16_t b = 0; b < block_count; ++b) {
-            const EspbJitIRBlock *bb = &ir.blocks[b];
-            printf("[SSA-LOOP-BLOCK] b=%u rpo=%u idom=%u succ=%u,%u insn=%u+%u phi=%u+%u\\n",
-                   (unsigned)b, (unsigned)sc->rpo_index[b], (unsigned)sc->idom[b],
-                   (unsigned)bb->succ0, (unsigned)bb->succ1,
-                   (unsigned)bb->first_insn, (unsigned)bb->insn_count,
-                   (unsigned)bb->first_phi, (unsigned)bb->phi_count);
-        }
-        for (uint16_t p = 0; p < ir.phi_count; ++p) {
-            const EspbJitIRPhi *ph = &ir.phis[p];
-            printf("[SSA-LOOP-PHI] p=%u reg=%u result=%u inputs=",
-                   (unsigned)p, (unsigned)sc->phi_regs[p], (unsigned)ph->result);
-            for (uint16_t k = 0; k < ph->input_count; ++k) {
-                const EspbJitIRPhiInput *in = &ir.phi_inputs[ph->first_input + k];
-                printf("%s%u:%u", k ? "," : "", (unsigned)in->pred, (unsigned)in->value);
-            }
-            printf("\\n");
-        }
-        for (uint16_t v = 0; v < value_count; ++v) {
-            printf("[SSA-LOOP-VAL] v=%u def=%u:%u live=%u-%u phys=%u,%u spill=%u\\n",
-                   (unsigned)v, (unsigned)ir.values[v].def_block,
-                   (unsigned)ir.values[v].def_insn, (unsigned)sc->intervals[v].first,
-                   (unsigned)sc->intervals[v].last, (unsigned)sc->physical_lo[v],
-                   (unsigned)sc->physical_hi[v], (unsigned)sc->spill_slots[v]);
-        }
-    }
-
-    if (func_idx == 3u && ir.phi_count != 0u) {
-        for (uint16_t b = 0; b < block_count; ++b)
-            printf("[SSA-DBG-BLOCK] b=%u rpo=%u succ=%u,%u insn=%u+%u\\n",
-                   (unsigned)b, (unsigned)sc->rpo_index[b],
-                   (unsigned)ir.blocks[b].succ0, (unsigned)ir.blocks[b].succ1,
-                   (unsigned)ir.blocks[b].first_insn,
-                   (unsigned)ir.blocks[b].insn_count);
-        for (uint16_t p = 0; p < ir.phi_count; ++p) {
-            const EspbJitIRPhi *phi = &ir.phis[p];
-            const uint16_t dst = phi->result;
-            printf("[SSA-DBG-PHI] p=%u dst=%u phys=%u spill=%u live=%u..%u\\n",
-                   (unsigned)p, (unsigned)dst, (unsigned)sc->physical_lo[dst],
-                   (unsigned)sc->spill_slots[dst],
-                   (unsigned)sc->intervals[dst].first,
-                   (unsigned)sc->intervals[dst].last);
-            for (uint16_t k = 0; k < phi->input_count; ++k) {
-                const EspbJitIRPhiInput *input = &ir.phi_inputs[phi->first_input + k];
-                const uint16_t src = input->value;
-                printf("[SSA-DBG-IN] p=%u pred=%u src=%u phys=%u spill=%u live=%u..%u\\n",
-                       (unsigned)p, (unsigned)input->pred, (unsigned)src,
-                       (unsigned)sc->physical_lo[src], (unsigned)sc->spill_slots[src],
-                       (unsigned)sc->intervals[src].first,
-                       (unsigned)sc->intervals[src].last);
             }
         }
     }
@@ -4231,27 +4123,6 @@ static bool jit_riscv_try_compile_ssa_native(
             }
             uint32_t ins = encode_jal_instr(0, rel);
             memcpy(ctx->buffer + sc->patches[p].patch_off, &ins, sizeof(ins));
-        }
-    }
-
-    if (func_idx == 3u && insn_count == 28u && block_count == 13u) {
-        printf("[SSA-LOOP-EMIT] size=%u\\n", (unsigned)ctx->offset);
-        for (uint16_t b = 0; b < block_count; ++b)
-            printf("[SSA-LOOP-OFF] b=%u rpo=%u off=%u\\n",
-                   (unsigned)b, (unsigned)sc->rpo_index[b],
-                   (unsigned)sc->block_native_off[b]);
-        for (uint16_t p = 0; p < sc->patch_count; ++p)
-            printf("[SSA-LOOP-PATCH] off=%u target=%u cond=%u\\n",
-                   (unsigned)sc->patches[p].patch_off,
-                   (unsigned)sc->patches[p].target_block,
-                   (unsigned)sc->patches[p].is_cond);
-        for (uint32_t off = 0; off < ctx->offset; off += 16u) {
-            printf("[SSA-LOOP-CODE] off=%u", (unsigned)off);
-            const uint32_t limit = (ctx->offset - off < 16u) ?
-                (uint32_t)(ctx->offset - off) : 16u;
-            for (uint32_t k = 0; k < limit; ++k)
-                printf(" %02x", (unsigned)ctx->buffer[off + k]);
-            printf("\\n");
         }
     }
 
