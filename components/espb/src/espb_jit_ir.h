@@ -1707,6 +1707,7 @@ static inline bool espb_jit_ir_build_phi_layout(
  * count. idom is a precomputed immediate-dominator tree rooted at block 0.
  * All workspaces are caller-owned; no recursion or dynamic allocation.
  */
+#define ESPB_JIT_IR_RENAME_FAIL(code) do { if (failure_detail) *failure_detail = (code); return false; } while (0)
 static inline bool espb_jit_ir_rename_registers(
     EspbJitIRBlock *blocks, uint16_t block_count,
     EspbJitIRInsn *insns, uint16_t insn_count,
@@ -1718,21 +1719,23 @@ static inline bool espb_jit_ir_rename_registers(
     const uint16_t *idom,
     uint16_t *phi_regs, uint16_t *current,
     uint16_t *out_values, uint8_t *processed,
-    uint16_t *out_value_count, EspbJitIR *out_ir)
+    uint16_t *out_value_count, EspbJitIR *out_ir,
+    uint16_t *failure_detail)
 {
+    if (failure_detail) *failure_detail = 0u;
     if (!blocks || !insns || !values || !idom || !register_types ||
         !register_widths ||
         !phi_regs || !current || !out_values || !processed ||
         !out_value_count || !out_ir || block_count == 0 ||
         register_count == 0 || register_count > 16u || value_capacity == 0)
-        return false;
+        ESPB_JIT_IR_RENAME_FAIL(1u);
 
     const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
         (uint16_t)((1u << register_count) - 1u);
-    if (argument_mask & (uint16_t)~valid_mask) return false;
+    if (argument_mask & (uint16_t)~valid_mask) ESPB_JIT_IR_RENAME_FAIL(2u);
     for (uint8_t r = 0; r < register_count; ++r)
         if (register_widths[r] != 32u && register_widths[r] != 64u)
-            return false;
+            ESPB_JIT_IR_RENAME_FAIL(3u);
 
     for (uint16_t b = 0; b < block_count; ++b) {
         const EspbJitIRBlock *block = &blocks[b];
@@ -1742,7 +1745,7 @@ static inline bool espb_jit_ir_rename_registers(
              (idom[b] >= block_count || idom[b] == b)) ||
             (block->succ0 != ESPB_JIT_IR_NO_BLOCK && block->succ0 >= block_count) ||
             (block->succ1 != ESPB_JIT_IR_NO_BLOCK && block->succ1 >= block_count))
-            return false;
+            ESPB_JIT_IR_RENAME_FAIL(4u);
     }
 
     memset(processed, 0, (size_t)block_count);
@@ -1759,7 +1762,7 @@ static inline bool espb_jit_ir_rename_registers(
         current[r] = ESPB_JIT_IR_NO_VALUE;
     for (uint8_t r = 0; r < register_count; ++r) {
         if (!(argument_mask & (uint16_t)(1u << r))) continue;
-        if (value_count >= value_capacity) return false;
+        if (value_count >= value_capacity) ESPB_JIT_IR_RENAME_FAIL(5u);
         values[value_count] = (EspbJitIRValue){
             0, ESPB_JIT_IR_NO_VALUE, register_types[r],
             (uint8_t)(ESPB_JIT_IR_VALUE_ARGUMENT |
@@ -1782,9 +1785,9 @@ static inline bool espb_jit_ir_rename_registers(
                 const uint16_t pi = (uint16_t)(block->first_phi + p);
                 const uint16_t reg = phi_regs[pi];
                 if (reg >= register_count || value_count >= value_capacity)
-                    return false;
+                    ESPB_JIT_IR_RENAME_FAIL(6u);
                 for (uint16_t q = 0; q < p; ++q)
-                    if (phi_regs[block->first_phi + q] == reg) return false;
+                    if (phi_regs[block->first_phi + q] == reg) ESPB_JIT_IR_RENAME_FAIL(7u);
                 const uint16_t id = value_count++;
                 phis[pi].result = id;
                 values[id] = (EspbJitIRValue){
@@ -1800,11 +1803,11 @@ static inline bool espb_jit_ir_rename_registers(
                 EspbJitIRInsn *in = &insns[ii];
                 if (in->operand_count > 3u ||
                     (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2))
-                    return false;
+                    ESPB_JIT_IR_RENAME_FAIL(8u);
                 for (uint8_t op = 0; op < in->operand_count; ++op) {
                     const uint16_t reg = in->operand[op];
                     if (reg >= register_count ||
-                        current[reg] == ESPB_JIT_IR_NO_VALUE) return false;
+                        current[reg] == ESPB_JIT_IR_NO_VALUE) ESPB_JIT_IR_RENAME_FAIL(9u);
                     in->operand[op] = current[reg];
                 }
 
@@ -1817,7 +1820,7 @@ static inline bool espb_jit_ir_rename_registers(
                     const uint16_t reg = defs[d];
                     if (reg == ESPB_JIT_IR_NO_VALUE) continue;
                     if (reg >= register_count || (d == 1u && reg == defs[0]) ||
-                        value_count >= value_capacity) return false;
+                        value_count >= value_capacity) ESPB_JIT_IR_RENAME_FAIL(10u);
                     const uint16_t id = value_count++;
                     values[id] = (EspbJitIRValue){
                         b, ii, register_types[reg],
@@ -1836,7 +1839,7 @@ static inline bool espb_jit_ir_rename_registers(
             ++completed;
             progress = true;
         }
-        if (!progress) return false;
+        if (!progress) ESPB_JIT_IR_RENAME_FAIL(11u);
     }
 
     uint32_t total_inputs = 0;
@@ -1852,15 +1855,15 @@ static inline bool espb_jit_ir_rename_registers(
             if (phis[pi].first_input != total_inputs ||
                 phis[pi].input_count != pred_count ||
                 (uint32_t)phis[pi].first_input + pred_count > phi_input_capacity)
-                return false;
+                ESPB_JIT_IR_RENAME_FAIL(12u);
             total_inputs += pred_count;
-            if (total_inputs > UINT16_MAX) return false;
+            if (total_inputs > UINT16_MAX) ESPB_JIT_IR_RENAME_FAIL(13u);
             uint16_t slot = 0;
             for (uint16_t pred = 0; pred < block_count; ++pred) {
                 if (blocks[pred].succ0 != b && blocks[pred].succ1 != b) continue;
                 const uint16_t value =
                     out_values[(size_t)pred * register_count + reg];
-                if (value == ESPB_JIT_IR_NO_VALUE) return false;
+                if (value == ESPB_JIT_IR_NO_VALUE) ESPB_JIT_IR_RENAME_FAIL(14u);
                 phi_inputs[phis[pi].first_input + slot++] =
                     (EspbJitIRPhiInput){pred, value};
             }
@@ -1872,9 +1875,11 @@ static inline bool espb_jit_ir_rename_registers(
         blocks, insns, phis, phi_inputs, values, block_count, insn_count,
         phi_count, (uint16_t)total_inputs, value_count
     };
-    return espb_jit_ir_validate(out_ir);
+    if (!espb_jit_ir_validate(out_ir)) ESPB_JIT_IR_RENAME_FAIL(99u);
+    return true;
 }
 
+#undef ESPB_JIT_IR_RENAME_FAIL
 
 /*
  * Caller-owned workspace for the complete decoder-record -> CFG -> SSA path.
@@ -1915,6 +1920,7 @@ typedef struct {
     uint16_t value_capacity;
     uint32_t frontier_edge_count;
     uint8_t failure_stage; /* Diagnostic stage for backend fallback decisions. */
+    uint16_t failure_detail; /* Detailed SSA rename rejection reason. */
 } EspbJitIRBuildWorkspace;
 
 /*
@@ -2117,7 +2123,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
             ws->values, ws->value_capacity, register_count, argument_mask,
             register_types, register_widths, ws->idom, ws->phi_regs, ws->current,
-            ws->out_values, ws->processed, out_value_count, out_ir))
+            ws->out_values, ws->processed, out_value_count, out_ir,
+            &ws->failure_detail))
         return false;
 
     ws->failure_stage = 10u;
