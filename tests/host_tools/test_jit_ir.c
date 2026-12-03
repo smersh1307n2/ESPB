@@ -913,7 +913,7 @@ int main(void)
             .reachable_insns = reachable_insns, .leaders = leaders,
             .phi_queued = phi_queued,
             .processed = processed, .queue = queue,
-            .insn_to_block = insn_to_block, .idom = idom,
+            .insn_to_block = insn_to_block, .rpo_index = rpo_index, .idom = idom,
             .def_mask = def_mask, .phi_mask = phi_mask,
             .phi_worklist = phi_worklist, .phi_regs = phi_regs,
             .current = current, .out_values = out_values,
@@ -1315,6 +1315,7 @@ int main(void)
         EspbJitIRBlock blocks[4];
         uint8_t reachable[1], leaders[1], phi_queued[4], processed[4];
         uint16_t queue[4], insn_to_block[3], idom[4], def_mask[4], phi_mask[4], phi_worklist[4];
+        uint16_t build_rpo[4];
         uint16_t phi_regs[8], current[2], out_values[8], frontier_blocks[16], frontier_marks[4];
         uint32_t frontier_offsets[5], frontier_cursor[4];
         EspbJitIRInsn ir_insns[3];
@@ -1331,7 +1332,7 @@ int main(void)
             .frontier_cursor_capacity = 4u, .frontier_mark_capacity = 4u,
             .reachable_insns = reachable, .leaders = leaders,
             .phi_queued = phi_queued, .processed = processed,
-            .queue = queue, .insn_to_block = insn_to_block, .idom = idom,
+            .queue = queue, .insn_to_block = insn_to_block, .rpo_index = build_rpo, .idom = idom,
             .def_mask = def_mask, .phi_mask = phi_mask, .phi_worklist = phi_worklist,
             .phi_regs = phi_regs, .current = current, .out_values = out_values,
             .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
@@ -1385,6 +1386,7 @@ int main(void)
         EspbJitIRBlock blocks[8];
         uint8_t reachable[1], leaders[1], phi_queued[8], processed[8];
         uint16_t queue[8], insn_to_block[6], idom[8], def_mask[8], phi_mask[8], phi_worklist[8];
+        uint16_t build_rpo[8];
         uint16_t phi_regs[24], current[3], out_values[24], frontier_blocks[32], frontier_marks[8];
         uint32_t frontier_offsets[9], frontier_cursor[8];
         EspbJitIRInsn ir_insns[6];
@@ -1401,7 +1403,7 @@ int main(void)
             .frontier_cursor_capacity = 8u, .frontier_mark_capacity = 8u,
             .reachable_insns = reachable, .leaders = leaders,
             .phi_queued = phi_queued, .processed = processed,
-            .queue = queue, .insn_to_block = insn_to_block, .idom = idom,
+            .queue = queue, .insn_to_block = insn_to_block, .rpo_index = build_rpo, .idom = idom,
             .def_mask = def_mask, .phi_mask = phi_mask, .phi_worklist = phi_worklist,
             .phi_regs = phi_regs, .current = current, .out_values = out_values,
             .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
