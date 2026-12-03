@@ -2511,6 +2511,10 @@ static bool jit_riscv_try_ssa_native_register_map(
         ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL);
     /* Initial native slice: straight-line I32 with a single SSA version per
        virtual register. Complex control flow stays on the proven legacy path. */
+    printf("[SSA-PROBE] analyzed ready=%u blocks=%u values=%u phis=%u spills=%u saved=0x%08" PRIx32 " args=%u insns=%u\\n",
+           (unsigned)ready, (unsigned)block_count, (unsigned)value_count,
+           (unsigned)ir.phi_count, (unsigned)spill_count, used_callee_saved,
+           (unsigned)num_args, (unsigned)instruction_count);
     if (ready && (block_count != 1u || ir.phi_count != 0u ||
                   spill_count != 0u || used_callee_saved != 0u))
         ready = false;
@@ -2560,6 +2564,10 @@ if (ready) {
         printf("[SSA-NATIVE] RISC-V straight-line I32 selected: insns=%u values=%u args=%u\n",
                (unsigned)instruction_count, (unsigned)value_count,
                (unsigned)num_args);
+        fflush(stdout);
+    }
+    if (!ready) {
+        printf("[SSA-PROBE] rejected after native-map validation\\n");
         fflush(stdout);
     }
     heap_caps_free(scratch);
