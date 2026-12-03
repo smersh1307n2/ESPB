@@ -657,6 +657,90 @@ int main(void)
                                                reachable_blocks));
     }
 
+
+    /* Full decoded loop pipeline: CFG construction must feed a loop-header
+       PHI whose backedge input is the increment's final SSA definition. */
+    {
+        const EspbJitIRDecodedInsn decoded[7] = {
+            {.opcode = 0x18, .result_count = 1, .result_reg = {0, 0},
+             .result_width = {32, 0}},
+            {.opcode = 0x02},
+            {.opcode = 0x21, .operand_count = 1, .operand_reg = {0, 0, 0},
+             .operand_width = {32, 0, 0}},
+            {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
+             .operand_width = {32, 0, 0}},
+            {.opcode = 0x40, .operand_count = 1, .result_count = 1,
+             .operand_reg = {0, 0, 0}, .result_reg = {0, 0},
+             .operand_width = {32, 0, 0}, .result_width = {32, 0}},
+            {.opcode = 0x02},
+            {.opcode = 0x0F, .operand_count = 1, .operand_reg = {0, 0, 0},
+             .operand_width = {32, 0, 0}}
+        };
+        const uint8_t branch_kind[7] = {0, 1, 0, 2, 0, 1, 3};
+        const int16_t target_index[7] = {-1, 2, -1, 6, -1, 2, -1};
+        EspbJitIRInsn ir_insns[7];
+        EspbJitIRInsnSemantics semantics[7];
+        EspbJitIRBlock blocks[7];
+        uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
+        uint16_t queue[7], insn_to_block[7], block_count = 0;
+        uint64_t dom_scratch[8], frontier[4];
+        uint16_t idom[7], def_mask[7], phi_mask[7], phi_work[7];
+        uint8_t phi_queued[7];
+        EspbJitIRPhi phis[7];
+        EspbJitIRPhiInput phi_inputs[14];
+        uint16_t phi_count = 0, phi_input_count = 0;
+        EspbJitIRValue values[4];
+        const uint8_t reg_types[1] = {1};
+        uint16_t phi_regs[7], current[1], out_values[8], value_count = 0;
+        uint8_t processed[7];
+        EspbJitIR ir;
+
+        assert(espb_jit_ir_lower_decoded_insns(
+            decoded, 7, 1, ir_insns, semantics));
+        assert(espb_jit_ir_build_blocks(
+            branch_kind, target_index, 7, reachable_insns, queue, leaders,
+            insn_to_block, blocks, 7, &block_count));
+        assert(block_count == 4);
+        assert(espb_jit_ir_compute_cfg_dominance(
+            blocks, block_count, dom_scratch, reachable_blocks, queue,
+            idom, frontier));
+        assert(idom[1] == 0 && idom[2] == 1 && idom[3] == 1);
+        assert(espb_jit_ir_collect_def_masks(
+            blocks, block_count, ir_insns, 7, 1, def_mask));
+        assert(espb_jit_ir_place_phis(
+            block_count, 1, def_mask, frontier, phi_mask, phi_work,
+            phi_queued));
+        assert(phi_mask[1] == 1u);
+        assert(espb_jit_ir_build_phi_layout(
+            blocks, block_count, 1, phi_mask, phis, 7, phi_inputs, 14,
+            &phi_count, &phi_input_count));
+        assert(phi_count == 1 && phi_input_count == 2);
+        {
+            uint16_t first_phi = 0;
+            for (uint16_t b = 0; b < block_count; ++b) {
+                blocks[b].first_phi = first_phi;
+                blocks[b].phi_count = (phi_mask[b] != 0u) ? 1u : 0u;
+                first_phi = (uint16_t)(first_phi + blocks[b].phi_count);
+            }
+            assert(first_phi == phi_count);
+        }
+        assert(espb_jit_ir_rename_registers(
+            blocks, block_count, ir_insns, 7, phis, phi_count,
+            phi_inputs, phi_input_count, values, 4, 1, 0,
+            reg_types, idom, phi_regs, current, out_values, processed,
+            &value_count, &ir));
+        assert(value_count == 3);
+        assert(phis[0].result == 1);
+        assert(phi_inputs[0].pred == 0 && phi_inputs[0].value == 0);
+        assert(phi_inputs[1].pred == 2 && phi_inputs[1].value == 2);
+        assert(ir_insns[2].operand[0] == phis[0].result);
+        assert(ir_insns[4].operand[0] == phis[0].result);
+        assert(ir_insns[6].operand[0] == phis[0].result);
+        assert(espb_jit_ir_validate(&ir));
+        assert(espb_jit_ir_validate_dominance(
+            &ir, dom_scratch, reachable_blocks));
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
