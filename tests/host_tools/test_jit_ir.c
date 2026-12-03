@@ -1139,6 +1139,28 @@ int main(void)
             &preserved, &branch_scratch));
         assert((branch_scratch & (UINT32_C(1) << 8)) == 0u);
         assert(pool_count == 12u);
+        {
+            const EspbJitIRLiveInterval pair_ranges[] = {
+                {0, 8, 1, 64, 0, 0}, {1, 2, 1, 32, 0, 0}
+            };
+            const uint8_t pair_calls[] = {1, 0};
+            const uint8_t pair_branches[] = {0, 1};
+            uint16_t pair_order[2], pair_active[2], pair_spills[2], pair_spill_count;
+            uint8_t pair_lo[2], pair_hi[2];
+            uint32_t pair_preserved;
+            assert(espb_xtensa_ssa_build_pool(
+                true, true, false, true, pool, 13, &pool_count,
+                &preserved, &branch_scratch));
+            assert(espb_xtensa_ssa_allocate_values(
+                pair_ranges, 2, pair_calls, pair_branches, pool, pool_count,
+                preserved, branch_scratch, pair_order, 2, pair_active, 2,
+                pair_lo, pair_hi, 2, pair_spills, 2,
+                &pair_spill_count, &pair_preserved));
+            assert(pair_spill_count == 0u);
+            assert(pair_lo[0] == 3u && pair_hi[0] == 4u);
+            assert(pair_lo[1] == 10u && pair_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(pair_preserved == ((UINT32_C(1) << 3) | (UINT32_C(1) << 4)));
+        }
     }
 
     /* Compact dominators scale past one 64-bit frontier word. */

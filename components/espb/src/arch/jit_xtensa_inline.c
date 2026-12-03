@@ -3608,7 +3608,8 @@ typedef struct {
     uint32_t block_positions[16];
     EspbJitIRLiveInterval intervals[168];
     uint16_t order[168], active[168], spill_slots[168];
-    uint8_t physical_map[168], crosses_call[168], crosses_branch[168];
+    uint8_t physical_map[168], physical_hi[168];
+    uint8_t crosses_call[168], crosses_branch[168];
 } XtensaSsaAnalysisScratch;
 
 static void xtensa_try_ssa_analysis_only(
@@ -3699,12 +3700,12 @@ static void xtensa_try_ssa_analysis_only(
     if (ready) ready = espb_xtensa_ssa_build_pool(
         legacy_map->call_count != 0u, true, legacy_map->reserve_a8 != 0u,
         true, pool, 13u, &pool_count, &call_preserved, &branch_scratch);
-    if (ready) ready = espb_xtensa_ssa_allocate_i32(
+    if (ready) ready = espb_xtensa_ssa_allocate_values(
         scratch->intervals, value_count, scratch->crosses_call,
         scratch->crosses_branch, pool, pool_count, call_preserved,
         branch_scratch, scratch->order, 168u, scratch->active, 168u,
-        scratch->physical_map, 168u, scratch->spill_slots, 168u,
-        &spill_count, &used_preserved);
+        scratch->physical_map, scratch->physical_hi, 168u,
+        scratch->spill_slots, 168u, &spill_count, &used_preserved);
 #if ESPB_JIT_DEBUG
     if (ready) {
         JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x scratch=%u",
