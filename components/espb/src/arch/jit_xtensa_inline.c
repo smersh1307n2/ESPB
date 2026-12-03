@@ -1997,8 +1997,8 @@ static void emit_srai(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa)
         ctx->error = true;
         return;
     }
-    emit_u8(ctx, (uint8_t)((ar & 0xF) << 4));
-    emit_u8(ctx, (uint8_t)(((as & 0xF) << 4) | (sa & 0xF)));
+    emit_u8(ctx, (uint8_t)((as & 0xF) << 4));
+    emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (sa & 0xF)));
     emit_u8(ctx, (uint8_t)(((sa >> 4) << 4) | 0x21u));
 }
 
@@ -2050,7 +2050,7 @@ static void emit_add_n(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at
         return;
     }
     uint8_t b0 = (uint8_t)(((at & 0xF) << 4) | 0xAu);
-    uint8_t b1 = (uint8_t)(((as & 0xF) << 4) | (ar & 0xF));
+    uint8_t b1 = (uint8_t)(((ar & 0xF) << 4) | (as & 0xF));
     emit_u8(ctx, b0);
     emit_u8(ctx, b1);
 }
@@ -2067,7 +2067,7 @@ static void emit_or(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
         return;
     }
     uint8_t b0 = (uint8_t)(((at & 0xF) << 4) | 0x0u);
-    uint8_t b1 = (uint8_t)(((as & 0xF) << 4) | (ar & 0xF));
+    uint8_t b1 = (uint8_t)(((ar & 0xF) << 4) | (as & 0xF));
     uint8_t b2 = 0x20u;
     emit_u8(ctx, b0);
     emit_u8(ctx, b1);
@@ -4826,10 +4826,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!XNS_BIT_TEST(reachable, ci)) continue;
         const uint16_t off = insns[ci].offset;
         const uint8_t op = body->code[off];
-        if (op == 0xBE || op == 0xBF) reserve_a8_scratch = true;
-        if (op == 0x51 || op == 0xBE || op == 0xBF) reserve_a2_scratch = true;
-        if (op == 0x51) reserve_a9_scratch = true;
-        if (op == 0x30 && off + 2u < code_size && body->code[off + 1u] == body->code[off + 2u]) reserve_a2_scratch = true;
+        if (op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
+            reserve_a8_scratch = true;
+        if (op == 0x30 || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF)
+            reserve_a2_scratch = true;
+        if (op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
+            reserve_a9_scratch = true;
+        if (op == 0x42 && off + 3u < code_size) {
+            const int8_t imm8 = (int8_t)body->code[off + 3u];
+            const bool fast_mul = (imm8 == 0 || imm8 == 1 || imm8 == -1 ||
+                                   imm8 == 3 || imm8 == 5 || imm8 == 7 || imm8 == 9 ||
+                                   (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)));
+            if (!fast_mul) reserve_a9_scratch = true;
+        }
     }
     /* SELECT.I32/I64 uses a8 as an internal branch temporary even in leaf
        functions. Reserve it independently of the call-aware ABI path. */
@@ -4990,9 +4999,12 @@ bool espb_jit_xtensa_is_register_abi_leaf(EspbInstance* instance,
                                            const EspbFunctionBody* body)
 {
     if (!instance || !instance->module || !body) return false;
-    XtensaNoSpillMap map;
-    if (!xtensa_try_build_nospill_map(instance, body, &map) ||
-        map.call_count != 0 || map.barrier_count != 0) return false;
+    XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
+    if (!map) return false;
+    const bool eligible = xtensa_try_build_nospill_map(instance, body, map) &&
+                          map->call_count == 0 && map->barrier_count == 0;
+    heap_caps_free(map);
+    if (!eligible) return false;
     const EspbModule *module = instance->module;
     const ptrdiff_t local = body - module->function_bodies;
     if (local < 0 || (uint32_t)local >= module->num_functions ||
@@ -5024,19 +5036,25 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
 {
     if (!out_count) return false;
     *out_count = 0;
-    XtensaNoSpillMap map;
-    if (!xtensa_try_build_nospill_map(instance, body, &map) ||
-        map.call_count == 0)
+    XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
+    if (!map) return false;
+    if (!xtensa_try_build_nospill_map(instance, body, map) || map->call_count == 0) {
+        heap_caps_free(map);
         return false;
-    for (uint8_t i = 0; i < map.call_count; ++i) {
-        const uint16_t off = map.calls[i].offset;
+    }
+    bool deps_ok = true;
+    for (uint8_t i = 0; i < map->call_count; ++i) {
+        const uint16_t off = map->calls[i].offset;
         if (off >= body->code_size || body->code[off] != 0x0A) continue;
-        if ((size_t)off + 3u > body->code_size) return false;
-        if (*out_count >= capacity || !targets) return false;
+        if ((size_t)off + 3u > body->code_size || *out_count >= capacity || !targets) {
+            deps_ok = false;
+            break;
+        }
         targets[(*out_count)++] = (uint16_t)body->code[off + 1u] |
                                   ((uint16_t)body->code[off + 2u] << 8);
     }
-    return true;
+    heap_caps_free(map);
+    return deps_ok;
 }
 
 EspbResult espb_jit_compile_function_xtensa_inline(
@@ -5798,7 +5816,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // The leaf NO_SPILL path keeps v0 in physical registers.
                     // Materialize only the externally visible return Value.
                     emit_s32i(&ctx, xtensa_nospill_map->phys_lo[0], 6, 0);
-                    emit_s32i(&ctx, xtensa_nospill_map->phys_hi[0], 6, 4);
+                    if (xtensa_nospill_map->phys_hi[0] != 0xFF) {
+                        emit_s32i(&ctx, xtensa_nospill_map->phys_hi[0], 6, 4);
+                    } else {
+                        const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
+                        emit_movi_n(&ctx, zero_reg, 0);
+                        emit_s32i(&ctx, zero_reg, 6, 4);
+                    }
                 }
                 // END is a terminator for the *executed* path. We emit a jump to epilogue.
                 // We must keep decoding subsequent bytes to resolve forward branch targets,
@@ -6695,9 +6719,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
-                if (xtensa_nospill_fastpath && op == 0xA1) {
-                    emit_mov_n(&ctx, xtensa_nospill_map->phys_lo[rd], xtensa_nospill_map->phys_lo[rs]);
-                    emit_srai(&ctx, xtensa_nospill_map->phys_lo[rs], xtensa_nospill_map->phys_hi[rd], 31);
+                if (xtensa_nospill_fastpath && rd < 8 && rs < 8) {
+                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
+                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
+                    const uint8_t ps_lo = xtensa_nospill_map->phys_lo[rs];
+                    if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
+                    if (pd_hi != 0xFF) emit_movi_n(&ctx, pd_hi, 0);
                     break;
                 }
 
@@ -6720,9 +6747,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
-                if (xtensa_nospill_fastpath && op == 0xA1 && rd < 8 && rs < 8) {
-                    emit_mov_n(&ctx, xtensa_nospill_map->phys_lo[rd], xtensa_nospill_map->phys_lo[rs]);
-                    emit_srai(&ctx, xtensa_nospill_map->phys_lo[rs], xtensa_nospill_map->phys_hi[rd], 31);
+                if (xtensa_nospill_fastpath && rd < 8 && rs < 8) {
+                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
+                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
+                    const uint8_t ps_lo = xtensa_nospill_map->phys_lo[rs];
+                    if (pd_hi != 0xFF) emit_srai(&ctx, pd_hi, ps_lo, 31);
+                    if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
                     break;
                 }
 
@@ -7283,10 +7313,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else {
                         const uint8_t op2 = (op == 0x38) ? 0x10u : 0x30u;
                         emit_u8(&ctx, (uint8_t)((p2_lo << 4) | 0x00u));
-                        emit_u8(&ctx, (uint8_t)((p1_lo << 4) | pd_lo));
+                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | p1_lo));
                         emit_u8(&ctx, op2);
                         emit_u8(&ctx, (uint8_t)((p2_hi << 4) | 0x00u));
-                        emit_u8(&ctx, (uint8_t)((p1_hi << 4) | pd_hi));
+                        emit_u8(&ctx, (uint8_t)((pd_hi << 4) | p1_hi));
                         emit_u8(&ctx, op2);
                     }
                     break;
@@ -7303,11 +7333,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // A scratch copy is needed only when the destination aliases it.
                     uint8_t carry_src = p1_lo;
                     if (pd_lo == p1_lo) {
-                        emit_or(&ctx, p1_lo, 2, p1_lo); /* or a2,p1_lo,p1_lo */
+                        emit_or(&ctx, 2, p1_lo, p1_lo); /* or a2,p1_lo,p1_lo */
                         carry_src = 2;
                     }
-                    emit_add_n(&ctx, p1_lo, pd_lo, p2_lo);
-                    emit_add_n(&ctx, p1_hi, pd_hi, p2_hi);
+                    emit_add_n(&ctx, pd_lo, p1_lo, p2_lo);
+                    emit_add_n(&ctx, pd_hi, p1_hi, p2_hi);
                     const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, carry_src);
                     emit_addi(&ctx, pd_hi, pd_hi, 1);
                     const uint32_t after_carry = (uint32_t)ctx.offset;
@@ -7354,8 +7384,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p2_hi = xtensa_nospill_map->phys_hi[rs2];
                     // Preserve both low operands in scratch registers so
                     // in-place destinations cannot destroy the borrow inputs.
-                    const uint8_t scratch_a = xtensa_nospill_has_calls ? 8u : 2u;
-                    const uint8_t scratch_b = xtensa_nospill_has_calls ? 9u : 3u;
+                    const uint8_t scratch_a = 8u;
+                    const uint8_t scratch_b = 9u;
                     emit_mov_n(&ctx, scratch_a, p1_lo);
                     emit_mov_n(&ctx, scratch_b, p2_lo);
                     emit_u8(&ctx, (uint8_t)((p2_lo << 4) | 0x00u));
@@ -7579,8 +7609,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
                     const uint8_t ps_lo = xtensa_nospill_map->phys_lo[r1];
                     const uint8_t ps_hi = xtensa_nospill_map->phys_hi[r1];
-                    const uint8_t imm_reg = xtensa_nospill_has_calls ? 8u : 3u;
-                    const uint8_t sign_reg = xtensa_nospill_has_calls ? 9u : 4u;
+                    const uint8_t imm_reg = 8u;
+                    const uint8_t sign_reg = 9u;
                     emit_mov_n(&ctx, 2, ps_lo);                 // preserve old low word
                     emit_movi(&ctx, imm_reg, (int16_t)imm);     // sign-extended immediate
                     emit_movi_n(&ctx, sign_reg, (imm < 0) ? -1 : 0); // high-word sign extension
@@ -7861,6 +7891,40 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x42 MUL.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                }
+                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8) {
+                    const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
+                    const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
+                    if (imm8 == 0) {
+                        emit_movi_n(&ctx, pd, 0);
+                    } else if (imm8 == 1) {
+                        if (pd != p1) emit_mov_n(&ctx, pd, p1);
+                    } else if (imm8 == -1) {
+                        emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | 0x00u));
+                        emit_u8(&ctx, 0x60u); /* neg pd, p1 */
+                    } else if (imm8 == 3 || imm8 == 5 || imm8 == 9 || imm8 == 7) {
+                        const uint8_t op2 = (imm8 == 3) ? 0x90u :
+                                            ((imm8 == 5) ? 0xA0u :
+                                            ((imm8 == 9) ? 0xB0u : 0xF0u));
+                        emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        emit_u8(&ctx, op2); /* addx2/addx4/addx8/subx8 pd, p1, p1 */
+                    } else if (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)) {
+                        uint8_t k = 0;
+                        uint8_t v = (uint8_t)imm8;
+                        while ((v >>= 1u) != 0u) ++k;
+                        emit_slli(&ctx, pd, p1, k);
+                    } else {
+                        emit_movi(&ctx, 9, (int16_t)imm8);
+                        emit_u8(&ctx, 0x90u);
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
+                    }
+                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                        xtensa_nospill_map->phys_hi[rd] != 0xFF)
+                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
+                    break;
                 }
 
                 // In-place multiply can update the cached register directly,
@@ -8236,8 +8300,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
                     const uint8_t ps_lo = xtensa_nospill_map->phys_lo[r1];
                     const uint8_t ps_hi = xtensa_nospill_map->phys_hi[r1];
-                    const uint8_t imm_reg = xtensa_nospill_has_calls ? 8u : 3u;
-                    const uint8_t sign_reg = xtensa_nospill_has_calls ? 9u : 4u;
+                    const uint8_t imm_reg = 8u;
+                    const uint8_t sign_reg = 9u;
                     emit_mov_n(&ctx, 2, ps_lo);                  // preserve old low word
                     emit_movi(&ctx, imm_reg, (int16_t)imm8);     // signed 8-bit immediate
                     emit_movi_n(&ctx, sign_reg, (imm8 < 0) ? -1 : 0); // sign extension
@@ -8333,28 +8397,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8 && r2 < 8 && rd != r1 && rd != r2) {
+                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8 && r2 < 8) {
                     const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
                     const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
                     const uint8_t p2 = xtensa_nospill_map->phys_lo[r2];
-                    emit_movi_n(&ctx, pd, 0);
-                    const uint32_t br = emit_bcc_reg_placeholder(&ctx, 0x9, p1, p2); /* bne -> false */
-                    emit_movi_n(&ctx, pd, 1);
-                    const uint32_t done = (uint32_t)ctx.offset;
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (pd != p1 && pd != p2) {
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t br = emit_bcc_reg_placeholder(&ctx, 0x9, p1, p2); /* bne -> done */
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t done = (uint32_t)ctx.offset;
+                        patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
+                    } else {
+                        const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, 0x1, p1, p2); /* beq -> true */
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t j_done = emit_j_placeholder(&ctx);
+                        const uint32_t true_pos = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t done = (uint32_t)ctx.offset;
+                        patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
+                        patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
+                    }
+                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                        xtensa_nospill_map->phys_hi[rd] != 0xFF)
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     if (rd == 0) {
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        uint8_t zero_reg = 3;
-                        while (zero_reg <= 15 &&
-                               (zero_reg == 6 || (xtensa_nospill_map->used_phys_mask & (uint16_t)(1u << zero_reg))))
-                            ++zero_reg;
-                        if (zero_reg > 15) { ctx.error = true; break; }
+                        emit_s32i(&ctx, pd, 6, 0);
+                        const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
                         emit_movi_n(&ctx, zero_reg, 0);
-                        emit_s32i(&ctx, zero_reg, 6, (uint16_t)(rd * 8u + 4u));
+                        emit_s32i(&ctx, zero_reg, 6, 4);
                     }
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
                     break;
                 }
 
@@ -8451,20 +8523,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8 && r2 < 8 && rd != r1 && rd != r2) {
+                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8 && r2 < 8) {
                     const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
                     const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
                     const uint8_t p2 = xtensa_nospill_map->phys_lo[r2];
                     const uint8_t lhs = swap ? p2 : p1;
                     const uint8_t rhs = swap ? p1 : p2;
-                    emit_movi_n(&ctx, pd, 0);
-                    const uint32_t br = emit_bcc_reg_placeholder(&ctx, false_cond, lhs, rhs);
-                    emit_movi_n(&ctx, pd, 1);
-                    const uint32_t done = (uint32_t)ctx.offset;
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (pd != p1 && pd != p2) {
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t br = emit_bcc_reg_placeholder(&ctx, false_cond, lhs, rhs);
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t done = (uint32_t)ctx.offset;
+                        patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
+                    } else {
+                        const uint8_t true_cond = (uint8_t)(false_cond ^ 0x8u);
+                        const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, true_cond, lhs, rhs);
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t j_done = emit_j_placeholder(&ctx);
+                        const uint32_t true_pos = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t done = (uint32_t)ctx.offset;
+                        patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
+                        patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
+                    }
+                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                        xtensa_nospill_map->phys_hi[rd] != 0xFF)
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
                     break;
                 }
 
@@ -9245,8 +9330,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint8_t p2_lo = xtensa_nospill_map->phys_lo[r2];
                         const uint8_t p2_hi = xtensa_nospill_map->phys_hi[r2];
                         // XOR both halves into scratch registers, then reduce with OR.
-                        const uint8_t scratch_lo = xtensa_nospill_has_calls ? 8u : 2u;
-                        const uint8_t scratch_hi = xtensa_nospill_has_calls ? 9u : 3u;
+                        const uint8_t scratch_lo = 8u;
+                        const uint8_t scratch_hi = 9u;
                         emit_u8(&ctx, (uint8_t)((p2_lo << 4) | 0x00u));
                         emit_u8(&ctx, (uint8_t)((scratch_lo << 4) | p1_lo));
                         emit_u8(&ctx, 0x30);
@@ -9257,12 +9342,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, scratch_hi, 0);
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t is_result_true = emit_bcc_reg_placeholder(
-                            &ctx, (op == 0xCA) ? 0x8u : 0x9u, scratch_lo, scratch_hi);
+                            &ctx, (op == 0xCA) ? 0x1u : 0x9u, scratch_lo, scratch_hi);
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t done = (uint32_t)ctx.offset;
-                        emit_movi_n(&ctx, pd_hi, 0);
-                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, is_result_true, (int32_t)done);
+                        if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) && pd_hi != 0xFF)
+                            emit_movi_n(&ctx, pd_hi, 0);
+                        emit_flush_words(&ctx);
                         break;
                     }
                     uint16_t rd_off = (uint16_t)(rd * 8);
@@ -9680,7 +9766,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, 9, 0);
                     /* Clear only NO_SPILL live-ins not supplied as arguments.
                        All other slots are provably overwritten before use. */
-                    for (uint16_t r = direct_num_args; r < direct_needed_regs; ++r) {
+                    for (uint16_t r = direct_num_args; r < direct_needed_regs && r < 8u; ++r) {
                         const uint8_t bit = (uint8_t)(1u << r);
                         if (direct_callee_map->livein_lo & bit)
                             emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));

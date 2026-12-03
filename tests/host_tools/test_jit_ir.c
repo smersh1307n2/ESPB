@@ -1300,6 +1300,159 @@ int main(void)
             ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
     }
 
+
+    /* Sub-slot intervals and RV32C hinted CFG allocator coalesce straight-line and loop PHIs. */
+    {
+        typedef struct {
+            EspbJitIRDecodedInsn decoded;
+        } SsaLeafRec;
+        /* 06_ssa_leaf: SUB r0, r0, r1; ADD.IMM8 r0, r0, 7; END r0 */
+        const SsaLeafRec leaf_recs[3] = {
+            {{0x21u, 2u, 1u, {0u, 1u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1}},
+            {{0x40u, 1u, 1u, {0u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1}},
+            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1}}
+        };
+        EspbJitIRBlock blocks[4];
+        uint8_t reachable[1], leaders[1], phi_queued[4], processed[4];
+        uint16_t queue[4], insn_to_block[3], idom[4], def_mask[4], phi_mask[4], phi_worklist[4];
+        uint16_t phi_regs[8], current[2], out_values[8], frontier_blocks[16], frontier_marks[4];
+        uint32_t frontier_offsets[5], frontier_cursor[4];
+        EspbJitIRInsn ir_insns[3];
+        EspbJitIRInsnSemantics semantics[3];
+        EspbJitIRPhi phis[8];
+        EspbJitIRPhiInput phi_inputs[16];
+        EspbJitIRValue values[16];
+        uint8_t reg_types[2] = {1u, 1u}, reg_widths[2] = {32u, 32u};
+        EspbJitIRBuildWorkspace ws = {
+            .blocks = blocks, .block_capacity = 4u, .instruction_capacity = 3u,
+            .reachable_insns_byte_capacity = 1u, .leaders_byte_capacity = 1u,
+            .queue_capacity = 4u, .register_capacity = 2u, .out_value_capacity = 8u,
+            .frontier_offset_capacity = 5u, .frontier_edge_capacity = 16u,
+            .frontier_cursor_capacity = 4u, .frontier_mark_capacity = 4u,
+            .reachable_insns = reachable, .leaders = leaders,
+            .phi_queued = phi_queued, .processed = processed,
+            .queue = queue, .insn_to_block = insn_to_block, .idom = idom,
+            .def_mask = def_mask, .phi_mask = phi_mask, .phi_worklist = phi_worklist,
+            .phi_regs = phi_regs, .current = current, .out_values = out_values,
+            .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
+            .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
+            .insns = ir_insns, .semantics = semantics,
+            .phis = phis, .phi_capacity = 8u,
+            .phi_inputs = phi_inputs, .phi_input_capacity = 16u,
+            .values = values, .value_capacity = 16u
+        };
+        uint16_t bcount = 0u, vcount = 0u;
+        EspbJitIR ir;
+        assert(espb_jit_ir_build_ssa_strided(
+            leaf_recs, sizeof(leaf_recs[0]), offsetof(SsaLeafRec, decoded),
+            3u, 2u, 3u, reg_types, reg_widths, &ws, &bcount, &vcount, &ir));
+        assert(bcount == 1u && vcount == 4u);
+        uint8_t visited[4], stack_edge[4];
+        uint16_t stack[4], postorder[4], rpo[4];
+        uint32_t block_pos[4], pos_count = 0u;
+        EspbJitIRLiveInterval intervals[16];
+        uint8_t xcall[16] = {0}, phys_lo[16], phys_hi[16];
+        uint16_t ord[16], act[16], spills[16], spill_count = 0u;
+        uint32_t saved = 0u;
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            blocks, bcount, visited, stack, stack_edge, postorder, rpo, idom));
+        assert(espb_jit_ir_build_rpo_subslot_intervals(
+            &ir, rpo, 4u, block_pos, 4u, intervals, 16u, &pos_count));
+        assert(espb_riscv_ssa_allocate_native_cfg(
+            &ir, intervals, vcount, xcall, ord, 16u, act, 16u,
+            phys_lo, phys_hi, 16u, spills, 16u, &spill_count, &saved));
+        assert(spill_count == 0u && saved == 0u);
+        assert(espb_jit_ir_validate_allocation(
+            intervals, vcount, phys_lo, phys_hi, spills,
+            ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
+        /* Dying input r0 coalesces through v0 -> v2 -> v3 in a2 (12). */
+        assert(phys_lo[0] == 12u && phys_lo[1] == 13u &&
+               phys_lo[2] == 12u && phys_lo[3] == 12u);
+    }
+
+    /* Loop + PHI + liveness extension + RV32C coalesced allocator test. */
+    {
+        typedef struct { EspbJitIRDecodedInsn decoded; } LoopRec;
+        /* r0 = 0; loop: if (r1) { r0 += r2; r1 -= 1; br loop; } end r0 */
+        const LoopRec recs[6] = {
+            {{0x16u, 0u, 1u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {32u, 0u}, 0u, -1}}, /* 0: r0 = 0 */
+            {{0x03u, 1u, 0u, {1u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {0u, 0u}, 2u, 3}},  /* 1: br_if r1 -> 3 */
+            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1}}, /* 2: end r0 */
+            {{0x20u, 2u, 1u, {0u, 2u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1}},/* 3: r0 += r2 */
+            {{0x41u, 1u, 1u, {1u, 0u, 0u}, {1u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1}}, /* 4: r1 -= 1 */
+            {{0x02u, 0u, 0u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {0u, 0u}, 1u, 1}},  /* 5: br -> 1 */
+        };
+        EspbJitIRBlock blocks[8];
+        uint8_t reachable[1], leaders[1], phi_queued[8], processed[8];
+        uint16_t queue[8], insn_to_block[6], idom[8], def_mask[8], phi_mask[8], phi_worklist[8];
+        uint16_t phi_regs[24], current[3], out_values[24], frontier_blocks[32], frontier_marks[8];
+        uint32_t frontier_offsets[9], frontier_cursor[8];
+        EspbJitIRInsn ir_insns[6];
+        EspbJitIRInsnSemantics semantics[6];
+        EspbJitIRPhi phis[16];
+        EspbJitIRPhiInput phi_inputs[32];
+        EspbJitIRValue values[32];
+        uint8_t reg_types[3] = {1u, 1u, 1u}, reg_widths[3] = {32u, 32u, 32u};
+        EspbJitIRBuildWorkspace ws = {
+            .blocks = blocks, .block_capacity = 8u, .instruction_capacity = 6u,
+            .reachable_insns_byte_capacity = 1u, .leaders_byte_capacity = 1u,
+            .queue_capacity = 8u, .register_capacity = 3u, .out_value_capacity = 24u,
+            .frontier_offset_capacity = 9u, .frontier_edge_capacity = 32u,
+            .frontier_cursor_capacity = 8u, .frontier_mark_capacity = 8u,
+            .reachable_insns = reachable, .leaders = leaders,
+            .phi_queued = phi_queued, .processed = processed,
+            .queue = queue, .insn_to_block = insn_to_block, .idom = idom,
+            .def_mask = def_mask, .phi_mask = phi_mask, .phi_worklist = phi_worklist,
+            .phi_regs = phi_regs, .current = current, .out_values = out_values,
+            .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
+            .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
+            .insns = ir_insns, .semantics = semantics,
+            .phis = phis, .phi_capacity = 16u,
+            .phi_inputs = phi_inputs, .phi_input_capacity = 32u,
+            .values = values, .value_capacity = 32u
+        };
+        uint16_t bcount = 0u, vcount = 0u;
+        EspbJitIR ir;
+        assert(espb_jit_ir_build_ssa_strided(
+            recs, sizeof(recs[0]), offsetof(LoopRec, decoded),
+            6u, 3u, 0x07u, reg_types, reg_widths, &ws, &bcount, &vcount, &ir));
+        assert(bcount == 4u && ir.phi_count >= 2u);
+        uint8_t visited[8], stack_edge[8];
+        uint16_t stack[8], postorder[8], rpo[8];
+        uint32_t block_pos[8], pos_count = 0u;
+        EspbJitIRLiveInterval intervals[32];
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            blocks, bcount, visited, stack, stack_edge, postorder, rpo, idom));
+        assert(espb_jit_ir_build_rpo_subslot_intervals(
+            &ir, rpo, 8u, block_pos, 8u, intervals, 32u, &pos_count));
+        uint64_t live_scratch[32], live_in[16], live_out[16];
+        assert(espb_jit_ir_liveness(&ir, live_scratch, live_in, live_out));
+        for (uint16_t b = 0; b < bcount; ++b) {
+            const uint32_t end_pos = (block_pos[b] + (uint32_t)blocks[b].insn_count + 1u) * 2u;
+            uint64_t bits = live_out[b];
+            while (bits != 0u) {
+                const uint32_t v = (uint32_t)__builtin_ctzll(bits);
+                if (v < vcount && intervals[v].last < end_pos) intervals[v].last = end_pos;
+                bits &= bits - 1u;
+            }
+        }
+        uint8_t xcall[32] = {0}, phys_lo[32], phys_hi[32];
+        uint16_t ord[32], act[32], spills[32], spill_count = 0u;
+        uint32_t saved = 0u;
+        assert(espb_riscv_ssa_allocate_native_cfg(
+            &ir, intervals, vcount, xcall, ord, 32u, act, 32u,
+            phys_lo, phys_hi, 32u, spills, 32u, &spill_count, &saved));
+        assert(spill_count == 0u && saved == 0u);
+        assert(espb_jit_ir_validate_allocation(
+            intervals, vcount, phys_lo, phys_hi, spills,
+            ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
+        /* Entry arg r2 must stay alive across backedge and never alias r0 or r1 PHIs. */
+        const uint16_t r2_arg = ir_insns[3].operand[1];
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            assert(phys_lo[ir.phis[p].result] != phys_lo[r2_arg]);
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }

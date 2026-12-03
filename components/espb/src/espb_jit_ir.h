@@ -612,6 +612,97 @@ static inline bool espb_jit_ir_build_rpo_live_intervals(
 }
 
 /*
+ * Sub-slot RPO live intervals: uses occur at even sub-slots (2*pos) and
+ * instruction definitions occur at odd sub-slots (2*pos + 1).
+ * A value whose last use is at instruction P ends at 2*P, so a result defined
+ * at instruction P starts at 2*P + 1 and can reuse the dying input register
+ * while still satisfying closed-interval validation.
+ */
+static inline bool espb_jit_ir_build_rpo_subslot_intervals(
+    const EspbJitIR *ir, const uint16_t *block_rpo, uint16_t block_rpo_capacity,
+    uint32_t *block_positions, uint16_t block_position_capacity,
+    EspbJitIRLiveInterval *intervals, uint16_t interval_capacity,
+    uint32_t *out_position_count)
+{
+    if (out_position_count) *out_position_count = 0;
+    if (!ir || !block_rpo || !block_positions || !intervals ||
+        !out_position_count || !espb_jit_ir_validate(ir)) return false;
+
+    const uint16_t blocks = ir->block_count;
+    if (block_rpo_capacity < blocks || block_position_capacity < blocks ||
+        interval_capacity < ir->value_count) return false;
+
+    uint32_t position = 0u;
+    for (uint16_t r = 0; r < blocks; ++r) {
+        uint16_t found = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t b = 0; b < blocks; ++b) {
+            if (block_rpo[b] != r) continue;
+            if (found != ESPB_JIT_IR_NO_BLOCK) return false;
+            found = b;
+        }
+        if (found == ESPB_JIT_IR_NO_BLOCK) return false;
+        block_positions[found] = position;
+        const uint32_t span = (uint32_t)ir->blocks[found].insn_count + 2u;
+        if (span > (UINT32_MAX / 2u) - position) return false;
+        position += span;
+    }
+
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const EspbJitIRValue *value = &ir->values[v];
+        if (value->def_block >= blocks) return false;
+        const EspbJitIRBlock *block = &ir->blocks[value->def_block];
+        uint32_t first = block_positions[value->def_block] * 2u;
+        if (value->def_insn != ESPB_JIT_IR_NO_VALUE) {
+            if (value->def_insn < block->first_insn ||
+                value->def_insn >= (uint32_t)block->first_insn + block->insn_count)
+                return false;
+            first = (block_positions[value->def_block] + 1u +
+                     (uint32_t)(value->def_insn - block->first_insn)) * 2u + 1u;
+        }
+        intervals[v] = (EspbJitIRLiveInterval){
+            first, first, value->type,
+            (value->flags & ESPB_JIT_IR_VALUE_WIDTH64) ? 64u : 32u,
+            value->flags, 0u
+        };
+    }
+
+    for (uint16_t b = 0; b < blocks; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t n = 0; n < block->insn_count; ++n) {
+            const uint16_t index = (uint16_t)(block->first_insn + n);
+            const uint32_t use_position =
+                (block_positions[b] + 1u + n) * 2u;
+            const EspbJitIRInsn *in = &ir->insns[index];
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const uint16_t value = in->operand[op];
+                if (value >= ir->value_count ||
+                    intervals[value].first > use_position) return false;
+                if (intervals[value].last < use_position)
+                    intervals[value].last = use_position;
+            }
+        }
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *input =
+                    &ir->phi_inputs[phi->first_input + k];
+                if (input->pred >= blocks) return false;
+                const EspbJitIRBlock *pred = &ir->blocks[input->pred];
+                const uint32_t edge_position =
+                    (block_positions[input->pred] + pred->insn_count + 1u) * 2u;
+                const uint16_t value = input->value;
+                if (value >= ir->value_count ||
+                    intervals[value].first > edge_position) return false;
+                if (intervals[value].last < edge_position)
+                    intervals[value].last = edge_position;
+            }
+        }
+    }
+    *out_position_count = position * 2u;
+    return true;
+}
+
+/*
  * Common decoded-instruction contract shared by architecture frontends.
  * Register IDs remain bytecode-register numbers until SSA renaming; widths
  * travel beside the logical IR so lowering never has to reconstruct them from
@@ -1897,8 +1988,8 @@ static inline bool espb_jit_ir_validate_register_widths(
              * can carry width=64 even when the bytecode value is I32. This is
              * an ABI boundary observation, not a mixed-width SSA use.
              */
-            if (in->opcode == 0x0Fu && op == 0u && reg == 0u &&
-                register_widths[reg] == 32u &&
+            if ((in->opcode == 0x0Fu || in->opcode == 0x02u || in->opcode == 0x03u) &&
+                reg == 0u && register_widths[reg] == 32u &&
                 sem->operand_width[op] == 64u) continue;
             if (sem->operand_width[op] != register_widths[reg]) return false;
         }
