@@ -2429,11 +2429,11 @@ static bool jit_riscv_try_ssa_native_register_map(
         instruction_count > 16u || max_reg_used > 7u || num_args > 8u)
         return false;
     if (!insns || instruction_count == 0u || instruction_count > 16u ||
-        max_reg_used > 7u || num_args > 8u) return;
+        max_reg_used > 7u || num_args > 8u) return false;
     RiscvSsaAnalysisScratch *scratch =
         (RiscvSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch), MALLOC_CAP_8BIT);
-    if (!scratch) return;
+    if (!scratch) return false;
 
     const uint8_t register_count = (uint8_t)(max_reg_used + 1u);
     for (uint8_t r = 0; r < register_count; ++r) {
