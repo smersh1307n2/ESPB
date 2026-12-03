@@ -2388,6 +2388,118 @@ static void jit_context_free(JitContext* ctx) {
     }
 }
 
+/*
+ * Bounded analysis-only SSA experiment. It deliberately admits only tiny
+ * RV32 functions (<=16 instructions, <=8 bytecode registers), uses explicit
+ * caller-owned workspace, and leaves the existing code generator untouched.
+ * Every value is conservatively treated as live across calls until exact call
+ * positions are represented in the shared decoded ABI.
+ */
+typedef struct {
+    EspbJitIRBuildWorkspace ws;
+    EspbJitIRBlock blocks[16];
+    uint8_t reachable_insns[2], leaders[2], phi_queued[16], processed[16];
+    uint16_t queue[16], insn_to_block[16], idom[16];
+    uint16_t def_mask[16], phi_mask[16], phi_worklist[16];
+    uint16_t phi_regs[128], current[8], out_values[128];
+    uint32_t frontier_offsets[17], frontier_cursor[16];
+    uint16_t frontier_blocks[64], frontier_marks[16];
+    EspbJitIRInsn ir_insns[16];
+    EspbJitIRInsnSemantics semantics[16];
+    EspbJitIRPhi phis[128];
+    EspbJitIRPhiInput phi_inputs[256];
+    EspbJitIRValue values[168];
+    uint8_t register_types[8], register_widths[8];
+    uint32_t block_positions[16];
+    EspbJitIRLiveInterval intervals[168];
+    uint16_t order[168], active[168], spill_slots[168];
+    uint8_t physical_map[168], crosses_call[168];
+} RiscvSsaAnalysisScratch;
+
+static void jit_riscv_try_ssa_analysis_only(
+    const EspbJitAnalysisInsn *insns, uint16_t instruction_count,
+    uint8_t max_reg_used, uint8_t num_args)
+{
+    if (!insns || instruction_count == 0u || instruction_count > 16u ||
+        max_reg_used > 7u || num_args > 8u) return;
+    RiscvSsaAnalysisScratch *scratch =
+        (RiscvSsaAnalysisScratch *)heap_caps_calloc(
+            1u, sizeof(*scratch), MALLOC_CAP_8BIT);
+    if (!scratch) return;
+
+    const uint8_t register_count = (uint8_t)(max_reg_used + 1u);
+    for (uint8_t r = 0; r < register_count; ++r) {
+        scratch->register_types[r] = 1u;
+        scratch->register_widths[r] = 32u;
+    }
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint8_t wide = (uint8_t)(insns[i].i64_mask |
+                                       insns[i].high_read_mask);
+        for (uint8_t r = 0; r < register_count; ++r)
+            if (wide & (uint8_t)(1u << r)) scratch->register_widths[r] = 64u;
+    }
+
+    scratch->ws = (EspbJitIRBuildWorkspace){
+        .blocks = scratch->blocks, .block_capacity = 16u,
+        .instruction_capacity = 16u, .queue_capacity = 16u,
+        .register_capacity = 8u, .out_value_capacity = 128u,
+        .frontier_offset_capacity = 17u, .frontier_edge_capacity = 64u,
+        .frontier_cursor_capacity = 16u, .frontier_mark_capacity = 16u,
+        .reachable_insns = scratch->reachable_insns,
+        .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
+        .processed = scratch->processed, .queue = scratch->queue,
+        .insn_to_block = scratch->insn_to_block, .idom = scratch->idom,
+        .def_mask = scratch->def_mask, .phi_mask = scratch->phi_mask,
+        .phi_worklist = scratch->phi_worklist, .phi_regs = scratch->phi_regs,
+        .current = scratch->current, .out_values = scratch->out_values,
+        .frontier_offsets = scratch->frontier_offsets,
+        .frontier_cursor = scratch->frontier_cursor,
+        .frontier_blocks = scratch->frontier_blocks,
+        .frontier_marks = scratch->frontier_marks,
+        .insns = scratch->ir_insns, .semantics = scratch->semantics,
+        .phis = scratch->phis, .phi_capacity = 128u,
+        .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 256u,
+        .values = scratch->values, .value_capacity = 168u
+    };
+
+    const uint16_t argument_mask = num_args == 0u ? 0u :
+        (uint16_t)((1u << num_args) - 1u);
+    uint16_t block_count = 0u, value_count = 0u;
+    EspbJitIR ir;
+    bool ready = espb_jit_ir_build_ssa_strided(
+        insns, sizeof(*insns), offsetof(EspbJitAnalysisInsn, decoded),
+        instruction_count, register_count, argument_mask,
+        scratch->register_types, scratch->register_widths, &scratch->ws,
+        &block_count, &value_count, &ir);
+    uint32_t position_count = 0u;
+    if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
+        &ir, scratch->insn_to_block, 16u, scratch->block_positions, 16u,
+        scratch->intervals, 168u, &position_count);
+
+    uint16_t spill_count = 0u;
+    uint32_t used_callee_saved = 0u;
+    if (ready) {
+        /* Until call-site positions are part of the decoded ABI, use the
+           safe worst-case classification: every live interval crosses calls. */
+        memset(scratch->crosses_call, 1, value_count);
+        ready = espb_riscv_ssa_allocate(
+            scratch->intervals, value_count, scratch->crosses_call,
+            scratch->order, 168u, scratch->active, 168u,
+            scratch->physical_map, 168u, scratch->spill_slots, 168u,
+            &spill_count, &used_callee_saved);
+    }
+#if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
+    if (ready) {
+        printf("[SSA-ANALYSIS] riscv insns=%u blocks=%u values=%u positions=%" PRIu32
+               " spills=%u saved=0x%08" PRIx32 "\n",
+               (unsigned)instruction_count, (unsigned)block_count,
+               (unsigned)value_count, position_count, (unsigned)spill_count,
+               used_callee_saved);
+    }
+#endif
+    heap_caps_free(scratch);
+}
+
 static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
@@ -2736,6 +2848,8 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
         *out_cmp_fuse_count = fused;
     }
+    if (!require_i64 && !saw_i64)
+        jit_riscv_try_ssa_analysis_only(insns, count, max_reg_used, num_args);
     return true;
 }
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
