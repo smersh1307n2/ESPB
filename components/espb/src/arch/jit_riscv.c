@@ -2873,7 +2873,10 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     bool no_spill_fastpath =
         no_spill &&
         is_leaf &&
-        max_reg_used <= 15 &&
+        /* The current RISC-V emitter still uses a fixed v0..v7 physical
+           assignment. Do not admit v8..v15 until the allocator owns their
+           lifetimes and high-half interference as well as their I32 mapping. */
+        max_reg_used <= 7 &&
         num_virtual_regs > max_reg_used &&
         num_virtual_regs <= 16 &&
         jit_riscv_supports_mixed_i64_no_spill(body, max_reg_used, no_spill_num_args,
