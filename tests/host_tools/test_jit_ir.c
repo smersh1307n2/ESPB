@@ -628,6 +628,19 @@ int main(void)
             blocks, block_count, 2, phi_mask, phis, 6, phi_inputs, 12,
             &phi_count, &phi_input_count));
         assert(phi_count == 1 && phi_input_count == 2);
+        /* Attach the emitted PHI ranges to their owning blocks. */
+        {
+            uint16_t first_phi = 0;
+            for (uint16_t b = 0; b < block_count; ++b) {
+                blocks[b].first_phi = first_phi;
+                blocks[b].phi_count = 0;
+                for (uint8_t reg = 0; reg < 2; ++reg)
+                    if (phi_mask[b] & (uint16_t)(1u << reg))
+                        ++blocks[b].phi_count;
+                first_phi = (uint16_t)(first_phi + blocks[b].phi_count);
+            }
+            assert(first_phi == phi_count);
+        }
         assert(espb_jit_ir_rename_registers(
             blocks, block_count, ir_insns, 6, phis, phi_count,
             phi_inputs, phi_input_count, values, 8, 2, 1u,
