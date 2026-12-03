@@ -864,6 +864,11 @@ int main(void)
         for (uint16_t v = 0; v < value_count; ++v)
             assert(intervals[v].first <= intervals[v].last);
         assert(intervals[3].first == block_positions[values[3].def_block]);
+        position_count = 99u;
+        assert(!espb_jit_ir_build_rpo_live_intervals(
+            &ir, insn_to_block, 4, block_positions, 3, intervals, 8,
+            &position_count));
+        assert(position_count == 0u);
 
         /* Reject undersized caller-owned scratch before touching buffers. */
         ws.frontier_edge_capacity = 1;

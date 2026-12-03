@@ -517,12 +517,15 @@ typedef struct {
 
 static inline bool espb_jit_ir_build_rpo_live_intervals(
     const EspbJitIR *ir, const uint16_t *rpo_index,
-    uint32_t *block_positions, EspbJitIRLiveInterval *intervals,
+    uint16_t rpo_capacity, uint32_t *block_positions,
+    uint16_t block_position_capacity, EspbJitIRLiveInterval *intervals,
     uint16_t interval_capacity, uint32_t *out_position_count)
 {
     if (out_position_count) *out_position_count = 0u;
     if (!rpo_index || !block_positions || !intervals || !out_position_count ||
-        !espb_jit_ir_validate(ir) || interval_capacity < ir->value_count)
+        !espb_jit_ir_validate(ir) || rpo_capacity < ir->block_count ||
+        block_position_capacity < ir->block_count ||
+        interval_capacity < ir->value_count || rpo_index[0] != 0u)
         return false;
     const uint16_t blocks = ir->block_count;
     uint32_t position = 0u;
