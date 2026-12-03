@@ -2562,13 +2562,21 @@ static bool jit_riscv_try_ssa_native_register_map(
                 const uint8_t reg = insns[i].decoded.result_reg[0];
                 const uint16_t value = ir.insns[i].result;
                 if (reg > max_reg_used || value >= value_count ||
-                    assigned[reg] ||
                     scratch->physical_map[value] == ESPB_RISCV_SSA_NO_PHYS ||
                     scratch->spill_slots[value] != ESPB_RISCV_SSA_NO_SPILL) {
                     ready = false; break;
                 }
-                out_phys_map[reg] = scratch->physical_map[value];
-                assigned[reg] = 1u;
+                /* The current emitter uses one physical location per bytecode
+                   register. Multiple SSA versions are admissible only when
+                   linear scan coalesces them to that same location. */
+                if (assigned[reg]) {
+                    if (out_phys_map[reg] != scratch->physical_map[value]) {
+                        ready = false; break;
+                    }
+                } else {
+                    out_phys_map[reg] = scratch->physical_map[value];
+                    assigned[reg] = 1u;
+                }
             }
             for (uint8_t reg = 0; reg <= max_reg_used && ready; ++reg)
                 if ((insns[i].read_mask & (uint16_t)(1u << reg)) &&
