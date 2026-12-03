@@ -3418,7 +3418,21 @@ static bool jit_riscv_try_compile_ssa_native(
     bool ok = true;
     RiscvSsaMove moves[RISCV_SSA_MAX_MOVES];
 
-    for (uint16_t b = 0; b < block_count && ok; ++b) {
+    for (uint16_t emit_index = 0; emit_index < block_count && ok; ++emit_index) {
+        uint16_t b = ESPB_JIT_IR_NO_BLOCK;
+        uint16_t next_emitted_block = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t candidate = 0; candidate < block_count; ++candidate) {
+            if (sc->rpo_index[candidate] == emit_index) b = candidate;
+            if (emit_index + 1u < block_count &&
+                sc->rpo_index[candidate] == emit_index + 1u)
+                next_emitted_block = candidate;
+        }
+        if (b == ESPB_JIT_IR_NO_BLOCK ||
+            (emit_index + 1u < block_count &&
+             next_emitted_block == ESPB_JIT_IR_NO_BLOCK)) {
+            ok = false;
+            break;
+        }
         if (ctx->offset + 128u > ctx->capacity) { ok = false; break; }
         sc->block_native_off[b] = (uint32_t)ctx->offset;
         const EspbJitIRBlock *blk = &ir.blocks[b];
@@ -3491,7 +3505,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 } else {
                     const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                     ssa_emit_parallel_moves(ctx, moves, fall_moves);
-                    if (fall_blk != (uint16_t)(b + 1u)) {
+                    if (fall_blk != next_emitted_block) {
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
                         if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) { ok = false; break; }
@@ -3514,7 +3528,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     } else if (sc->register_widths[0] == 64u) {
                         emit_addi_phys(ctx, 11, 0, 0);
                     }
-                    if (b + 1u != block_count) {
+                    if (emit_index + 1u != block_count) {
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
                         if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
@@ -3532,7 +3546,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         } else if (sc->register_widths[0] == 64u) {
                             emit_addi_phys(ctx, 11, 0, 0);
                         }
-                        if (b + 1u != block_count) {
+                        if (emit_index + 1u != block_count) {
                             const uint32_t j_off = (uint32_t)ctx->offset;
                             emit_jal_phys(ctx, 0, 0);
                             if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
@@ -3541,7 +3555,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint16_t succ = blk->succ0;
                         const uint16_t mc = ssa_collect_edge_moves(sc, &ir, b, succ, moves);
                         ssa_emit_parallel_moves(ctx, moves, mc);
-                        if (succ != (uint16_t)(b + 1u)) {
+                        if (succ != next_emitted_block) {
                             const uint32_t j_off = (uint32_t)ctx->offset;
                             emit_jal_phys(ctx, 0, 0);
                             if (!ssa_add_patch(sc, j_off, succ, 0u, 0u, 0u, 0u)) ok = false;
@@ -3597,7 +3611,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     } else {
                         const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                         ssa_emit_parallel_moves(ctx, moves, fall_moves);
-                        if (fall_blk != (uint16_t)(b + 1u)) {
+                        if (fall_blk != next_emitted_block) {
                             const uint32_t j_off = (uint32_t)ctx->offset;
                             emit_jal_phys(ctx, 0, 0);
                             if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) ok = false;
@@ -4083,7 +4097,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 if (fall_blk == UINT16_MAX) {
                     emit_addi_phys(ctx, 10, 0, 0);
                     if (sc->register_widths[0] == 64u) emit_addi_phys(ctx, 11, 0, 0);
-                    if (b + 1u != block_count) {
+                    if (emit_index + 1u != block_count) {
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
                         if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
@@ -4091,7 +4105,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 } else {
                     const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                     ssa_emit_parallel_moves(ctx, moves, fall_moves);
-                    if (fall_blk != (uint16_t)(b + 1u)) {
+                    if (fall_blk != next_emitted_block) {
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
                         if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) ok = false;
