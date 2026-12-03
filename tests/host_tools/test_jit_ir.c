@@ -14,6 +14,23 @@ static bool has(const uint64_t *bits, uint16_t value)
 
 int main(void)
 {
+    /* END's ABI high-word observation must not turn an I32 SSA value into I64. */
+    {
+        EspbJitIRInsn end_insn = {0};
+        EspbJitIRInsnSemantics end_semantics = {0};
+        const uint8_t i32_widths[] = {32u};
+        end_insn.opcode = 0x0Fu;
+        end_insn.operand[0] = 0u;
+        end_insn.operand_count = 1u;
+        end_insn.result = ESPB_JIT_IR_NO_VALUE;
+        end_semantics.operand_width[0] = 64u;
+        assert(espb_jit_ir_validate_register_widths(
+            &end_insn, &end_semantics, 1u, 1u, i32_widths));
+        end_insn.opcode = 0x21u;
+        assert(!espb_jit_ir_validate_register_widths(
+            &end_insn, &end_semantics, 1u, 1u, i32_widths));
+    }
+
     /* Diamond: entry -> left/right -> merge, with one PHI at merge. */
     static const EspbJitIRBlock blocks[] = {
         {0, 0, 0, 0, 1, 2},
