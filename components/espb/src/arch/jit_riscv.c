@@ -3144,6 +3144,7 @@ static bool jit_riscv_try_compile_ssa_native(
 
     /* 2. Build pruned SSA IR. */
     sc->ws = (EspbJitIRBuildWorkspace){
+        .blocks = sc->blocks,
         .block_capacity = RISCV_SSA_MAX_BLOCKS,
         .instruction_capacity = RISCV_SSA_MAX_INSNS,
         .reachable_insns_byte_capacity = sizeof(sc->reachable_insns),
