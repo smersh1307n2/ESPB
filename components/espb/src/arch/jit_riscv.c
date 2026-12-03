@@ -2420,15 +2420,14 @@ typedef struct {
 _Static_assert(sizeof(RiscvSsaAnalysisScratch) <= 12u * 1024u,
                "bounded SSA analysis scratch exceeds 12 KiB");
 
-static void jit_riscv_try_ssa_analysis_only(
+static bool jit_riscv_try_ssa_native_register_map(
     const EspbJitAnalysisInsn *insns, uint16_t instruction_count,
-    uint8_t max_reg_used, uint8_t num_args)
+    uint8_t max_reg_used, uint8_t num_args, uint8_t out_phys_map[16])
 {
-#if !defined(ESPB_JIT_DEBUG) || !ESPB_JIT_DEBUG
-    /* Keep experimental SSA analysis off the production compile path. */
-    (void)insns; (void)instruction_count; (void)max_reg_used; (void)num_args;
-    return;
-#endif
+    if (out_phys_map) memset(out_phys_map, 0xFF, 16u);
+    if (!out_phys_map || !insns || instruction_count == 0u ||
+        instruction_count > 16u || max_reg_used > 7u || num_args > 8u)
+        return false;
     if (!insns || instruction_count == 0u || instruction_count > 16u ||
         max_reg_used > 7u || num_args > 8u) return;
     RiscvSsaAnalysisScratch *scratch =
@@ -2510,16 +2509,60 @@ static void jit_riscv_try_ssa_analysis_only(
         scratch->intervals, value_count, scratch->physical_map,
         scratch->physical_hi, scratch->spill_slots,
         ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL);
-#if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
+    /* Initial native slice: straight-line I32 with a single SSA version per
+       virtual register. Complex control flow stays on the proven legacy path. */
+    if (ready && (block_count != 1u || ir.phi_count != 0u ||
+                  spill_count != 0u || used_callee_saved != 0u))
+        ready = false;
     if (ready) {
-        printf("[SSA-ANALYSIS] riscv insns=%u blocks=%u values=%u positions=%" PRIu32
-               " spills=%u saved=0x%08" PRIx32 "\n",
-               (unsigned)instruction_count, (unsigned)block_count,
-               (unsigned)value_count, position_count, (unsigned)spill_count,
-               used_callee_saved, (unsigned)sizeof(*scratch));
+        uint8_t assigned[8] = {0};
+        uint8_t argument_index = 0u;
+        for (uint16_t v = 0; v < value_count && ready; ++v) {
+            if (!(ir.values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) continue;
+            if (argument_index >= num_args ||
+                scratch->physical_map[v] == ESPB_RISCV_SSA_NO_PHYS ||
+                scratch->spill_slots[v] != ESPB_RISCV_SSA_NO_SPILL) {
+                ready = false; break;
+            }
+            out_phys_map[argument_index] = scratch->physical_map[v];
+            assigned[argument_index++] = 1u;
+        }
+        if (argument_index != num_args) ready = false;
+        for (uint16_t i = 0; i < instruction_count && ready; ++i) {
+            const uint8_t op = insns[i].decoded.opcode;
+            if ((insns[i].decoded.branch_kind != 0u &&
+                 insns[i].decoded.branch_kind != 3u) ||
+                (op != 0x00u && op != 0x01u && op != 0x0Fu &&
+                 op != 0x18u && op != 0x21u && op != 0x40u) ||
+                (ir.insns[i].flags & ESPB_JIT_IR_INSN_HAS_RESULT2)) {
+                ready = false; break;
+            }
+            if (insns[i].decoded.result_count) {
+                const uint8_t reg = insns[i].decoded.result_reg[0];
+                const uint16_t value = ir.insns[i].result;
+                if (reg > max_reg_used || value >= value_count ||
+                    assigned[reg] ||
+                    scratch->physical_map[value] == ESPB_RISCV_SSA_NO_PHYS ||
+                    scratch->spill_slots[value] != ESPB_RISCV_SSA_NO_SPILL) {
+                    ready = false; break;
+                }
+                out_phys_map[reg] = scratch->physical_map[value];
+                assigned[reg] = 1u;
+            }
+            for (uint8_t reg = 0; reg <= max_reg_used && ready; ++reg)
+                if ((insns[i].read_mask & (uint16_t)(1u << reg)) &&
+                    !assigned[reg]) ready = false;
+        }
+        for (uint8_t reg = 0; reg <= max_reg_used && ready; ++reg)
+            if (!assigned[reg] || out_phys_map[reg] == 0xFFu) ready = false;
     }
+#if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
+    if (ready) printf("[SSA-NATIVE] RISC-V straight-line I32: %u insns, %u SSA values\n",
+                      (unsigned)instruction_count, (unsigned)value_count);
 #endif
     heap_caps_free(scratch);
+    if (!ready) memset(out_phys_map, 0xFF, 16u);
+    return ready;
 }
 
 static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body,
@@ -2532,11 +2575,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                                                    uint16_t *out_cmp_fuse_count,
                                                    uint8_t *out_i64_mask,
                                                    uint8_t *out_phys_map,
-                                                   uint8_t *out_saved_reg_count)
+                                                   uint8_t *out_saved_reg_count,
+                                                   bool *out_ssa_native)
 {
     enum { MAX_FASTPATH_INSNS = 128 };
     typedef EspbJitAnalysisInsn FastInsn;
 
+    if (out_ssa_native) *out_ssa_native = false;
     if (out_zero_mask) *out_zero_mask = 0xFFFFu;
     if (out_high_clear_mask) *out_high_clear_mask = 0xFF;
     if (out_cmp_fuse_count) *out_cmp_fuse_count = 0;
@@ -2870,7 +2915,15 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
         *out_cmp_fuse_count = fused;
     }
-    jit_riscv_try_ssa_analysis_only(insns, count, max_reg_used, num_args);
+    if (out_ssa_native && !require_i64) {
+        uint8_t ssa_map[16];
+        if (jit_riscv_try_ssa_native_register_map(
+                insns, count, max_reg_used, num_args, ssa_map)) {
+            memcpy(out_phys_map, ssa_map, sizeof(ssa_map));
+            if (out_saved_reg_count) *out_saved_reg_count = 0u;
+            *out_ssa_native = true;
+        }
+    }
     return true;
 }
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
@@ -3036,6 +3089,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             }
         }
     }
+    bool no_spill_ssa_native = false;
     bool no_spill_fastpath =
         no_spill &&
         is_leaf &&
@@ -3048,7 +3102,8 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                                                !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
                                                &no_spill_i64_mask, no_spill_phys_map,
-                                               &no_spill_i32_saved_reg_count);
+                                               &no_spill_i32_saved_reg_count,
+                                               &no_spill_ssa_native);
     /* I32 values have no live high-word register in this allocation class.
        The public return materializes a zero high word directly to Value[]. */
     if (no_spill_fastpath && i32_only) no_spill_i32_high_clear_mask = 0;
@@ -3057,7 +3112,8 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         (i32_only ? no_spill_i32_saved_reg_count == 0 : max_reg_used <= 6) && frame_size == 0 &&
         (i32_only || (!(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40)));
     const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
-    const bool no_spill_internal_abi = no_spill_stackless && max_reg_used <= 7 &&
+    const bool no_spill_internal_abi = !no_spill_ssa_native &&
+        no_spill_stackless && max_reg_used <= 7 &&
         no_spill_num_args <= 4 && no_spill_num_returns <= 1;
     uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
         (i32_only ? no_spill_i32_saved_reg_count :
@@ -8456,10 +8512,10 @@ divs_i64_general_case:
                 ph_flush(&ctx, &ph);
                 // Flush both stable vcache slots
                 VCACHE_FLUSH_ALL();
-                if (no_spill_fastpath) {
-                    // return value assumed in v0 -> a0
-                    // epilogue will restore regs/sp and ret
-                    // Ensure a0 contains v0 already
+                if (no_spill_fastpath && no_spill_ssa_native) {
+                    /* SSA allocator reserves a0/a1 for the public return ABI. */
+                    emit_addi_phys(&ctx, 10, FP_MAP_VREG(0), 0);
+                    emit_addi_phys(&ctx, 11, 0, 0);
                 }
                 // --- EPILOGUE ---
                 
