@@ -3519,7 +3519,7 @@ static bool jit_riscv_try_compile_ssa_native(
             const uint8_t *opc_bytes = body->code + an->offset;
 
             /* Single-use CMP + BR_IF fusion within the same basic block. */
-            if (block_count == 1u && idx + 1u == last && op >= 0xC0u && op <= 0xC9u &&
+            if (idx + 1u == last && op >= 0xC0u && op <= 0xC9u &&
                 in->result < value_count && sc->use_counts[in->result] == 1u &&
                 ir.insns[last].opcode == 0x03u && ir.insns[last].operand[0] == in->result) {
                 const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], 5);
