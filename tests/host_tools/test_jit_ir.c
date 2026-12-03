@@ -5,6 +5,7 @@
 #include "espb_jit_ir.h"
 #include "espb_jit_analysis.h"
 #include "arch/jit_riscv_ssa_alloc.h"
+#include "arch/jit_xtensa_ssa_alloc.h"
 
 static bool has(const uint64_t *bits, uint16_t value)
 {
@@ -1059,6 +1060,41 @@ int main(void)
                 one_order, 1, one_active, 1, one_phys, 1, one_spill, 1,
                 &one_spill_count, &one_saved));
         }
+    }
+
+    /* Xtensa SSA allocator: call-preserved pool and branch scratch. */
+    {
+        uint8_t pool[13], pool_count = 0;
+        uint32_t preserved = 0, branch_scratch = 0;
+        assert(espb_xtensa_ssa_build_pool(
+            true, false, false, false, pool, 13, &pool_count,
+            &preserved, &branch_scratch));
+        assert(pool_count == 13u);
+        assert((preserved & (UINT32_C(1) << 3)) != 0u);
+        assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
+        for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
+
+        const EspbJitIRLiveInterval ranges[] = {
+            {0, 10, 1, 32, 0, 0}, {1, 3, 1, 32, 0, 0}
+        };
+        const uint8_t crosses_call[] = {1, 0};
+        const uint8_t crosses_branch[] = {0, 1};
+        uint16_t order[2], active[2], spill_slots[2], spill_count;
+        uint8_t physical[2];
+        uint32_t used_preserved;
+        assert(espb_xtensa_ssa_allocate_i32(
+            ranges, 2, crosses_call, crosses_branch, pool, pool_count,
+            preserved, branch_scratch, order, 2, active, 2, physical, 2,
+            spill_slots, 2, &spill_count, &used_preserved));
+        assert(spill_count == 0u);
+        assert(physical[0] == 3u && physical[1] == 9u);
+        assert(used_preserved == (UINT32_C(1) << 3));
+
+        assert(espb_xtensa_ssa_build_pool(
+            true, false, true, false, pool, 13, &pool_count,
+            &preserved, &branch_scratch));
+        assert((branch_scratch & (UINT32_C(1) << 8)) == 0u);
+        assert(pool_count == 12u);
     }
 
     puts("ESPB JIT IR liveness tests: PASS");

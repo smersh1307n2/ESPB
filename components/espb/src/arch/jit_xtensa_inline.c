@@ -49,6 +49,7 @@
 #include "espb_jit.h"
 #include "espb_jit_analysis.h"
 #include "espb_jit_ir.h"
+#include "jit_xtensa_ssa_alloc.h"
 #include "espb_interpreter_common_types.h"
 #include "espb_jit_dispatcher.h"
 #include "espb_jit_import_call.h"
