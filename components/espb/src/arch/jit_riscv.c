@@ -2553,33 +2553,40 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     // every path reaching the instruction. This permits safe selective zeroing.
     uint16_t in_mask[MAX_FASTPATH_INSNS] = {0};
     uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
-    jit_fast_reachable_set(reachable, 0);
+    uint8_t initialized[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
+    uint16_t reach_queue[MAX_FASTPATH_INSNS];
+    if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) return false;
+
     in_mask[0] = num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
+    jit_fast_reachable_set(initialized, 0);
 
     bool changed = true;
     uint16_t iterations = 0;
     while (changed && iterations++ < (MAX_FASTPATH_INSNS * 9)) {
         changed = false;
         for (uint16_t i = 0; i < count; i++) {
-            if (!jit_fast_reachable_get(reachable, (uint16_t)i)) continue;
+            if (!jit_fast_reachable_get(reachable, i) ||
+                !jit_fast_reachable_get(initialized, i)) continue;
+
             const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
             int16_t successors[2] = {-1, -1};
             uint8_t succ_count = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
+            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2)
                 successors[succ_count++] = insns[i].target_index;
-            }
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count) {
+            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count)
                 successors[succ_count++] = (int16_t)(i + 1);
-            }
-            for (uint8_t s = 0; s < succ_count; s++) {
-                int16_t dst = successors[s];
-                if (dst < 0 || dst >= (int16_t)count) continue;
-                if (!jit_fast_reachable_get(reachable, (uint16_t)dst)) {
-                    jit_fast_reachable_set(reachable, (uint16_t)dst);
+
+            for (uint8_t edge = 0; edge < succ_count; edge++) {
+                const int16_t dst = successors[edge];
+                if (dst < 0 || dst >= (int16_t)count ||
+                    !jit_fast_reachable_get(reachable, (uint16_t)dst)) continue;
+
+                if (!jit_fast_reachable_get(initialized, (uint16_t)dst)) {
+                    jit_fast_reachable_set(initialized, (uint16_t)dst);
                     in_mask[dst] = out;
                     changed = true;
                 } else {
-                    uint16_t merged = (uint16_t)(in_mask[dst] & out);
+                    const uint16_t merged = (uint16_t)(in_mask[dst] & out);
                     if (merged != in_mask[dst]) {
                         in_mask[dst] = merged;
                         changed = true;
@@ -2589,6 +2596,10 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
     }
     if (changed) return false;
+    for (uint16_t i = 0; i < count; i++) {
+        if (jit_fast_reachable_get(reachable, i) &&
+            !jit_fast_reachable_get(initialized, i)) return false;
+    }
 
     uint16_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
