@@ -84,6 +84,33 @@ int main(void)
                cfg_map[2] == 2 && cfg_map[3] == 2);
     }
 
+    /* A real loop CFG preserves the backedge and places its header in the
+       dominance frontier of both the latch and its predecessor. */
+    {
+        const uint8_t kinds[] = {0, 2, 0, 1, 3};
+        const int16_t targets[] = {-1, 4, -1, 1, -1};
+        uint8_t reachable[1], leaders[1];
+        uint16_t queue[5], map[5], block_count = 0;
+        EspbJitIRBlock loop_cfg[5];
+        uint16_t idom[5];
+        uint64_t dom[10], frontier[5];
+        assert(espb_jit_ir_build_blocks(
+            kinds, targets, 5, reachable, queue, leaders, map,
+            loop_cfg, 5, &block_count));
+        assert(block_count == 5);
+        assert(loop_cfg[0].succ0 == 1);
+        assert(loop_cfg[1].succ0 == 4 && loop_cfg[1].succ1 == 2);
+        assert(loop_cfg[2].succ0 == 3);
+        assert(loop_cfg[3].succ0 == 1);
+        assert(loop_cfg[4].succ0 == ESPB_JIT_IR_NO_BLOCK);
+        assert(espb_jit_ir_compute_cfg_dominance(
+            loop_cfg, block_count, dom, reachable, queue, idom, frontier));
+        assert(idom[1] == 0 && idom[2] == 1 &&
+               idom[3] == 2 && idom[4] == 1);
+        assert((frontier[2] & (UINT64_C(1) << 1)) != 0u);
+        assert((frontier[3] & (UINT64_C(1) << 1)) != 0u);
+    }
+
     /* CFG dominance must be available before constructing an SSA IR. */
     {
         uint16_t cfg_idom[4], cfg_queue[4];
