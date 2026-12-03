@@ -2476,6 +2476,17 @@ static bool jit_riscv_try_ssa_native_register_map(
         (uint16_t)((1u << num_args) - 1u);
     uint16_t block_count = 0u, value_count = 0u;
     EspbJitIR ir = {0};
+    printf("[SSA-PROBE-INPUT] count=%u regs=%u args=%u\\n", (unsigned)instruction_count, (unsigned)register_count, (unsigned)num_args);
+    for (uint16_t k = 0; k < instruction_count; ++k) {
+        printf("[SSA-PROBE-OP] i=%u op=0x%02x branch=%u reads=0x%04x writes=0x%04x results=%u r0=%u r1=%u r2=%u\\n",
+               (unsigned)k, (unsigned)insns[k].decoded.opcode,
+               (unsigned)insns[k].decoded.branch_kind,
+               (unsigned)insns[k].read_mask, (unsigned)insns[k].write_mask,
+               (unsigned)insns[k].decoded.result_count,
+               (unsigned)insns[k].decoded.result_reg[0],
+               (unsigned)insns[k].decoded.result_reg[1],
+               (unsigned)insns[k].decoded.result_reg[2]);
+    }
     bool ready = espb_jit_ir_build_ssa_strided(
         insns, sizeof(*insns), offsetof(EspbJitAnalysisInsn, decoded),
         instruction_count, register_count, argument_mask,
