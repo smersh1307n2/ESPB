@@ -1886,8 +1886,16 @@ static inline bool espb_jit_ir_validate_register_widths(
         const EspbJitIRInsnSemantics *sem = &semantics[i];
         for (uint8_t op = 0; op < in->operand_count; ++op) {
             const uint16_t reg = in->operand[op];
-            if (reg >= register_count ||
-                sem->operand_width[op] != register_widths[reg]) return false;
+            if (reg >= register_count) return false;
+            /*
+             * END observes both ABI return words, so its decoded v0 operand
+             * can carry width=64 even when the bytecode value is I32. This is
+             * an ABI boundary observation, not a mixed-width SSA use.
+             */
+            if (in->opcode == 0x0Fu && op == 0u && reg == 0u &&
+                register_widths[reg] == 32u &&
+                sem->operand_width[op] == 64u) continue;
+            if (sem->operand_width[op] != register_widths[reg]) return false;
         }
         const uint16_t results[2] = {
             in->result,
