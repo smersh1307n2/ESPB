@@ -39,6 +39,27 @@ int main(void)
     uint8_t reachable[4];
 
     assert(espb_jit_ir_validate(&ir));
+    {
+        EspbJitIRInsn call_insns[3];
+        memcpy(call_insns, insns, sizeof(call_insns));
+        call_insns[0].opcode = 0x0Au; /* CALL */
+        call_insns[1].opcode = 0x21u; /* inline arithmetic */
+        call_insns[2].opcode = 0x40u; /* inline immediate arithmetic */
+        EspbJitIR call_ir = ir;
+        call_ir.insns = call_insns;
+        const uint32_t positions[] = {0u, 2u, 5u, 8u};
+        const EspbJitIRLiveInterval ranges[] = {
+            {0u, 4u, 0u, 32u, 0u, 0u},
+            {3u, 4u, 0u, 32u, 0u, 0u},
+            {0u, 3u, 0u, 32u, 0u, 0u},
+            {0u, 5u, 0u, 64u, 0u, 0u}
+        };
+        uint8_t crosses[4] = {9u, 9u, 9u, 9u};
+        assert(espb_jit_ir_mark_call_crossings(
+            &call_ir, positions, 4u, ranges, 4u, crosses, 4u));
+        assert(crosses[0] == 1u && crosses[1] == 0u &&
+               crosses[2] == 0u && crosses[3] == 1u);
+    }
     assert(espb_jit_ir_dominance_scratch_words(4) == 8u);
     assert(espb_jit_ir_validate_dominance(&ir, dom_scratch, reachable));
     assert(espb_jit_ir_liveness(&ir, scratch, live_in, live_out));

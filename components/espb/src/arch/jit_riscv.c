@@ -2488,22 +2488,10 @@ static void jit_riscv_try_ssa_analysis_only(
     uint16_t spill_count = 0u;
     uint32_t used_callee_saved = 0u;
     if (ready) {
-        memset(scratch->crosses_call, 0, value_count);
-        for (uint16_t b = 0; b < block_count; ++b) {
-            const EspbJitIRBlock *block = &scratch->blocks[b];
-            for (uint16_t n = 0; n < block->insn_count; ++n) {
-                const uint16_t index = (uint16_t)(block->first_insn + n);
-                if (!espb_jit_ir_opcode_may_call(scratch->ir_insns[index].opcode))
-                    continue;
-                const uint32_t call_position =
-                    scratch->block_positions[b] + 1u + n;
-                for (uint16_t v = 0; v < value_count; ++v)
-                    if (scratch->intervals[v].first < call_position &&
-                        scratch->intervals[v].last > call_position)
-                        scratch->crosses_call[v] = 1u;
-            }
-        }
-        ready = espb_riscv_ssa_allocate_native(
+        ready = espb_jit_ir_mark_call_crossings(
+            &ir, scratch->block_positions, 16u,
+            scratch->intervals, 168u, scratch->crosses_call, 168u);
+        if (ready) ready = espb_riscv_ssa_allocate_native(
             scratch->intervals, value_count, scratch->crosses_call,
             scratch->order, 168u, scratch->active, 168u,
             scratch->physical_map, scratch->physical_hi, 168u,
