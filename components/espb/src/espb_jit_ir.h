@@ -1863,7 +1863,13 @@ static inline bool espb_jit_ir_rename_registers(
                 if (blocks[pred].succ0 != b && blocks[pred].succ1 != b) continue;
                 const uint16_t value =
                     out_values[(size_t)pred * register_count + reg];
-                if (value == ESPB_JIT_IR_NO_VALUE) ESPB_JIT_IR_RENAME_FAIL(14u);
+                if (value == ESPB_JIT_IR_NO_VALUE) {
+                    if (failure_detail)
+                        *failure_detail = (uint16_t)(0x8000u |
+                            ((pi & 0x3Fu) << 8) |
+                            ((pred & 0x0Fu) << 4) | (reg & 0x0Fu));
+                    return false;
+                }
                 phi_inputs[phis[pi].first_input + slot++] =
                     (EspbJitIRPhiInput){pred, value};
             }
