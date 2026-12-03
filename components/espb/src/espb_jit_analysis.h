@@ -8,24 +8,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "espb_jit_ir.h"
 
 typedef struct {
     uint16_t offset;
     uint16_t target_offset;
-    int16_t target_index;
     uint16_t read_mask;
     uint16_t write_mask;
     uint8_t high_read_mask;
     uint16_t i32_write_mask;
-    uint8_t opcode;
-    uint8_t dst_reg;
-    uint8_t src_reg[3]; /* ordered bytecode operands; independent of read_mask */
-    uint8_t src_width[3]; /* semantic source width: 32 or 64 bits */
-    uint8_t src_count;
-    uint8_t dst_valid;
-    uint8_t dst_width; /* semantic destination width: 32 or 64 bits */
     uint8_t i64_mask;
-    uint8_t branch_kind; /* 0=fallthrough, 1=BR, 2=BR_IF, 3=END */
+    /* Persistent common decoded record; no parallel operand/CFG arrays. */
+    EspbJitIRDecodedInsn decoded;
 } EspbJitAnalysisInsn;
 
 /* Materialize operand/result widths once the decoder has finalized its
@@ -35,19 +29,19 @@ typedef struct {
 static inline bool espb_jit_analysis_materialize_widths(EspbJitAnalysisInsn *insn,
                                                          uint8_t max_reg)
 {
-    if (!insn || max_reg > 15u || insn->src_count > 3u) return false;
-    for (uint8_t i = 0; i < insn->src_count; ++i) {
-        const uint8_t reg = insn->src_reg[i];
+    if (!insn || max_reg > 15u || insn->decoded.operand_count > 3u) return false;
+    for (uint8_t i = 0; i < insn->decoded.operand_count; ++i) {
+        const uint8_t reg = insn->decoded.operand_reg[i];
         if (reg > max_reg) return false;
-        insn->src_width[i] = (uint8_t)(
+        insn->decoded.operand_width[i] = (uint8_t)(
             (insn->high_read_mask & (uint8_t)(1u << reg)) ? 64u : 32u);
     }
-    if (insn->dst_valid) {
-        if (insn->dst_reg > max_reg) return false;
-        insn->dst_width = (uint8_t)(
-            (insn->i64_mask & (uint8_t)(1u << insn->dst_reg)) ? 64u : 32u);
+    if (insn->decoded.result_count) {
+        if (insn->decoded.result_reg[0] > max_reg) return false;
+        insn->decoded.result_width[0] = (uint8_t)(
+            (insn->i64_mask & (uint8_t)(1u << insn->decoded.result_reg[0])) ? 64u : 32u);
     } else {
-        insn->dst_width = 0u;
+        insn->decoded.result_width[0] = 0u;
     }
     return true;
 }
@@ -79,11 +73,11 @@ static inline bool espb_jit_analysis_build_reachable(const EspbJitAnalysisInsn *
 
     while (head < tail) {
         const uint16_t i = queue[head++];
-        const uint8_t kind = insns[i].branch_kind;
+        const uint8_t kind = insns[i].decoded.branch_kind;
         if (kind > 3u) return false;
 
         if (kind == 1u || kind == 2u) {
-            const int16_t target = insns[i].target_index;
+            const int16_t target = insns[i].decoded.target_index;
             if (target >= 0) {
                 if ((uint16_t)target >= count) return false;
                 if (!espb_jit_analysis_reachable(reachable, (uint16_t)target)) {
@@ -179,9 +173,9 @@ static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *in
             const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
             int16_t successors[2] = {-1, -1};
             uint8_t successor_count = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2)
-                successors[successor_count++] = insns[i].target_index;
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2)
+                successors[successor_count++] = insns[i].decoded.target_index;
+            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) &&
                 (uint16_t)(i + 1u) < count)
                 successors[successor_count++] = (int16_t)(i + 1u);
 
@@ -233,13 +227,13 @@ static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *in
             if (!espb_jit_analysis_reachable(reachable, (uint16_t)i)) continue;
 
             uint8_t out = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
-                const int16_t target = insns[i].target_index;
+            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
+                const int16_t target = insns[i].decoded.target_index;
                 if (target >= 0 && target < (int16_t)count &&
                     espb_jit_analysis_reachable(reachable, (uint16_t)target))
                     out |= live_in[target];
             }
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) &&
                 (uint16_t)(i + 1) < count &&
                 espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)))
                 out |= live_in[i + 1];
@@ -277,14 +271,14 @@ static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
             if (!espb_jit_analysis_reachable(reachable, (uint16_t)i)) continue;
 
             uint16_t out = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
-                const int16_t target = insns[i].target_index;
+            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
+                const int16_t target = insns[i].decoded.target_index;
                 if (target >= 0 && target < (int16_t)count &&
                     espb_jit_analysis_reachable(reachable, (uint16_t)target)) {
                     out |= live_in[target];
                 }
             }
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) &&
                 (uint16_t)(i + 1) < count &&
                 espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1))) {
                 out |= live_in[i + 1];
@@ -428,16 +422,16 @@ static inline bool espb_jit_analysis_validate_operands(const EspbJitAnalysisInsn
     if (!insns || count == 0 || max_reg >= 16u) return false;
     for (uint16_t i = 0; i < count; ++i) {
         const EspbJitAnalysisInsn *in = &insns[i];
-        if (in->src_count > 3u) return false;
+        if (in->decoded.operand_count > 3u) return false;
         uint16_t source_mask = 0;
-        for (uint8_t s = 0; s < in->src_count; ++s) {
-            if (in->src_reg[s] > max_reg) return false;
-            source_mask |= (uint16_t)(1u << in->src_reg[s]);
+        for (uint8_t s = 0; s < in->decoded.operand_count; ++s) {
+            if (in->decoded.operand_reg[s] > max_reg) return false;
+            source_mask |= (uint16_t)(1u << in->decoded.operand_reg[s]);
         }
         if (source_mask != in->read_mask) return false;
-        if (in->dst_valid) {
-            if (in->dst_reg > max_reg ||
-                in->write_mask != (uint16_t)(1u << in->dst_reg)) return false;
+        if (in->decoded.result_count) {
+            if (in->decoded.result_reg[0] > max_reg ||
+                in->write_mask != (uint16_t)(1u << in->decoded.result_reg[0])) return false;
         } else if (in->write_mask != 0u) {
             return false;
         }

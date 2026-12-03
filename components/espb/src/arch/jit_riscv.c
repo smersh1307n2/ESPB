@@ -2422,9 +2422,9 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         FastInsn *in = &insns[count++];
         memset(in, 0, sizeof(*in));
         in->offset = (uint16_t)(pc - body->code);
-        in->target_index = -1;
+        in->decoded.decoded.target_index = -1;
         const uint8_t op = *pc++;
-        in->opcode = op;
+        in->decoded.decoded.opcode = op;
         uint8_t rd = 0, rs1 = 0, rs2 = 0;
         int16_t rel = 0;
 
@@ -2434,25 +2434,25 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 break;
             case 0x0F: // END returns v0; low and high halves are observable
                 in->read_mask |= 0x0001u;
-                in->src_reg[0] = 0; in->src_count = 1;
+                in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
                 in->high_read_mask |= 0x01;
                 in->i64_mask |= 0x01;
-                in->branch_kind = 3;
+                in->decoded.decoded.branch_kind = 3;
                 break;
             case 0x02: // BR offset16
                 if ((size_t)(end - pc) < 2) return false;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
-                in->branch_kind = 1;
+                in->decoded.decoded.branch_kind = 1;
                 break;
             case 0x03: // BR_IF Rcond, offset16
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
                 rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
-                in->src_reg[0] = rs1; in->src_count = 1;
+                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
-                in->branch_kind = 2;
+                in->decoded.decoded.branch_kind = 2;
                 break;
             case 0x18: // LDC.I32.IMM Rd, imm32
                 if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) return false;
@@ -2473,7 +2473,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
-                in->src_reg[0] = rs1; in->src_count = 1;
+                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 in->high_read_mask |= (uint8_t)(1u << rs1);
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1));
@@ -2486,7 +2486,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++; rs2 = *pc++;
                 in->read_mask |= (uint16_t)((1u << rs1) | (1u << rs2));
-                in->src_reg[0] = rs1; in->src_reg[1] = rs2; in->src_count = 2;
+                in->decoded.operand_reg[0] = rs1; in->decoded.operand_reg[1] = rs2; in->decoded.operand_count = 2;
                 in->write_mask |= (uint16_t)(1u << rd);
                 if (op == 0x30) {
                     in->high_read_mask |= (uint8_t)((1u << rs1) | (1u << rs2));
@@ -2500,7 +2500,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
-                in->src_reg[0] = rs1; in->src_count = 1;
+                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i32_write_mask |= (uint16_t)(1u << rd);
                 pc++;
@@ -2509,7 +2509,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
-                in->src_reg[0] = rs1; in->src_count = 1;
+                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)(1u << rd);
                 saw_i64 = true;
@@ -2518,16 +2518,16 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 return false;
         }
 
-        in->dst_reg = rd;
-        in->dst_valid = (in->write_mask != 0u);
+        in->decoded.result_reg[0] = rd;
+        in->decoded.result_count = (in->write_mask != 0u);
         in->target_offset = (uint16_t)(pc - body->code);
-        if (in->branch_kind == 1 || in->branch_kind == 2) {
+        if (in->decoded.decoded.branch_kind == 1 || in->decoded.decoded.branch_kind == 2) {
             int32_t target = (int32_t)in->offset + (int32_t)rel;
             if (target < 0 || target > (int32_t)body->code_size) return false;
             in->target_offset = (uint16_t)target;
             if (target == (int32_t)body->code_size) {
                 in->read_mask |= 0x0001u;
-                in->src_reg[0] = 0; in->src_count = 1;
+                in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
                 in->high_read_mask |= 0x01;
             }
         }
@@ -2535,26 +2535,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
            synthetic exit operands. Otherwise a branch to function exit could
            reach SSA lowering with a source slot whose width is still zero. */
         if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) return false;
-        /* Feed the real RISC-V decoder record through the shared normalized
-           SSA input contract. This is deliberately one-instruction-at-a-time:
-           no second MAX_FASTPATH_INSNS-sized scratch array is added here. */
+        /* Validate the persistent shared record in place; do not keep a
+           second normalized instruction stream beside the analysis records. */
         {
-            EspbJitIRDecodedInsn decoded = {0};
             EspbJitIRInsn lowered;
             EspbJitIRInsnSemantics semantics;
-            decoded.opcode = in->opcode;
-            decoded.operand_count = in->src_count;
-            decoded.result_count = in->dst_valid ? 1u : 0u;
-            for (uint8_t op_index = 0; op_index < in->src_count; ++op_index) {
-                decoded.operand_reg[op_index] = in->src_reg[op_index];
-                decoded.operand_width[op_index] = in->src_width[op_index];
-            }
-            if (in->dst_valid) {
-                decoded.result_reg[0] = in->dst_reg;
-                decoded.result_width[0] = in->dst_width;
-            }
             if (!espb_jit_ir_lower_decoded_insns(
-                    &decoded, 1u, (uint8_t)(max_reg_used + 1u),
+                    &in->decoded, 1u, (uint8_t)(max_reg_used + 1u),
                     &lowered, &semantics)) return false;
         }
     }
@@ -2564,12 +2551,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
     // Resolve branch targets to instruction indices; branches to code end are exits.
     for (uint16_t i = 0; i < count; i++) {
-        if (insns[i].branch_kind != 1 && insns[i].branch_kind != 2) continue;
+        if (insns[i].decoded.branch_kind != 1 && insns[i].decoded.branch_kind != 2) continue;
         if (insns[i].target_offset == body->code_size) continue;
         bool found = false;
         for (uint16_t j = 0; j < count; j++) {
             if (insns[j].offset == insns[i].target_offset) {
-                insns[i].target_index = (int16_t)j;
+                insns[i].decoded.target_index = (int16_t)j;
                 found = true;
                 break;
             }
@@ -2608,12 +2595,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     for (uint16_t i = 0; i < count; i++) {
         if (!espb_jit_analysis_reachable(reachable, i)) continue;
         uint8_t high_live_out = 0;
-        if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
-            int16_t dst = insns[i].target_index;
+        if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
+            int16_t dst = insns[i].decoded.target_index;
             if (dst >= 0 && dst < (int16_t)count &&
                 espb_jit_analysis_reachable(reachable, (uint16_t)dst)) high_live_out |= high_in[dst];
         }
-        if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) && i + 1 < count &&
+        if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) && i + 1 < count &&
             espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1))) high_live_out |= high_in[i + 1];
         high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_live_out);
     }
@@ -2651,12 +2638,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 interference[v] |= (uint16_t)(live & (uint16_t)~(1u << v));
             }
             uint16_t live_out = 0;
-            if (insns[i].branch_kind == 1 || insns[i].branch_kind == 2) {
-                int16_t dst = insns[i].target_index;
+            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
+                int16_t dst = insns[i].decoded.target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
                     espb_jit_analysis_reachable(reachable, (uint16_t)dst)) live_out |= live_in[dst];
             }
-            if ((insns[i].branch_kind == 0 || insns[i].branch_kind == 2) &&
+            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) &&
                 i + 1u < count && espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1u))) {
                 live_out |= live_in[i + 1u];
             }
@@ -2731,16 +2718,16 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     if (out_cmp_fuse_offsets && out_cmp_fuse_count) {
         uint16_t fused = 0;
         for (uint16_t i = 0; i + 1 < count; i++) {
-            if (!espb_jit_analysis_reachable(reachable, i) || !espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)) || insns[i].opcode != 0xC0 || insns[i + 1].branch_kind != 2) continue;
-            const uint16_t result_bit = (uint16_t)(1u << insns[i].dst_reg);
+            if (!espb_jit_analysis_reachable(reachable, i) || !espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)) || insns[i].decoded.opcode != 0xC0 || insns[i + 1].decoded.branch_kind != 2) continue;
+            const uint16_t result_bit = (uint16_t)(1u << insns[i].decoded.result_reg[0]);
             uint16_t branch_live_out = 0;
             const FastInsn *branch = &insns[i + 1];
-            if (branch->branch_kind == 1 || branch->branch_kind == 2) {
-                int16_t dst = branch->target_index;
+            if (branch->decoded.decoded.branch_kind == 1 || branch->decoded.decoded.branch_kind == 2) {
+                int16_t dst = branch->decoded.decoded.target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
                     espb_jit_analysis_reachable(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
             }
-            if ((branch->branch_kind == 0 || branch->branch_kind == 2) && i + 2 < count &&
+            if ((branch->decoded.decoded.branch_kind == 0 || branch->decoded.decoded.branch_kind == 2) && i + 2 < count &&
                 espb_jit_analysis_reachable(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
             if ((branch->read_mask & result_bit) && !(branch_live_out & result_bit)) {
                 if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
