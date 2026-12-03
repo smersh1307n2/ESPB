@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "espb_jit_ir.h"
+#include "espb_jit_analysis.h"
 
 static bool has(const uint64_t *bits, uint16_t value)
 {
