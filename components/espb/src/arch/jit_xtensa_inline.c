@@ -3706,10 +3706,10 @@ static void xtensa_try_ssa_analysis_only(
         &spill_count, &used_preserved);
 #if ESPB_JIT_DEBUG
     if (ready) {
-        JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x",
+        JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x scratch=%u",
                  (unsigned)instruction_count, (unsigned)block_count,
                  (unsigned)value_count, (unsigned)position_count,
-                 (unsigned)spill_count, (unsigned)used_preserved);
+                 (unsigned)spill_count, (unsigned)used_preserved, (unsigned)sizeof(*scratch));
     }
 #endif
     heap_caps_free(scratch);

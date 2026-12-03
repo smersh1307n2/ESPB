@@ -2415,6 +2415,8 @@ typedef struct {
     uint16_t order[168], active[168], spill_slots[168];
     uint8_t physical_map[168], crosses_call[168];
 } RiscvSsaAnalysisScratch;
+_Static_assert(sizeof(RiscvSsaAnalysisScratch) <= 12u * 1024u,
+               "bounded SSA analysis scratch exceeds 12 KiB");
 
 static void jit_riscv_try_ssa_analysis_only(
     const EspbJitAnalysisInsn *insns, uint16_t instruction_count,
@@ -2496,7 +2498,7 @@ static void jit_riscv_try_ssa_analysis_only(
                " spills=%u saved=0x%08" PRIx32 "\n",
                (unsigned)instruction_count, (unsigned)block_count,
                (unsigned)value_count, position_count, (unsigned)spill_count,
-               used_callee_saved);
+               used_callee_saved, (unsigned)sizeof(*scratch));
     }
 #endif
     heap_caps_free(scratch);
