@@ -64,7 +64,7 @@ int main(void)
 
     /* Iterated dominance-frontier placement for diamond and loop variables. */
     {
-        const uint16_t defs[] = {0, 1, 1, 0};
+        const uint16_t defs[] = {0, 0x02u, 0x02u, 0};
         uint16_t phi_masks[4], worklist[4];
         uint8_t queued[4];
         assert(espb_jit_ir_place_phis(4, 2, defs, frontier,
