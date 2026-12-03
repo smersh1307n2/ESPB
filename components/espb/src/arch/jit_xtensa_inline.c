@@ -3296,10 +3296,10 @@ typedef struct {
     uint8_t read_hi, write_hi;
     uint8_t i32_write;
     uint8_t src_reg[3]; /* ordered decoded bytecode sources */
-    uint8_t src64_mask; /* bit i: ordered source i consumes a full 64-bit Value */
+    uint8_t src_width[3]; /* semantic source width: 32 or 64 bits */
     uint8_t src_count;
     uint8_t dst_reg[2]; /* mapped destinations; multi-result ops stay explicit */
-    uint8_t dst64_mask; /* bit i: destination i writes a full 64-bit Value */
+    uint8_t dst_width[2];
     uint8_t dst_count;
     uint8_t dst_valid;
     uint8_t branch_kind; /* 0=fallthrough, 1=BR, 2=BR_IF, 3=END */
@@ -4353,16 +4353,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
          */
         for (uint8_t si = 0; si < in->src_count; ++si) {
             const uint8_t sr = in->src_reg[si];
-            if (sr < 8u && (in->read_hi & (uint8_t)(1u << sr)))
-                in->src64_mask |= (uint8_t)(1u << si);
+            in->src_width[si] = (uint8_t)(
+                (sr < 8u && (in->read_hi & (uint8_t)(1u << sr))) ? 64u : 32u);
         }
         const uint8_t written = (uint8_t)(in->write_lo | in->write_hi);
         /* rd is the primary bytecode result; preserve it ahead of secondary
            results (for example CMPXCHG's updated expected-value register). */
         if (rd < 8u && (written & (uint8_t)(1u << rd))) {
             in->dst_reg[in->dst_count] = rd;
-            if (in->write_hi & (uint8_t)(1u << rd))
-                in->dst64_mask |= (uint8_t)(1u << in->dst_count);
+            in->dst_width[in->dst_count] = (uint8_t)(
+                (in->write_hi & (uint8_t)(1u << rd)) ? 64u : 32u);
             ++in->dst_count;
         }
         for (uint8_t vr = 0; vr < 8u; ++vr) {
@@ -4370,8 +4370,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (in->dst_count >= 2u) XNS_RETURN_FALSE();
             const uint8_t di = in->dst_count++;
             in->dst_reg[di] = vr;
-            if (in->write_hi & (uint8_t)(1u << vr))
-                in->dst64_mask |= (uint8_t)(1u << di);
+            in->dst_width[di] = (uint8_t)(
+                (in->write_hi & (uint8_t)(1u << vr)) ? 64u : 32u);
         }
         in->dst_valid = (uint8_t)(in->dst_count != 0u);
         const uint16_t next = (uint16_t)(pc - body->code);
