@@ -4233,6 +4233,27 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
 
+    if (func_idx == 3u && insn_count == 28u && block_count == 13u) {
+        printf("[SSA-LOOP-EMIT] size=%u\\n", (unsigned)ctx->offset);
+        for (uint16_t b = 0; b < block_count; ++b)
+            printf("[SSA-LOOP-OFF] b=%u rpo=%u off=%u\\n",
+                   (unsigned)b, (unsigned)sc->rpo_index[b],
+                   (unsigned)sc->block_native_off[b]);
+        for (uint16_t p = 0; p < sc->patch_count; ++p)
+            printf("[SSA-LOOP-PATCH] off=%u target=%u cond=%u\\n",
+                   (unsigned)sc->patches[p].patch_off,
+                   (unsigned)sc->patches[p].target_block,
+                   (unsigned)sc->patches[p].is_cond);
+        for (uint32_t off = 0; off < ctx->offset; off += 16u) {
+            printf("[SSA-LOOP-CODE] off=%u", (unsigned)off);
+            const uint32_t limit = (ctx->offset - off < 16u) ?
+                (uint32_t)(ctx->offset - off) : 16u;
+            for (uint32_t k = 0; k < limit; ++k)
+                printf(" %02x", (unsigned)ctx->buffer[off + k]);
+            printf("\\n");
+        }
+    }
+
     const bool all_i32 = (agg_i64_mask == 0u);
     for (uint8_t v = 0; v < 16u; ++v) {
         if (v < num_args && entry_vals[v] != ESPB_JIT_IR_NO_VALUE &&
