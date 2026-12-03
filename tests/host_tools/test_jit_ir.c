@@ -726,7 +726,7 @@ int main(void)
         EspbJitIRInsn ir_insns[7];
         EspbJitIRInsnSemantics semantics[7];
         EspbJitIRBlock blocks[7];
-        uint8_t reachable_insns[1], leaders[1];
+        uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
         uint16_t queue[7], insn_to_block[7], block_count = 0;
         uint64_t dom_scratch[8], frontier[4];
         uint16_t idom[7], def_mask[7], phi_mask[7], phi_work[7];

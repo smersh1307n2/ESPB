@@ -966,76 +966,7 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
  * Scratch: visited[count], stack[count], stack_edge[count], postorder[count],
  * rpo_index[count], and idom[count]. No recursion or quadratic matrix.
  */
-static inline bool espb_jit_ir_compute_cfg_idom_compact(
-    const EspbJitIRBlock *blocks, uint16_t count, uint8_t *visited,
-    uint16_t *stack, uint8_t *stack_edge, uint16_t *postorder,
-    uint16_t *rpo_index, uint16_t *idom)
-{
-    if (!blocks || !visited || !stack || !stack_edge || !postorder ||
-        !rpo_index || !idom || count == 0u) return false;
-    memset(visited, 0, count);
-    for (uint16_t b = 0; b < count; ++b) {
-        idom[b] = ESPB_JIT_IR_NO_BLOCK;
-        uint16_t a = blocks[b].succ0, c = blocks[b].succ1;
-        if ((a != ESPB_JIT_IR_NO_BLOCK && a >= count) ||
-            (c != ESPB_JIT_IR_NO_BLOCK && c >= count) ||
-            (a != ESPB_JIT_IR_NO_BLOCK && a == c) ||
-            (b != 0u && (a == 0u || c == 0u))) return false;
-    }
-    uint16_t depth = 1u, post_count = 0u;
-    stack[0] = 0u; stack_edge[0] = 0u; visited[0] = 1u;
-    while (depth) {
-        uint16_t node = stack[depth - 1u];
-        uint8_t edge = stack_edge[depth - 1u];
-        if (edge < 2u) {
-            stack_edge[depth - 1u] = (uint8_t)(edge + 1u);
-            uint16_t succ = edge == 0u ? blocks[node].succ0 : blocks[node].succ1;
-            if (succ == ESPB_JIT_IR_NO_BLOCK) continue;
-            if (!visited[succ]) {
-                if (depth >= count) return false;
-                visited[succ] = 1u; stack[depth] = succ;
-                stack_edge[depth] = 0u; ++depth;
-            }
-        } else {
-            if (post_count >= count) return false;
-            postorder[post_count++] = node; --depth;
-        }
-    }
-    if (post_count != count) return false;
-    for (uint16_t i = 0; i < count; ++i)
-        rpo_index[postorder[count - 1u - i]] = i;
-    idom[0] = 0u;
-    bool changed = true;
-    uint32_t iterations = 0u, limit = (uint32_t)count * count + 1u;
-    while (changed && iterations++ < limit) {
-        changed = false;
-        for (uint16_t ri = 1u; ri < count; ++ri) {
-            uint16_t block = postorder[count - 1u - ri];
-            uint16_t next_idom = ESPB_JIT_IR_NO_BLOCK;
-            for (uint16_t pred = 0; pred < count; ++pred) {
-                if (idom[pred] == ESPB_JIT_IR_NO_BLOCK ||
-                    (blocks[pred].succ0 != block && blocks[pred].succ1 != block))
-                    continue;
-                if (next_idom == ESPB_JIT_IR_NO_BLOCK) { next_idom = pred; continue; }
-                uint16_t a = pred, b = next_idom, steps = 0u;
-                while (a != b) {
-                    while (rpo_index[a] > rpo_index[b]) {
-                        a = idom[a];
-                        if (a == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
-                    }
-                    while (rpo_index[b] > rpo_index[a]) {
-                        b = idom[b];
-                        if (b == ESPB_JIT_IR_NO_BLOCK || ++steps > count) return false;
-                    }
-                }
-                next_idom = a;
-            }
-            if (next_idom == ESPB_JIT_IR_NO_BLOCK) return false;
-            if (idom[block] != next_idom) { idom[block] = next_idom; changed = true; }
-        }
-    }
-    return !changed;
-}
+
 
 /* Compact idom with legacy bitset frontier output for the existing PHI placer. */
 static inline bool espb_jit_ir_compute_cfg_dominance_compact(
@@ -1532,8 +1463,8 @@ static inline bool espb_jit_ir_rename_registers(
  * Caller-owned workspace for the complete decoder-record -> CFG -> SSA path.
  * Allocate block arrays for block_capacity, instruction arrays for
  * instruction_count, out_values for block_capacity * register_count,
- * dom_scratch for 2 * block_capacity * ceil(block_capacity/64) words,
- * frontier for block_capacity * ceil(block_capacity/64) words, and PHI/value
+ * frontier for block_capacity * ceil(block_capacity/64) words. Immediate
+ * dominators use O(block_capacity) caller-owned scratch, and PHI/value
  * arrays at their explicitly supplied capacities. No staging decoded array,
  * heap allocation, recursion, or VLA is used.
  */
@@ -1594,8 +1525,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
 
     /*
      * Validate every caller-owned workspace extent before the first write.
-     * The quadratic dominator/frontier bitsets are deliberately budgeted by
-     * the caller; do not silently allocate or overrun them on MCU targets.
+     * Dominators use O(B) scratch; only the legacy frontier bitset is
+     * quadratic and is explicitly capacity-checked.
      */
     const size_t block_words = ((size_t)ws->block_capacity + 63u) / 64u;
     if (block_words != 0u &&
