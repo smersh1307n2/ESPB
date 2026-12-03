@@ -3394,6 +3394,33 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
 
+    if (func_idx == 3u && ir.phi_count != 0u) {
+        for (uint16_t b = 0; b < block_count; ++b)
+            printf("[SSA-DBG-BLOCK] b=%u rpo=%u succ=%u,%u insn=%u+%u\\n",
+                   (unsigned)b, (unsigned)sc->rpo_index[b],
+                   (unsigned)ir.blocks[b].succ0, (unsigned)ir.blocks[b].succ1,
+                   (unsigned)ir.blocks[b].first_insn,
+                   (unsigned)ir.blocks[b].insn_count);
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir.phis[p];
+            const uint16_t dst = phi->result;
+            printf("[SSA-DBG-PHI] p=%u dst=%u phys=%u spill=%u live=%u..%u\\n",
+                   (unsigned)p, (unsigned)dst, (unsigned)sc->physical_lo[dst],
+                   (unsigned)sc->spill_slots[dst],
+                   (unsigned)sc->intervals[dst].first,
+                   (unsigned)sc->intervals[dst].last);
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *input = &ir.phi_inputs[phi->first_input + k];
+                const uint16_t src = input->value;
+                printf("[SSA-DBG-IN] p=%u pred=%u src=%u phys=%u spill=%u live=%u..%u\\n",
+                       (unsigned)p, (unsigned)input->pred, (unsigned)src,
+                       (unsigned)sc->physical_lo[src], (unsigned)sc->spill_slots[src],
+                       (unsigned)sc->intervals[src].first,
+                       (unsigned)sc->intervals[src].last);
+            }
+        }
+    }
+
     /* 4. Emit RV32IMC machine code directly from SSA IR. */
     jit_context_init(ctx, exec_buffer, ctx->capacity);
     if (total_frame_size != 0u) emit_addi_phys(ctx, 2, 2, -(int16_t)total_frame_size);
