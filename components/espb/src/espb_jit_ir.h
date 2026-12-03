@@ -976,16 +976,24 @@ typedef struct {
  * This is intentionally a representation conversion only: CFG construction,
  * SSA renaming, and physical-register policy remain separate stages.
  */
-static inline bool espb_jit_ir_lower_decoded_insns(
-    const EspbJitIRDecodedInsn *decoded, uint16_t count,
+static inline bool espb_jit_ir_lower_decoded_insns_strided(
+    const void *records, size_t record_stride, size_t decoded_offset,
+    uint16_t count,
     uint8_t register_count, EspbJitIRInsn *insns,
     EspbJitIRInsnSemantics *semantics)
 {
-    if (!decoded || !insns || !semantics || count == 0 ||
+    if (!records || !insns || !semantics || count == 0 ||
+        record_stride < sizeof(EspbJitIRDecodedInsn) ||
+        decoded_offset > record_stride - sizeof(EspbJitIRDecodedInsn) ||
+        (count > 1u && (size_t)(count - 1u) >
+            (SIZE_MAX - decoded_offset - sizeof(EspbJitIRDecodedInsn)) / record_stride) ||
         register_count == 0 || register_count > 16u) return false;
 
+#define ESPB_JIT_IR_DECODED_AT(index) \
+    ((const EspbJitIRDecodedInsn *)((const uint8_t *)records + \
+        (size_t)(index) * record_stride + decoded_offset))
     for (uint16_t i = 0; i < count; ++i) {
-        const EspbJitIRDecodedInsn *src = &decoded[i];
+        const EspbJitIRDecodedInsn *src = ESPB_JIT_IR_DECODED_AT(i);
         if (src->operand_count > 3u || src->result_count > 2u) return false;
 
         EspbJitIRInsn *dst = &insns[i];
@@ -1022,6 +1030,16 @@ static inline bool espb_jit_ir_lower_decoded_insns(
         }
     }
     return true;
+#undef ESPB_JIT_IR_DECODED_AT
+}
+
+static inline bool espb_jit_ir_lower_decoded_insns(
+    const EspbJitIRDecodedInsn *decoded, uint16_t count,
+    uint8_t register_count, EspbJitIRInsn *insns,
+    EspbJitIRInsnSemantics *semantics)
+{
+    return espb_jit_ir_lower_decoded_insns_strided(
+        decoded, sizeof(*decoded), 0u, count, register_count, insns, semantics);
 }
 
 /* Collect per-block definitions from register-number instruction records. */
