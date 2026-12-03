@@ -64,13 +64,17 @@ int main(void)
 
     /* Decoder branch metadata builds a compact CFG without an existing IR. */
     {
-        const uint8_t kinds[] = {2, 0, 0, 3};
-        const int16_t targets[] = {2, -1, -1, -1};
+        const EspbJitIRDecodedInsn decoded[] = {
+            {.branch_kind = 2, .target_index = 2},
+            {.branch_kind = 0, .target_index = -1},
+            {.branch_kind = 0, .target_index = -1},
+            {.branch_kind = 3, .target_index = -1}
+        };
         uint8_t cfg_reachable[1], cfg_leaders[1];
         uint16_t cfg_queue[4], cfg_map[4], cfg_count = 0;
         EspbJitIRBlock cfg_blocks[4];
         assert(espb_jit_ir_build_blocks(
-            kinds, targets, 4, cfg_reachable, cfg_queue, cfg_leaders,
+            decoded, 4, cfg_reachable, cfg_queue, cfg_leaders,
             cfg_map, cfg_blocks, 4, &cfg_count));
         assert(cfg_count == 3);
         assert(cfg_blocks[0].first_insn == 0 &&
@@ -87,15 +91,20 @@ int main(void)
     /* A real loop CFG preserves the backedge and places its header in the
        dominance frontier of both the latch and its predecessor. */
     {
-        const uint8_t kinds[] = {1, 2, 0, 1, 3};
-        const int16_t targets[] = {1, 4, -1, 1, -1};
+        const EspbJitIRDecodedInsn decoded[] = {
+            {.branch_kind = 1, .target_index = 1},
+            {.branch_kind = 2, .target_index = 4},
+            {.branch_kind = 0, .target_index = -1},
+            {.branch_kind = 1, .target_index = 1},
+            {.branch_kind = 3, .target_index = -1}
+        };
         uint8_t reachable[1], leaders[1];
         uint16_t queue[5], map[5], block_count = 0;
         EspbJitIRBlock loop_cfg[5];
         uint16_t idom[4];
         uint64_t dom[8], frontier[4];
         assert(espb_jit_ir_build_blocks(
-            kinds, targets, 5, reachable, queue, leaders, map,
+            decoded, 5, reachable, queue, leaders, map,
             loop_cfg, 5, &block_count));
         assert(block_count == 4);
         assert(loop_cfg[0].succ0 == 1);
