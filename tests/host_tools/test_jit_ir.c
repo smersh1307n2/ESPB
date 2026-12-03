@@ -941,7 +941,7 @@ int main(void)
         }
         assert(espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir, NULL));
+            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir));
         assert(block_count == 4 && value_count == 4);
         assert(ir.phi_count == 1 && ir.phi_input_count == 2);
         assert(ws.frontier_edge_count == 2u);
@@ -992,7 +992,7 @@ int main(void)
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
             6, 2, 1u, reg_types, reg_widths, &ws,
-            &block_count, &value_count, &ir, NULL));
+            &block_count, &value_count, &ir));
         assert(block_count == 0 && value_count == 0);
         ws.reachable_insns_byte_capacity = 1;
         /* Reject undersized caller-owned scratch before touching buffers. */
@@ -1001,7 +1001,7 @@ int main(void)
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
             6, 2, 1u, reg_types, reg_widths, &ws,
-            &block_count, &value_count, &ir, NULL));
+            &block_count, &value_count, &ir));
         assert(block_count == 0 && value_count == 0);
     }
 
