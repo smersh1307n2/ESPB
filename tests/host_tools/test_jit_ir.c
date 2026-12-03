@@ -31,6 +31,32 @@ int main(void)
             &end_insn, &end_semantics, 1u, 1u, i32_widths));
     }
 
+    /* Unreachable decoded instructions remain outside the SSA CFG. */
+    {
+        const EspbJitIRBlock reachable_block[] = {
+            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+        };
+        EspbJitIRInsn reachable_insns[] = {
+            {0x21u, {0u, 1u, ESPB_JIT_IR_NO_VALUE}, 2u, 2u,
+             ESPB_JIT_IR_NO_VALUE, 0u, 0u},
+            {0x0Fu, {2u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1u, 0u,
+             ESPB_JIT_IR_NO_VALUE, 0u, 0u},
+            /* This trailing END is unreachable after the preceding END. */
+            {0x0Fu, {0u, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1u, 0u,
+             ESPB_JIT_IR_NO_VALUE, 0u, 0u}
+        };
+        const EspbJitIRValue reachable_values[] = {
+            {0u, ESPB_JIT_IR_NO_VALUE, 0u, ESPB_JIT_IR_VALUE_ARGUMENT},
+            {0u, ESPB_JIT_IR_NO_VALUE, 0u, ESPB_JIT_IR_VALUE_ARGUMENT},
+            {0u, 0u, 0u, 0u}
+        };
+        const EspbJitIR reachable_ir = {
+            reachable_block, reachable_insns, NULL, NULL, reachable_values,
+            1u, 3u, 0u, 0u, 3u
+        };
+        assert(espb_jit_ir_validate(&reachable_ir));
+    }
+
     /* Diamond: entry -> left/right -> merge, with one PHI at merge. */
     static const EspbJitIRBlock blocks[] = {
         {0, 0, 0, 0, 1, 2},
