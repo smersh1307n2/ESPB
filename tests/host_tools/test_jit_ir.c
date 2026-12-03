@@ -572,6 +572,78 @@ int main(void)
         }
     }
 
+
+    /* End-to-end decoded stream -> CFG -> dominance -> PHI -> SSA.
+       This models a real diamond: two arms define the same bytecode register
+       and the join consumes it. */
+    {
+        const EspbJitIRDecodedInsn decoded[6] = {
+            {.opcode = 0x00, .operand_count = 0, .result_count = 0},
+            {.opcode = 0x03, .operand_count = 1, .operand_reg = {0, 0, 0},
+             .operand_width = {32, 0, 0}},
+            {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
+             .result_width = {32, 0}},
+            {.opcode = 0x02},
+            {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
+             .result_width = {32, 0}},
+            {.opcode = 0x0F, .operand_count = 1, .operand_reg = {1, 0, 0},
+             .operand_width = {32, 0, 0}}
+        };
+        const uint8_t branch_kind[6] = {0, 2, 0, 1, 0, 3};
+        const int16_t target_index[6] = {-1, 4, -1, 5, -1, -1};
+        EspbJitIRInsn ir_insns[6];
+        EspbJitIRInsnSemantics semantics[6];
+        EspbJitIRBlock blocks[6];
+        uint8_t reachable_insns[1], leaders[1];
+        uint16_t queue[6], insn_to_block[6], block_count = 0;
+        uint64_t dom_scratch[8], frontier[4];
+        uint8_t reachable_blocks[1];
+        uint16_t idom[6], def_mask[6], phi_mask[6], phi_work[6];
+        uint8_t phi_queued[6];
+        EspbJitIRPhi phis[6];
+        EspbJitIRPhiInput phi_inputs[12];
+        uint16_t phi_count = 0, phi_input_count = 0;
+        EspbJitIRValue values[8];
+        uint8_t reg_types[2] = {1, 1};
+        uint16_t phi_regs[6], current[2], out_values[8], value_count = 0;
+        uint8_t processed[6];
+        EspbJitIR ir;
+
+        assert(espb_jit_ir_lower_decoded_insns(
+            decoded, 6, 2, ir_insns, semantics));
+        assert(espb_jit_ir_build_blocks(
+            branch_kind, target_index, 6, reachable_insns, queue, leaders,
+            insn_to_block, blocks, 6, &block_count));
+        assert(block_count == 4);
+        assert(espb_jit_ir_compute_cfg_dominance(
+            blocks, block_count, dom_scratch, reachable_blocks, queue,
+            idom, frontier));
+        assert(espb_jit_ir_collect_def_masks(
+            blocks, block_count, ir_insns, 6, 2, def_mask));
+        assert(espb_jit_ir_place_phis(
+            block_count, 2, def_mask, frontier, phi_mask, phi_work,
+            phi_queued));
+        assert(phi_mask[3] == 2u);
+        assert(espb_jit_ir_build_phi_layout(
+            blocks, block_count, 2, phi_mask, phis, 6, phi_inputs, 12,
+            &phi_count, &phi_input_count));
+        assert(phi_count == 1 && phi_input_count == 2);
+        assert(espb_jit_ir_rename_registers(
+            blocks, block_count, ir_insns, 6, phis, phi_count,
+            phi_inputs, phi_input_count, values, 8, 2, 1u,
+            reg_types, idom, phi_regs, current, out_values, processed,
+            &value_count, &ir));
+        assert(value_count == 4);
+        assert(phis[0].result == 3);
+        assert(phi_inputs[0].value != ESPB_JIT_IR_NO_VALUE);
+        assert(phi_inputs[1].value != ESPB_JIT_IR_NO_VALUE);
+        assert(phi_inputs[0].value != phi_inputs[1].value);
+        assert(ir_insns[5].operand[0] == phis[0].result);
+        assert(espb_jit_ir_validate(&ir));
+        assert(espb_jit_ir_validate_dominance(&ir, dom_scratch,
+                                               reachable_blocks));
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
