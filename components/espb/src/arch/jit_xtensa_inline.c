@@ -3667,7 +3667,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         XNS_BIT_SET(boundary, in->offset);
         const uint8_t op = *pc++;
         in->decoded.opcode = op;
-        in->decoded.target_index = -1;
         uint8_t rd = 0, r1 = 0, r2 = 0;
         int16_t rel = 0;
 
@@ -4368,7 +4367,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             in->decoded.result_width[di] = (uint8_t)(
                 (in->write_hi & (uint8_t)(1u << vr)) ? 64u : 32u);
         }
-        in->decoded.result_count = (uint8_t)(in->decoded.result_count != 0u);
         /* Normalize the real Xtensa decode record, including ordered
            operands and both destinations, through the common SSA lowering.
            Larger legacy frames remain on the existing fallback path because
