@@ -47,6 +47,7 @@
 // Based on RISC-V JIT architecture
 
 #include "espb_jit.h"
+#include "espb_jit_analysis.h"
 #include "espb_interpreter_common_types.h"
 #include "espb_jit_dispatcher.h"
 #include "espb_jit_import_call.h"
@@ -3350,6 +3351,8 @@ typedef struct {
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[256], in_hi[256];
     uint8_t reachable[(256u + 7u) / 8u];
+    int16_t cfg_target_index[256];
+    uint16_t cfg_queue[256];
     /* Reuse forward definite-init arrays for backward liveness after their last use. */
     uint8_t low_live_out[256];
     uint8_t call_hi_live_out[256];
@@ -4365,8 +4368,24 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!found) XNS_RETURN_FALSE();
     }
 
-    /* Forward must-analysis: identify low/high halves read before a definite write. */
-    XNS_BIT_SET(reachable, 0u);
+    /* Build CFG reachability independently from dataflow initialization.
+       boundary[] is dead after target resolution, so reuse it for compact
+       branch-kind storage and then for the first-predecessor bitmap. */
+    uint8_t* cfg_branch_kind = boundary;
+    for (uint16_t i = 0; i < count; ++i) {
+        cfg_branch_kind[i] = insns[i].branch_kind;
+        scratch->cfg_target_index[i] = insns[i].target_index;
+    }
+    if (!espb_jit_analysis_build_reachable_edges(cfg_branch_kind,
+            scratch->cfg_target_index, count, reachable, scratch->cfg_queue))
+        XNS_RETURN_FALSE();
+
+    /* Forward must-analysis: identify low/high halves read before a definite write.
+       A separate seen bitmap is essential: reachable is already fully populated
+       and cannot indicate whether a node has received its first predecessor. */
+    uint8_t* initialized = boundary;
+    memset(initialized, 0, (size_t)((count + 7u) / 8u));
+    XNS_BIT_SET(initialized, 0u);
     bool changed = true;
     unsigned iterations = 0;
     while (changed && iterations++ < MAX_INSNS * 9u) {
@@ -4384,8 +4403,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
                 if (d < 0 || d >= (int16_t)count) continue;
-                if (!XNS_BIT_TEST(reachable, d)) {
-                    XNS_BIT_SET(reachable, d); in_lo[d] = out_lo; in_hi[d] = out_hi; changed = true;
+                if (!XNS_BIT_TEST(initialized, d)) {
+                    XNS_BIT_SET(initialized, d); in_lo[d] = out_lo; in_hi[d] = out_hi; changed = true;
                 } else {
                     const uint8_t ml = (uint8_t)(in_lo[d] & out_lo);
                     const uint8_t mh = (uint8_t)(in_hi[d] & out_hi);
