@@ -2556,10 +2556,12 @@ static bool jit_riscv_try_ssa_native_register_map(
         for (uint8_t reg = 0; reg <= max_reg_used && ready; ++reg)
             if (!assigned[reg] || out_phys_map[reg] == 0xFFu) ready = false;
     }
-#if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
-    if (ready) printf("[SSA-NATIVE] RISC-V straight-line I32: %u insns, %u SSA values\n",
-                      (unsigned)instruction_count, (unsigned)value_count);
-#endif
+if (ready) {
+        printf("[SSA-NATIVE] RISC-V straight-line I32 selected: insns=%u values=%u args=%u\n",
+               (unsigned)instruction_count, (unsigned)value_count,
+               (unsigned)num_args);
+        fflush(stdout);
+    }
     heap_caps_free(scratch);
     if (!ready) memset(out_phys_map, 0xFF, 16u);
     return ready;
