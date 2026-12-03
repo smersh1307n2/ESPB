@@ -502,6 +502,93 @@ static inline bool espb_jit_ir_validate_dominance_idom(
 }
 
 /*
+ * Conservative live intervals in reverse-postorder. Values defined by PHIs
+ * are available at block entry; PHI operands are edge uses at predecessor
+ * exits. RPO is a safe linearization for SSA dominance, while branch-disjoint
+ * ranges may conservatively overlap until a backend performs splitting.
+ */
+typedef struct {
+    uint32_t first;
+    uint32_t last;
+    uint8_t type;
+    uint8_t flags;
+    uint16_t reserved;
+} EspbJitIRLiveInterval;
+
+static inline bool espb_jit_ir_build_rpo_live_intervals(
+    const EspbJitIR *ir, const uint16_t *rpo_index,
+    uint32_t *block_positions, EspbJitIRLiveInterval *intervals,
+    uint16_t interval_capacity, uint32_t *out_position_count)
+{
+    if (out_position_count) *out_position_count = 0u;
+    if (!rpo_index || !block_positions || !intervals || !out_position_count ||
+        !espb_jit_ir_validate(ir) || interval_capacity < ir->value_count)
+        return false;
+    const uint16_t blocks = ir->block_count;
+    uint32_t position = 0u;
+    for (uint16_t order = 0; order < blocks; ++order) {
+        uint16_t found = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t b = 0; b < blocks; ++b) {
+            if (rpo_index[b] != order) continue;
+            if (found != ESPB_JIT_IR_NO_BLOCK) return false;
+            found = b;
+        }
+        if (found == ESPB_JIT_IR_NO_BLOCK) return false;
+        block_positions[found] = position;
+        const uint32_t span = (uint32_t)ir->blocks[found].insn_count + 2u;
+        if (span > UINT32_MAX - position) return false;
+        position += span;
+    }
+
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const EspbJitIRValue *value = &ir->values[v];
+        if (value->def_block >= blocks) return false;
+        const EspbJitIRBlock *block = &ir->blocks[value->def_block];
+        uint32_t first = block_positions[value->def_block];
+        if (value->def_insn != ESPB_JIT_IR_NO_VALUE) {
+            if (value->def_insn < block->first_insn ||
+                value->def_insn >= (uint32_t)block->first_insn + block->insn_count)
+                return false;
+            first += 1u + (uint32_t)(value->def_insn - block->first_insn);
+        }
+        intervals[v] = (EspbJitIRLiveInterval){
+            first, first, value->type, value->flags, 0u
+        };
+    }
+
+    for (uint16_t b = 0; b < blocks; ++b) {
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t n = 0; n < block->insn_count; ++n) {
+            const uint16_t index = (uint16_t)(block->first_insn + n);
+            const uint32_t use_position = block_positions[b] + 1u + n;
+            const EspbJitIRInsn *in = &ir->insns[index];
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const uint16_t value = in->operand[op];
+                if (value >= ir->value_count ||
+                    intervals[value].first > use_position) return false;
+                if (intervals[value].last < use_position)
+                    intervals[value].last = use_position;
+            }
+        }
+        const uint32_t edge_position = block_positions[b] + 1u +
+                                       block->insn_count + 1u;
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const uint16_t value =
+                    ir->phi_inputs[phi->first_input + k].value;
+                if (value >= ir->value_count ||
+                    intervals[value].first > edge_position) return false;
+                if (intervals[value].last < edge_position)
+                    intervals[value].last = edge_position;
+            }
+        }
+    }
+    *out_position_count = position;
+    return true;
+}
+
+/*
  * Common decoded-instruction contract shared by architecture frontends.
  * Register IDs remain bytecode-register numbers until SSA renaming; widths
  * travel beside the logical IR so lowering never has to reconstruct them from

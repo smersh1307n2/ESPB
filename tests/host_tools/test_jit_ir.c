@@ -844,6 +844,8 @@ int main(void)
             .values = values, .value_capacity = 8
         };
         uint16_t block_count = 0, value_count = 0;
+        uint32_t block_positions[4], position_count = 0;
+        EspbJitIRLiveInterval intervals[8];
         EspbJitIR ir;
         assert(espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
@@ -856,6 +858,12 @@ int main(void)
         assert(phi_inputs[0].value != phi_inputs[1].value);
         assert(insns[5].operand[0] == phis[0].result);
         assert(espb_jit_ir_validate(&ir));
+        assert(espb_jit_ir_build_rpo_live_intervals(
+            &ir, insn_to_block, block_positions, intervals, 8, &position_count));
+        assert(position_count == 14u);
+        for (uint16_t v = 0; v < value_count; ++v)
+            assert(intervals[v].first <= intervals[v].last);
+        assert(intervals[3].first == block_positions[values[3].def_block]);
 
         /* Reject undersized caller-owned scratch before touching buffers. */
         ws.frontier_edge_capacity = 1;
