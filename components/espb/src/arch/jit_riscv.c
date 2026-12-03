@@ -2448,6 +2448,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
                 rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
+                in->src_reg[0] = rs1; in->src_count = 1;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
                 in->branch_kind = 2;
@@ -2471,6 +2472,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
+                in->src_reg[0] = rs1; in->src_count = 1;
                 in->high_read_mask |= (uint8_t)(1u << rs1);
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1));
@@ -2483,6 +2485,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++; rs2 = *pc++;
                 in->read_mask |= (uint16_t)((1u << rs1) | (1u << rs2));
+                in->src_reg[0] = rs1; in->src_reg[1] = rs2; in->src_count = 2;
                 in->write_mask |= (uint16_t)(1u << rd);
                 if (op == 0x30) {
                     in->high_read_mask |= (uint8_t)((1u << rs1) | (1u << rs2));
@@ -2496,6 +2499,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (uint16_t)(1u << rs1);
+                in->src_reg[0] = rs1; in->src_count = 1;
                 in->write_mask |= (uint16_t)(1u << rd);
                 in->i32_write_mask |= (uint16_t)(1u << rd);
                 pc++;
@@ -2513,6 +2517,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
 
         in->dst_reg = rd;
+        in->dst_valid = (in->write_mask != 0u);
         in->target_offset = (uint16_t)(pc - body->code);
         if (in->branch_kind == 1 || in->branch_kind == 2) {
             int32_t target = (int32_t)in->offset + (int32_t)rel;
