@@ -813,10 +813,11 @@ int main(void)
         EspbJitIRBlock blocks[4];
         uint8_t reachable_insns[1], leaders[1];
         uint8_t phi_queued[4], processed[4];
+        uint32_t frontier_offsets[5], frontier_cursor[4];
+        uint16_t frontier_blocks[16], frontier_marks[4];
         uint16_t queue[6], insn_to_block[6], idom[4];
         uint16_t def_mask[4], phi_mask[4], phi_worklist[4];
         uint16_t phi_regs[4], current[2], out_values[8];
-        uint64_t frontier[4];
         EspbJitIRPhi phis[4];
         EspbJitIRPhiInput phi_inputs[8];
         EspbJitIRValue values[8];
