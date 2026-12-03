@@ -2393,7 +2393,7 @@ static inline void jit_fast_reachable_set(uint8_t *bits, uint16_t index) {
     bits[index >> 3] |= (uint8_t)(1u << (index & 7u));
 }
 
-static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
+static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body,
                                                    uint8_t max_reg_used,
                                                    uint8_t num_args,
                                                    bool require_i64,
@@ -2536,7 +2536,10 @@ static bool jit_riscv_supports_mixed_i64_no_spill(const EspbFunctionBody *body,
             int32_t target = (int32_t)in->offset + (int32_t)rel;
             if (target < 0 || target > (int32_t)body->code_size) return false;
             in->target_offset = (uint16_t)target;
-            if (target == (int32_t)body->code_size) in->high_read_mask |= 0x01;
+            if (target == (int32_t)body->code_size) {
+                in->read_mask |= 0x0001u;
+                in->high_read_mask |= 0x01;
+            }
         }
     }
 
@@ -2978,13 +2981,12 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     bool no_spill_fastpath =
         no_spill &&
         is_leaf &&
-        /* The current RISC-V emitter still uses a fixed v0..v7 physical
-           assignment. Do not admit v8..v15 until the allocator owns their
-           lifetimes and high-half interference as well as their I32 mapping. */
+        /* I32 values are admitted only after CFG liveness and physical
+           allocation have completed successfully for the whole function. */
         max_reg_used <= 15 &&
         num_virtual_regs > max_reg_used &&
         num_virtual_regs <= 16 &&
-        jit_riscv_supports_mixed_i64_no_spill(body, max_reg_used, no_spill_num_args,
+        jit_riscv_analyze_no_spill_and_allocate(body, max_reg_used, no_spill_num_args,
                                                !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
                                                no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
                                                &no_spill_i64_mask, no_spill_phys_map,
@@ -3012,12 +3014,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                (unsigned)no_spill_i32_high_clear_mask, (unsigned)body->code_size);
     }
 
-    // Fast-path mapping helper:
-    // v0..v7  -> a0..a7 (x10..x17)
-    // v8..v15 -> s3..s10 (x19..x26)
-    // returns 0 if out of range
-    // (C file: must be a macro-style helper)
-    // I32 operations in mixed mode use the low half of the same I64 vreg pair.
+    // The I32 allocator supplies a whole-function vreg -> physical-GPR map.
+    // Mixed-I64 retains its existing paired-register assignment. x18/s2 stays
+    // reserved for the Value[] base in framed functions.
     // x18/s2 is reserved for the Value[] frame pointer and must never be allocated.
     // v4/v5 use caller-saved t0/t1 and t2/t3; v6 uses t5/t6 only if its high half is dead.
     #define FP_I64_LO(v) ((v) < 4 ? (10 + (v) * 2) : ((v) == 4 ? 5 : ((v) == 5 ? 7 : ((v) == 6 ? (no_spill_stackless ? 30 : 19) : 21))))
