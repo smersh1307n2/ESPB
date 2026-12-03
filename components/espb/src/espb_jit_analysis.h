@@ -76,6 +76,50 @@ static inline bool espb_jit_analysis_build_reachable(const EspbJitAnalysisInsn *
     return true;
 }
 
+
+/*
+ * Compact CFG walker for backends whose decoded instruction records are not
+ * laid out as EspbJitAnalysisInsn. The caller supplies parallel edge arrays.
+ */
+static inline bool espb_jit_analysis_build_reachable_edges(const uint8_t *branch_kind,
+                                                             const int16_t *target_index,
+                                                             uint16_t count,
+                                                             uint8_t *reachable,
+                                                             uint16_t *queue)
+{
+    if (!branch_kind || !target_index || !reachable || !queue || count == 0) return false;
+    memset(reachable, 0, (size_t)((count + 7u) / 8u));
+    uint16_t head = 0, tail = 0;
+    espb_jit_analysis_set_reachable(reachable, 0);
+    queue[tail++] = 0;
+
+    while (head < tail) {
+        const uint16_t i = queue[head++];
+        const uint8_t kind = branch_kind[i];
+        if (kind > 3u) return false;
+        if (kind == 1u || kind == 2u) {
+            const int16_t target = target_index[i];
+            if (target >= 0) {
+                if ((uint16_t)target >= count) return false;
+                if (!espb_jit_analysis_reachable(reachable, (uint16_t)target)) {
+                    espb_jit_analysis_set_reachable(reachable, (uint16_t)target);
+                    if (tail >= count) return false;
+                    queue[tail++] = (uint16_t)target;
+                }
+            }
+        }
+        if ((kind == 0u || kind == 2u) && (uint16_t)(i + 1u) < count) {
+            const uint16_t next = (uint16_t)(i + 1u);
+            if (!espb_jit_analysis_reachable(reachable, next)) {
+                espb_jit_analysis_set_reachable(reachable, next);
+                if (tail >= count) return false;
+                queue[tail++] = next;
+            }
+        }
+    }
+    return true;
+}
+
 /*
  * Forward definite-initialization analysis. A bit is set at an instruction
  * only when that virtual register is initialized on every reachable path.
