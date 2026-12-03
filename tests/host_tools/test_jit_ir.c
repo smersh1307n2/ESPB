@@ -594,7 +594,7 @@ int main(void)
              .result_width = {32, 0}, .target_index = -1},
             {.opcode = 0x02, .branch_kind = 1, .target_index = 5},
             {.opcode = 0x18, .result_count = 1, .result_reg = {1, 0},
-             .result_width = {32, 0}},
+             .result_width = {32, 0}, .target_index = -1},
             {.opcode = 0x0F, .operand_count = 1, .operand_reg = {1, 0, 0},
              .operand_width = {32, 0, 0}, .branch_kind = 3, .target_index = -1}
         };
