@@ -3140,7 +3140,13 @@ static bool jit_riscv_try_compile_ssa_native(
     zero_mask &= (uint16_t)~arg_mask;
     const uint16_t valid_mask = (reg_count >= 16u) ? 0xFFFFu : (uint16_t)((1u << reg_count) - 1u);
     zero_mask &= valid_mask;
-    const uint16_t entry_mask = (uint16_t)(arg_mask | zero_mask);
+    /*
+     * The JIT dispatcher zero-initializes every non-argument virtual register
+     * on function entry. Model that initial value explicitly for every slot:
+     * path-sensitive definitions can otherwise leave a PHI predecessor with
+     * no reaching SSA value even though the interpreter/JIT semantics are 0.
+     */
+    const uint16_t entry_mask = valid_mask;
 
     /* 2. Build pruned SSA IR. */
     sc->ws = (EspbJitIRBuildWorkspace){
