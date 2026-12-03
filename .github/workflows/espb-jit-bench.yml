@@ -93,8 +93,8 @@ jobs:
           paired = root / "paired"
           expected = {"01_arithmetic", "02_branches", "03_memory", "04_calls", "05_mul_imm", "06_ssa_leaf"}
           bitcode = {p.stem for p in root.glob("*.bc")}
-          jit = {p.name[:-len(".jit.espb")] for p in paired.glob("*.jit.espb")}
-          interp = {p.name[:-len(".interpreter.espb")] for p in paired.glob("*.interpreter.espb")}
+          jit = {p.name[:-len(".jit.espb")].removeprefix("bench_jit__") for p in paired.glob("*.jit.espb")}
+          interp = {p.name[:-len(".interpreter.espb")].removeprefix("bench_interp__") for p in paired.glob("*.interpreter.espb")}
           manifest = json.loads((paired / "manifest.json").read_text(encoding="utf-8"))
           if bitcode != expected or jit != expected or interp != expected:
               raise SystemExit(
