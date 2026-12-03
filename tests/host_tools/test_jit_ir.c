@@ -911,6 +911,26 @@ int main(void)
             assert(intervals[v].first <= intervals[v].last);
         assert(intervals[3].first == block_positions[values[3].def_block]);
         assert(intervals[3].width == 32u);
+        /* PHI inputs are live on their respective predecessor edges. */
+        for (uint16_t k = 0; k < phis[0].input_count; ++k) {
+            const EspbJitIRPhiInput *input =
+                &phi_inputs[phis[0].first_input + k];
+            const EspbJitIRBlock *pred = &blocks[input->pred];
+            const uint32_t edge_position =
+                block_positions[input->pred] + 1u +
+                pred->insn_count + 1u;
+            assert(intervals[input->value].last >= edge_position);
+        }
+        /* The loop/backedge-only value must not be extended to the
+           successor block's exit position. */
+        {
+            const uint16_t backedge_value = phi_inputs[1].value;
+            const uint16_t backedge_pred = phi_inputs[1].pred;
+            const uint32_t backedge_position =
+                block_positions[backedge_pred] + 1u +
+                blocks[backedge_pred].insn_count + 1u;
+            assert(intervals[backedge_value].last == backedge_position);
+        }
         position_count = 99u;
         assert(!espb_jit_ir_build_rpo_live_intervals(
             &ir, insn_to_block, 4, block_positions, 3, intervals, 8,
