@@ -3367,6 +3367,20 @@ static bool jit_riscv_try_compile_ssa_native(
     if (func_idx == 3u && insn_count == 28u && block_count == 13u) {
         printf("[SSA-LOOP-DUMP] values=%u phis=%u spills=%u\\n",
                (unsigned)value_count, (unsigned)ir.phi_count, (unsigned)spill_count);
+        for (uint16_t i = 0; i < insn_count; ++i) {
+            const EspbJitAnalysisInsn *an = &sc->insns[i];
+            const EspbJitIRInsn *in = &ir.insns[i];
+            printf("[SSA-LOOP-INST] i=%u off=%u op=0x%02x kind=%u target=%d operands=%u:%u,%u:%u result=%u\\n",
+                   (unsigned)i, (unsigned)an->offset,
+                   (unsigned)an->decoded.opcode,
+                   (unsigned)an->decoded.branch_kind,
+                   (int)an->decoded.target_index,
+                   (unsigned)(in->operand_count > 0u ? in->operand[0] : UINT16_MAX),
+                   (unsigned)(in->operand_count > 0u ? sc->intervals[in->operand[0]].first : 0u),
+                   (unsigned)(in->operand_count > 1u ? in->operand[1] : UINT16_MAX),
+                   (unsigned)(in->operand_count > 1u ? sc->intervals[in->operand[1]].first : 0u),
+                   (unsigned)in->result);
+        }
         for (uint16_t b = 0; b < block_count; ++b) {
             const EspbJitIRBlock *bb = &ir.blocks[b];
             printf("[SSA-LOOP-BLOCK] b=%u rpo=%u idom=%u succ=%u,%u insn=%u+%u phi=%u+%u\\n",
