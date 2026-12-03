@@ -103,9 +103,6 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if ((block->succ0 != ESPB_JIT_IR_NO_BLOCK && block->succ0 >= ir->block_count) ||
             (block->succ1 != ESPB_JIT_IR_NO_BLOCK && block->succ1 >= ir->block_count))
             return false;
-        if (block->succ0 == b || block->succ1 == b) {
-            /* Self loops are valid CFG edges. */
-        }
     }
 
     for (uint16_t i = 0; i < ir->insn_count; ++i) {
@@ -130,7 +127,9 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         for (uint16_t p = 0; p < block->phi_count; ++p) {
             const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
             if (phi->result >= ir->value_count || phi->input_count == 0 ||
-                (uint32_t)phi->first_input + phi->input_count > ir->phi_input_count)
+                (uint32_t)phi->first_input + phi->input_count > ir->phi_input_count ||
+                ir->values[phi->result].def_block != b ||
+                ir->values[phi->result].def_insn != ESPB_JIT_IR_NO_VALUE)
                 return false;
             for (uint16_t k = 0; k < phi->input_count; ++k) {
                 const EspbJitIRPhiInput *input = &ir->phi_inputs[phi->first_input + k];
@@ -177,7 +176,12 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
             b_phi[result >> 6] |= bit;
         }
         for (uint16_t n = 0; n < block->insn_count; ++n) {
-            const EspbJitIRInsn *in = &ir->insns[block->first_insn + n];
+            const uint16_t insn_index = (uint16_t)(block->first_insn + n);
+            const EspbJitIRInsn *in = &ir->insns[insn_index];
+            if (in->result != ESPB_JIT_IR_NO_VALUE &&
+                (ir->values[in->result].def_block != b ||
+                 ir->values[in->result].def_insn != insn_index))
+                return false;
             for (uint8_t op = 0; op < in->operand_count; ++op) {
                 const uint16_t value = in->operand[op];
                 const uint64_t bit = UINT64_C(1) << (value & 63u);
