@@ -159,6 +159,163 @@ static inline bool espb_riscv_ssa_allocate_i32(
 }
 
 /*
+ * RV32 allocator with two-register values. A 64-bit SSA value receives an
+ * atomic low/high GPR pair; if two compatible registers are not simultaneously
+ * free it is spilled as one 64-bit slot. Pair pressure spills the current pair
+ * rather than evicting multiple live intervals.
+ */
+static inline bool espb_riscv_ssa_allocate_values(
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *crosses_call,
+    const uint8_t *physical_pool, uint8_t pool_count,
+    uint32_t callee_saved_mask, uint32_t reserved_phys_mask,
+    uint16_t *order, uint16_t order_capacity,
+    uint16_t *active, uint16_t active_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint16_t *spill_slots, uint16_t spill_capacity,
+    uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
+{
+    if (out_spill_count) *out_spill_count = 0u;
+    if (out_used_callee_saved) *out_used_callee_saved = 0u;
+    if (!out_spill_count || !out_used_callee_saved ||
+        (value_count && (!intervals || !crosses_call || !order || !active ||
+                         !physical_lo || !physical_hi || !spill_slots)) ||
+        order_capacity < value_count || active_capacity < value_count ||
+        physical_capacity < value_count || spill_capacity < value_count ||
+        (pool_count && !physical_pool) || pool_count > 32u)
+        return false;
+
+    uint32_t pool_mask = 0u;
+    for (uint8_t p = 0; p < pool_count; ++p) {
+        const uint8_t reg = physical_pool[p];
+        if (reg >= 32u || (pool_mask & (UINT32_C(1) << reg))) return false;
+        pool_mask |= UINT32_C(1) << reg;
+    }
+    if (reserved_phys_mask & ~pool_mask) return false;
+
+    for (uint16_t v = 0; v < value_count; ++v) {
+        if ((intervals[v].width != 32u && intervals[v].width != 64u) ||
+            intervals[v].first > intervals[v].last || crosses_call[v] > 1u)
+            return false;
+        physical_lo[v] = ESPB_RISCV_SSA_NO_PHYS;
+        physical_hi[v] = ESPB_RISCV_SSA_NO_PHYS;
+        spill_slots[v] = ESPB_RISCV_SSA_NO_SPILL;
+        order[v] = v;
+    }
+    for (uint16_t i = 1u; i < value_count; ++i) {
+        const uint16_t value = order[i];
+        uint16_t j = i;
+        while (j != 0u) {
+            const uint16_t prev = order[j - 1u];
+            if (intervals[prev].first < intervals[value].first ||
+                (intervals[prev].first == intervals[value].first &&
+                 intervals[prev].last <= intervals[value].last)) break;
+            order[j] = prev; --j;
+        }
+        order[j] = value;
+    }
+
+    uint16_t active_count = 0u, spill_count = 0u;
+    for (uint16_t oi = 0; oi < value_count; ++oi) {
+        const uint16_t current = order[oi];
+        const uint32_t start = intervals[current].first;
+        for (uint16_t a = 0; a < active_count;) {
+            const uint16_t v = active[a];
+            if (intervals[v].last < start)
+                active[a] = active[--active_count];
+            else
+                ++a;
+        }
+
+        uint8_t free_regs[2] = {ESPB_RISCV_SSA_NO_PHYS,
+                                ESPB_RISCV_SSA_NO_PHYS};
+        uint8_t free_count = 0u;
+        const uint8_t pass_count = crosses_call[current] ? 1u : 2u;
+        for (uint8_t pass = 0; pass < pass_count && free_count < 2u; ++pass) {
+            for (uint8_t p = 0; p < pool_count && free_count < 2u; ++p) {
+                const uint8_t reg = physical_pool[p];
+                const uint32_t bit = UINT32_C(1) << reg;
+                const bool saved = (callee_saved_mask & bit) != 0u;
+                if (reserved_phys_mask & bit) continue;
+                if (crosses_call[current] && !saved) continue;
+                if (!crosses_call[current] && pass == 0u && saved) continue;
+                if (!crosses_call[current] && pass == 1u && !saved) continue;
+                if (free_count != 0u && free_regs[0] == reg) continue;
+                bool used = false;
+                for (uint16_t a = 0; a < active_count; ++a) {
+                    const uint16_t v = active[a];
+                    if (physical_lo[v] == reg || physical_hi[v] == reg) {
+                        used = true; break;
+                    }
+                }
+                if (!used) free_regs[free_count++] = reg;
+            }
+        }
+
+        const uint8_t needed = intervals[current].width == 64u ? 2u : 1u;
+        if (free_count >= needed) {
+            physical_lo[current] = free_regs[0];
+            if (needed == 2u) physical_hi[current] = free_regs[1];
+            active[active_count++] = current;
+            continue;
+        }
+
+        if (needed == 1u) {
+            int victim_index = -1;
+            uint32_t victim_end = 0u;
+            uint8_t victim_reg = ESPB_RISCV_SSA_NO_PHYS;
+            for (uint16_t a = 0; a < active_count; ++a) {
+                const uint16_t v = active[a];
+                const uint8_t regs[2] = {physical_lo[v], physical_hi[v]};
+                uint8_t candidate = ESPB_RISCV_SSA_NO_PHYS;
+                for (uint8_t k = 0; k < 2u; ++k) {
+                    const uint8_t reg = regs[k];
+                    if (reg == ESPB_RISCV_SSA_NO_PHYS) continue;
+                    const uint32_t bit = UINT32_C(1) << reg;
+                    if (crosses_call[current] &&
+                        !(callee_saved_mask & bit)) continue;
+                    candidate = reg; break;
+                }
+                if (candidate == ESPB_RISCV_SSA_NO_PHYS) continue;
+                if (victim_index < 0 || intervals[v].last > victim_end) {
+                    victim_index = (int)a;
+                    victim_end = intervals[v].last;
+                    victim_reg = candidate;
+                }
+            }
+            if (victim_index >= 0 && victim_end > intervals[current].last) {
+                const uint16_t victim = active[victim_index];
+                if (spill_count == ESPB_RISCV_SSA_NO_SPILL) return false;
+                spill_slots[victim] = spill_count++;
+                physical_lo[victim] = ESPB_RISCV_SSA_NO_PHYS;
+                physical_hi[victim] = ESPB_RISCV_SSA_NO_PHYS;
+                active[victim_index] = active[--active_count];
+                physical_lo[current] = victim_reg;
+                active[active_count++] = current;
+                continue;
+            }
+        }
+
+        if (spill_count == ESPB_RISCV_SSA_NO_SPILL) return false;
+        spill_slots[current] = spill_count++;
+    }
+
+    uint32_t used_saved = 0u;
+    for (uint16_t v = 0; v < value_count; ++v) {
+        const uint8_t regs[2] = {physical_lo[v], physical_hi[v]};
+        for (uint8_t k = 0; k < 2u; ++k) {
+            const uint8_t reg = regs[k];
+            if (reg != ESPB_RISCV_SSA_NO_PHYS &&
+                (callee_saved_mask & (UINT32_C(1) << reg)))
+                used_saved |= UINT32_C(1) << reg;
+        }
+    }
+    *out_spill_count = spill_count;
+    *out_used_callee_saved = used_saved;
+    return true;
+}
+
+/*
  * Native SSA ABI wrapper. Both a0/a1 are reserved for the return value pair;
  * code generation performs the final scalar/pair move at function exit.
  */
