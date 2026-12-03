@@ -946,6 +946,16 @@ int main(void)
             fprintf(stderr, "SSA builder failure: stage=%u detail=%u\\n",
                     (unsigned)ws.failure_stage, (unsigned)ws.failure_detail);
         assert(built_cfg);
+        /* CFG dominance must not overwrite the instruction-to-block map. */
+        for (uint16_t i = 0; i < 6u; ++i) {
+            uint16_t expected_owner = ESPB_JIT_IR_NO_BLOCK;
+            for (uint16_t b = 0; b < block_count; ++b) {
+                const uint16_t first = blocks[b].first_insn;
+                const uint16_t end = (uint16_t)(first + blocks[b].insn_count);
+                if (i >= first && i < end) expected_owner = b;
+            }
+            assert(insn_to_block[i] == expected_owner);
+        }
         assert(block_count == 4 && value_count == 4);
         assert(ir.phi_count == 1 && ir.phi_input_count == 2);
         assert(ws.frontier_edge_count == 2u);
