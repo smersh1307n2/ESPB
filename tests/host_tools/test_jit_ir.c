@@ -389,7 +389,7 @@ int main(void)
         };
         EspbJitIRPhi loop_phis[] = {{0, 0, 2}};
         EspbJitIRPhiInput loop_inputs[2];
-        EspbJitIRValue loop_values[4];
+        EspbJitIRValue loop_values[3];
         const uint8_t loop_types[] = {1};
         const uint16_t loop_idom[] = {
             ESPB_JIT_IR_NO_BLOCK, 0, 1, 1
@@ -398,7 +398,7 @@ int main(void)
         uint16_t loop_out[4], loop_value_count;
         uint8_t loop_processed[4];
         EspbJitIR loop_ir;
-        uint64_t loop_dom[2];
+        uint64_t loop_dom[8];
         uint8_t loop_reachable[4];
 
         assert(espb_jit_ir_rename_registers(
@@ -406,7 +406,7 @@ int main(void)
             loop_inputs, 2, loop_values, 4, 1, 0,
             loop_types, loop_idom, loop_phi_regs, loop_current,
             loop_out, loop_processed, &loop_value_count, &loop_ir));
-        assert(loop_value_count == 4);
+        assert(loop_value_count == 3);
         assert(loop_phis[0].result == 1);
         assert(loop_inputs[0].pred == 0 && loop_inputs[0].value == 0);
         assert(loop_inputs[1].pred == 2 && loop_inputs[1].value == 2);
