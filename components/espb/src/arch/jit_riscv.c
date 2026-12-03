@@ -3171,6 +3171,7 @@ static bool jit_riscv_try_compile_ssa_native(
         .processed = sc->processed,
         .queue = sc->queue,
         .insn_to_block = sc->insn_to_block,
+        .rpo_index = sc->rpo_index,
         .idom = sc->idom,
         .def_mask = sc->def_mask,
         .phi_mask = sc->phi_mask,
