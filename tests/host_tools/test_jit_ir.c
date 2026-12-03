@@ -859,7 +859,8 @@ int main(void)
         assert(insns[5].operand[0] == phis[0].result);
         assert(espb_jit_ir_validate(&ir));
         assert(espb_jit_ir_build_rpo_live_intervals(
-            &ir, insn_to_block, block_positions, intervals, 8, &position_count));
+            &ir, insn_to_block, 4, block_positions, 4, intervals, 8,
+            &position_count));
         assert(position_count == 14u);
         for (uint16_t v = 0; v < value_count; ++v)
             assert(intervals[v].first <= intervals[v].last);
