@@ -1060,6 +1060,9 @@ int main(void)
                    pair_hi[0] == ESPB_RISCV_SSA_NO_PHYS);
             assert(pair_lo[1] == 19u && pair_hi[1] == ESPB_RISCV_SSA_NO_PHYS);
             assert(pair_saved == (UINT32_C(1) << 19));
+            assert(espb_jit_ir_validate_allocation(
+                pair_ranges, 2, pair_lo, pair_hi, pair_spills,
+                ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
             {
                 const uint8_t wide_call[] = {1};
                 uint16_t wide_order[1], wide_active[1], wide_spills[1], wide_spill_count;
@@ -1071,6 +1074,9 @@ int main(void)
                     &wide_spill_count, &wide_saved));
                 assert(wide_spill_count == 0u);
                 assert(wide_lo[0] == 19u && wide_hi[0] == 20u);
+                assert(espb_jit_ir_validate_allocation(
+                    pair_ranges, 1, wide_lo, wide_hi, wide_spills,
+                    ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
                 assert(!espb_riscv_ssa_allocate_values(
                     pair_ranges, 1, wide_call, pair_pool, 4,
                     (UINT32_C(1) << 19) | (UINT32_C(1) << 20),
@@ -1166,6 +1172,9 @@ int main(void)
             assert(pair_lo[0] == 3u && pair_hi[0] == 4u);
             assert(pair_lo[1] == 10u && pair_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
             assert(pair_preserved == ((UINT32_C(1) << 3) | (UINT32_C(1) << 4)));
+            assert(espb_jit_ir_validate_allocation(
+                pair_ranges, 2, pair_lo, pair_hi, pair_spills,
+                ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
         }
     }
 
@@ -1183,6 +1192,22 @@ int main(void)
             chain, 96, visited, stack, edge, postorder, rpo, idom));
         assert(idom[0] == ESPB_JIT_IR_NO_BLOCK);
         for (uint16_t b = 1; b < 96u; ++b) assert(idom[b] == b - 1u);
+    }
+
+    /* Allocation validator rejects overlapping physical-register reuse. */
+    {
+        const EspbJitIRLiveInterval overlap[] = {
+            {0, 4, 1, 32, 0, 0}, {2, 6, 1, 32, 0, 0}
+        };
+        const uint8_t lo[] = {11, 11}, hi[] = {
+            ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_PHYS
+        };
+        const uint16_t spills[] = {
+            ESPB_RISCV_SSA_NO_SPILL, ESPB_RISCV_SSA_NO_SPILL
+        };
+        assert(!espb_jit_ir_validate_allocation(
+            overlap, 2, lo, hi, spills,
+            ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
     }
 
     puts("ESPB JIT IR liveness tests: PASS");

@@ -3706,6 +3706,10 @@ static void xtensa_try_ssa_analysis_only(
         branch_scratch, scratch->order, 168u, scratch->active, 168u,
         scratch->physical_map, scratch->physical_hi, 168u,
         scratch->spill_slots, 168u, &spill_count, &used_preserved);
+    if (ready) ready = espb_jit_ir_validate_allocation(
+        scratch->intervals, value_count, scratch->physical_map,
+        scratch->physical_hi, scratch->spill_slots,
+        ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
 #if ESPB_JIT_DEBUG
     if (ready) {
         JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x scratch=%u",

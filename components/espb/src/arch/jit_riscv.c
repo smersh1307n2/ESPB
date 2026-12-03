@@ -2493,6 +2493,10 @@ static void jit_riscv_try_ssa_analysis_only(
             scratch->spill_slots, 168u,
             &spill_count, &used_callee_saved);
     }
+    if (ready) ready = espb_jit_ir_validate_allocation(
+        scratch->intervals, value_count, scratch->physical_map,
+        scratch->physical_hi, scratch->spill_slots,
+        ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL);
 #if defined(ESPB_JIT_DEBUG) && ESPB_JIT_DEBUG
     if (ready) {
         printf("[SSA-ANALYSIS] riscv insns=%u blocks=%u values=%u positions=%" PRIu32

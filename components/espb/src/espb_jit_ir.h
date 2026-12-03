@@ -1741,6 +1741,53 @@ typedef struct {
 } EspbJitIRBuildWorkspace;
 
 /*
+ * Validate a backend allocation before it is handed to code generation.
+ * Each live value is either fully resident (one/two physical registers) or
+ * fully spilled. Overlapping intervals may not share a physical register or
+ * spill slot. This O(V^2) validator is intended for bounded analysis/debug
+ * admission, not for the runtime execution path.
+ */
+static inline bool espb_jit_ir_validate_allocation(
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *physical_lo, const uint8_t *physical_hi,
+    const uint16_t *spill_slots, uint8_t no_phys, uint16_t no_spill)
+{
+    if (value_count && (!intervals || !physical_lo || !physical_hi ||
+                        !spill_slots)) return false;
+    for (uint16_t v = 0; v < value_count; ++v) {
+        const uint8_t lo = physical_lo[v], hi = physical_hi[v];
+        const bool spilled = spill_slots[v] != no_spill;
+        if ((intervals[v].width != 32u && intervals[v].width != 64u) ||
+            intervals[v].first > intervals[v].last) return false;
+        if (lo == no_phys) {
+            if (hi != no_phys || !spilled) return false;
+        } else {
+            if (spilled) return false;
+            if (intervals[v].width == 32u && hi != no_phys) return false;
+            if (intervals[v].width == 64u &&
+                (hi == no_phys || hi == lo)) return false;
+        }
+        if (spilled) {
+            for (uint16_t p = 0; p < v; ++p)
+                if (spill_slots[p] == spill_slots[v]) return false;
+        }
+        for (uint16_t p = 0; p < v; ++p) {
+            if (physical_lo[p] == no_phys) continue;
+            const bool overlaps =
+                intervals[p].first <= intervals[v].last &&
+                intervals[v].first <= intervals[p].last;
+            if (!overlaps) continue;
+            if (lo != no_phys &&
+                (physical_lo[p] == lo || physical_hi[p] == lo ||
+                 (hi != no_phys &&
+                  (physical_lo[p] == hi || physical_hi[p] == hi))))
+                return false;
+        }
+    }
+    return true;
+}
+
+/*
  * A bytecode register has one static width in this SSA model. Reject mixed
  * width definitions/uses rather than silently assigning an invalid physical
  * register shape; callers can retain the legacy fallback for such functions.
