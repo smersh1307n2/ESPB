@@ -1108,6 +1108,22 @@ int main(void)
         assert(pool_count == 12u);
     }
 
+    /* Compact dominators scale past one 64-bit frontier word. */
+    {
+        EspbJitIRBlock chain[96];
+        uint8_t visited[96], edge[96];
+        uint16_t stack[96], postorder[96], rpo[96], idom[96];
+        for (uint16_t b = 0; b < 96u; ++b) {
+            chain[b].succ0 = (b + 1u < 96u) ? (uint16_t)(b + 1u) :
+                ESPB_JIT_IR_NO_BLOCK;
+            chain[b].succ1 = ESPB_JIT_IR_NO_BLOCK;
+        }
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            chain, 96, visited, stack, edge, postorder, rpo, idom));
+        assert(idom[0] == ESPB_JIT_IR_NO_BLOCK);
+        for (uint16_t b = 1; b < 96u; ++b) assert(idom[b] == b - 1u);
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
