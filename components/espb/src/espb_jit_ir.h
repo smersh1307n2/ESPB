@@ -996,6 +996,143 @@ static inline bool espb_jit_ir_compute_cfg_dominance_compact(
 }
 
 /*
+ * Build a sparse CSR dominance frontier from compact idoms. Capacity is
+ * explicit: offsets[count+1], marks[count], cursor[count], and up to
+ * edge_capacity uint16_t frontier block IDs. Overflow rejects SSA admission.
+ */
+static inline bool espb_jit_ir_compute_cfg_dominance_sparse(
+    const EspbJitIRBlock *blocks, uint16_t count,
+    uint8_t *visited, uint16_t *stack, uint8_t *stack_edge,
+    uint16_t *postorder, uint16_t *rpo_index, uint16_t *idom,
+    uint32_t *offsets, uint32_t offset_capacity,
+    uint16_t *frontier_blocks, uint32_t edge_capacity,
+    uint16_t *marks, uint16_t mark_capacity,
+    uint32_t *cursor, uint32_t cursor_capacity,
+    uint32_t *out_edge_count)
+{
+    if (out_edge_count) *out_edge_count = 0u;
+    if (!out_edge_count || !offsets || !frontier_blocks || !marks || !cursor ||
+        offset_capacity < (uint32_t)count + 1u ||
+        mark_capacity < count || cursor_capacity < count ||
+        !espb_jit_ir_compute_cfg_idom_compact(
+            blocks, count, visited, stack, stack_edge, postorder,
+            rpo_index, idom)) return false;
+    memset(offsets, 0, ((size_t)count + 1u) * sizeof(uint32_t));
+    memset(marks, 0, (size_t)count * sizeof(uint16_t));
+
+    /* Count unique frontier members per source row. */
+    for (uint16_t join = 0; join < count; ++join) {
+        uint16_t pred_count = 0u;
+        for (uint16_t pred = 0; pred < count; ++pred)
+            if (blocks[pred].succ0 == join || blocks[pred].succ1 == join)
+                ++pred_count;
+        if (pred_count < 2u) continue;
+        const uint16_t epoch = (uint16_t)(join + 1u);
+        for (uint16_t pred = 0; pred < count; ++pred) {
+            if (blocks[pred].succ0 != join && blocks[pred].succ1 != join) continue;
+            uint16_t runner = pred, steps = 0u;
+            while (runner != idom[join]) {
+                if (runner >= count || ++steps > count) return false;
+                if (marks[runner] != epoch) {
+                    marks[runner] = epoch;
+                    if (offsets[runner + 1u] == UINT32_MAX) return false;
+                    ++offsets[runner + 1u];
+                }
+                runner = idom[runner];
+                if (runner == ESPB_JIT_IR_NO_BLOCK) return false;
+            }
+        }
+    }
+
+    uint32_t total = 0u;
+    for (uint16_t b = 0; b < count; ++b) {
+        const uint32_t row_count = offsets[b + 1u];
+        offsets[b] = total;
+        if (row_count > UINT32_MAX - total) return false;
+        total += row_count;
+        if (total > edge_capacity) return false;
+        cursor[b] = offsets[b];
+    }
+    offsets[count] = total;
+    memset(marks, 0, (size_t)count * sizeof(uint16_t));
+
+    /* Fill CSR rows; epoch marks remove duplicate runner contributions. */
+    for (uint16_t join = 0; join < count; ++join) {
+        uint16_t pred_count = 0u;
+        for (uint16_t pred = 0; pred < count; ++pred)
+            if (blocks[pred].succ0 == join || blocks[pred].succ1 == join)
+                ++pred_count;
+        if (pred_count < 2u) continue;
+        const uint16_t epoch = (uint16_t)(join + 1u);
+        for (uint16_t pred = 0; pred < count; ++pred) {
+            if (blocks[pred].succ0 != join && blocks[pred].succ1 != join) continue;
+            uint16_t runner = pred, steps = 0u;
+            while (runner != idom[join]) {
+                if (runner >= count || ++steps > count) return false;
+                if (marks[runner] != epoch) {
+                    marks[runner] = epoch;
+                    if (cursor[runner] >= offsets[runner + 1u]) return false;
+                    frontier_blocks[cursor[runner]++] = join;
+                }
+                runner = idom[runner];
+                if (runner == ESPB_JIT_IR_NO_BLOCK) return false;
+            }
+        }
+    }
+    for (uint16_t b = 0; b < count; ++b)
+        if (cursor[b] != offsets[b + 1u]) return false;
+    *out_edge_count = total;
+    return true;
+}
+
+/* Iterated dominance-frontier PHI placement over sparse CSR rows. */
+static inline bool espb_jit_ir_place_phis_sparse(
+    uint16_t block_count, uint8_t register_count, const uint16_t *def_mask,
+    const uint32_t *frontier_offsets, const uint16_t *frontier_blocks,
+    uint32_t frontier_edge_count, uint16_t *phi_mask,
+    uint16_t *worklist, uint8_t *queued)
+{
+    if (!def_mask || !frontier_offsets || !frontier_blocks || !phi_mask ||
+        !worklist || !queued || block_count == 0u || register_count == 0u ||
+        register_count > 16u || frontier_offsets[0] != 0u ||
+        frontier_offsets[block_count] != frontier_edge_count) return false;
+    const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
+        (uint16_t)((1u << register_count) - 1u);
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if (def_mask[b] & (uint16_t)~valid_mask ||
+            frontier_offsets[b] > frontier_offsets[b + 1u] ||
+            frontier_offsets[b + 1u] > frontier_edge_count) return false;
+        phi_mask[b] = 0u;
+    }
+    for (uint8_t reg = 0; reg < register_count; ++reg) {
+        const uint16_t bit = (uint16_t)(1u << reg);
+        memset(queued, 0, block_count);
+        uint16_t head = 0u, tail = 0u;
+        for (uint16_t b = 0; b < block_count; ++b) {
+            if (def_mask[b] & bit) {
+                if (tail >= block_count) return false;
+                worklist[tail++] = b; queued[b] = 1u;
+            }
+        }
+        while (head < tail) {
+            const uint16_t source = worklist[head++];
+            for (uint32_t i = frontier_offsets[source];
+                 i < frontier_offsets[source + 1u]; ++i) {
+                const uint16_t target = frontier_blocks[i];
+                if (target >= block_count) return false;
+                if (phi_mask[target] & bit) continue;
+                phi_mask[target] |= bit;
+                if (!(def_mask[target] & bit) && !queued[target]) {
+                    if (tail >= block_count) return false;
+                    worklist[tail++] = target; queued[target] = 1u;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Dominance-frontier support for Cytron-style SSA phi placement.
  * The caller first runs espb_jit_ir_validate_dominance() and supplies its
  * dominator matrix. frontier is a block_count x ceil(block_count/64) bitset.
@@ -1471,13 +1608,17 @@ typedef struct {
     uint16_t queue_capacity;
     uint8_t register_capacity;
     uint32_t out_value_capacity;
-    size_t frontier_word_capacity;
+    uint32_t frontier_offset_capacity;
+    uint32_t frontier_edge_capacity;
+    uint32_t frontier_cursor_capacity;
+    uint16_t frontier_mark_capacity;
     uint8_t *reachable_insns, *leaders;
     uint8_t *phi_queued, *processed;
     uint16_t *queue, *insn_to_block, *idom;
     uint16_t *def_mask, *phi_mask, *phi_worklist;
     uint16_t *phi_regs, *current, *out_values;
-    uint64_t *frontier;
+    uint32_t *frontier_offsets, *frontier_cursor;
+    uint16_t *frontier_blocks, *frontier_marks;
     EspbJitIRInsn *insns;
     EspbJitIRInsnSemantics *semantics;
     EspbJitIRPhi *phis;
@@ -1486,6 +1627,7 @@ typedef struct {
     uint16_t phi_input_capacity;
     EspbJitIRValue *values;
     uint16_t value_capacity;
+    uint32_t frontier_edge_count;
 } EspbJitIRBuildWorkspace;
 
 /*
@@ -1515,7 +1657,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
         !ws->queue || !ws->insn_to_block || !ws->idom ||
         !ws->def_mask || !ws->phi_mask || !ws->phi_worklist ||
         !ws->phi_regs || !ws->current || !ws->out_values ||
-        !ws->frontier || !ws->insns ||
+        !ws->frontier_offsets || !ws->frontier_cursor ||
+        !ws->frontier_blocks || !ws->frontier_marks || !ws->insns ||
         !ws->semantics || !ws->phis || !ws->phi_inputs || !ws->values)
         return false;
 
@@ -1524,12 +1667,9 @@ static inline bool espb_jit_ir_build_ssa_strided(
      * Dominators use O(B) scratch; only the legacy frontier bitset is
      * quadratic and is explicitly capacity-checked.
      */
-    const size_t block_words = ((size_t)ws->block_capacity + 63u) / 64u;
-    if (block_words != 0u &&
-        (size_t)ws->block_capacity > SIZE_MAX / block_words)
-        return false;
-    const size_t block_bit_words = (size_t)ws->block_capacity * block_words;
-    if (ws->frontier_word_capacity < block_bit_words ||
+    if (ws->frontier_offset_capacity < (uint32_t)ws->block_capacity + 1u ||
+        ws->frontier_cursor_capacity < ws->block_capacity ||
+        ws->frontier_mark_capacity < ws->block_capacity ||
         (uint64_t)ws->block_capacity * register_count >
             ws->out_value_capacity)
         return false;
@@ -1542,16 +1682,20 @@ static inline bool espb_jit_ir_build_ssa_strided(
             records, record_stride, decoded_offset, instruction_count,
             ws->reachable_insns, ws->queue, ws->leaders, ws->insn_to_block,
             ws->blocks, ws->block_capacity, &block_count) ||
-        !espb_jit_ir_compute_cfg_dominance_compact(
+        !espb_jit_ir_compute_cfg_dominance_sparse(
             ws->blocks, block_count, ws->processed, ws->queue,
             ws->phi_queued, ws->phi_worklist, ws->insn_to_block,
-            ws->idom, ws->frontier) ||
+            ws->idom, ws->frontier_offsets, ws->frontier_offset_capacity,
+            ws->frontier_blocks, ws->frontier_edge_capacity,
+            ws->frontier_marks, ws->frontier_mark_capacity,
+            ws->frontier_cursor, ws->frontier_cursor_capacity, &ws->frontier_edge_count) ||
         !espb_jit_ir_collect_def_masks(
             ws->blocks, block_count, ws->insns, instruction_count,
             register_count, ws->def_mask) ||
-        !espb_jit_ir_place_phis(
-            block_count, register_count, ws->def_mask, ws->frontier,
-            ws->phi_mask, ws->phi_worklist, ws->phi_queued))
+        !espb_jit_ir_place_phis_sparse(
+            block_count, register_count, ws->def_mask, ws->frontier_offsets,
+            ws->frontier_blocks, ws->frontier_edge_count, ws->phi_mask,
+            ws->phi_worklist, ws->phi_queued))
         return false;
 
     uint16_t phi_count = 0, phi_input_count = 0;

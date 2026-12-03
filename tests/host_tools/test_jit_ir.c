@@ -825,7 +825,8 @@ int main(void)
             .blocks = blocks, .block_capacity = 4,
             .instruction_capacity = 6, .queue_capacity = 6,
             .register_capacity = 2, .out_value_capacity = 8,
-            .frontier_word_capacity = 4,
+            .frontier_offset_capacity = 5, .frontier_edge_capacity = 16,
+            .frontier_cursor_capacity = 4, .frontier_mark_capacity = 4,
             .reachable_insns = reachable_insns, .leaders = leaders,
             .phi_queued = phi_queued,
             .processed = processed, .queue = queue,
@@ -833,7 +834,9 @@ int main(void)
             .def_mask = def_mask, .phi_mask = phi_mask,
             .phi_worklist = phi_worklist, .phi_regs = phi_regs,
             .current = current, .out_values = out_values,
-            .frontier = frontier,
+            .frontier_offsets = frontier_offsets,
+            .frontier_cursor = frontier_cursor,
+            .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
             .insns = insns, .semantics = semantics,
             .phis = phis, .phi_capacity = 4,
             .phi_inputs = phi_inputs, .phi_input_capacity = 8,
@@ -846,13 +849,15 @@ int main(void)
             6, 2, 1u, reg_types, &ws, &block_count, &value_count, &ir));
         assert(block_count == 4 && value_count == 4);
         assert(ir.phi_count == 1 && ir.phi_input_count == 2);
+        assert(ws.frontier_edge_count == 2u);
+        assert(frontier_offsets[0] == 0u && frontier_offsets[4] == 2u);
         assert(phis[0].result == 3);
         assert(phi_inputs[0].value != phi_inputs[1].value);
         assert(insns[5].operand[0] == phis[0].result);
         assert(espb_jit_ir_validate(&ir));
 
         /* Reject undersized caller-owned scratch before touching buffers. */
-        ws.frontier_word_capacity = 3;
+        ws.frontier_edge_capacity = 1;
         block_count = value_count = 99;
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
