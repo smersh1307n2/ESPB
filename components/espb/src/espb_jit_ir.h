@@ -16,6 +16,7 @@
 #define ESPB_JIT_IR_NO_VALUE UINT16_MAX
 #define ESPB_JIT_IR_NO_BLOCK UINT16_MAX
 #define ESPB_JIT_IR_VALUE_ARGUMENT 0x01u
+#define ESPB_JIT_IR_VALUE_WIDTH64 0x02u
 
 typedef struct {
     uint16_t first_insn;
@@ -511,8 +512,9 @@ typedef struct {
     uint32_t first;
     uint32_t last;
     uint8_t type;
+    uint8_t width;
     uint8_t flags;
-    uint16_t reserved;
+    uint8_t reserved;
 } EspbJitIRLiveInterval;
 
 static inline bool espb_jit_ir_build_rpo_live_intervals(
@@ -555,7 +557,9 @@ static inline bool espb_jit_ir_build_rpo_live_intervals(
             first += 1u + (uint32_t)(value->def_insn - block->first_insn);
         }
         intervals[v] = (EspbJitIRLiveInterval){
-            first, first, value->type, value->flags, 0u
+            first, first, value->type,
+            (value->flags & ESPB_JIT_IR_VALUE_WIDTH64) ? 64u : 32u,
+            value->flags, 0u
         };
     }
 
@@ -1532,12 +1536,14 @@ static inline bool espb_jit_ir_rename_registers(
     EspbJitIRPhiInput *phi_inputs, uint16_t phi_input_capacity,
     EspbJitIRValue *values, uint16_t value_capacity,
     uint8_t register_count, uint16_t argument_mask,
-    const uint8_t *register_types, const uint16_t *idom,
+    const uint8_t *register_types, const uint8_t *register_widths,
+    const uint16_t *idom,
     uint16_t *phi_regs, uint16_t *current,
     uint16_t *out_values, uint8_t *processed,
     uint16_t *out_value_count, EspbJitIR *out_ir)
 {
     if (!blocks || !insns || !values || !idom || !register_types ||
+        !register_widths ||
         !phi_regs || !current || !out_values || !processed ||
         !out_value_count || !out_ir || block_count == 0 ||
         register_count == 0 || register_count > 16u || value_capacity == 0)
@@ -1546,6 +1552,9 @@ static inline bool espb_jit_ir_rename_registers(
     const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
         (uint16_t)((1u << register_count) - 1u);
     if (argument_mask & (uint16_t)~valid_mask) return false;
+    for (uint8_t r = 0; r < register_count; ++r)
+        if (register_widths[r] != 32u && register_widths[r] != 64u)
+            return false;
 
     for (uint16_t b = 0; b < block_count; ++b) {
         const EspbJitIRBlock *block = &blocks[b];
@@ -1575,7 +1584,8 @@ static inline bool espb_jit_ir_rename_registers(
         if (value_count >= value_capacity) return false;
         values[value_count] = (EspbJitIRValue){
             0, ESPB_JIT_IR_NO_VALUE, register_types[r],
-            ESPB_JIT_IR_VALUE_ARGUMENT
+            (uint8_t)(ESPB_JIT_IR_VALUE_ARGUMENT |
+                (register_widths[r] == 64u ? ESPB_JIT_IR_VALUE_WIDTH64 : 0u))
         };
         current[r] = value_count++;
     }
@@ -1600,7 +1610,9 @@ static inline bool espb_jit_ir_rename_registers(
                 const uint16_t id = value_count++;
                 phis[pi].result = id;
                 values[id] = (EspbJitIRValue){
-                    b, ESPB_JIT_IR_NO_VALUE, register_types[reg], 0
+                    b, ESPB_JIT_IR_NO_VALUE, register_types[reg],
+                    (register_widths[reg] == 64u) ?
+                        ESPB_JIT_IR_VALUE_WIDTH64 : 0u
                 };
                 current[reg] = id;
             }
@@ -1629,7 +1641,11 @@ static inline bool espb_jit_ir_rename_registers(
                     if (reg >= register_count || (d == 1u && reg == defs[0]) ||
                         value_count >= value_capacity) return false;
                     const uint16_t id = value_count++;
-                    values[id] = (EspbJitIRValue){b, ii, register_types[reg], 0};
+                    values[id] = (EspbJitIRValue){
+                        b, ii, register_types[reg],
+                        (register_widths[reg] == 64u) ?
+                            ESPB_JIT_IR_VALUE_WIDTH64 : 0u
+                    };
                     current[reg] = id;
                     if (d == 0u) in->result = id;
                     else in->result2 = id;
@@ -1729,12 +1745,12 @@ static inline bool espb_jit_ir_build_ssa_strided(
     const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t instruction_count, uint8_t register_count,
     uint16_t argument_mask, const uint8_t *register_types,
-    EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
+    const uint8_t *register_widths, EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
     uint16_t *out_value_count, EspbJitIR *out_ir)
 {
     if (out_block_count) *out_block_count = 0;
     if (out_value_count) *out_value_count = 0;
-    if (!records || !register_types || !ws || !out_block_count ||
+    if (!records || !register_types || !register_widths || !ws || !out_block_count ||
         !out_value_count || !out_ir || instruction_count == 0 ||
         register_count == 0 || register_count > 16u ||
         ws->block_capacity == 0 ||
@@ -1812,7 +1828,7 @@ static inline bool espb_jit_ir_build_ssa_strided(
             ws->blocks, block_count, ws->insns, instruction_count,
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
             ws->values, ws->value_capacity, register_count, argument_mask,
-            register_types, ws->idom, ws->phi_regs, ws->current,
+            register_types, register_widths, ws->idom, ws->phi_regs, ws->current,
             ws->out_values, ws->processed, out_value_count, out_ir) ||
         !espb_jit_ir_validate_dominance_idom(out_ir, ws->idom))
         return false;

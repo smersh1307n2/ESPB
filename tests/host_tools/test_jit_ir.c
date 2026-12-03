@@ -865,6 +865,7 @@ int main(void)
         for (uint16_t v = 0; v < value_count; ++v)
             assert(intervals[v].first <= intervals[v].last);
         assert(intervals[3].first == block_positions[values[3].def_block]);
+        assert(intervals[3].width == 32u);
         position_count = 99u;
         assert(!espb_jit_ir_build_rpo_live_intervals(
             &ir, insn_to_block, 4, block_positions, 3, intervals, 8,
