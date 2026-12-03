@@ -460,7 +460,8 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
 static inline bool espb_jit_ir_validate_dominance_idom(
     const EspbJitIR *ir, const uint16_t *idom)
 {
-    if (!idom || !espb_jit_ir_validate(ir) || idom[0] != 0u) return false;
+    if (!idom || !espb_jit_ir_validate(ir) ||
+        idom[0] != ESPB_JIT_IR_NO_BLOCK) return false;
     const uint16_t count = ir->block_count;
     for (uint16_t b = 1; b < count; ++b) {
         if (idom[b] >= count || idom[b] == b) return false;
