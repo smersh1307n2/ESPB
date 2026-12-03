@@ -2778,7 +2778,7 @@ static bool ssa_cmp_branch_params(uint8_t cmp_op, uint8_t p1, uint8_t p2,
     }
 }
 
-#define RISCV_SSA_REJECT() do { printf("[SSA-REJECT] func=%u line=%u\\n", (unsigned)func_idx, (unsigned)__LINE__); RISCV_SSA_REJECT(); } while (0)
+#define RISCV_SSA_REJECT() do { printf("[SSA-REJECT] func=%u line=%u\\n", (unsigned)func_idx, (unsigned)__LINE__); return false; } while (0)
 static bool jit_riscv_try_compile_ssa_native(
     EspbInstance *instance, uint32_t func_idx, const EspbFunctionBody *body,
     JitContext *ctx, uint8_t *exec_buffer, uint8_t num_args, uint8_t num_returns) {
