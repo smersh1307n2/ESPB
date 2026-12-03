@@ -579,13 +579,21 @@ static inline bool espb_jit_ir_build_rpo_live_intervals(
                     intervals[value].last = use_position;
             }
         }
-        const uint32_t edge_position = block_positions[b] + 1u +
-                                       block->insn_count + 1u;
         for (uint16_t p = 0; p < block->phi_count; ++p) {
             const EspbJitIRPhi *phi = &ir->phis[block->first_phi + p];
             for (uint16_t k = 0; k < phi->input_count; ++k) {
-                const uint16_t value =
-                    ir->phi_inputs[phi->first_input + k].value;
+                const EspbJitIRPhiInput *input =
+                    &ir->phi_inputs[phi->first_input + k];
+                if (input->pred >= blocks) return false;
+                const EspbJitIRBlock *pred = &ir->blocks[input->pred];
+                /* A PHI operand is consumed on its own incoming CFG edge:
+                   place its use at the predecessor's exit, not the
+                   successor's exit. This is essential for loop backedges
+                   and keeps the interval consistent with SSA edge semantics. */
+                const uint32_t edge_position =
+                    block_positions[input->pred] + 1u +
+                    pred->insn_count + 1u;
+                const uint16_t value = input->value;
                 if (value >= ir->value_count ||
                     intervals[value].first > edge_position) return false;
                 if (intervals[value].last < edge_position)
