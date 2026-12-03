@@ -823,6 +823,10 @@ int main(void)
         const uint8_t reg_types[2] = {1, 1};
         EspbJitIRBuildWorkspace ws = {
             .blocks = blocks, .block_capacity = 4,
+            .instruction_capacity = 6, .queue_capacity = 6,
+            .register_capacity = 2, .out_value_capacity = 8,
+            .dom_scratch_word_capacity = 8,
+            .frontier_word_capacity = 4,
             .reachable_insns = reachable_insns, .leaders = leaders,
             .reachable_blocks = reachable_blocks, .phi_queued = phi_queued,
             .processed = processed, .queue = queue,
@@ -847,6 +851,14 @@ int main(void)
         assert(phi_inputs[0].value != phi_inputs[1].value);
         assert(insns[5].operand[0] == phis[0].result);
         assert(espb_jit_ir_validate(&ir));
+
+        /* Reject undersized caller-owned scratch before touching buffers. */
+        ws.dom_scratch_word_capacity = 7;
+        block_count = value_count = 99;
+        assert(!espb_jit_ir_build_ssa_strided(
+            records, sizeof(records[0]), offsetof(BackendInsn, decoded),
+            6, 2, 1u, reg_types, &ws, &block_count, &value_count, &ir));
+        assert(block_count == 0 && value_count == 0);
     }
 
     puts("ESPB JIT IR liveness tests: PASS");

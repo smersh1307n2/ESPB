@@ -1299,6 +1299,12 @@ static inline bool espb_jit_ir_rename_registers(
 typedef struct {
     EspbJitIRBlock *blocks;
     uint16_t block_capacity;
+    uint16_t instruction_capacity;
+    uint16_t queue_capacity;
+    uint8_t register_capacity;
+    uint32_t out_value_capacity;
+    size_t dom_scratch_word_capacity;
+    size_t frontier_word_capacity;
     uint8_t *reachable_insns, *leaders, *reachable_blocks;
     uint8_t *phi_queued, *processed;
     uint16_t *queue, *insn_to_block, *idom;
@@ -1333,6 +1339,10 @@ static inline bool espb_jit_ir_build_ssa_strided(
         !out_value_count || !out_ir || instruction_count == 0 ||
         register_count == 0 || register_count > 16u ||
         ws->block_capacity == 0 ||
+        instruction_count > ws->instruction_capacity ||
+        register_count > ws->register_capacity ||
+        ws->queue_capacity < (instruction_count > ws->block_capacity ?
+                             instruction_count : ws->block_capacity) ||
         !ws->blocks || !ws->reachable_insns || !ws->leaders ||
         !ws->reachable_blocks || !ws->phi_queued || !ws->processed ||
         !ws->queue || !ws->insn_to_block || !ws->idom ||
@@ -1340,6 +1350,23 @@ static inline bool espb_jit_ir_build_ssa_strided(
         !ws->phi_regs || !ws->current || !ws->out_values ||
         !ws->dom_scratch || !ws->frontier || !ws->insns ||
         !ws->semantics || !ws->phis || !ws->phi_inputs || !ws->values)
+        return false;
+
+    /*
+     * Validate every caller-owned workspace extent before the first write.
+     * The quadratic dominator/frontier bitsets are deliberately budgeted by
+     * the caller; do not silently allocate or overrun them on MCU targets.
+     */
+    const size_t block_words = ((size_t)ws->block_capacity + 63u) / 64u;
+    if (block_words != 0u &&
+        (size_t)ws->block_capacity > SIZE_MAX / block_words)
+        return false;
+    const size_t block_bit_words = (size_t)ws->block_capacity * block_words;
+    if (block_bit_words > SIZE_MAX / 2u ||
+        ws->dom_scratch_word_capacity < block_bit_words * 2u ||
+        ws->frontier_word_capacity < block_bit_words ||
+        (uint64_t)ws->block_capacity * register_count >
+            ws->out_value_capacity)
         return false;
 
     uint16_t block_count = 0;
