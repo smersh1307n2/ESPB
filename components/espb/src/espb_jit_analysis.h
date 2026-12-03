@@ -28,6 +28,54 @@ static inline bool espb_jit_analysis_reachable(const uint8_t *bits, uint16_t ind
     return (bits[index >> 3] & (uint8_t)(1u << (index & 7u))) != 0;
 }
 
+static inline void espb_jit_analysis_set_reachable(uint8_t *bits, uint16_t index)
+{
+    bits[index >> 3] |= (uint8_t)(1u << (index & 7u));
+}
+
+/*
+ * Forward CFG reachability. queue is caller-owned and must hold count entries.
+ * Each instruction is enqueued at most once; no allocation or ISA assumptions.
+ */
+static inline bool espb_jit_analysis_build_reachable(const EspbJitAnalysisInsn *insns,
+                                                      uint16_t count,
+                                                      uint8_t *reachable,
+                                                      uint16_t *queue)
+{
+    if (!insns || !reachable || !queue || count == 0) return false;
+    memset(reachable, 0, (size_t)((count + 7u) / 8u));
+    uint16_t head = 0, tail = 0;
+    espb_jit_analysis_set_reachable(reachable, 0);
+    queue[tail++] = 0;
+
+    while (head < tail) {
+        const uint16_t i = queue[head++];
+        const uint8_t kind = insns[i].branch_kind;
+        if (kind > 3u) return false;
+
+        if (kind == 1u || kind == 2u) {
+            const int16_t target = insns[i].target_index;
+            if (target >= 0) {
+                if ((uint16_t)target >= count) return false;
+                if (!espb_jit_analysis_reachable(reachable, (uint16_t)target)) {
+                    espb_jit_analysis_set_reachable(reachable, (uint16_t)target);
+                    if (tail >= count) return false;
+                    queue[tail++] = (uint16_t)target;
+                }
+            }
+        }
+        if ((kind == 0u || kind == 2u) && (uint16_t)(i + 1u) < count) {
+            const uint16_t next = (uint16_t)(i + 1u);
+            if (!espb_jit_analysis_reachable(reachable, next)) {
+                espb_jit_analysis_set_reachable(reachable, next);
+                if (tail >= count) return false;
+                queue[tail++] = next;
+            }
+        }
+    }
+    return true;
+}
+
 /*
  * Backward whole-function liveness over a predecoded CFG.
  * Caller owns all storage: no heap allocation and no target-specific policy.
