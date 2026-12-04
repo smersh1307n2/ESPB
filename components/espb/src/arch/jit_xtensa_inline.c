@@ -3830,6 +3830,21 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             lo_map[reg] = lo;
             hi_map[reg] = hi;
         }
+        /*
+         * Cross-check the decoded SSA operands/results against the legacy
+         * backend's complete read/write masks. Any implicit register use not
+         * represented by the SSA record rejects this optional fast path.
+         */
+        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+        for (uint8_t r = 0; r < register_count && valid; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) &&
+                lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS)
+                valid = false;
+            if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
+                hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)
+                valid = false;
+        }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
     }
 
