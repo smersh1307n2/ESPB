@@ -320,7 +320,7 @@ static inline bool espb_xtensa_ssa_coalesce_register_versions(
 {
     if ((value_count && (!value_registers || !physical_lo ||
                          !physical_hi || !spill_slots)) ||
-        (register_count && (!out_physical_lo || !out_physical_hi)) ||
+        register_count == 0u || !out_physical_lo || !out_physical_hi ||
         register_count > out_capacity)
         return false;
     memset(out_physical_lo, ESPB_XTENSA_SSA_NO_PHYS, register_count);
