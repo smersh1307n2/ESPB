@@ -3110,16 +3110,17 @@ static bool jit_riscv_try_compile_ssa_native(
 
     /* Compute register widths from reachable instructions; reject mixed-width slots. */
     uint8_t agg_i64_mask = 0u;
-    uint16_t agg_i32_write = 0u;
     for (uint16_t i = 0; i < insn_count; ++i) {
         if (!espb_jit_analysis_reachable(sc->reachable_insns, i)) continue;
         agg_i64_mask |= sc->insns[i].i64_mask;
-        agg_i32_write |= sc->insns[i].i32_write_mask;
     }
-    if ((agg_i32_write & (uint16_t)agg_i64_mask) != 0u) {
-        heap_caps_free(sc);
-        RISCV_SSA_REJECT();
-    }
+    /*
+     * A bytecode register is a mutable storage slot, not a fixed-width SSA
+     * value. Different definitions may legitimately change width (for
+     * example an I32 loop counter sharing a slot with an I64 temporary).
+     * The SSA builder below validates each definition/use width separately;
+     * only the default slot width remains the widest observed representation.
+     */
     for (uint8_t r = 0; r < reg_count; ++r) {
         const bool is_64 = (r < 8u) && ((agg_i64_mask & (uint8_t)(1u << r)) != 0u);
         sc->register_types[r] = is_64 ? 2u : 1u;
@@ -3187,10 +3188,10 @@ static bool jit_riscv_try_compile_ssa_native(
 
     uint16_t block_count = 0u, value_count = 0u;
     EspbJitIR ir = {0};
-    if (!espb_jit_ir_build_ssa_strided(
+    if (!espb_jit_ir_build_ssa_strided_ex(
             sc->insns, sizeof(sc->insns[0]), offsetof(EspbJitAnalysisInsn, decoded),
             insn_count, reg_count, entry_mask, sc->register_types, sc->register_widths,
-            &sc->ws, &block_count, &value_count, &ir)) {
+            true, &sc->ws, &block_count, &value_count, &ir)) {
         printf("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\\n",
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
