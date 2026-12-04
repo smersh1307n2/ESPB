@@ -3737,11 +3737,11 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
-    bool ready = espb_jit_ir_build_ssa_strided(
+    bool ready = espb_jit_ir_build_ssa_strided_ex(
         legacy->insns, sizeof(legacy->insns[0]),
         offsetof(XtensaNoSpillInsn, decoded), instruction_count,
         register_count, legacy_map->livein_lo,
-        scratch->register_types, scratch->register_widths, &scratch->ws,
+        scratch->register_types, scratch->register_widths, true, &scratch->ws,
         &block_count, &value_count, &ir);
     if (!ready && scratch->ws.failure_stage == 2u &&
         (scratch->ws.failure_detail & 0xF000u) == 0x1000u) {
