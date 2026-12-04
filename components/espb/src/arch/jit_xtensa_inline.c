@@ -4592,7 +4592,7 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
-    if (instruction_count == 0u || instruction_count > 64u || max_reg > 7u) {
+    if (instruction_count == 0u || instruction_count > 64u || max_reg > 15u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
@@ -4922,6 +4922,12 @@ static bool xtensa_try_ssa_allocate_map(
         }
         ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x",
                  (unsigned)func_idx, (unsigned)per_value_failure);
+        if (max_reg > 7u) {
+            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] skip 8-vreg family fallback func=%u max_reg=%u",
+                     (unsigned)func_idx, (unsigned)max_reg);
+            heap_caps_free(scratch);
+            return false;
+        }
         /* The family allocator below consumes coarse RPO intervals. */
         ready = espb_jit_ir_build_rpo_live_intervals(
             &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
