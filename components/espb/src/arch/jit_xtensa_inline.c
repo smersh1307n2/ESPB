@@ -3388,8 +3388,16 @@ static inline uint8_t xtensa_ssa_result_phys(
         const uint8_t phys = map->ssa_insn_phys_maps[offset];
         if (phys != ESPB_XTENSA_SSA_NO_PHYS) return phys;
     }
-    if (!map || vreg >= 8u) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (!map || vreg >= 16u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
+}
+
+static inline bool xtensa_nospill_reg_valid(
+    const XtensaNoSpillMap *map, uint8_t reg)
+{
+    const uint8_t count = map && map->ssa_current_valid &&
+        map->ssa_register_count ? map->ssa_register_count : 8u;
+    return reg < count;
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
@@ -3707,10 +3715,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 {
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
-        instruction_count > 64u || register_count == 0u || register_count > 8u ||
+        instruction_count > 64u || register_count == 0u || register_count > 16u ||
         ir->block_count == 0u || ir->block_count > 64u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
+    }
+
+    if (register_count > 8u &&
+        (map->barrier_count != 0u || map->call_count != 0u)) {
+        if (out_failure_detail) *out_failure_detail = 0x1011u;
+        return false; /* High-vreg boundary maps are not widened yet. */
     }
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
@@ -3809,8 +3823,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    uint8_t force_pair_mask =
-        (uint8_t)(map->livein_hi | map->high_clear_mask);
+    uint16_t force_pair_mask =
+        (uint16_t)(map->livein_hi | map->high_clear_mask);
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         if (d->opcode == 0x0Fu) force_pair_mask |= 1u;
@@ -3828,7 +3842,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x3000u | v);
             return false;
         }
-        if (force_pair_mask & (uint8_t)(1u << reg))
+        if (force_pair_mask & (uint16_t)(1u << reg))
             scratch->intervals[v].width = 64u;
     }
 
@@ -4133,7 +4147,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS,
            (size_t)instruction_count * XTENSA_SSA_INSN_MAP_STRIDE);
 
-    uint8_t entry_lo[8], entry_hi[8];
+    uint8_t entry_lo[16], entry_hi[16];
     memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
     memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
     bool valid = true;
@@ -4186,7 +4200,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *insn_map =
             &insn_maps[(size_t)i * XTENSA_SSA_INSN_MAP_STRIDE];
         uint8_t *lo_map = insn_map;
-        uint8_t *hi_map = lo_map + 8u;
+        uint8_t *hi_map = lo_map + 16u;
         uint8_t *operand_map = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
         uint8_t *result_map = insn_map + XTENSA_SSA_INSN_RESULT_OFFSET;
         if (d->opcode == 0x0Fu) {
@@ -4544,6 +4558,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (used_mask & (uint16_t)(1u << p)) ++map->phys_count;
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_count = (uint8_t)instruction_count;
+    map->ssa_register_count = register_count;
     return true;
 }
 
@@ -4612,7 +4627,7 @@ static bool xtensa_try_ssa_allocate_map(
         .instruction_capacity = 64u,
         .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
         .queue_capacity = 64u,
-        .register_capacity = 8u, .out_value_capacity = 512u,
+        .register_capacity = 16u, .out_value_capacity = 512u,
         .frontier_offset_capacity = 65u, .frontier_edge_capacity = 256u,
         .frontier_cursor_capacity = 64u, .frontier_mark_capacity = 64u,
         .reachable_insns = scratch->reachable_insns,
@@ -7047,8 +7062,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const uint8_t *ssa_map =
                     &xtensa_nospill_map->ssa_insn_phys_maps[
                         (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE];
-                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 8u);
-                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 8u, 8u);
+                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 16u);
+                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 16u, 16u);
                 xtensa_nospill_map->ssa_current_index = si;
                 xtensa_nospill_map->ssa_current_valid = 1u;
                 found_ssa_map = true;
