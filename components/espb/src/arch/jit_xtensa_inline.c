@@ -3661,9 +3661,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
             const uint8_t opcode = legacy->insns[i].decoded.opcode;
             /* Return terminators are ABI observations, not SSA block bodies. */
-            if (branch == 3u &&
-                (opcode == 0x0Fu || opcode == 0x02u || opcode == 0x03u))
-                continue;
+            if (opcode == 0x0Fu) continue;
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1100u | i);
             return false;
         }
@@ -3686,6 +3684,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         (uint8_t)(map->livein_hi | map->high_clear_mask);
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        if (d->opcode == 0x0Fu) force_pair_mask |= 1u;
         for (uint8_t op = 0; op < d->operand_count; ++op) {
             if (d->operand_reg[op] == 0u && d->operand_width[op] == 64u &&
                 (d->opcode == 0x0Fu || d->opcode == 0x02u ||
@@ -3797,7 +3796,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *lo_map = &insn_maps[(size_t)i * 16u];
         uint8_t *hi_map = lo_map + 8u;
         if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
-            /* Resolve a terminal return from the last SSA definition of v0. */
+            /* Resolve END from the last SSA definition of v0. */
+            if (d->opcode != 0x0Fu || d->operand_count > 1u) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x62F0u | i);
+                valid = false;
+                break;
+            }
             const uint8_t return_reg = (d->operand_count != 0u)
                 ? d->operand_reg[0] : 0u;
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
@@ -3833,9 +3837,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             hi_map[return_reg] = hi;
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
-            if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) == 0u ||
-                ((legacy_insn->read_hi | legacy_insn->write_hi) & bit &&
-                 hi == ESPB_XTENSA_SSA_NO_PHYS)) {
+            if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
+                hi == ESPB_XTENSA_SSA_NO_PHYS) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
                 valid = false;
                 break;
