@@ -5804,7 +5804,7 @@ bool espb_jit_xtensa_is_register_abi_leaf(EspbInstance* instance,
     if (!map) return false;
     const bool eligible = xtensa_try_build_nospill_map(instance, body, map) &&
                           map->call_count == 0 && map->barrier_count == 0;
-    heap_caps_free(map);
+    xtensa_free_nospill_map(map);
     if (!eligible) return false;
     const EspbModule *module = instance->module;
     const ptrdiff_t local = body - module->function_bodies;
@@ -5840,7 +5840,7 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
     if (!map) return false;
     if (!xtensa_try_build_nospill_map(instance, body, map) || map->call_count == 0) {
-        heap_caps_free(map);
+        xtensa_free_nospill_map(map);
         return false;
     }
     bool deps_ok = true;
@@ -5854,7 +5854,7 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
         targets[(*out_count)++] = (uint16_t)body->code[off + 1u] |
                                   ((uint16_t)body->code[off + 2u] << 8);
     }
-    heap_caps_free(map);
+    xtensa_free_nospill_map(map);
     return deps_ok;
 }
 
