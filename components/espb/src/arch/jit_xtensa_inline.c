@@ -7626,7 +7626,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_fastpath && rd < 8 && (int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) {
                     emit_movi(&ctx, xtensa_nospill_map->phys_lo[rd], (int16_t)(int32_t)imm32);
                     if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
-                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
+                        emit_movi_n(&ctx,
+                            xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
                     break;
                 }
 
@@ -7749,9 +7750,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_nospill_fastpath && rd < 8 && rs1 < 8 && rs2 < 8 &&
                     (op == 0x20 || op == 0x21 || op == 0x22)) {
-                    const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t p1 = xtensa_nospill_map->phys_lo[rs1];
-                    const uint8_t p2 = xtensa_nospill_map->phys_lo[rs2];
+                    const uint8_t pd =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t p1 =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p2 =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
                     if (op == 0x20) {
                         // ADD.N supports a8-a15 and is the shortest direct form:
                         // byte0=(src2<<4)|0xA, byte1=(dst<<4)|src1.
@@ -8759,12 +8763,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39 || op == 0x3A) &&
                     rd < 8 && rs1 < 8 && rs2 < 8) {
-                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
-                    const uint8_t p1_lo = xtensa_nospill_map->phys_lo[rs1];
-                    const uint8_t p1_hi = xtensa_nospill_map->phys_hi[rs1];
-                    const uint8_t p2_lo = xtensa_nospill_map->phys_lo[rs2];
-                    const uint8_t p2_hi = xtensa_nospill_map->phys_hi[rs2];
+                    const uint8_t pd_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t p1_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
                     if (op == 0x39) {
                         emit_or(&ctx, pd_lo, p1_lo, p2_lo);
                         emit_or(&ctx, pd_hi, p1_hi, p2_hi);
@@ -8781,12 +8791,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_nospill_fastpath && op == 0x30 && rd < 8 && rs1 < 8 && rs2 < 8) {
-                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
-                    const uint8_t p1_lo = xtensa_nospill_map->phys_lo[rs1];
-                    const uint8_t p1_hi = xtensa_nospill_map->phys_hi[rs1];
-                    const uint8_t p2_lo = xtensa_nospill_map->phys_lo[rs2];
-                    const uint8_t p2_hi = xtensa_nospill_map->phys_hi[rs2];
+                    const uint8_t pd_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t p1_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
                     // Keep the original first low word for carry detection.
                     // A scratch copy is needed only when the destination aliases it.
                     uint8_t carry_src = p1_lo;
@@ -8849,12 +8865,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_nospill_fastpath && op == 0x31 && rd < 8 && rs1 < 8 && rs2 < 8) {
-                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
-                    const uint8_t p1_lo = xtensa_nospill_map->phys_lo[rs1];
-                    const uint8_t p1_hi = xtensa_nospill_map->phys_hi[rs1];
-                    const uint8_t p2_lo = xtensa_nospill_map->phys_lo[rs2];
-                    const uint8_t p2_hi = xtensa_nospill_map->phys_hi[rs2];
+                    const uint8_t pd_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t p1_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
                     // Preserve both low operands in scratch registers so
                     // in-place destinations cannot destroy the borrow inputs.
                     const uint8_t scratch_a = 8u;
