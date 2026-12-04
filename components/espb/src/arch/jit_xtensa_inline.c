@@ -3991,6 +3991,81 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             hi_map[reg] = hi;
         }
         /*
+         * Calls and helper barriers synchronize every live-through vreg via
+         * Value[]. Their masks may include values that are not direct operands
+         * of the barrier instruction, so materialize the current SSA value for
+         * each such vreg in this instruction's physical view.
+         */
+        uint8_t boundary_save_lo = 0u, boundary_save_hi = 0u;
+        uint8_t boundary_reload_lo = 0u, boundary_reload_hi = 0u;
+        for (uint8_t c = 0; c < map->call_count; ++c) {
+            if (map->calls[c].offset != legacy->insns[i].offset) continue;
+            boundary_save_lo |= map->calls[c].save_lo;
+            boundary_save_hi |= map->calls[c].save_hi;
+            boundary_reload_lo |= map->calls[c].reload_lo;
+            boundary_reload_hi |= map->calls[c].reload_hi;
+        }
+        for (uint16_t bi = 0; bi < map->barrier_count; ++bi) {
+            if (map->barrier_offsets[bi] != legacy->insns[i].offset) continue;
+            boundary_save_lo |= map->barrier_save_lo[bi];
+            boundary_save_hi |= map->barrier_save_hi[bi];
+            boundary_reload_lo |= map->barrier_reload_lo[bi];
+            boundary_reload_hi |= map->barrier_reload_hi[bi];
+        }
+        const uint8_t boundary_lo =
+            (uint8_t)(boundary_save_lo | boundary_reload_lo);
+        const uint8_t boundary_hi =
+            (uint8_t)(boundary_save_hi | boundary_reload_hi);
+        for (uint8_t r = 0; r < register_count && valid; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if (!((boundary_lo | boundary_hi) & bit)) continue;
+            if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
+                ((boundary_hi & bit) &&
+                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
+                uint16_t current_value = ESPB_JIT_IR_NO_VALUE;
+                uint16_t best_def = ESPB_JIT_IR_NO_VALUE;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->value_reg[v] != r) continue;
+                    const uint16_t def = ir->values[v].def_insn;
+                    if (def == ESPB_JIT_IR_NO_VALUE) {
+                        if (current_value == ESPB_JIT_IR_NO_VALUE) {
+                            current_value = v;
+                            best_def = def;
+                        }
+                    } else if (def < i &&
+                               (current_value == ESPB_JIT_IR_NO_VALUE ||
+                                best_def == ESPB_JIT_IR_NO_VALUE ||
+                                def > best_def)) {
+                        current_value = v;
+                        best_def = def;
+                    }
+                }
+                if (current_value == ESPB_JIT_IR_NO_VALUE) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7200u | i);
+                    valid = false;
+                    break;
+                }
+                const uint8_t lo = scratch->physical_map[current_value];
+                const uint8_t hi = scratch->physical_hi[current_value];
+                if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                    ((boundary_hi & bit) &&
+                     hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                    (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
+                     lo_map[r] != lo) ||
+                    (hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
+                     hi_map[r] != hi)) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7210u | i);
+                    valid = false;
+                    break;
+                }
+                lo_map[r] = lo;
+                hi_map[r] = hi;
+            }
+        }
+
+        /*
          * Cross-check the decoded SSA operands/results against the legacy
          * backend's complete read/write masks. Any implicit register use not
          * represented by the SSA record rejects this optional fast path.
