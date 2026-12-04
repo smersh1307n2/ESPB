@@ -3943,8 +3943,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
 
         const bool allocated = espb_xtensa_ssa_allocate_groups(
-            (const uint8_t *)&group_intervals[0].width,
-            group_crosses_call, group_crosses_branch, group_count,
+            group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
             scratch->order, 168u,
