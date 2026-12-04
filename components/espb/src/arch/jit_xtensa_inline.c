@@ -3732,6 +3732,24 @@ static bool xtensa_try_ssa_allocate_map(
         register_count, legacy_map->livein_lo,
         scratch->register_types, scratch->register_widths, &scratch->ws,
         &block_count, &value_count, &ir);
+    if (!ready && scratch->ws.failure_stage == 2u &&
+        (scratch->ws.failure_detail & 0xF000u) == 0x1000u) {
+        const uint16_t bad_insn =
+            (uint16_t)((scratch->ws.failure_detail >> 5) & 0x7Fu);
+        const uint8_t bad_operand =
+            (uint8_t)((scratch->ws.failure_detail >> 3) & 0x3u);
+        const uint8_t bad_reg =
+            (uint8_t)(scratch->ws.failure_detail & 0x7u);
+        if (bad_insn < instruction_count && bad_operand < 3u) {
+            const EspbJitIRDecodedInsn *bad = &legacy->insns[bad_insn].decoded;
+            ESP_LOGI(TAG, "[SSA-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x operand=%u reg=%u operand_width=%u register_width=%u results=%u",
+                     (unsigned)bad_insn, (unsigned)bad->opcode,
+                     (unsigned)bad_operand, (unsigned)bad_reg,
+                     (unsigned)bad->operand_width[bad_operand],
+                     (unsigned)scratch->register_widths[bad_reg],
+                     (unsigned)bad->result_count);
+        }
+    }
     uint8_t reject_stage = ready ? 1u : 0u;
     uint32_t position_count = 0u;
     if (ready) {
