@@ -10641,7 +10641,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                     }
                 }
-                heap_caps_free(direct_callee_map);
+                xtensa_free_nospill_map(direct_callee_map);
                 break;
             }
 
