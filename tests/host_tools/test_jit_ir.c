@@ -1355,7 +1355,7 @@ int main(void)
     /* Xtensa family coloring reuses registers across holes in SSA live ranges. */
     {
         const EspbJitIRLiveInterval ranges[] = {
-            {0u, 2u, 0u, 32u, 0u, 0u},
+            {0u, 4u, 0u, 32u, 0u, 0u},
             {8u, 10u, 0u, 32u, 0u, 0u},
             {3u, 5u, 0u, 32u, 0u, 0u},
             {6u, 7u, 0u, 64u, 0u, 0u}
