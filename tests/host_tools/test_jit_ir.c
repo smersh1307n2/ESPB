@@ -1556,6 +1556,13 @@ int main(void)
             &ir, rpo, 8u, block_pos, 8u, intervals, 32u, &pos_count));
         uint64_t live_scratch[32], live_in[16], live_out[16];
         assert(espb_jit_ir_liveness(&ir, live_scratch, live_in, live_out));
+        uint8_t value_groups[32], group_conflicts[32u * 4u];
+        uint64_t live_temp[4];
+        const uint16_t conflict_stride = (uint16_t)((vcount + 7u) / 8u);
+        for (uint16_t v = 0; v < vcount; ++v) value_groups[v] = (uint8_t)v;
+        assert(espb_jit_ir_build_group_interference(
+            &ir, value_groups, vcount, group_conflicts, conflict_stride,
+            live_scratch, 32u, live_in, live_out, 16u, live_temp, 4u));
         for (uint16_t b = 0; b < bcount; ++b) {
             const uint32_t end_pos = (block_pos[b] + (uint32_t)blocks[b].insn_count + 1u) * 2u;
             uint64_t bits = live_out[b];
@@ -1578,7 +1585,11 @@ int main(void)
         /* Entry arg r2 must stay alive across backedge and never alias r0 or r1 PHIs. */
         const uint16_t r2_arg = ir_insns[3].operand[1];
         for (uint16_t p = 0; p < ir.phi_count; ++p) {
-            assert(phys_lo[ir.phis[p].result] != phys_lo[r2_arg]);
+            const uint16_t phi_result = ir.phis[p].result;
+            assert(phys_lo[phi_result] != phys_lo[r2_arg]);
+            assert(group_conflicts[(size_t)phi_result * conflict_stride +
+                                   (r2_arg >> 3)] &
+                   (uint8_t)(1u << (r2_arg & 7u)));
         }
     }
 
