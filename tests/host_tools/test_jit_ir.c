@@ -1299,6 +1299,34 @@ int main(void)
                 pair_ranges, 2, pair_lo, pair_hi, pair_spills,
                 ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
         }
+        {
+            /* Distinct SSA versions of one bytecode register must coalesce. */
+            const uint8_t value_regs[] = {0u, 0u, 1u, 1u};
+            uint8_t version_lo[] = {3u, 3u, 4u, 4u};
+            uint8_t version_hi[] = {
+                ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_PHYS, 5u, 5u
+            };
+            uint16_t version_spills[4] = {
+                ESPB_XTENSA_SSA_NO_SPILL, ESPB_XTENSA_SSA_NO_SPILL,
+                ESPB_XTENSA_SSA_NO_SPILL, ESPB_XTENSA_SSA_NO_SPILL
+            };
+            uint8_t register_lo[2], register_hi[2];
+            assert(espb_xtensa_ssa_coalesce_register_versions(
+                value_regs, version_lo, version_hi, version_spills, 4u, 2u,
+                register_lo, register_hi, 2u));
+            assert(register_lo[0] == 3u &&
+                   register_hi[0] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(register_lo[1] == 4u && register_hi[1] == 5u);
+            version_lo[1] = 6u;
+            assert(!espb_xtensa_ssa_coalesce_register_versions(
+                value_regs, version_lo, version_hi, version_spills, 4u, 2u,
+                register_lo, register_hi, 2u));
+            version_lo[1] = 3u;
+            version_spills[3] = 0u;
+            assert(!espb_xtensa_ssa_coalesce_register_versions(
+                value_regs, version_lo, version_hi, version_spills, 4u, 2u,
+                register_lo, register_hi, 2u));
+        }
     }
 
     /* Compact dominators scale past one 64-bit frontier word. */
