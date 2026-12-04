@@ -374,7 +374,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
                 (degree == selected_degree &&
                  group_intervals[g].width > group_intervals[selected].width) ||
                 (degree == selected_degree &&
-                 group_widths[g] == group_widths[selected] &&
+                 group_intervals[g].width == group_intervals[selected].width &&
                  group_crosses_call[g] > group_crosses_call[selected])) {
                 selected = (int)g;
                 selected_degree = degree;
