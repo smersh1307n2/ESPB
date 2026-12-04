@@ -3700,6 +3700,16 @@ static bool xtensa_try_ssa_allocate_map(
                         if (branch) scratch->crosses_branch[v] = 1u;
                     }
                 }
+                /* The branch condition itself must not occupy a8: it is the
+                   backend's branch-expansion scratch even when it dies here. */
+                if (branch) {
+                    for (uint8_t op = 0; op < ir.insns[index].operand_count; ++op) {
+                        const uint16_t value = ir.insns[index].operand[op];
+                        if (value >= value_count) { ready = false; break; }
+                        scratch->crosses_branch[value] = 1u;
+                    }
+                }
+                if (!ready) break;
             }
         }
     }
