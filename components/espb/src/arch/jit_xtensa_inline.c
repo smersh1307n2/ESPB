@@ -3871,8 +3871,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) &&
-                lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS)
+                lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                if (out_failure_detail)
+                    *out_failure_detail = (uint16_t)(0x7100u | (i & 0xFFu));
                 valid = false;
+            }
             if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
@@ -3883,6 +3886,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     if (!valid) {
+        if (out_failure_detail && *out_failure_detail == 0u)
+            *out_failure_detail = 0x7FFFu;
         heap_caps_free(insn_maps);
         return false;
     }
