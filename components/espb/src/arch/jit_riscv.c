@@ -3538,7 +3538,7 @@ static bool jit_riscv_try_compile_ssa_native(
                             if (sc->intervals[ev].width == 64u) {
                                 const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
                                 if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
-                            } else if (sc->register_widths[0] == 64u) {
+                            } else {
                                 emit_addi_phys(ctx, 11, 0, 0);
                             }
                             const uint32_t j_off = (uint32_t)ctx->offset;
