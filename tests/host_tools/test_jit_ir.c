@@ -1236,18 +1236,20 @@ int main(void)
         assert(espb_xtensa_ssa_build_pool(
             true, false, false, false, pool, 13, &pool_count,
             &preserved, &branch_scratch));
-        assert(pool_count == 13u);
+        assert(pool_count == 12u);
         assert((preserved & (UINT32_C(1) << 3)) != 0u);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
-        for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
+        for (uint8_t p = 0; p < pool_count; ++p)
+            assert(pool[p] != 6u && pool[p] != 11u);
 
         /* Leaf SSA allocation must also keep a6 reserved for Value[]. */
         assert(espb_xtensa_ssa_build_pool(
             false, true, false, true, pool, 13, &pool_count,
             &preserved, &branch_scratch));
-        assert(pool_count == 11u);
+        assert(pool_count == 10u);
         assert((preserved & (UINT32_C(1) << 6)) == 0u);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
+        for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 11u);
         for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
         assert(espb_xtensa_ssa_build_pool(
             true, false, false, false, pool, 13, &pool_count,
