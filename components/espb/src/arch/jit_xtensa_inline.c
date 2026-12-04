@@ -3905,6 +3905,29 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->value_reg[value] = (uint8_t)reg;
         }
     }
+    if (ready) {
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir.phis[p];
+            if (phi->result >= value_count ||
+                !(ir.values[phi->result].flags & ESPB_JIT_IR_VALUE_WIDTH64))
+                continue;
+            const uint8_t reg = scratch->value_reg[phi->result];
+            if (reg >= register_count) { ready = false; break; }
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const uint16_t input = ir.phi_inputs[phi->first_input + k].value;
+                if (input >= value_count) { ready = false; break; }
+                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
+                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
+                if (!(legacy_map->high_clear_mask & (uint8_t)(1u << reg))) {
+                    ESP_LOGI(TAG, "[SSA-PHI-REJECT] Xtensa func=%u phi=%u reg=%u reason=i32_input_without_high_clear",
+                             (unsigned)func_idx, (unsigned)p, (unsigned)reg);
+                    ready = false;
+                    break;
+                }
+            }
+            if (!ready) break;
+        }
+    }
     if (ready) reject_stage = 3u;
 
     /*
