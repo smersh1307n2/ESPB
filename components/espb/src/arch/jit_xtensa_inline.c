@@ -3657,11 +3657,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint8_t branch = legacy->insns[i].decoded.branch_kind;
         if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
+            const uint8_t opcode = legacy->insns[i].decoded.opcode;
+            /* Return terminators are ABI observations, not SSA block bodies. */
+            if (branch == 3u &&
+                (opcode == 0x0Fu || opcode == 0x02u || opcode == 0x03u))
+                continue;
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1100u | i);
             return false;
         }
-        const uint8_t branch = legacy->insns[i].decoded.branch_kind;
         if (branch == 1u || branch == 2u) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1200u | i);
             return false;
@@ -3789,9 +3794,56 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
-        const EspbJitIRInsn *in = &ir->insns[i];
         uint8_t *lo_map = &insn_maps[(size_t)i * 16u];
         uint8_t *hi_map = lo_map + 8u;
+        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
+            /* Resolve a terminal return from the last SSA definition of v0. */
+            const uint8_t return_reg = (d->operand_count != 0u)
+                ? d->operand_reg[0] : 0u;
+            uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
+            uint16_t best_def = 0u;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->value_reg[v] != return_reg) continue;
+                const uint16_t def = ir->values[v].def_insn;
+                if (return_value == ESPB_JIT_IR_NO_VALUE ||
+                    (def != ESPB_JIT_IR_NO_VALUE &&
+                     (best_def == ESPB_JIT_IR_NO_VALUE || def > best_def))) {
+                    return_value = v;
+                    best_def = def;
+                }
+            }
+            if (return_reg >= register_count ||
+                return_value == ESPB_JIT_IR_NO_VALUE) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
+                valid = false;
+                break;
+            }
+            const uint8_t lo = scratch->physical_map[return_value];
+            const uint8_t hi = scratch->physical_hi[return_value];
+            if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                (d->operand_count != 0u && d->operand_width[0] == 64u &&
+                 hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                lo >= 16u ||
+                (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6310u | i);
+                valid = false;
+                break;
+            }
+            lo_map[return_reg] = lo;
+            hi_map[return_reg] = hi;
+            const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+            const uint8_t bit = (uint8_t)(1u << return_reg);
+            if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) == 0u ||
+                ((legacy_insn->read_hi | legacy_insn->write_hi) & bit &&
+                 hi == ESPB_XTENSA_SSA_NO_PHYS)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
+                valid = false;
+                break;
+            }
+            map->ssa_insn_offsets[i] = legacy->insns[i].offset;
+            continue;
+        }
+        const EspbJitIRInsn *in = &ir->insns[i];
         if (d->operand_count != in->operand_count ||
             d->result_count > 2u || d->operand_count > 3u) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6000u | i);
