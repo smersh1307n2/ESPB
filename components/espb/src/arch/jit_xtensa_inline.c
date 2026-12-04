@@ -4298,13 +4298,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
                 uint16_t prior_value = ESPB_JIT_IR_NO_VALUE;
-                for (uint8_t prior = 0; prior < op; ++prior) {
+                for (uint8_t prior = 0; prior < d->operand_count; ++prior) {
                     if (d->operand_reg[prior] == reg) {
                         prior_value = in->operand[prior];
                         break;
                     }
                 }
-                ESP_LOGI(TAG, "[SSA-MAP-CONFLICT] insn=%u opcode=0x%02x reg=%u prior_value=%u prior_phys=%u/%u value=%u phys=%u/%u",
+                ESP_LOGI(TAG, "[SSA-RESULT-MAP-CONFLICT] insn=%u opcode=0x%02x reg=%u source_value=%u source_phys=%u/%u result_value=%u result_phys=%u/%u",
                          (unsigned)i, (unsigned)d->opcode, (unsigned)reg,
                          (unsigned)prior_value, (unsigned)lo_map[reg],
                          (unsigned)hi_map[reg], (unsigned)value,
