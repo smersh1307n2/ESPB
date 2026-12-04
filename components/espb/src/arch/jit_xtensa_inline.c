@@ -3693,13 +3693,18 @@ static bool xtensa_try_ssa_allocate_map(
                              (unsigned)i, (unsigned)d->opcode, (unsigned)op,
                              (unsigned)d->operand_reg[op],
                              (unsigned)d->operand_width[op], (unsigned)register_count);
-            for (uint8_t def = 0; def < d->result_count; ++def)
+            for (uint8_t def = 0; def < d->result_count; ++def) {
                 if (d->result_reg[def] >= register_count ||
                     (d->result_width[def] != 32u && d->result_width[def] != 64u))
                     ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u result=%u reg=%u width=%u regs=%u",
                              (unsigned)i, (unsigned)d->opcode, (unsigned)def,
                              (unsigned)d->result_reg[def],
                              (unsigned)d->result_width[def], (unsigned)register_count);
+                if (def != 0u && d->result_reg[def] == d->result_reg[0])
+                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa duplicate-result insn=%u opcode=%u reg=%u results=%u",
+                             (unsigned)i, (unsigned)d->opcode,
+                             (unsigned)d->result_reg[0], (unsigned)d->result_count);
+            }
         }
     }
     bool ready = espb_jit_ir_build_ssa_strided(
