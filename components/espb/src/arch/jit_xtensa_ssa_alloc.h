@@ -352,6 +352,171 @@ static inline bool espb_xtensa_ssa_coalesce_register_versions(
     return true;
 }
 
+/*
+ * Allocate bytecode-register families without collapsing their disjoint SSA
+ * live ranges into one convex interval. The emitter still requires one GPR
+ * pair per bytecode register, but two different families may reuse a pair
+ * when none of their SSA versions are simultaneously live. This preserves
+ * the no-PHI-copy bridge while avoiding false pressure caused by holes in a
+ * family's live-range union.
+ *
+ * The family conflict graph is bounded by the current eight-register Xtensa
+ * bridge. Each edge means at least one pair of SSA versions has overlapping
+ * inclusive live intervals. Families are colored in descending degree order.
+ */
+static inline bool espb_xtensa_ssa_allocate_families(
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *value_family,
+    const EspbJitIRLiveInterval *family_intervals, uint8_t family_count,
+    const uint8_t *family_crosses_call,
+    const uint8_t *family_crosses_branch,
+    const uint8_t *physical_pool, uint8_t pool_count,
+    uint32_t call_preserved_mask, uint32_t branch_scratch_mask,
+    uint16_t *order, uint16_t order_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint8_t *conflicts, uint16_t conflict_capacity,
+    uint32_t *out_used_preserved)
+{
+    if (out_used_preserved) *out_used_preserved = 0u;
+    if (!out_used_preserved || family_count == 0u || family_count > 8u ||
+        (value_count && (!intervals || !value_family)) ||
+        !family_intervals || !family_crosses_call || !family_crosses_branch ||
+        !physical_pool || pool_count == 0u || pool_count > 16u ||
+        !order || order_capacity < family_count ||
+        !physical_lo || !physical_hi || physical_capacity < family_count ||
+        !conflicts || conflict_capacity < family_count)
+        return false;
+
+    uint32_t pool_mask = 0u;
+    for (uint8_t p = 0; p < pool_count; ++p) {
+        const uint8_t reg = physical_pool[p];
+        if (reg >= 16u || (pool_mask & (UINT32_C(1) << reg))) return false;
+        pool_mask |= UINT32_C(1) << reg;
+    }
+    if ((call_preserved_mask | branch_scratch_mask) & ~pool_mask)
+        return false;
+
+    for (uint8_t f = 0; f < family_count; ++f) {
+        if ((family_intervals[f].width != 32u &&
+             family_intervals[f].width != 64u) ||
+            family_crosses_call[f] > 1u || family_crosses_branch[f] > 1u)
+            return false;
+        conflicts[f] = 0u;
+        physical_lo[f] = ESPB_XTENSA_SSA_NO_PHYS;
+        physical_hi[f] = ESPB_XTENSA_SSA_NO_PHYS;
+        order[f] = f;
+    }
+
+    for (uint16_t a = 0; a < value_count; ++a) {
+        const uint8_t fa = value_family[a];
+        if (fa >= family_count ||
+            intervals[a].first > intervals[a].last ||
+            (intervals[a].width != 32u && intervals[a].width != 64u))
+            return false;
+        for (uint16_t b = (uint16_t)(a + 1u); b < value_count; ++b) {
+            const uint8_t fb = value_family[b];
+            if (fb >= family_count) return false;
+            if (fa == fb) continue;
+            if (intervals[a].first <= intervals[b].last &&
+                intervals[b].first <= intervals[a].last) {
+                conflicts[fa] |= (uint8_t)(1u << fb);
+                conflicts[fb] |= (uint8_t)(1u << fa);
+            }
+        }
+    }
+
+    uint8_t assigned = 0u;
+    uint32_t used_preserved = 0u;
+    for (uint8_t step = 0; step < family_count; ++step) {
+        int selected = -1;
+        uint8_t selected_degree = 0u;
+        for (uint8_t f = 0; f < family_count; ++f) {
+            if (assigned & (uint8_t)(1u << f)) continue;
+            uint8_t degree = 0u;
+            uint8_t neighbors = conflicts[f];
+            while (neighbors) {
+                degree = (uint8_t)(degree + (neighbors & 1u));
+                neighbors >>= 1;
+            }
+            if (selected < 0 || degree > selected_degree ||
+                (degree == selected_degree &&
+                 family_intervals[f].width > family_intervals[selected].width) ||
+                (degree == selected_degree &&
+                 family_intervals[f].width == family_intervals[selected].width &&
+                 family_crosses_call[f] > family_crosses_call[selected])) {
+                selected = (int)f;
+                selected_degree = degree;
+            }
+        }
+        if (selected < 0) return false;
+        const uint8_t family = (uint8_t)selected;
+        order[step] = family;
+
+        uint32_t blocked = 0u;
+        uint8_t neighbors = conflicts[family] & assigned;
+        for (uint8_t other = 0; other < family_count; ++other) {
+            if (!(neighbors & (uint8_t)(1u << other))) continue;
+            blocked |= UINT32_C(1) << physical_lo[other];
+            if (physical_hi[other] != ESPB_XTENSA_SSA_NO_PHYS)
+                blocked |= UINT32_C(1) << physical_hi[other];
+        }
+
+        const uint8_t needed = family_intervals[family].width == 64u ? 2u : 1u;
+        uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
+                             ESPB_XTENSA_SSA_NO_PHYS};
+        bool found = false;
+        for (uint8_t pass = 0u; pass < 2u && !found; ++pass) {
+            uint8_t count = 0u;
+            for (uint8_t p = 0; p < pool_count && count < needed; ++p) {
+                const uint8_t reg = physical_pool[p];
+                const uint32_t bit = UINT32_C(1) << reg;
+                const bool preserved = (call_preserved_mask & bit) != 0u;
+                if (blocked & bit) continue;
+                if (family_crosses_branch[family] &&
+                    (branch_scratch_mask & bit)) continue;
+                if (family_crosses_call[family]) {
+                    if (pass == 0u && !preserved) continue;
+                    if (pass == 1u && preserved) continue;
+                } else {
+                    if (pass == 0u && preserved) continue;
+                    if (pass == 1u && !preserved) continue;
+                }
+                chosen[count++] = reg;
+            }
+            if (count >= needed) found = true;
+        }
+        if (!found) return false;
+        physical_lo[family] = chosen[0];
+        if (needed == 2u) physical_hi[family] = chosen[1];
+        if (call_preserved_mask & (UINT32_C(1) << chosen[0]))
+            used_preserved |= UINT32_C(1) << chosen[0];
+        if (needed == 2u &&
+            (call_preserved_mask & (UINT32_C(1) << chosen[1])))
+            used_preserved |= UINT32_C(1) << chosen[1];
+        assigned |= (uint8_t)(1u << family);
+    }
+
+    /* Final graph-color validation: every interfering family has disjoint pairs. */
+    for (uint8_t a = 0; a < family_count; ++a) {
+        if (physical_lo[a] == ESPB_XTENSA_SSA_NO_PHYS ||
+            (family_intervals[a].width == 64u &&
+             (physical_hi[a] == ESPB_XTENSA_SSA_NO_PHYS ||
+              physical_hi[a] == physical_lo[a])))
+            return false;
+        for (uint8_t b = (uint8_t)(a + 1u); b < family_count; ++b) {
+            if (!(conflicts[a] & (uint8_t)(1u << b))) continue;
+            const uint8_t regs_a[2] = {physical_lo[a], physical_hi[a]};
+            const uint8_t regs_b[2] = {physical_lo[b], physical_hi[b]};
+            for (uint8_t x = 0; x < 2u; ++x)
+                for (uint8_t y = 0; y < 2u; ++y)
+                    if (regs_a[x] != ESPB_XTENSA_SSA_NO_PHYS &&
+                        regs_a[x] == regs_b[y]) return false;
+        }
+    }
+    *out_used_preserved = used_preserved;
+    return true;
+}
+
 /* Construct the physical pool from Xtensa call/scratch requirements. */
 static inline bool espb_xtensa_ssa_build_pool(
     bool has_calls, bool reserve_a2, bool reserve_a8, bool reserve_a9,
