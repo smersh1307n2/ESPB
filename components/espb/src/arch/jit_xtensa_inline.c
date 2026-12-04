@@ -3633,6 +3633,23 @@ typedef struct {
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
                "bounded Xtensa SSA allocation scratch exceeds 16 KiB");
 
+static bool xtensa_ssa_block_dominates(
+    uint16_t dominator, uint16_t block, const uint16_t *idom,
+    uint16_t block_count)
+{
+    if (dominator == ESPB_JIT_IR_NO_BLOCK) return true;
+    if (dominator >= block_count || block >= block_count || !idom)
+        return false;
+    for (uint16_t step = 0; step < block_count; ++step) {
+        if (block == dominator) return true;
+        const uint16_t parent = idom[block];
+        if (parent == block || parent == ESPB_JIT_IR_NO_BLOCK ||
+            parent >= block_count) break;
+        block = parent;
+    }
+    return false;
+}
+
 /*
  * First per-value emission step: straight-line, helper-free functions have
  * no PHI edges to reconcile. Allocate every SSA value independently, then
@@ -3833,32 +3850,39 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 break;
             }
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
-            uint16_t best_def = ESPB_JIT_IR_NO_VALUE;
             for (uint16_t v = 0; v < ir->value_count; ++v) {
                 if (scratch->value_reg[v] != return_reg) continue;
                 const uint16_t def_block = ir->values[v].def_block;
-                bool dominates_return = (def_block == ESPB_JIT_IR_NO_BLOCK);
-                uint16_t cursor = return_block;
-                for (uint16_t step = 0;
-                     !dominates_return && cursor != ESPB_JIT_IR_NO_BLOCK &&
-                     cursor < ir->block_count && step < ir->block_count; ++step) {
-                    if (cursor == def_block) {
-                        dominates_return = true;
-                        break;
-                    }
-                    const uint16_t parent = scratch->idom[cursor];
-                    if (parent == cursor || parent == ESPB_JIT_IR_NO_BLOCK) break;
-                    cursor = parent;
-                }
-                if (!dominates_return) continue;
-                const uint16_t def = ir->values[v].def_insn;
-                if (return_value == ESPB_JIT_IR_NO_VALUE ||
-                    (def != ESPB_JIT_IR_NO_VALUE &&
-                     (best_def == ESPB_JIT_IR_NO_VALUE || def > best_def))) {
+                if (!xtensa_ssa_block_dominates(
+                        def_block, return_block, scratch->idom,
+                        ir->block_count))
+                    continue;
+                if (return_value == ESPB_JIT_IR_NO_VALUE) {
                     return_value = v;
-                    best_def = def;
+                    continue;
+                }
+                const uint16_t current_block = ir->values[return_value].def_block;
+                const uint16_t def = ir->values[v].def_insn;
+                const uint16_t current_def = ir->values[return_value].def_insn;
+                if (def_block == current_block) {
+                    if (def != ESPB_JIT_IR_NO_VALUE &&
+                        (current_def == ESPB_JIT_IR_NO_VALUE || def > current_def))
+                        return_value = v;
+                } else if (xtensa_ssa_block_dominates(
+                               current_block, def_block, scratch->idom,
+                               ir->block_count)) {
+                    /* The candidate is defined deeper on the dominator chain. */
+                    return_value = v;
+                } else if (!xtensa_ssa_block_dominates(
+                               def_block, current_block, scratch->idom,
+                               ir->block_count)) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x6340u | i);
+                    valid = false;
+                    break;
                 }
             }
+            if (!valid) break;
             if (return_reg >= register_count ||
                 return_value == ESPB_JIT_IR_NO_VALUE) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
