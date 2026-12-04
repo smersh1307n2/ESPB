@@ -1241,6 +1241,15 @@ int main(void)
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
         for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
 
+        /* Leaf SSA allocation must also keep a6 reserved for Value[]. */
+        assert(espb_xtensa_ssa_build_pool(
+            false, true, false, true, pool, 13, &pool_count,
+            &preserved, &branch_scratch));
+        assert(pool_count == 11u);
+        assert((preserved & (UINT32_C(1) << 6)) == 0u);
+        assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
+        for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
+
         const EspbJitIRLiveInterval ranges[] = {
             {0, 10, 1, 32, 0, 0}, {1, 3, 1, 32, 0, 0}
         };
