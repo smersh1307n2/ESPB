@@ -1838,7 +1838,7 @@ static inline bool espb_jit_ir_build_phi_layout(
  * All workspaces are caller-owned; no recursion or dynamic allocation.
  */
 #define ESPB_JIT_IR_RENAME_FAIL(code) do { if (failure_detail) *failure_detail = (code); return false; } while (0)
-static inline bool espb_jit_ir_rename_registers(
+static inline bool espb_jit_ir_rename_registers_ex(
     EspbJitIRBlock *blocks, uint16_t block_count,
     EspbJitIRInsn *insns, const EspbJitIRInsnSemantics *semantics,
     uint16_t insn_count, bool per_definition_width,
@@ -2041,6 +2041,28 @@ static inline bool espb_jit_ir_rename_registers(
     };
     if (!espb_jit_ir_validate(out_ir)) ESPB_JIT_IR_RENAME_FAIL(99u);
     return true;
+}
+
+static inline bool espb_jit_ir_rename_registers(
+    EspbJitIRBlock *blocks, uint16_t block_count,
+    EspbJitIRInsn *insns, uint16_t insn_count,
+    EspbJitIRPhi *phis, uint16_t phi_count,
+    EspbJitIRPhiInput *phi_inputs, uint16_t phi_input_capacity,
+    EspbJitIRValue *values, uint16_t value_capacity,
+    uint8_t register_count, uint16_t argument_mask,
+    const uint8_t *register_types, const uint8_t *register_widths,
+    const uint16_t *idom,
+    uint16_t *phi_regs, uint16_t *current,
+    uint16_t *out_values, uint8_t *processed,
+    uint16_t *out_value_count, EspbJitIR *out_ir,
+    uint16_t *failure_detail)
+{
+    return espb_jit_ir_rename_registers_ex(
+        blocks, block_count, insns, NULL, insn_count, false,
+        phis, phi_count, phi_inputs, phi_input_capacity,
+        values, value_capacity, register_count, argument_mask,
+        register_types, register_widths, idom, phi_regs, current,
+        out_values, processed, out_value_count, out_ir, failure_detail);
 }
 
 #undef ESPB_JIT_IR_RENAME_FAIL
@@ -2361,7 +2383,7 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
     if (first_phi != phi_count) return false;
 
     ws->failure_stage = 9u;
-    if (!espb_jit_ir_rename_registers(
+    if (!espb_jit_ir_rename_registers_ex(
             ws->blocks, block_count, ws->insns, ws->semantics,
             instruction_count, per_definition_width,
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
