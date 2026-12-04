@@ -3644,26 +3644,37 @@ _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
 static bool xtensa_try_ssa_allocate_per_insn_map(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
     uint8_t register_count, const EspbJitIR *ir,
-    XtensaSsaAnalysisScratch *scratch, XtensaNoSpillMap *map)
+    XtensaSsaAnalysisScratch *scratch, XtensaNoSpillMap *map,
+    uint16_t *out_failure_detail)
 {
+    if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
         instruction_count > 64u || register_count == 0u || register_count > 8u ||
         ir->block_count != 1u || ir->phi_count != 0u ||
-        map->call_count != 0u || map->barrier_count != 0u)
+        map->call_count != 0u || map->barrier_count != 0u) {
+        if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
+    }
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
-        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK)
+        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1100u | i);
             return false;
+        }
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
-        if (branch == 1u || branch == 2u) return false;
+        if (branch == 1u || branch == 2u) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1200u | i);
+            return false;
+        }
     }
 
     uint32_t position_count = 0u;
     if (!espb_jit_ir_build_rpo_subslot_intervals(
             ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 168u, &position_count))
+            scratch->intervals, 168u, &position_count)) {
+        if (out_failure_detail) *out_failure_detail = 0x2000u;
         return false;
+    }
     (void)position_count;
 
     uint8_t force_pair_mask =
@@ -3682,7 +3693,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(scratch->crosses_branch, 0, sizeof(scratch->crosses_branch));
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t reg = scratch->value_reg[v];
-        if (reg >= register_count) return false;
+        if (reg >= register_count) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x3000u | v);
+            return false;
+        }
         if (force_pair_mask & (uint8_t)(1u << reg))
             scratch->intervals[v].width = 64u;
     }
@@ -3691,8 +3705,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t call_preserved = 0u, branch_scratch = 0u;
     if (!espb_xtensa_ssa_build_pool(
             false, true, map->reserve_a8 != 0u, true,
-            pool, 13u, &pool_count, &call_preserved, &branch_scratch))
+            pool, 13u, &pool_count, &call_preserved, &branch_scratch)) {
+        if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
+    }
 
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
@@ -3708,13 +3724,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             scratch->intervals, ir->value_count,
             scratch->physical_map, scratch->physical_hi,
             scratch->spill_slots,
-            ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL))
+            ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL)) {
+        if (out_failure_detail) *out_failure_detail = 0x4100u;
         return false;
+    }
     (void)used_preserved;
 
     uint8_t *insn_maps = (uint8_t *)heap_caps_malloc(
         (size_t)instruction_count * 16u, MALLOC_CAP_8BIT);
-    if (!insn_maps) return false;
+    if (!insn_maps) {
+        if (out_failure_detail) *out_failure_detail = 0x4200u;
+        return false;
+    }
     memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS,
            (size_t)instruction_count * 16u);
 
@@ -3736,6 +3757,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         if (arg_value == ESPB_JIT_IR_NO_VALUE ||
             scratch->physical_map[arg_value] == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5000u | r);
             valid = false;
             break;
         }
@@ -3743,11 +3765,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         entry_hi[r] = scratch->physical_hi[arg_value];
         if ((map->livein_hi & bit) &&
             entry_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5100u | r);
             valid = false;
             break;
         }
         const uint8_t phys = entry_lo[r];
         if (phys < 3u || phys > 15u || livein_phys[phys]) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | r);
             valid = false;
             break;
         }
@@ -3755,6 +3779,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (map->livein_hi & bit) {
             const uint8_t high = entry_hi[r];
             if (high < 3u || high > 15u || livein_phys[high]) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5300u | r);
                 valid = false;
                 break;
             }
@@ -3769,6 +3794,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *hi_map = lo_map + 8u;
         if (d->operand_count != in->operand_count ||
             d->result_count > 2u || d->operand_count > 3u) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6000u | i);
             valid = false;
             break;
         }
@@ -3776,6 +3802,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const uint8_t reg = d->operand_reg[op];
             const uint16_t value = in->operand[op];
             if (reg >= register_count || value >= ir->value_count) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6100u | i);
                 valid = false;
                 break;
             }
@@ -3786,6 +3813,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  hi == ESPB_XTENSA_SSA_NO_PHYS) ||
                 lo >= 16u ||
                 (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6110u | i);
                 valid = false;
                 break;
             }
@@ -3793,6 +3821,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6120u | i);
                 valid = false;
                 break;
             }
@@ -3805,6 +3834,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
                     in->result2 : ESPB_JIT_IR_NO_VALUE);
             if (reg >= register_count || value >= ir->value_count) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6200u | i);
                 valid = false;
                 break;
             }
@@ -3817,6 +3847,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  hi == ESPB_XTENSA_SSA_NO_PHYS) ||
                 lo >= 16u ||
                 (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6210u | i);
                 valid = false;
                 break;
             }
@@ -3824,6 +3855,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6220u | i);
                 valid = false;
                 break;
             }
@@ -3842,8 +3874,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS)
                 valid = false;
             if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
-                hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)
+                hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
                 valid = false;
+            }
         }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
     }
@@ -3858,6 +3892,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const uint8_t lo = scratch->physical_map[v];
         const uint8_t hi = scratch->physical_hi[v];
         if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x8000u | v);
             heap_caps_free(insn_maps);
             return false;
         }
@@ -4194,9 +4229,10 @@ static bool xtensa_try_ssa_allocate_map(
      */
     if (ready && block_count == 1u && ir.phi_count == 0u &&
         legacy_map->call_count == 0u && legacy_map->barrier_count == 0u) {
+        uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
-                scratch, legacy_map)) {
+                scratch, legacy_map, &per_value_failure)) {
             ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=0 calls=0 barriers=0 spills=0 phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
@@ -4204,6 +4240,8 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(scratch);
             return true;
         }
+        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x",
+                 (unsigned)func_idx, (unsigned)per_value_failure);
         /* The family allocator below consumes coarse RPO intervals. */
         ready = espb_jit_ir_build_rpo_live_intervals(
             &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
