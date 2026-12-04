@@ -3660,7 +3660,18 @@ static bool xtensa_try_ssa_allocate_map(
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         for (uint8_t op = 0; op < d->operand_count && op < 3u; ++op) {
             const uint8_t reg = d->operand_reg[op];
-            if (reg < register_count && d->operand_width[op] == 64u)
+            /*
+             * END/return bytecodes expose the ABI's two return words through
+             * v0 even when the actual bytecode result is I32. This is only a
+             * boundary observation; it must not widen the logical SSA value.
+             * The shared width validator already permits this exact case.
+             */
+            const bool abi_i32_return_observation =
+                (reg == 0u && d->operand_width[op] == 64u &&
+                 (d->opcode == 0x0Fu || d->opcode == 0x02u ||
+                  d->opcode == 0x03u));
+            if (reg < register_count && d->operand_width[op] == 64u &&
+                !abi_i32_return_observation)
                 scratch->register_widths[reg] = 64u;
         }
         for (uint8_t def = 0; def < d->result_count && def < 2u; ++def) {
