@@ -4084,6 +4084,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
                 valid = false;
             }
+            if (legacy_insn->write_lo & bit) {
+                bool has_result = false;
+                for (uint8_t def = 0; def < d->result_count; ++def)
+                    if (d->result_reg[def] == r) has_result = true;
+                if (!has_result) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7300u | i);
+                    valid = false;
+                }
+            }
         }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
     }
