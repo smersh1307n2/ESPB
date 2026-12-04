@@ -4440,9 +4440,11 @@ static bool xtensa_try_ssa_allocate_map(
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=0 calls=0 barriers=0 spills=0 phys=%u",
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=0 calls=%u barriers=%u spills=0 phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
+                     (unsigned)legacy_map->call_count,
+                     (unsigned)legacy_map->barrier_count,
                      (unsigned)legacy_map->phys_count);
             heap_caps_free(scratch);
             return true;
