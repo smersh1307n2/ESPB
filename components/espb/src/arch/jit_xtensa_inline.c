@@ -3953,7 +3953,6 @@ static bool xtensa_try_ssa_allocate_map(
                 if (family_count >= register_count) { ready = false; break; }
                 family = family_count++;
                 scratch->reg_family[reg] = family;
-                scratch->family_regs[family] = reg;
                 scratch->family_intervals[family] = scratch->intervals[v];
                 /*
                  * The bytecode-register map also has to represent ABI live-in
