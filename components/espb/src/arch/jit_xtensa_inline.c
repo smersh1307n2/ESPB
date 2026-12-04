@@ -6560,6 +6560,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
             }
         }
+        /*
+         * Install the current SSA-value locations before either barrier
+         * synchronization or opcode emission consumes the bytecode map.
+         */
+        /*
+         * Direct SSA mode changes the physical view at every bytecode
+         * instruction. The entry view was used by the prologue; each opcode
+         * now sees the locations of its exact SSA operands and definitions.
+         */
+        if (xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_insn_phys_maps) {
+            bool found_ssa_map = false;
+            for (uint8_t si = 0; si < xtensa_nospill_map->ssa_insn_count; ++si) {
+                if (xtensa_nospill_map->ssa_insn_offsets[si] != (uint16_t)last_off)
+                    continue;
+                const uint8_t *ssa_map =
+                    &xtensa_nospill_map->ssa_insn_phys_maps[(size_t)si * 16u];
+                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 8u);
+                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 8u, 8u);
+                found_ssa_map = true;
+                break;
+            }
+            if (!found_ssa_map) {
+                ESP_LOGE(TAG, "[SSA-EMIT-MAP] missing instruction map func=%u bc=%u",
+                         (unsigned)func_idx, (unsigned)last_off);
+                ctx.error = true;
+                break;
+            }
+        }
+
         if (xtensa_nospill_barrier) {
             if (xtensa_nospill_barrier_index == 0xFFFFu) { ctx.error = true; }
             else {
@@ -6600,32 +6630,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         // (runtime trace disabled)
-
-        /*
-         * Direct SSA mode changes the physical view at every bytecode
-         * instruction. The entry view was used by the prologue; each opcode
-         * now sees the locations of its exact SSA operands and definitions.
-         */
-        if (xtensa_nospill_fastpath &&
-            xtensa_nospill_map->ssa_insn_phys_maps) {
-            bool found_ssa_map = false;
-            for (uint8_t si = 0; si < xtensa_nospill_map->ssa_insn_count; ++si) {
-                if (xtensa_nospill_map->ssa_insn_offsets[si] != (uint16_t)last_off)
-                    continue;
-                const uint8_t *ssa_map =
-                    &xtensa_nospill_map->ssa_insn_phys_maps[(size_t)si * 16u];
-                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 8u);
-                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 8u, 8u);
-                found_ssa_map = true;
-                break;
-            }
-            if (!found_ssa_map) {
-                ESP_LOGE(TAG, "[SSA-EMIT-MAP] missing instruction map func=%u bc=%u",
-                         (unsigned)func_idx, (unsigned)last_off);
-                ctx.error = true;
-                break;
-            }
-        }
 
         switch (op) {
             case 0x00: // NOP
