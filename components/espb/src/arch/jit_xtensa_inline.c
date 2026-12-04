@@ -3730,7 +3730,7 @@ static bool xtensa_try_ssa_allocate_map(
     uint32_t position_count = 0u;
     if (ready) {
         ready = espb_jit_ir_build_rpo_live_intervals(
-            &ir, scratch->insn_to_block, 64u, scratch->block_positions, 64u,
+            &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
             scratch->intervals, 168u, &position_count);
         if (!ready) {
             ESP_LOGI(TAG, "[SSA-INTERVAL-FAIL] Xtensa blocks=%u values=%u",
@@ -3738,7 +3738,7 @@ static bool xtensa_try_ssa_allocate_map(
             for (uint16_t b = 0; b < block_count; ++b) {
                 const EspbJitIRBlock *block = &scratch->blocks[b];
                 ESP_LOGI(TAG, "[SSA-INTERVAL-BLOCK] b=%u rpo=%u first=%u count=%u phis=%u+%u",
-                         (unsigned)b, (unsigned)scratch->insn_to_block[b],
+                         (unsigned)b, (unsigned)scratch->rpo_index[b],
                          (unsigned)block->first_insn, (unsigned)block->insn_count,
                          (unsigned)block->first_phi, (unsigned)block->phi_count);
             }
