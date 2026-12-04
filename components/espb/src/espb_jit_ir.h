@@ -1840,7 +1840,8 @@ static inline bool espb_jit_ir_build_phi_layout(
 #define ESPB_JIT_IR_RENAME_FAIL(code) do { if (failure_detail) *failure_detail = (code); return false; } while (0)
 static inline bool espb_jit_ir_rename_registers(
     EspbJitIRBlock *blocks, uint16_t block_count,
-    EspbJitIRInsn *insns, uint16_t insn_count,
+    EspbJitIRInsn *insns, const EspbJitIRInsnSemantics *semantics,
+    uint16_t insn_count, bool per_definition_width,
     EspbJitIRPhi *phis, uint16_t phi_count,
     EspbJitIRPhiInput *phi_inputs, uint16_t phi_input_capacity,
     EspbJitIRValue *values, uint16_t value_capacity,
@@ -1853,8 +1854,8 @@ static inline bool espb_jit_ir_rename_registers(
     uint16_t *failure_detail)
 {
     if (failure_detail) *failure_detail = 0u;
-    if (!blocks || !insns || !values || !idom || !register_types ||
-        !register_widths ||
+    if (!blocks || !insns || (per_definition_width && !semantics) ||
+        !values || !idom || !register_types || !register_widths ||
         !phi_regs || !current || !out_values || !processed ||
         !out_value_count || !out_ir || block_count == 0 ||
         register_count == 0 || register_count > 16u || value_capacity == 0)
@@ -1952,10 +1953,13 @@ static inline bool espb_jit_ir_rename_registers(
                     if (reg >= register_count || (d == 1u && reg == defs[0]) ||
                         value_count >= value_capacity) ESPB_JIT_IR_RENAME_FAIL(10u);
                     const uint16_t id = value_count++;
+                    const uint8_t value_width = per_definition_width
+                        ? semantics[ii].result_width[d] : register_widths[reg];
+                    if (value_width != 32u && value_width != 64u)
+                        ESPB_JIT_IR_RENAME_FAIL(14u);
                     values[id] = (EspbJitIRValue){
                         b, ii, register_types[reg],
-                        (register_widths[reg] == 64u) ?
-                            ESPB_JIT_IR_VALUE_WIDTH64 : 0u
+                        (value_width == 64u) ? ESPB_JIT_IR_VALUE_WIDTH64 : 0u
                     };
                     current[reg] = id;
                     if (d == 0u) in->result = id;
@@ -2003,6 +2007,29 @@ static inline bool espb_jit_ir_rename_registers(
                 phi_inputs[phis[pi].first_input + slot++] =
                     (EspbJitIRPhiInput){pred, value};
             }
+        }
+    }
+
+    if (per_definition_width) {
+        for (uint16_t p = 0; p < phi_count; ++p) {
+            const EspbJitIRPhi *phi = &phis[p];
+            if (phi->input_count == 0u || phi->result >= value_count)
+                ESPB_JIT_IR_RENAME_FAIL(15u);
+            const uint8_t width_flag = (uint8_t)(
+                values[phi_inputs[phi->first_input].value].flags &
+                ESPB_JIT_IR_VALUE_WIDTH64);
+            for (uint16_t k = 1u; k < phi->input_count; ++k) {
+                const uint16_t value = phi_inputs[phi->first_input + k].value;
+                if (value >= value_count ||
+                    (values[value].flags & ESPB_JIT_IR_VALUE_WIDTH64) != width_flag) {
+                    if (failure_detail)
+                        *failure_detail = (uint16_t)(0x9000u | (p & 0x0FFFu));
+                    return false;
+                }
+            }
+            values[phi->result].flags = (uint8_t)(
+                (values[phi->result].flags &
+                 (uint8_t)~ESPB_JIT_IR_VALUE_WIDTH64) | width_flag);
         }
     }
 
@@ -2111,10 +2138,10 @@ static inline bool espb_jit_ir_validate_allocation(
  * width definitions/uses rather than silently assigning an invalid physical
  * register shape; callers can retain the legacy fallback for such functions.
  */
-static inline bool espb_jit_ir_validate_register_widths(
+static inline bool espb_jit_ir_validate_register_widths_ex(
     const EspbJitIRInsn *insns, const EspbJitIRInsnSemantics *semantics,
     uint16_t instruction_count, uint8_t register_count,
-    const uint8_t *register_widths)
+    const uint8_t *register_widths, bool per_definition_width)
 {
     if (!insns || !semantics || !register_widths || register_count == 0u ||
         register_count > 16u) return false;
@@ -2150,11 +2177,26 @@ static inline bool espb_jit_ir_validate_register_widths(
         };
         for (uint8_t d = 0; d < 2u; ++d) {
             if (results[d] == ESPB_JIT_IR_NO_VALUE) continue;
-            if (results[d] >= register_count ||
-                sem->result_width[d] != register_widths[results[d]]) return false;
+            if (results[d] >= register_count) return false;
+            if (per_definition_width) {
+                if (sem->result_width[d] != 32u &&
+                    sem->result_width[d] != 64u) return false;
+            } else if (sem->result_width[d] != register_widths[results[d]]) {
+                return false;
+            }
         }
     }
     return true;
+}
+
+static inline bool espb_jit_ir_validate_register_widths(
+    const EspbJitIRInsn *insns, const EspbJitIRInsnSemantics *semantics,
+    uint16_t instruction_count, uint8_t register_count,
+    const uint8_t *register_widths)
+{
+    return espb_jit_ir_validate_register_widths_ex(
+        insns, semantics, instruction_count, register_count,
+        register_widths, false);
 }
 
 /*
@@ -2162,11 +2204,12 @@ static inline bool espb_jit_ir_validate_register_widths(
  * directly from backend records containing an embedded decoded instruction.
  * All capacities are explicit so target backends can bound RAM before use.
  */
-static inline bool espb_jit_ir_build_ssa_strided(
+static inline bool espb_jit_ir_build_ssa_strided_ex(
     const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t instruction_count, uint8_t register_count,
     uint16_t argument_mask, const uint8_t *register_types,
-    const uint8_t *register_widths, EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
+    const uint8_t *register_widths, bool per_definition_width,
+    EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
     uint16_t *out_value_count, EspbJitIR *out_ir)
 {
     if (out_block_count) *out_block_count = 0;
@@ -2211,9 +2254,9 @@ static inline bool espb_jit_ir_build_ssa_strided(
             records, record_stride, decoded_offset, instruction_count,
             register_count, ws->insns, ws->semantics)) return false;
     ws->failure_stage = 2u;
-    if (!espb_jit_ir_validate_register_widths(
+    if (!espb_jit_ir_validate_register_widths_ex(
             ws->insns, ws->semantics, instruction_count,
-            register_count, register_widths)) {
+            register_count, register_widths, per_definition_width)) {
         ws->failure_detail = 0x7FFFu;
         for (uint8_t r = 0; r < register_count; ++r) {
             if (register_widths[r] != 32u && register_widths[r] != 64u) {
@@ -2254,7 +2297,10 @@ static inline bool espb_jit_ir_build_ssa_strided(
                 const uint16_t reg = results[d];
                 if (reg != ESPB_JIT_IR_NO_VALUE &&
                     (reg >= register_count ||
-                     sem->result_width[d] != register_widths[reg])) {
+                     (per_definition_width
+                        ? (sem->result_width[d] != 32u &&
+                           sem->result_width[d] != 64u)
+                        : sem->result_width[d] != register_widths[reg]))) {
                     ws->failure_detail = (uint16_t)(0x2000u |
                         ((i & 0x7Fu) << 1) | d);
                     break;
@@ -2315,7 +2361,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
 
     ws->failure_stage = 9u;
     if (!espb_jit_ir_rename_registers(
-            ws->blocks, block_count, ws->insns, instruction_count,
+            ws->blocks, block_count, ws->insns, ws->semantics,
+            instruction_count, per_definition_width,
             ws->phis, phi_count, ws->phi_inputs, ws->phi_input_capacity,
             ws->values, ws->value_capacity, register_count, argument_mask,
             register_types, register_widths, ws->idom, ws->phi_regs, ws->current,
@@ -2330,6 +2377,19 @@ static inline bool espb_jit_ir_build_ssa_strided(
     ws->failure_stage = 11u;
     *out_block_count = block_count;
     return true;
+}
+
+static inline bool espb_jit_ir_build_ssa_strided(
+    const void *records, size_t record_stride, size_t decoded_offset,
+    uint16_t instruction_count, uint8_t register_count,
+    uint16_t argument_mask, const uint8_t *register_types,
+    const uint8_t *register_widths, EspbJitIRBuildWorkspace *ws,
+    uint16_t *out_block_count, uint16_t *out_value_count, EspbJitIR *out_ir)
+{
+    return espb_jit_ir_build_ssa_strided_ex(
+        records, record_stride, decoded_offset, instruction_count,
+        register_count, argument_mask, register_types, register_widths,
+        false, ws, out_block_count, out_value_count, out_ir);
 }
 
 #endif /* ESPB_JIT_IR_H */
