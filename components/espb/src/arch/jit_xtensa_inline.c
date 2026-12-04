@@ -3650,7 +3650,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
         instruction_count > 64u || register_count == 0u || register_count > 8u ||
-        ir->block_count != 1u || ir->phi_count != 0u ||
+        ir->block_count == 0u || ir->block_count > 64u || ir->phi_count != 0u ||
         map->call_count != 0u || map->barrier_count != 0u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
@@ -3665,9 +3665,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1100u | i);
             return false;
         }
-        if (branch == 1u || branch == 2u) {
+        if (branch == 3u && legacy->insns[i].decoded.opcode != 0x0Fu) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1200u | i);
             return false;
+        }
+    }
+    /*
+     * The current interval builder is linear in RPO. It is exact enough for
+     * acyclic CFGs, but a loop-carried value must remain live over its
+     * backedge. Until loop liveness is fed into this allocator, keep loops on
+     * the conservative family map.
+     */
+    for (uint16_t b = 0; b < ir->block_count; ++b) {
+        const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
+        for (uint8_t e = 0; e < 2u; ++e) {
+            if (succ[e] == ESPB_JIT_IR_NO_BLOCK) continue;
+            if (succ[e] >= ir->block_count ||
+                scratch->rpo_index[succ[e]] <= scratch->rpo_index[b]) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1300u | b);
+                return false;
+            }
         }
     }
 
@@ -3694,7 +3711,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     memset(scratch->crosses_call, 0, sizeof(scratch->crosses_call));
-    memset(scratch->crosses_branch, 0, sizeof(scratch->crosses_branch));
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t reg = scratch->value_reg[v];
         if (reg >= register_count) {
@@ -4287,7 +4303,7 @@ static bool xtensa_try_ssa_allocate_map(
      * per-instruction register view; PHI/call/branch functions retain the
      * conservative bytecode-register-family bridge below.
      */
-    if (ready && block_count == 1u && ir.phi_count == 0u &&
+    if (ready && ir.phi_count == 0u &&
         legacy_map->call_count == 0u && legacy_map->barrier_count == 0u) {
         uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
