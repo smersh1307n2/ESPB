@@ -3805,121 +3805,147 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
-    if (!espb_xtensa_ssa_allocate_values(
-            scratch->intervals, ir->value_count,
-            scratch->crosses_call, scratch->crosses_branch,
+    if (ir->phi_count == 0u) {
+        if (!espb_xtensa_ssa_allocate_values(
+                scratch->intervals, ir->value_count,
+                scratch->crosses_call, scratch->crosses_branch,
+                pool, pool_count, call_preserved, branch_scratch,
+                scratch->order, 168u, scratch->active, 168u,
+                scratch->physical_map, scratch->physical_hi, 168u,
+                scratch->spill_slots, 168u, &spill_count, &used_preserved) ||
+            spill_count != 0u) {
+            if (out_failure_detail) *out_failure_detail = 0x4100u;
+            return false;
+        }
+    } else {
+        /*
+         * Allocate PHI-connected values as one live-range group instead of
+         * allocating each SSA version independently and trying to repair the
+         * physical assignments afterward. The union interval reserves one
+         * GPR pair for the whole no-copy PHI component; unrelated versions
+         * remain independently allocatable.
+         */
+        for (uint16_t v = 0; v < ir->value_count; ++v)
+            scratch->value_family[v] = (uint8_t)v;
+        for (uint16_t p = 0; p < ir->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[p];
+            if (phi->result >= ir->value_count) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4300u | p);
+                return false;
+            }
+            const uint8_t result_root = scratch->value_family[phi->result];
+            const uint8_t result_width = scratch->intervals[phi->result].width;
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
+                if (input >= ir->value_count ||
+                    scratch->intervals[input].width != result_width) {
+                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4310u | p);
+                    return false;
+                }
+                const uint8_t input_root = scratch->value_family[input];
+                if (input_root != result_root) {
+                    for (uint16_t v = 0; v < ir->value_count; ++v)
+                        if (scratch->value_family[v] == input_root)
+                            scratch->value_family[v] = result_root;
+                }
+            }
+        }
+
+        uint8_t root_to_group[168];
+        memset(root_to_group, 0xFF, sizeof(root_to_group));
+        uint16_t group_count = 0u;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            const uint8_t root = scratch->value_family[v];
+            if (root_to_group[root] == 0xFFu)
+                root_to_group[root] = (uint8_t)group_count++;
+            scratch->value_family[v] = root_to_group[root];
+        }
+        if (group_count == 0u || group_count > 168u) {
+            if (out_failure_detail) *out_failure_detail = 0x4320u;
+            return false;
+        }
+
+        const size_t interval_bytes =
+            (size_t)group_count * sizeof(EspbJitIRLiveInterval);
+        const size_t flag_bytes = (size_t)group_count * 4u;
+        const size_t spill_offset = interval_bytes + flag_bytes;
+        const size_t group_bytes =
+            spill_offset + (size_t)group_count * sizeof(uint16_t);
+        uint8_t *group_mem = (uint8_t *)heap_caps_calloc(
+            1u, group_bytes, MALLOC_CAP_8BIT);
+        if (!group_mem) {
+            if (out_failure_detail) *out_failure_detail = 0x4330u;
+            return false;
+        }
+        EspbJitIRLiveInterval *group_intervals =
+            (EspbJitIRLiveInterval *)group_mem;
+        uint8_t *group_crosses_call =
+            (uint8_t *)(group_intervals + group_count);
+        uint8_t *group_crosses_branch = group_crosses_call + group_count;
+        uint8_t *group_physical_lo = group_crosses_branch + group_count;
+        uint8_t *group_physical_hi = group_physical_lo + group_count;
+        uint16_t *group_spill_slots =
+            (uint16_t *)(group_physical_hi + group_count);
+
+        for (uint16_t g = 0; g < group_count; ++g) {
+            group_intervals[g].first = UINT32_MAX;
+            group_intervals[g].last = 0u;
+            group_intervals[g].width = 0u;
+        }
+        bool groups_valid = true;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            const uint8_t g = scratch->value_family[v];
+            const EspbJitIRLiveInterval *interval = &scratch->intervals[v];
+            EspbJitIRLiveInterval *group = &group_intervals[g];
+            if (group->width == 0u) group->width = interval->width;
+            else if (group->width != interval->width) {
+                groups_valid = false;
+                break;
+            }
+            if (interval->first < group->first) group->first = interval->first;
+            if (interval->last > group->last) group->last = interval->last;
+            group_crosses_call[g] |= scratch->crosses_call[v];
+            group_crosses_branch[g] |= scratch->crosses_branch[v];
+        }
+        if (groups_valid) {
+            for (uint16_t g = 0; g < group_count; ++g) {
+                if (group_intervals[g].width == 0u ||
+                    group_intervals[g].first > group_intervals[g].last) {
+                    groups_valid = false;
+                    break;
+                }
+            }
+        }
+        const bool allocated = groups_valid && espb_xtensa_ssa_allocate_values(
+            group_intervals, group_count,
+            group_crosses_call, group_crosses_branch,
             pool, pool_count, call_preserved, branch_scratch,
             scratch->order, 168u, scratch->active, 168u,
-            scratch->physical_map, scratch->physical_hi, 168u,
-            scratch->spill_slots, 168u, &spill_count, &used_preserved) ||
-        spill_count != 0u ||
-        !espb_jit_ir_validate_allocation(
+            group_physical_lo, group_physical_hi, group_count,
+            group_spill_slots, group_count, &spill_count, &used_preserved);
+        if (!allocated || spill_count != 0u) {
+            heap_caps_free(group_mem);
+            if (out_failure_detail) *out_failure_detail = 0x4340u;
+            return false;
+        }
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            const uint8_t g = scratch->value_family[v];
+            scratch->physical_map[v] = group_physical_lo[g];
+            scratch->physical_hi[v] = group_physical_hi[g];
+            scratch->spill_slots[v] = group_spill_slots[g];
+        }
+        heap_caps_free(group_mem);
+    }
+
+    if (!espb_jit_ir_validate_allocation(
             scratch->intervals, ir->value_count,
             scratch->physical_map, scratch->physical_hi,
             scratch->spill_slots,
             ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL)) {
-        if (out_failure_detail) *out_failure_detail = 0x4100u;
+        if (out_failure_detail) *out_failure_detail = 0x4101u;
         return false;
     }
     (void)used_preserved;
-
-    /*
-     * PHI edge copies are unnecessary when each PHI-connected SSA component
-     * is assigned one physical GPR pair. Coalesce only those connected
-     * values, not every definition of the same bytecode register. This keeps
-     * per-value allocation across unrelated versions while preserving the
-     * no-copy PHI contract. Mixed-width PHI components remain on the family
-     * compatibility allocator, which has explicit high-word-clear handling.
-     */
-    for (uint16_t v = 0; v < ir->value_count; ++v)
-        scratch->value_family[v] = (uint8_t)v;
-    for (uint16_t p = 0; p < ir->phi_count; ++p) {
-        const EspbJitIRPhi *phi = &ir->phis[p];
-        if (phi->result >= ir->value_count) {
-            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4300u | p);
-            return false;
-        }
-        const uint8_t result_root = scratch->value_family[phi->result];
-        const uint8_t result_width = scratch->intervals[phi->result].width;
-        for (uint16_t k = 0; k < phi->input_count; ++k) {
-            const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
-            if (input >= ir->value_count ||
-                scratch->intervals[input].width != result_width) {
-                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4310u | p);
-                return false;
-            }
-            const uint8_t input_root = scratch->value_family[input];
-            if (input_root != result_root) {
-                for (uint16_t v = 0; v < ir->value_count; ++v)
-                    if (scratch->value_family[v] == input_root)
-                        scratch->value_family[v] = result_root;
-            }
-        }
-    }
-    for (uint16_t root = 0; root < ir->value_count; ++root) {
-        uint16_t members = 0u;
-        uint16_t first = ESPB_JIT_IR_NO_VALUE;
-        for (uint16_t v = 0; v < ir->value_count; ++v) {
-            if (scratch->value_family[v] != root) continue;
-            ++members;
-            if (first == ESPB_JIT_IR_NO_VALUE) first = v;
-        }
-        if (members <= 1u) continue;
-
-        const bool wide = scratch->intervals[first].width == 64u;
-        bool coalesced = false;
-        for (uint8_t lo_index = 0; lo_index < pool_count && !coalesced; ++lo_index) {
-            const uint8_t candidate_lo = pool[lo_index];
-            const uint8_t hi_limit = wide ? pool_count : 1u;
-            for (uint8_t hi_index = 0; hi_index < hi_limit && !coalesced; ++hi_index) {
-                const uint8_t candidate_hi = wide ? pool[hi_index] :
-                    ESPB_XTENSA_SSA_NO_PHYS;
-                if (wide && candidate_lo == candidate_hi) continue;
-
-                bool allowed = true;
-                for (uint16_t v = 0; v < ir->value_count; ++v) {
-                    if (scratch->value_family[v] != root) continue;
-                    if (scratch->crosses_call[v] &&
-                        (!(call_preserved & (1u << candidate_lo)) ||
-                         (wide && !(call_preserved & (1u << candidate_hi))))) {
-                        allowed = false;
-                        break;
-                    }
-                    if (scratch->crosses_branch[v] &&
-                        ((branch_scratch & (1u << candidate_lo)) ||
-                         (wide && (branch_scratch & (1u << candidate_hi))))) {
-                        allowed = false;
-                        break;
-                    }
-                }
-                if (!allowed) continue;
-
-                for (uint16_t v = 0; v < ir->value_count; ++v) {
-                    if (scratch->value_family[v] != root) continue;
-                    scratch->order[v] = scratch->physical_map[v];
-                    scratch->active[v] = scratch->physical_hi[v];
-                    scratch->physical_map[v] = candidate_lo;
-                    scratch->physical_hi[v] = candidate_hi;
-                }
-                coalesced = espb_jit_ir_validate_allocation(
-                    scratch->intervals, ir->value_count,
-                    scratch->physical_map, scratch->physical_hi,
-                    scratch->spill_slots,
-                    ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
-                if (!coalesced) {
-                    for (uint16_t v = 0; v < ir->value_count; ++v) {
-                        if (scratch->value_family[v] != root) continue;
-                        scratch->physical_map[v] = (uint8_t)scratch->order[v];
-                        scratch->physical_hi[v] = (uint8_t)scratch->active[v];
-                    }
-                }
-            }
-        }
-        if (!coalesced) {
-            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4320u | root);
-            return false;
-        }
-    }
 
     /*
      * Coalesce a dying source with its same-vreg result when the subslot
