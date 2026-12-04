@@ -3786,29 +3786,10 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->value_reg[value] = (uint8_t)reg;
         }
     }
-    if (ready) {
-        memset(scratch->reg_phys_lo, 0xFF, sizeof(scratch->reg_phys_lo));
-        memset(scratch->reg_phys_hi, 0xFF, sizeof(scratch->reg_phys_hi));
-        for (uint16_t v = 0; v < value_count; ++v) {
-            const uint8_t reg = scratch->value_reg[v];
-            if (reg >= register_count ||
-                scratch->physical_map[v] == ESPB_XTENSA_SSA_NO_PHYS) {
-                ready = false;
-                break;
-            }
-            const uint8_t lo = scratch->physical_map[v];
-            const uint8_t hi = scratch->physical_hi[v];
-            if (scratch->reg_phys_lo[reg] == 0xFFu) {
-                scratch->reg_phys_lo[reg] = lo;
-                scratch->reg_phys_hi[reg] = hi;
-            } else if (scratch->reg_phys_lo[reg] != lo ||
-                       scratch->reg_phys_hi[reg] != hi) {
-                /* Different SSA versions need no move only when coalesced. */
-                ready = false;
-                break;
-            }
-        }
-    }
+    if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
+        scratch->value_reg, scratch->physical_map, scratch->physical_hi,
+        scratch->spill_slots, value_count, register_count,
+        scratch->reg_phys_lo, scratch->reg_phys_hi, 8u);
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
