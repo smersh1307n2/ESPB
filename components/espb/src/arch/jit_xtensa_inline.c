@@ -4172,6 +4172,31 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
+     * Straight-line helper-free functions can use independent physical
+     * locations for each SSA value. The opcode emitter receives a compact
+     * per-instruction register view; PHI/call/branch functions retain the
+     * conservative bytecode-register-family bridge below.
+     */
+    if (ready && block_count == 1u && ir.phi_count == 0u &&
+        legacy_map->call_count == 0u && legacy_map->barrier_count == 0u) {
+        if (xtensa_try_ssa_allocate_per_insn_map(
+                legacy, instruction_count, register_count, &ir,
+                scratch, legacy_map)) {
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=0 calls=0 barriers=0 spills=0 phys=%u",
+                     (unsigned)func_idx, (unsigned)instruction_count,
+                     (unsigned)block_count, (unsigned)value_count,
+                     (unsigned)legacy_map->phys_count);
+            heap_caps_free(scratch);
+            return true;
+        }
+        /* The family allocator below consumes coarse RPO intervals. */
+        ready = espb_jit_ir_build_rpo_live_intervals(
+            &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
+            scratch->intervals, 168u, &position_count);
+        if (!ready) reject_stage = 4u;
+    }
+
+    /*
      * The current Xtensa emitter has one physical mapping per bytecode vreg.
      * Allocate each vreg's complete SSA-version family as one conservative
      * live interval. This deliberately sacrifices some reuse across disjoint
