@@ -1563,6 +1563,10 @@ int main(void)
         assert(espb_jit_ir_build_group_interference(
             &ir, value_groups, vcount, group_conflicts, conflict_stride,
             live_scratch, 32u, live_in, live_out, 16u, live_temp, 4u));
+        for (uint16_t g = 0; g < vcount; ++g) {
+            assert(!(group_conflicts[(size_t)g * conflict_stride + (g >> 3)] &
+                     (uint8_t)(1u << (g & 7u))));
+        }
         for (uint16_t b = 0; b < bcount; ++b) {
             const uint32_t end_pos = (block_pos[b] + (uint32_t)blocks[b].insn_count + 1u) * 2u;
             uint64_t bits = live_out[b];
