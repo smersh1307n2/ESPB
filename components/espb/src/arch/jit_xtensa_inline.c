@@ -3990,11 +3990,29 @@ static bool xtensa_try_ssa_allocate_map(
         for (uint8_t r = 0; r < register_count; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if ((legacy_map->livein_lo & bit) &&
-                scratch->reg_phys_lo[r] == 0xFFu) { ready = false; break; }
+                scratch->reg_phys_lo[r] == 0xFFu) {
+                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=livein_lo reg=%u family=%u",
+                         (unsigned)func_idx, (unsigned)r,
+                         (unsigned)scratch->reg_family[r]);
+                ready = false;
+                break;
+            }
             if ((legacy_map->livein_hi & bit) &&
-                scratch->reg_phys_hi[r] == 0xFFu) { ready = false; break; }
+                scratch->reg_phys_hi[r] == 0xFFu) {
+                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=livein_hi reg=%u family=%u",
+                         (unsigned)func_idx, (unsigned)r,
+                         (unsigned)scratch->reg_family[r]);
+                ready = false;
+                break;
+            }
             if ((legacy_map->high_clear_mask & bit) &&
-                scratch->reg_phys_hi[r] == 0xFFu) { ready = false; break; }
+                scratch->reg_phys_hi[r] == 0xFFu) {
+                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=high_clear reg=%u family=%u",
+                         (unsigned)func_idx, (unsigned)r,
+                         (unsigned)scratch->reg_family[r]);
+                ready = false;
+                break;
+            }
         }
     }
     if (ready) {
