@@ -336,7 +336,9 @@ static inline bool espb_xtensa_ssa_build_pool(
         ESPB_XTENSA_POOL_ADD(5, false);
         ESPB_XTENSA_POOL_ADD(7, false);
         for (uint8_t r = 8; r <= 15; ++r) {
-            if ((r == 8u && reserve_a8) || (r == 9u && reserve_a9)) continue;
+            /* a6 permanently owns the Value[] base in the legacy boundary ABI. */
+            if (r == 6u || (r == 8u && reserve_a8) ||
+                (r == 9u && reserve_a9)) continue;
             ESPB_XTENSA_POOL_ADD(r, false);
         }
     }
