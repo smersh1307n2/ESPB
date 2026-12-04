@@ -3916,16 +3916,32 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
         }
-        const bool allocated = groups_valid && espb_xtensa_ssa_allocate_values(
+        if (!groups_valid) {
+            heap_caps_free(group_mem);
+            if (out_failure_detail) *out_failure_detail = 0x4341u;
+            return false;
+        }
+        const bool allocated = espb_xtensa_ssa_allocate_values(
             group_intervals, group_count,
             group_crosses_call, group_crosses_branch,
             pool, pool_count, call_preserved, branch_scratch,
             scratch->order, 168u, scratch->active, 168u,
             group_physical_lo, group_physical_hi, group_count,
             group_spill_slots, group_count, &spill_count, &used_preserved);
-        if (!allocated || spill_count != 0u) {
+        if (!allocated) {
+            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=allocator",
+                     (unsigned)ir->value_count, (unsigned)group_count,
+                     (unsigned)pool_count);
             heap_caps_free(group_mem);
-            if (out_failure_detail) *out_failure_detail = 0x4340u;
+            if (out_failure_detail) *out_failure_detail = 0x4342u;
+            return false;
+        }
+        if (spill_count != 0u) {
+            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u spills=%u reason=spill",
+                     (unsigned)ir->value_count, (unsigned)group_count,
+                     (unsigned)pool_count, (unsigned)spill_count);
+            heap_caps_free(group_mem);
+            if (out_failure_detail) *out_failure_detail = 0x4343u;
             return false;
         }
         for (uint16_t v = 0; v < ir->value_count; ++v) {
