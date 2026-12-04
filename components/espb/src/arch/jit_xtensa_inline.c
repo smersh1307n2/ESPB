@@ -4435,8 +4435,7 @@ static bool xtensa_try_ssa_allocate_map(
      * per-instruction register view; PHI/call/branch functions retain the
      * conservative bytecode-register-family bridge below.
      */
-    if (ready && ir.phi_count == 0u &&
-        legacy_map->call_count == 0u && legacy_map->barrier_count == 0u) {
+    if (ready && ir.phi_count == 0u) {
         uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
