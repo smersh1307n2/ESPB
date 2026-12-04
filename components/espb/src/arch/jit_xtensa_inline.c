@@ -3667,9 +3667,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
         instruction_count > 64u || register_count == 0u || register_count > 8u ||
-        ir->block_count == 0u || ir->block_count > 64u ||
-        ((map->call_count != 0u || map->barrier_count != 0u) &&
-         ir->block_count != 1u)) {
+        ir->block_count == 0u || ir->block_count > 64u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
     }
@@ -4279,27 +4277,69 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
                 ((boundary_hi & bit) &&
                  hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
-                uint16_t current_value = ESPB_JIT_IR_NO_VALUE;
-                uint16_t best_def = ESPB_JIT_IR_NO_VALUE;
-                for (uint16_t v = 0; v < ir->value_count; ++v) {
-                    if (scratch->value_reg[v] != r) continue;
-                    const uint16_t def = ir->values[v].def_insn;
-                    if (def == ESPB_JIT_IR_NO_VALUE) {
-                        if (current_value == ESPB_JIT_IR_NO_VALUE) {
-                            current_value = v;
-                            best_def = def;
-                        }
-                    } else if (def < i &&
-                               (current_value == ESPB_JIT_IR_NO_VALUE ||
-                                best_def == ESPB_JIT_IR_NO_VALUE ||
-                                def > best_def)) {
-                        current_value = v;
-                        best_def = def;
-                    }
-                }
-                if (current_value == ESPB_JIT_IR_NO_VALUE) {
+                const uint16_t boundary_block = scratch->insn_to_block[i];
+                if (boundary_block == ESPB_JIT_IR_NO_BLOCK ||
+                    boundary_block >= ir->block_count) {
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7200u | i);
+                    valid = false;
+                    break;
+                }
+                uint16_t current_value = ESPB_JIT_IR_NO_VALUE;
+                uint16_t best_block = ESPB_JIT_IR_NO_BLOCK;
+                uint32_t best_order = 0u;
+                bool ambiguous = false;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->value_reg[v] != r) continue;
+                    const EspbJitIRValue *value = &ir->values[v];
+                    const uint16_t def_block = value->def_block;
+                    if (value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) {
+                        if (current_value == ESPB_JIT_IR_NO_VALUE) {
+                            current_value = v;
+                            best_block = ESPB_JIT_IR_NO_BLOCK;
+                            best_order = 0u;
+                        }
+                        continue;
+                    }
+                    if (def_block >= ir->block_count ||
+                        !xtensa_ssa_block_dominates(
+                            def_block, boundary_block, scratch->idom,
+                            ir->block_count))
+                        continue;
+                    if (def_block == boundary_block &&
+                        value->def_insn != ESPB_JIT_IR_NO_VALUE &&
+                        value->def_insn >= i)
+                        continue;
+
+                    const uint32_t order =
+                        value->def_insn == ESPB_JIT_IR_NO_VALUE
+                            ? 0u : (uint32_t)value->def_insn + 1u;
+                    if (current_value == ESPB_JIT_IR_NO_VALUE ||
+                        best_block == ESPB_JIT_IR_NO_BLOCK) {
+                        current_value = v;
+                        best_block = def_block;
+                        best_order = order;
+                    } else if (def_block == best_block) {
+                        if (order > best_order) {
+                            current_value = v;
+                            best_order = order;
+                        }
+                    } else if (xtensa_ssa_block_dominates(
+                                   best_block, def_block, scratch->idom,
+                                   ir->block_count)) {
+                        current_value = v;
+                        best_block = def_block;
+                        best_order = order;
+                    } else if (!xtensa_ssa_block_dominates(
+                                   def_block, best_block, scratch->idom,
+                                   ir->block_count)) {
+                        ambiguous = true;
+                        break;
+                    }
+                }
+                if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7210u | i);
                     valid = false;
                     break;
                 }
@@ -4697,13 +4737,12 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
-     * CFG functions can use independent physical locations per SSA value
-     * when PHI-connected values coalesce without edge copies. Multi-block
-     * call/barrier functions retain the family bridge until their boundary
-     * synchronization is represented in per-block SSA state.
+     * Per-value SSA maps also cover call/barrier functions. Boundary
+     * synchronization selects the dominating SSA definition for each vreg
+     * at the call/barrier block; ambiguous reaching definitions conservatively
+     * fall back to the family allocator.
      */
-    if (ready && legacy_map->call_count == 0u &&
-        legacy_map->barrier_count == 0u) {
+    if (ready) {
         uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
