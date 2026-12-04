@@ -3310,7 +3310,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 internal_abi = false;
                 break;
             }
-            if (sc->register_widths[a] == 64u && sc->physical_hi[ev] == ESPB_RISCV_SSA_NO_PHYS) {
+            if (sc->intervals[ev].width == 64u && sc->physical_hi[ev] == ESPB_RISCV_SSA_NO_PHYS) {
                 internal_abi = false;
                 break;
             }
@@ -3331,12 +3331,12 @@ static bool jit_riscv_try_compile_ssa_native(
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
         if (sc->physical_lo[ev] != ESPB_RISCV_SSA_NO_PHYS) {
             emit_lw_phys(ctx, sc->physical_lo[ev], (int16_t)(a * 8u), 11);
-            if (sc->register_widths[a] == 64u)
+            if (sc->intervals[ev].width == 64u)
                 emit_lw_phys(ctx, sc->physical_hi[ev], (int16_t)(a * 8u + 4u), 11);
         } else {
             emit_lw_phys(ctx, 5, (int16_t)(a * 8u), 11);
             emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 8u), 2);
-            if (sc->register_widths[a] == 64u) {
+            if (sc->intervals[ev].width == 64u) {
                 emit_lw_phys(ctx, 5, (int16_t)(a * 8u + 4u), 11);
                 emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 8u + 4u), 2);
             }
@@ -3359,11 +3359,11 @@ static bool jit_riscv_try_compile_ssa_native(
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
         if (sc->physical_lo[ev] != ESPB_RISCV_SSA_NO_PHYS) {
             emit_addi_phys(ctx, sc->physical_lo[ev], 0, 0);
-            if (sc->register_widths[r] == 64u)
+            if (sc->intervals[ev].width == 64u)
                 emit_addi_phys(ctx, sc->physical_hi[ev], 0, 0);
         } else {
             emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 8u), 2);
-            if (sc->register_widths[r] == 64u)
+            if (sc->intervals[ev].width == 64u)
                 emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 8u + 4u), 2);
         }
     }
@@ -3431,7 +3431,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         if (sc->intervals[ev].width == 64u) {
                             const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
                             if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
-                        } else if (sc->register_widths[0] == 64u) {
+                        } else {
                             emit_addi_phys(ctx, 11, 0, 0);
                         }
                         const uint32_t j_off = (uint32_t)ctx->offset;
@@ -3451,7 +3451,7 @@ static bool jit_riscv_try_compile_ssa_native(
 
                 if (fall_blk == UINT16_MAX) {
                     emit_addi_phys(ctx, 10, 0, 0);
-                    if (sc->register_widths[0] == 64u) emit_addi_phys(ctx, 11, 0, 0);
+                    emit_addi_phys(ctx, 11, 0, 0);
                     const uint32_t j_off = (uint32_t)ctx->offset;
                     emit_jal_phys(ctx, 0, 0);
                     if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
@@ -3478,7 +3478,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     if (sc->intervals[ev].width == 64u) {
                         const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
                         if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
-                    } else if (sc->register_widths[0] == 64u) {
+                    } else {
                         emit_addi_phys(ctx, 11, 0, 0);
                     }
                     if (emit_index + 1u != block_count) {
@@ -3496,7 +3496,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         if (sc->intervals[ev].width == 64u) {
                             const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
                             if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
-                        } else if (sc->register_widths[0] == 64u) {
+                        } else {
                             emit_addi_phys(ctx, 11, 0, 0);
                         }
                         if (emit_index + 1u != block_count) {
@@ -3557,7 +3557,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                     if (fall_blk == UINT16_MAX) {
                         emit_addi_phys(ctx, 10, 0, 0);
-                        if (sc->register_widths[0] == 64u) emit_addi_phys(ctx, 11, 0, 0);
+                        emit_addi_phys(ctx, 11, 0, 0);
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
                         if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
@@ -4049,7 +4049,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     ? sc->insn_to_block[last + 1u] : UINT16_MAX;
                 if (fall_blk == UINT16_MAX) {
                     emit_addi_phys(ctx, 10, 0, 0);
-                    if (sc->register_widths[0] == 64u) emit_addi_phys(ctx, 11, 0, 0);
+                    emit_addi_phys(ctx, 11, 0, 0);
                     if (emit_index + 1u != block_count) {
                         const uint32_t j_off = (uint32_t)ctx->offset;
                         emit_jal_phys(ctx, 0, 0);
@@ -4081,7 +4081,7 @@ static bool jit_riscv_try_compile_ssa_native(
         emit_beq_phys(ctx, 31u, 0u, 0);
     }
     emit_sw_phys(ctx, 10, 0, 31);
-    emit_sw_phys(ctx, (sc->register_widths[0] == 64u) ? 11u : 0u, 4, 31);
+    emit_sw_phys(ctx, 11u, 4, 31);
     if (skip_wb_off != UINT32_MAX) {
         uint32_t beq_ins = encode_branch_instr(0b000u, 31u, 0u, (int16_t)(ctx->offset - skip_wb_off));
         memcpy(ctx->buffer + skip_wb_off, &beq_ins, sizeof(beq_ins));
@@ -4120,7 +4120,7 @@ static bool jit_riscv_try_compile_ssa_native(
         if (v < num_args && entry_vals[v] != ESPB_JIT_IR_NO_VALUE &&
             sc->physical_lo[entry_vals[v]] != ESPB_RISCV_SSA_NO_PHYS) {
             jit_body->jit_vreg_phys_lo[v] = sc->physical_lo[entry_vals[v]];
-            jit_body->jit_vreg_phys_hi[v] = (sc->register_widths[v] == 64u)
+            jit_body->jit_vreg_phys_hi[v] = (sc->intervals[entry_vals[v]].width == 64u)
                 ? sc->physical_hi[entry_vals[v]] : 0u;
         } else {
             jit_body->jit_vreg_phys_lo[v] = 0u;
