@@ -4689,9 +4689,8 @@ static bool xtensa_try_ssa_allocate_map(
      * call/barrier functions retain the family bridge until their boundary
      * synchronization is represented in per-block SSA state.
      */
-    if (ready && (ir.phi_count == 0u ||
-                  (legacy_map->call_count == 0u &&
-                   legacy_map->barrier_count == 0u))) {
+    if (ready && legacy_map->call_count == 0u &&
+        legacy_map->barrier_count == 0u) {
         uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
