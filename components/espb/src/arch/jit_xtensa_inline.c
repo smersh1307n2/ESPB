@@ -3667,7 +3667,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
         instruction_count > 64u || register_count == 0u || register_count > 8u ||
-        ir->block_count == 0u || ir->block_count > 64u || ir->phi_count != 0u ||
+        ir->block_count == 0u || ir->block_count > 64u ||
         ((map->call_count != 0u || map->barrier_count != 0u) &&
          ir->block_count != 1u)) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
@@ -3767,6 +3767,83 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         return false;
     }
     (void)used_preserved;
+
+    /*
+     * PHI edge copies are unnecessary when each PHI-connected SSA component
+     * is assigned one physical GPR pair. Coalesce only those connected
+     * values, not every definition of the same bytecode register. This keeps
+     * per-value allocation across unrelated versions while preserving the
+     * no-copy PHI contract. Mixed-width PHI components remain on the family
+     * compatibility allocator, which has explicit high-word-clear handling.
+     */
+    for (uint16_t v = 0; v < ir->value_count; ++v)
+        scratch->value_family[v] = (uint8_t)v;
+    for (uint16_t p = 0; p < ir->phi_count; ++p) {
+        const EspbJitIRPhi *phi = &ir->phis[p];
+        if (phi->result >= ir->value_count) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4300u | p);
+            return false;
+        }
+        const uint8_t result_root = scratch->value_family[phi->result];
+        const uint8_t result_width = scratch->intervals[phi->result].width;
+        for (uint16_t k = 0; k < phi->input_count; ++k) {
+            const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
+            if (input >= ir->value_count ||
+                scratch->intervals[input].width != result_width) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4310u | p);
+                return false;
+            }
+            const uint8_t input_root = scratch->value_family[input];
+            if (input_root != result_root) {
+                for (uint16_t v = 0; v < ir->value_count; ++v)
+                    if (scratch->value_family[v] == input_root)
+                        scratch->value_family[v] = result_root;
+            }
+        }
+    }
+    for (uint16_t root = 0; root < ir->value_count; ++root) {
+        uint16_t members = 0u;
+        uint16_t first = ESPB_JIT_IR_NO_VALUE;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->value_family[v] != root) continue;
+            ++members;
+            if (first == ESPB_JIT_IR_NO_VALUE) first = v;
+        }
+        if (members <= 1u) continue;
+        bool coalesced = false;
+        for (uint16_t candidate = 0; candidate < ir->value_count && !coalesced; ++candidate) {
+            if (scratch->value_family[candidate] != root) continue;
+            const uint8_t candidate_lo = scratch->physical_map[candidate];
+            const uint8_t candidate_hi = scratch->physical_hi[candidate];
+            if (candidate_lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                (scratch->intervals[first].width == 64u &&
+                 candidate_hi == ESPB_XTENSA_SSA_NO_PHYS))
+                continue;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->value_family[v] != root) continue;
+                scratch->order[v] = scratch->physical_map[v];
+                scratch->active[v] = scratch->physical_hi[v];
+                scratch->physical_map[v] = candidate_lo;
+                scratch->physical_hi[v] = candidate_hi;
+            }
+            coalesced = espb_jit_ir_validate_allocation(
+                scratch->intervals, ir->value_count,
+                scratch->physical_map, scratch->physical_hi,
+                scratch->spill_slots,
+                ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
+            if (!coalesced) {
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->value_family[v] != root) continue;
+                    scratch->physical_map[v] = (uint8_t)scratch->order[v];
+                    scratch->physical_hi[v] = (uint8_t)scratch->active[v];
+                }
+            }
+        }
+        if (!coalesced) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4320u | root);
+            return false;
+        }
+    }
 
     /*
      * Coalesce a dying source with its same-vreg result when the subslot
@@ -4494,15 +4571,17 @@ static bool xtensa_try_ssa_allocate_map(
      * per-instruction register view; PHI/call/branch functions retain the
      * conservative bytecode-register-family bridge below.
      */
-    if (ready && ir.phi_count == 0u) {
+    if (ready && (ir.phi_count == 0u ||
+                  (legacy_map->call_count == 0u &&
+                   legacy_map->barrier_count == 0u))) {
         uint16_t per_value_failure = 0u;
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=0 calls=%u barriers=%u spills=0 phys=%u",
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
-                     (unsigned)legacy_map->call_count,
+                     (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
                      (unsigned)legacy_map->barrier_count,
                      (unsigned)legacy_map->phys_count);
             heap_caps_free(scratch);
