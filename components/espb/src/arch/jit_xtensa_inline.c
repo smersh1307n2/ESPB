@@ -6111,7 +6111,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     #define XTENSA_BC_UNSET 0xFFFFFFFFu
     uint32_t* bc_to_native = (uint32_t*)heap_caps_malloc((code_size + 1) * sizeof(uint32_t), MALLOC_CAP_8BIT);
     if (!bc_to_native) {
-        heap_caps_free(xtensa_nospill_map);
+        xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -6119,7 +6119,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint8_t* vcache_block_map = (uint8_t*)heap_caps_malloc(code_size + 1u, MALLOC_CAP_8BIT);
     if (!vcache_block_map) {
         heap_caps_free(bc_to_native);
-        heap_caps_free(xtensa_nospill_map);
+        xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -6137,7 +6137,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (!fixups) {
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
-        heap_caps_free(xtensa_nospill_map);
+        xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -6155,7 +6155,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(fixups);
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
-        heap_caps_free(xtensa_nospill_map);
+        xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -6339,6 +6339,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         // (runtime trace disabled)
+
+        /*
+         * Direct SSA mode changes the physical view at every bytecode
+         * instruction. The entry view was used by the prologue; each opcode
+         * now sees the locations of its exact SSA operands and definitions.
+         */
+        if (xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_insn_phys_maps) {
+            bool found_ssa_map = false;
+            for (uint8_t si = 0; si < xtensa_nospill_map->ssa_insn_count; ++si) {
+                if (xtensa_nospill_map->ssa_insn_offsets[si] != (uint16_t)last_off)
+                    continue;
+                const uint8_t *ssa_map =
+                    &xtensa_nospill_map->ssa_insn_phys_maps[(size_t)si * 16u];
+                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 8u);
+                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 8u, 8u);
+                found_ssa_map = true;
+                break;
+            }
+            if (!found_ssa_map) {
+                ESP_LOGE(TAG, "[SSA-EMIT-MAP] missing instruction map func=%u bc=%u",
+                         (unsigned)func_idx, (unsigned)last_off);
+                ctx.error = true;
+                break;
+            }
+        }
 
         switch (op) {
             case 0x00: // NOP
@@ -12057,7 +12083,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(fixups);
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
-        heap_caps_free(xtensa_nospill_map);
+        xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
@@ -12095,7 +12121,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     heap_caps_free(fixups);
     heap_caps_free(vcache_block_map);
     heap_caps_free(bc_to_native);
-    heap_caps_free(xtensa_nospill_map);
+    xtensa_free_nospill_map(xtensa_nospill_map);
 
     ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u l32i=%u s32i=%u vcache_hits=%u vcache_spills=%u vcache_coalesced=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (unsigned)ctx.emitted_loads,
