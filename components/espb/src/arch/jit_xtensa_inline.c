@@ -8615,8 +8615,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_add_n(&ctx, pd_hi, p1_hi, p2_hi);
                     const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, carry_src);
                     emit_addi(&ctx, pd_hi, pd_hi, 1);
+                    const uint32_t after_carry = no_carry + 6u;
+                    if (ctx.offset != after_carry) {
+                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_carry, (unsigned)ctx.offset, (unsigned)after_carry);
+                        ctx.error = true;
+                        break;
+                    }
                     emit_flush_words(&ctx);
-                    const uint32_t after_carry = (uint32_t)ctx.offset;
                     patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
                     break;
                 }
@@ -8671,8 +8677,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, 0xC0);
                     const uint32_t no_borrow = emit_bgeu_placeholder(&ctx, scratch_a, scratch_b);
                     emit_addi(&ctx, pd_hi, pd_hi, -1);
+                    const uint32_t done = no_borrow + 6u;
+                    if (ctx.offset != done) {
+                        ESP_LOGE(TAG, "SUB.I64 borrow emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_borrow, (unsigned)ctx.offset, (unsigned)done);
+                        ctx.error = true;
+                        break;
+                    }
                     emit_flush_words(&ctx);
-                    const uint32_t done = (uint32_t)ctx.offset;
                     patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
                     break;
                 }
@@ -8702,10 +8714,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // carry path: hi += 1
                     emit_addi(&ctx, 9, 9, 1);
-                    emit_flush_words(&ctx);
 
-                    // no_carry label
-                    uint32_t no_carry_target = (uint32_t)ctx.offset;
+                    // no_carry label is exactly one 3-byte ADDI after the
+                    // 3-byte BGEU placeholder; ctx.offset must agree.
+                    uint32_t no_carry_target = bgeu_pos + 6u;
+                    if (ctx.offset != no_carry_target) {
+                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)bgeu_pos, (unsigned)ctx.offset,
+                                 (unsigned)no_carry_target);
+                        ctx.error = true;
+                        break;
+                    }
 
                     // Store result directly via a11
                     emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
@@ -8747,10 +8766,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // borrow path: hi -= 1
                     emit_addi(&ctx, 9, 9, -1);
-                    emit_flush_words(&ctx);
 
-                    // no_borrow label
-                    uint32_t no_borrow_target = (uint32_t)ctx.offset;
+                    // no_borrow label follows one 3-byte ADDI after BGEU.
+                    uint32_t no_borrow_target = bgeu_pos + 6u;
+                    if (ctx.offset != no_borrow_target) {
+                        ESP_LOGE(TAG, "SUB.I64 borrow emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)bgeu_pos, (unsigned)ctx.offset,
+                                 (unsigned)no_borrow_target);
+                        ctx.error = true;
+                        break;
+                    }
 
                     // Store result directly via a11
                     emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
@@ -8899,8 +8924,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, 0xC0);                         // high -= sign extension
                     const uint32_t no_borrow = emit_bgeu_placeholder(&ctx, 2, imm_reg);
                     emit_addi(&ctx, pd_hi, pd_hi, -1);
+                    const uint32_t done = no_borrow + 6u;
+                    if (ctx.offset != done) {
+                        ESP_LOGE(TAG, "SUB.I64 immediate borrow emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_borrow, (unsigned)ctx.offset, (unsigned)done);
+                        ctx.error = true;
+                        break;
+                    }
                     emit_flush_words(&ctx);
-                    const uint32_t done = (uint32_t)ctx.offset;
                     patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
                     break;
                 }
@@ -9586,8 +9617,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_add_n(&ctx, pd_hi, ps_hi, sign_reg);
                     const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, 2);
                     emit_addi(&ctx, pd_hi, pd_hi, 1);
+                    const uint32_t done = no_carry + 6u;
+                    if (ctx.offset != done) {
+                        ESP_LOGE(TAG, "ADD.I64 immediate carry emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_carry, (unsigned)ctx.offset, (unsigned)done);
+                        ctx.error = true;
+                        break;
+                    }
                     emit_flush_words(&ctx);
-                    const uint32_t done = (uint32_t)ctx.offset;
                     patch_bgeu_at(ctx.buffer, no_carry, (int32_t)done);
                     break;
                 }
@@ -9614,8 +9651,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // if (lo >= old_lo) skip carry
                 uint32_t bgeu_pos = emit_bgeu_placeholder(&ctx, 8, 12);
                 emit_addi(&ctx, 9, 9, 1);
-                emit_flush_words(&ctx);
-                uint32_t no_carry_target = (uint32_t)ctx.offset;
+                uint32_t no_carry_target = bgeu_pos + 6u;
+                if (ctx.offset != no_carry_target) {
+                    ESP_LOGE(TAG, "ADD.I64 immediate carry emission mismatch branch=%u offset=%u expected=%u",
+                             (unsigned)bgeu_pos, (unsigned)ctx.offset,
+                             (unsigned)no_carry_target);
+                    ctx.error = true;
+                    break;
+                }
 
                 // store result
                 emit_s32i(&ctx, 8, 6, rd_off);
