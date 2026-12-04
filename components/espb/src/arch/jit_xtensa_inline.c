@@ -5337,6 +5337,47 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         call->reload_hi = (uint8_t)(call_hi_live_out[i] & (uint8_t)~preserved_hi);
     }
 
+    /*
+     * Barriers use the same call-preserved a3-a7 window as helper calls.
+     * Once SSA assignments are final, avoid round-tripping live-through
+     * halves that are already resident in that preserved window.
+     */
+    for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
+        uint16_t index = UINT16_MAX;
+        for (uint16_t i = 0; i < count; ++i) {
+            if (insns[i].offset == out->barrier_offsets[bi]) {
+                index = i;
+                break;
+            }
+        }
+        if (index == UINT16_MAX || !XNS_BIT_TEST(reachable, index))
+            XNS_RETURN_FALSE();
+        uint8_t preserved_lo = 0u, preserved_hi = 0u;
+        for (uint8_t r = 0; r < 8u; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if (out->phys_lo[r] >= 3u && out->phys_lo[r] <= 7u &&
+                (low_live_out[index] & bit) &&
+                !(insns[index].write_lo & bit))
+                preserved_lo |= bit;
+            if (out->phys_hi[r] >= 3u && out->phys_hi[r] <= 7u &&
+                (call_hi_live_out[index] & bit) &&
+                !(insns[index].write_hi & bit))
+                preserved_hi |= bit;
+        }
+        out->barrier_save_lo[bi] = (uint8_t)(
+            insns[index].read_lo |
+            ((low_live_out[index] & (uint8_t)~insns[index].write_lo) &
+             (uint8_t)~preserved_lo));
+        out->barrier_save_hi[bi] = (uint8_t)(
+            insns[index].read_hi |
+            ((call_hi_live_out[index] & (uint8_t)~insns[index].write_hi) &
+             (uint8_t)~preserved_hi));
+        out->barrier_reload_lo[bi] = (uint8_t)(
+            low_live_out[index] & (uint8_t)~preserved_lo);
+        out->barrier_reload_hi[bi] = (uint8_t)(
+            call_hi_live_out[index] & (uint8_t)~preserved_hi);
+    }
+
     bool livein_phys[16] = {false};
     /* Validate all physical registers used by live-ins, including the
        call-preserved a3-a7 window. */
