@@ -3811,17 +3811,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         uint8_t *lo_map = &insn_maps[(size_t)i * 16u];
         uint8_t *hi_map = lo_map + 8u;
-        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
-            /* Resolve END from the last SSA definition of v0. */
-            if (d->opcode != 0x0Fu || d->operand_count > 1u) {
+        if (d->opcode == 0x0Fu) {
+            /* Resolve END from the last dominating SSA definition of v0. */
+            if (d->operand_count > 1u) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x62F0u | i);
                 valid = false;
                 break;
             }
             const uint8_t return_reg = (d->operand_count != 0u)
                 ? d->operand_reg[0] : 0u;
-            uint16_t return_block = (i != 0u)
-                ? scratch->insn_to_block[i - 1u] : ESPB_JIT_IR_NO_BLOCK;
+            uint16_t return_block =
+                scratch->insn_to_block[i] != ESPB_JIT_IR_NO_BLOCK
+                    ? scratch->insn_to_block[i]
+                    : ((i != 0u) ? scratch->insn_to_block[i - 1u]
+                                : ESPB_JIT_IR_NO_BLOCK);
             if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
                 return_block = 0u;
             if (return_block == ESPB_JIT_IR_NO_BLOCK) {
@@ -3885,6 +3888,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             map->ssa_insn_offsets[i] = legacy->insns[i].offset;
             continue;
+        }
+        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6400u | i);
+            valid = false;
+            break;
         }
         const EspbJitIRInsn *in = &ir->insns[i];
         if (d->operand_count != in->operand_count ||
