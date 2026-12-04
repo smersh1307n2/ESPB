@@ -3592,39 +3592,43 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
  */
 typedef struct {
     EspbJitIRBuildWorkspace ws;
-    EspbJitIRBlock blocks[16];
-    uint8_t reachable_insns[2], leaders[2], phi_queued[16], processed[16];
-    uint16_t queue[16], insn_to_block[16], idom[16];
-    uint16_t def_mask[16], phi_mask[16], phi_worklist[16];
-    uint16_t phi_regs[128], current[8], out_values[128];
-    uint32_t frontier_offsets[17], frontier_cursor[16];
-    uint16_t frontier_blocks[64], frontier_marks[16];
-    EspbJitIRInsn ir_insns[16];
-    EspbJitIRInsnSemantics semantics[16];
+    EspbJitIRBlock blocks[64];
+    uint8_t reachable_insns[8], leaders[8], phi_queued[64], processed[64];
+    uint16_t queue[64], insn_to_block[64], idom[64];
+    uint16_t def_mask[64], phi_mask[64], phi_worklist[64];
+    uint16_t phi_regs[128], current[8], out_values[512];
+    uint32_t frontier_offsets[65], frontier_cursor[64];
+    uint16_t frontier_blocks[256], frontier_marks[64];
+    EspbJitIRInsn ir_insns[64];
+    EspbJitIRInsnSemantics semantics[64];
     EspbJitIRPhi phis[128];
     EspbJitIRPhiInput phi_inputs[256];
     EspbJitIRValue values[168];
     uint8_t register_types[8], register_widths[8];
-    uint32_t block_positions[16];
+    uint32_t block_positions[64];
     EspbJitIRLiveInterval intervals[168];
     uint16_t order[168], active[168], spill_slots[168];
     uint8_t physical_map[168], physical_hi[168];
-    uint8_t crosses_call[168], crosses_branch[168];
+    uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
 } XtensaSsaAnalysisScratch;
-_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 12u * 1024u,
-               "bounded Xtensa SSA analysis scratch exceeds 12 KiB");
+_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
+               "bounded Xtensa SSA allocation scratch exceeds 16 KiB");
 
-static void xtensa_try_ssa_analysis_only(
+/*
+ * Incremental production bridge: SSA values drive the Xtensa physical map
+ * when every version of a bytecode register can be coalesced to one GPR pair.
+ * This deliberately rejects PHI copies, spills and call/barrier functions
+ * until their edge/call lowering is wired into the emitter. The legacy map is
+ * retained as a safe fallback for those functions.
+ */
+static bool xtensa_try_ssa_allocate_map(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
-    uint8_t max_reg, const XtensaNoSpillMap *legacy_map)
+    uint8_t max_reg, XtensaNoSpillMap *legacy_map)
 {
-#if !ESPB_JIT_DEBUG
-    /* Keep experimental SSA analysis off the production compile path. */
-    (void)legacy; (void)instruction_count; (void)max_reg; (void)legacy_map;
-    return;
-#endif
     if (!legacy || !legacy_map || instruction_count == 0u ||
-        instruction_count > 16u || max_reg > 7u) return;
+        instruction_count > 64u || max_reg > 7u ||
+        legacy_map->call_count != 0u || legacy_map->barrier_count != 0u)
+        return false;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch), MALLOC_CAP_8BIT);
@@ -3643,13 +3647,13 @@ static void xtensa_try_ssa_analysis_only(
     }
 
     scratch->ws = (EspbJitIRBuildWorkspace){
-        .blocks = scratch->blocks, .block_capacity = 16u,
-        .instruction_capacity = 16u,
-        .reachable_insns_byte_capacity = 2u, .leaders_byte_capacity = 2u,
-        .queue_capacity = 16u,
-        .register_capacity = 8u, .out_value_capacity = 128u,
-        .frontier_offset_capacity = 17u, .frontier_edge_capacity = 64u,
-        .frontier_cursor_capacity = 16u, .frontier_mark_capacity = 16u,
+        .blocks = scratch->blocks, .block_capacity = 64u,
+        .instruction_capacity = 64u,
+        .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
+        .queue_capacity = 64u,
+        .register_capacity = 8u, .out_value_capacity = 512u,
+        .frontier_offset_capacity = 65u, .frontier_edge_capacity = 256u,
+        .frontier_cursor_capacity = 64u, .frontier_mark_capacity = 64u,
         .reachable_insns = scratch->reachable_insns,
         .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
         .processed = scratch->processed, .queue = scratch->queue,
@@ -3677,7 +3681,7 @@ static void xtensa_try_ssa_analysis_only(
         &block_count, &value_count, &ir);
     uint32_t position_count = 0u;
     if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
-        &ir, scratch->insn_to_block, 16u, scratch->block_positions, 16u,
+        &ir, scratch->insn_to_block, 64u, scratch->block_positions, 64u,
         scratch->intervals, 168u, &position_count);
 
     if (ready) {
@@ -3691,7 +3695,7 @@ static void xtensa_try_ssa_analysis_only(
                 for (uint16_t v = 0; v < value_count; ++v) {
                     if (scratch->intervals[v].first < pos &&
                         scratch->intervals[v].last > pos) {
-                        if (in->call_index != 0xFFu)
+                        if (in->call_index != 0xFFu || in->barrier)
                             scratch->crosses_call[v] = 1u;
                         if (branch) scratch->crosses_branch[v] = 1u;
                     }
@@ -3717,15 +3721,136 @@ static void xtensa_try_ssa_analysis_only(
         scratch->intervals, value_count, scratch->physical_map,
         scratch->physical_hi, scratch->spill_slots,
         ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
-#if ESPB_JIT_DEBUG
+
+    /*
+     * The current Xtensa emitter indexes its physical map by bytecode register.
+     * Coalescing all SSA versions of that register to the same pair is the
+     * correctness condition that lets this map become a true SSA allocation
+     * without inserting PHI edge moves into machine code.
+     */
+    if (ready && (ir.phi_count > 0u || spill_count != 0u)) ready = false;
+    memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
+    uint16_t arg_value = 0u;
     if (ready) {
-        JIT_LOGI(TAG, "[SSA-ANALYSIS] xtensa insns=%u blocks=%u values=%u positions=%u spills=%u preserved=0x%04x scratch=%u",
-                 (unsigned)instruction_count, (unsigned)block_count,
-                 (unsigned)value_count, (unsigned)position_count,
-                 (unsigned)spill_count, (unsigned)used_preserved, (unsigned)sizeof(*scratch));
+        for (uint8_t r = 0; r < register_count; ++r) {
+            if (!(legacy_map->livein_lo & (uint8_t)(1u << r))) continue;
+            while (arg_value < value_count &&
+                   !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
+                ++arg_value;
+            if (arg_value >= value_count) { ready = false; break; }
+            scratch->value_reg[arg_value++] = r;
+        }
     }
-#endif
+    if (ready) {
+        for (uint16_t i = 0; i < instruction_count; ++i) {
+            if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
+            const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
+            const uint8_t defs = decoded->result_count;
+            if (defs > 2u) { ready = false; break; }
+            for (uint8_t d = 0; d < defs; ++d) {
+                const uint16_t value = d == 0u ? ir.insns[i].result :
+                    ((ir.insns[i].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                        ir.insns[i].result2 : ESPB_JIT_IR_NO_VALUE);
+                const uint8_t reg = decoded->result_reg[d];
+                if (value >= value_count || reg >= register_count ||
+                    scratch->value_reg[value] != 0xFFu) {
+                    ready = false;
+                    break;
+                }
+                scratch->value_reg[value] = reg;
+            }
+            if (!ready) break;
+        }
+    }
+    if (ready) {
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const uint16_t value = ir.phis[p].result;
+            const uint16_t reg = scratch->phi_regs[p];
+            if (value >= value_count || reg >= register_count ||
+                scratch->value_reg[value] != 0xFFu) {
+                ready = false;
+                break;
+            }
+            scratch->value_reg[value] = (uint8_t)reg;
+        }
+    }
+    if (ready) {
+        memset(scratch->reg_phys_lo, 0xFF, sizeof(scratch->reg_phys_lo));
+        memset(scratch->reg_phys_hi, 0xFF, sizeof(scratch->reg_phys_hi));
+        for (uint16_t v = 0; v < value_count; ++v) {
+            const uint8_t reg = scratch->value_reg[v];
+            if (reg >= register_count ||
+                scratch->physical_map[v] == ESPB_XTENSA_SSA_NO_PHYS) {
+                ready = false;
+                break;
+            }
+            const uint8_t lo = scratch->physical_map[v];
+            const uint8_t hi = scratch->physical_hi[v];
+            if (scratch->reg_phys_lo[reg] == 0xFFu) {
+                scratch->reg_phys_lo[reg] = lo;
+                scratch->reg_phys_hi[reg] = hi;
+            } else if (scratch->reg_phys_lo[reg] != lo ||
+                       scratch->reg_phys_hi[reg] != hi) {
+                /* No PHI/copy lowering yet: all versions must already coalesce. */
+                ready = false;
+                break;
+            }
+        }
+    }
+    if (ready) {
+        for (uint8_t r = 0; r < register_count; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if ((legacy_map->livein_lo & bit) &&
+                scratch->reg_phys_lo[r] == 0xFFu) { ready = false; break; }
+            if ((legacy_map->livein_hi & bit) &&
+                scratch->reg_phys_hi[r] == 0xFFu) { ready = false; break; }
+            if ((legacy_map->high_clear_mask & bit) &&
+                scratch->reg_phys_hi[r] == 0xFFu) { ready = false; break; }
+        }
+    }
+    if (ready) {
+        bool livein_phys[16] = {false};
+        uint16_t used_mask = 0u;
+        uint8_t phys_count = 0u;
+        for (uint8_t r = 0; r < register_count; ++r) {
+            const uint8_t bit = (uint8_t)(1u << r);
+            if (scratch->reg_phys_lo[r] != 0xFFu) {
+                const uint8_t p = scratch->reg_phys_lo[r];
+                used_mask |= (uint16_t)(1u << p);
+                if ((legacy_map->livein_lo & bit) &&
+                    (p < 3u || p > 15u || livein_phys[p])) {
+                    ready = false;
+                    break;
+                }
+                if (legacy_map->livein_lo & bit) livein_phys[p] = true;
+            }
+            if (scratch->reg_phys_hi[r] != 0xFFu) {
+                const uint8_t p = scratch->reg_phys_hi[r];
+                used_mask |= (uint16_t)(1u << p);
+                if ((legacy_map->livein_hi & bit) &&
+                    (p < 3u || p > 15u || livein_phys[p])) {
+                    ready = false;
+                    break;
+                }
+                if (legacy_map->livein_hi & bit) livein_phys[p] = true;
+            }
+        }
+        if (ready) {
+            for (uint8_t p = 3u; p <= 15u; ++p)
+                if (used_mask & (uint16_t)(1u << p)) ++phys_count;
+            memcpy(legacy_map->phys_lo, scratch->reg_phys_lo,
+                   sizeof(legacy_map->phys_lo));
+            memcpy(legacy_map->phys_hi, scratch->reg_phys_hi,
+                   sizeof(legacy_map->phys_hi));
+            legacy_map->used_phys_mask = used_mask;
+            legacy_map->phys_count = phys_count;
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected insns=%u blocks=%u values=%u spills=0 phys=%u",
+                     (unsigned)instruction_count, (unsigned)block_count,
+                     (unsigned)value_count, (unsigned)phys_count);
+        }
+    }
     heap_caps_free(scratch);
+    return ready;
 }
 
 /*
@@ -4979,8 +5104,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-    if (count <= 16u && max_reg < 8u)
-        xtensa_try_ssa_analysis_only(scratch, count, max_reg, out);
+    if (count <= 64u && max_reg < 8u)
+        (void)xtensa_try_ssa_allocate_map(scratch, count, max_reg, out);
     heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
     if (code_size > 300u) {
