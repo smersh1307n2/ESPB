@@ -3688,24 +3688,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             return false;
         }
     }
-    /*
-     * The current interval builder is linear in RPO. It is exact enough for
-     * acyclic CFGs, but a loop-carried value must remain live over its
-     * backedge. Until loop liveness is fed into this allocator, keep loops on
-     * the conservative family map.
-     */
-    for (uint16_t b = 0; b < ir->block_count; ++b) {
-        const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
-        for (uint8_t e = 0; e < 2u; ++e) {
-            if (succ[e] == ESPB_JIT_IR_NO_BLOCK) continue;
-            if (succ[e] >= ir->block_count ||
-                scratch->rpo_index[succ[e]] <= scratch->rpo_index[b]) {
-                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1300u | b);
-                return false;
-            }
-        }
-    }
-
     uint32_t position_count = 0u;
     if (!espb_jit_ir_build_rpo_subslot_intervals(
             ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
@@ -3714,6 +3696,79 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         return false;
     }
     (void)position_count;
+
+    /*
+     * The RPO subslot intervals account for ordinary and PHI edge uses.
+     * Extend loop-invariant values across every backedge without allocating
+     * another liveness bitmap: values defined before the loop header and
+     * used inside the loop must survive until the backedge. PHI results are
+     * redefined at the header and are deliberately not extended here.
+     */
+    memset(scratch->value_family, 0, ir->value_count);
+    for (uint16_t p = 0; p < ir->phi_count; ++p) {
+        const uint16_t result = ir->phis[p].result;
+        if (result >= ir->value_count) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1300u | p);
+            return false;
+        }
+        scratch->value_family[result] = 0xFFu;
+    }
+    for (uint16_t b = 0; b < ir->block_count; ++b) {
+        const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
+        for (uint8_t e = 0; e < 2u; ++e) {
+            const uint16_t header = succ[e];
+            if (header == ESPB_JIT_IR_NO_BLOCK) continue;
+            if (header >= ir->block_count) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1310u | b);
+                return false;
+            }
+            if (scratch->rpo_index[header] > scratch->rpo_index[b]) continue;
+
+            const uint32_t header_pos = scratch->block_positions[header] * 2u;
+            const uint32_t edge_pos =
+                (scratch->block_positions[b] +
+                 (uint32_t)ir->blocks[b].insn_count + 1u) * 2u;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->value_family[v] == 0xFFu) continue;
+                const EspbJitIRValue *value = &ir->values[v];
+                if (!(value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) &&
+                    value->def_block == header)
+                    continue;
+                if (!xtensa_ssa_block_dominates(
+                        value->def_block, header, scratch->idom,
+                        ir->block_count))
+                    continue;
+                EspbJitIRLiveInterval *interval = &scratch->intervals[v];
+                if (interval->first > header_pos ||
+                    interval->last <= header_pos ||
+                    interval->last >= edge_pos)
+                    continue;
+                interval->last = edge_pos;
+            }
+        }
+    }
+
+    /* Recompute branch/call crossings against the loop-extended intervals. */
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint16_t block = scratch->insn_to_block[i];
+        if (block == ESPB_JIT_IR_NO_BLOCK || block >= ir->block_count) continue;
+        const EspbJitIRBlock *bb = &ir->blocks[block];
+        const uint32_t pos =
+            (scratch->block_positions[block] + 1u +
+             (uint32_t)(i - bb->first_insn)) * 2u;
+        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+        const bool branch = legacy_insn->decoded.branch_kind != 0u;
+        const bool call_or_barrier =
+            legacy_insn->call_index != 0xFFu || legacy_insn->barrier;
+        if (!branch && !call_or_barrier) continue;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->intervals[v].first < pos &&
+                scratch->intervals[v].last > pos) {
+                if (branch) scratch->crosses_branch[v] = 1u;
+                if (call_or_barrier) scratch->crosses_call[v] = 1u;
+            }
+        }
+    }
 
     uint8_t force_pair_mask =
         (uint8_t)(map->livein_hi | map->high_clear_mask);
@@ -4566,10 +4621,10 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
-     * Straight-line helper-free functions can use independent physical
-     * locations for each SSA value. The opcode emitter receives a compact
-     * per-instruction register view; PHI/call/branch functions retain the
-     * conservative bytecode-register-family bridge below.
+     * CFG functions can use independent physical locations per SSA value
+     * when PHI-connected values coalesce without edge copies. Multi-block
+     * call/barrier functions retain the family bridge until their boundary
+     * synchronization is represented in per-block SSA state.
      */
     if (ready && (ir.phi_count == 0u ||
                   (legacy_map->call_count == 0u &&
