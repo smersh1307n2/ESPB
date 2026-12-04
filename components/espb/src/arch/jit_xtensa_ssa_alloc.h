@@ -305,6 +305,46 @@ static inline bool espb_xtensa_ssa_allocate_values(
     return true;
 }
 
+/*
+ * Collapse SSA value assignments into the bytecode-register map consumed by
+ * the current Xtensa emitter. Multiple SSA versions (including PHI results
+ * and edge inputs) are legal only when they were allocated to the same GPR
+ * pair. A spill or a required copy rejects the bridge and keeps fallback safe.
+ */
+static inline bool espb_xtensa_ssa_coalesce_register_versions(
+    const uint8_t *value_registers, const uint8_t *physical_lo,
+    const uint8_t *physical_hi, const uint16_t *spill_slots,
+    uint16_t value_count, uint8_t register_count,
+    uint8_t *out_physical_lo, uint8_t *out_physical_hi,
+    uint16_t out_capacity)
+{
+    if ((value_count && (!value_registers || !physical_lo ||
+                         !physical_hi || !spill_slots)) ||
+        (register_count && (!out_physical_lo || !out_physical_hi)) ||
+        register_count > out_capacity)
+        return false;
+    memset(out_physical_lo, ESPB_XTENSA_SSA_NO_PHYS, register_count);
+    memset(out_physical_hi, ESPB_XTENSA_SSA_NO_PHYS, register_count);
+    for (uint16_t v = 0; v < value_count; ++v) {
+        const uint8_t reg = value_registers[v];
+        const uint8_t lo = physical_lo[v];
+        const uint8_t hi = physical_hi[v];
+        if (reg >= register_count || lo == ESPB_XTENSA_SSA_NO_PHYS ||
+            spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL ||
+            (hi != ESPB_XTENSA_SSA_NO_PHYS &&
+             (hi >= 16u || hi == lo)) || lo >= 16u)
+            return false;
+        if (out_physical_lo[reg] == ESPB_XTENSA_SSA_NO_PHYS) {
+            out_physical_lo[reg] = lo;
+            out_physical_hi[reg] = hi;
+        } else if (out_physical_lo[reg] != lo ||
+                   out_physical_hi[reg] != hi) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Construct the physical pool from Xtensa call/scratch requirements. */
 static inline bool espb_xtensa_ssa_build_pool(
     bool has_calls, bool reserve_a2, bool reserve_a8, bool reserve_a9,
