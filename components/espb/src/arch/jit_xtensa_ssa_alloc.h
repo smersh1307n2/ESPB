@@ -319,7 +319,7 @@ static inline bool espb_xtensa_ssa_allocate_values(
  * group pair from the original SSA value intervals.
  */
 static inline bool espb_xtensa_ssa_allocate_groups(
-    const uint8_t *group_widths, const uint8_t *group_crosses_call,
+    const EspbJitIRLiveInterval *group_intervals, const uint8_t *group_crosses_call,
     const uint8_t *group_crosses_branch, uint16_t group_count,
     const uint8_t *conflicts, uint16_t conflict_stride,
     const uint8_t *physical_pool, uint8_t pool_count,
@@ -329,7 +329,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
     uint16_t physical_capacity, uint32_t *out_used_preserved)
 {
     if (out_used_preserved) *out_used_preserved = 0u;
-    if (!out_used_preserved || !group_widths || !group_crosses_call ||
+    if (!out_used_preserved || !group_intervals || !group_crosses_call ||
         !group_crosses_branch || !conflicts || group_count == 0u ||
         group_count > 168u || conflict_stride < (group_count + 7u) / 8u ||
         !physical_pool || pool_count == 0u || pool_count > 16u ||
@@ -348,7 +348,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         return false;
 
     for (uint16_t g = 0; g < group_count; ++g) {
-        if ((group_widths[g] != 32u && group_widths[g] != 64u) ||
+        if ((group_intervals[g].width != 32u && group_intervals[g].width != 64u) ||
             group_crosses_call[g] > 1u || group_crosses_branch[g] > 1u)
             return false;
         physical_lo[g] = ESPB_XTENSA_SSA_NO_PHYS;
@@ -372,7 +372,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
                     ++degree;
             if (selected < 0 || degree > selected_degree ||
                 (degree == selected_degree &&
-                 group_widths[g] > group_widths[selected]) ||
+                 group_intervals[g].width > group_intervals[selected].width) ||
                 (degree == selected_degree &&
                  group_widths[g] == group_widths[selected] &&
                  group_crosses_call[g] > group_crosses_call[selected])) {
@@ -395,7 +395,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
                 blocked |= UINT32_C(1) << physical_hi[other];
         }
 
-        const uint8_t needed = group_widths[group] == 64u ? 2u : 1u;
+        const uint8_t needed = group_intervals[group].width == 64u ? 2u : 1u;
         uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
                              ESPB_XTENSA_SSA_NO_PHYS};
         uint8_t chosen_count = 0u;
