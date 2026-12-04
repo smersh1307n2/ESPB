@@ -3645,11 +3645,23 @@ static bool xtensa_try_ssa_allocate_map(
         scratch->register_types[r] = 1u;
         scratch->register_widths[r] = 32u;
     }
+    /*
+     * Infer logical register width from decoded operand/result semantics.
+     * read_hi/write_hi are backend masks used for emission and are not a
+     * complete type description for every opcode (notably mixed-width forms).
+     */
     for (uint16_t i = 0; i < instruction_count; ++i) {
-        const uint8_t wide = (uint8_t)(legacy->insns[i].read_hi |
-                                       legacy->insns[i].write_hi);
-        for (uint8_t r = 0; r < register_count; ++r)
-            if (wide & (uint8_t)(1u << r)) scratch->register_widths[r] = 64u;
+        const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        for (uint8_t op = 0; op < d->operand_count && op < 3u; ++op) {
+            const uint8_t reg = d->operand_reg[op];
+            if (reg < register_count && d->operand_width[op] == 64u)
+                scratch->register_widths[reg] = 64u;
+        }
+        for (uint8_t def = 0; def < d->result_count && def < 2u; ++def) {
+            const uint8_t reg = d->result_reg[def];
+            if (reg < register_count && d->result_width[def] == 64u)
+                scratch->register_widths[reg] = 64u;
+        }
     }
 
     scratch->ws = (EspbJitIRBuildWorkspace){
@@ -3716,9 +3728,34 @@ static bool xtensa_try_ssa_allocate_map(
         &block_count, &value_count, &ir);
     uint8_t reject_stage = ready ? 1u : 0u;
     uint32_t position_count = 0u;
-    if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
-        &ir, scratch->insn_to_block, 64u, scratch->block_positions, 64u,
-        scratch->intervals, 168u, &position_count);
+    if (ready) {
+        ready = espb_jit_ir_build_rpo_live_intervals(
+            &ir, scratch->insn_to_block, 64u, scratch->block_positions, 64u,
+            scratch->intervals, 168u, &position_count);
+        if (!ready) {
+            ESP_LOGI(TAG, "[SSA-INTERVAL-FAIL] Xtensa blocks=%u values=%u",
+                     (unsigned)block_count, (unsigned)value_count);
+            for (uint16_t b = 0; b < block_count; ++b) {
+                const EspbJitIRBlock *block = &scratch->blocks[b];
+                ESP_LOGI(TAG, "[SSA-INTERVAL-BLOCK] b=%u rpo=%u first=%u count=%u phis=%u+%u",
+                         (unsigned)b, (unsigned)scratch->insn_to_block[b],
+                         (unsigned)block->first_insn, (unsigned)block->insn_count,
+                         (unsigned)block->first_phi, (unsigned)block->phi_count);
+            }
+            for (uint16_t p = 0; p < ir.phi_count; ++p) {
+                const EspbJitIRPhi *phi = &ir.phis[p];
+                for (uint16_t k = 0; k < phi->input_count; ++k) {
+                    const EspbJitIRPhiInput *input =
+                        &ir.phi_inputs[phi->first_input + k];
+                    const EspbJitIRValue *value = &ir.values[input->value];
+                    ESP_LOGI(TAG, "[SSA-INTERVAL-PHI] p=%u pred=%u value=%u defb=%u defi=%u",
+                             (unsigned)p, (unsigned)input->pred,
+                             (unsigned)input->value, (unsigned)value->def_block,
+                             (unsigned)value->def_insn);
+                }
+            }
+        }
+    }
     if (ready) reject_stage = 2u;
 
     if (ready) {
