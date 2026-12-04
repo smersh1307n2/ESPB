@@ -3965,10 +3965,10 @@ static bool xtensa_try_ssa_allocate_map(
                     (uint8_t)(1u << reg))
                     scratch->family_intervals[family].width = 64u;
                 /*
-                 * Every call/helper barrier has an explicit Value[] save and
-                 * reload around it. SSA values may therefore use caller-clobbered
-                 * GPRs across the boundary; reserving only ABI-preserved GPRs
-                 * needlessly creates spills and defeats the register allocator.
+                 * Mark a family when any SSA version crosses a call/helper
+                 * barrier. Allocation prefers ABI-preserved GPRs for it, but
+                 * may fall back to caller-clobbered registers because explicit
+                 * Value[] synchronization remains in place at every boundary.
                  */
                 scratch->family_crosses_call[family] = scratch->crosses_call[v];
                 scratch->family_crosses_branch[family] = scratch->crosses_branch[v];
@@ -4089,11 +4089,12 @@ static bool xtensa_try_ssa_allocate_map(
                    sizeof(legacy_map->phys_hi));
             legacy_map->used_phys_mask = used_mask;
             legacy_map->phys_count = phys_count;
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u",
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u preserved=0x%04x",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
                      (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
-                     (unsigned)legacy_map->barrier_count, (unsigned)phys_count);
+                     (unsigned)legacy_map->barrier_count, (unsigned)phys_count,
+                     (unsigned)used_preserved);
         }
     }
     if (!ready) {
