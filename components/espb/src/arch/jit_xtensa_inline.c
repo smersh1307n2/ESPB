@@ -3632,7 +3632,7 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch), MALLOC_CAP_8BIT);
-    if (!scratch) return;
+    if (!scratch) return false;
 
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
     for (uint8_t r = 0; r < register_count; ++r) {
@@ -3721,6 +3721,8 @@ static bool xtensa_try_ssa_allocate_map(
         scratch->intervals, value_count, scratch->physical_map,
         scratch->physical_hi, scratch->spill_slots,
         ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
+    (void)position_count;
+    (void)used_preserved;
 
     /*
      * The current Xtensa emitter indexes its physical map by bytecode register.
