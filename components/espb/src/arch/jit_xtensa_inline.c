@@ -3768,6 +3768,55 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
     (void)used_preserved;
 
+    /*
+     * Coalesce a dying source with its same-vreg result when the subslot
+     * intervals do not overlap. This is required by the legacy opcode
+     * interface, which exposes one physical location for a register that is
+     * both read and written by the same instruction (notably call results).
+     */
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
+        const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        const EspbJitIRInsn *in = &ir->insns[i];
+        for (uint8_t def = 0; def < d->result_count; ++def) {
+            const uint8_t dst_reg = d->result_reg[def];
+            const uint16_t dst_value = def == 0u ? in->result :
+                ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                    in->result2 : ESPB_JIT_IR_NO_VALUE);
+            if (dst_reg >= register_count || dst_value >= ir->value_count)
+                continue;
+            for (uint8_t op = 0; op < d->operand_count; ++op) {
+                if (d->operand_reg[op] != dst_reg) continue;
+                const uint16_t src_value = in->operand[op];
+                if (src_value >= ir->value_count || src_value == dst_value)
+                    continue;
+                if (scratch->intervals[src_value].last >=
+                        scratch->intervals[dst_value].first ||
+                    scratch->intervals[src_value].width !=
+                        scratch->intervals[dst_value].width)
+                    continue;
+                const uint8_t old_lo = scratch->physical_map[dst_value];
+                const uint8_t old_hi = scratch->physical_hi[dst_value];
+                const uint8_t src_lo = scratch->physical_map[src_value];
+                const uint8_t src_hi = scratch->physical_hi[src_value];
+                if (src_lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                    ((src_hi == ESPB_XTENSA_SSA_NO_PHYS) !=
+                     (old_hi == ESPB_XTENSA_SSA_NO_PHYS)))
+                    continue;
+                scratch->physical_map[dst_value] = src_lo;
+                scratch->physical_hi[dst_value] = src_hi;
+                if (!espb_jit_ir_validate_allocation(
+                        scratch->intervals, ir->value_count,
+                        scratch->physical_map, scratch->physical_hi,
+                        scratch->spill_slots,
+                        ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL)) {
+                    scratch->physical_map[dst_value] = old_lo;
+                    scratch->physical_hi[dst_value] = old_hi;
+                }
+            }
+        }
+    }
+
     uint8_t *insn_maps = (uint8_t *)heap_caps_malloc(
         (size_t)instruction_count * 16u, MALLOC_CAP_8BIT);
     if (!insn_maps) {
