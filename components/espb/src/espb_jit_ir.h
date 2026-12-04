@@ -381,7 +381,7 @@ static inline bool espb_jit_ir_build_group_interference(
                     while (bits != 0u) {
                         const uint32_t other =
                             (uint32_t)(w * 64u) + (uint32_t)__builtin_ctzll(bits);
-                        if (other < ir->value_count) {
+                        if (other < ir->value_count && other != value) {
                             const uint8_t other_group = value_group[other];
                             conflicts[(size_t)group * conflict_stride +
                                       (other_group >> 3)] |=
@@ -416,7 +416,7 @@ static inline bool espb_jit_ir_build_group_interference(
                 while (bits != 0u) {
                     const uint32_t other =
                         (uint32_t)(w * 64u) + (uint32_t)__builtin_ctzll(bits);
-                    if (other < ir->value_count) {
+                    if (other < ir->value_count && other != value) {
                         const uint8_t other_group = value_group[other];
                         conflicts[(size_t)group * conflict_stride +
                                   (other_group >> 3)] |=
