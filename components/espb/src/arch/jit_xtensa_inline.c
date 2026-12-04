@@ -3617,9 +3617,9 @@ _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
 /*
  * Incremental production bridge: SSA values drive the Xtensa physical map
  * when every version of a bytecode register can be coalesced to one GPR pair.
- * This deliberately rejects PHI copies, spills and call/barrier functions
- * until their edge/call lowering is wired into the emitter. The legacy map is
- * retained as a safe fallback for those functions.
+ * PHI nodes are accepted only when the allocator coalesces the PHI result and
+ * every incoming version to the same GPR pair, so no edge copy is required.
+ * Spills and call/barrier functions still use the legacy fallback.
  */
 static bool xtensa_try_ssa_allocate_map(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
@@ -3730,7 +3730,7 @@ static bool xtensa_try_ssa_allocate_map(
      * correctness condition that lets this map become a true SSA allocation
      * without inserting PHI edge moves into machine code.
      */
-    if (ready && (ir.phi_count > 0u || spill_count != 0u)) ready = false;
+    if (ready && spill_count != 0u) ready = false;
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
     uint16_t arg_value = 0u;
     if (ready) {
@@ -3793,7 +3793,7 @@ static bool xtensa_try_ssa_allocate_map(
                 scratch->reg_phys_hi[reg] = hi;
             } else if (scratch->reg_phys_lo[reg] != lo ||
                        scratch->reg_phys_hi[reg] != hi) {
-                /* No PHI/copy lowering yet: all versions must already coalesce. */
+                /* Different SSA versions need no move only when coalesced. */
                 ready = false;
                 break;
             }
