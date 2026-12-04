@@ -3839,6 +3839,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t reg = scratch->value_reg[v];
         if (reg >= register_count) {
+            const EspbJitIRValue *value = &ir->values[v];
+            if (value->def_insn < instruction_count) {
+                const EspbJitIRDecodedInsn *def =
+                    &legacy->insns[value->def_insn].decoded;
+                ESP_LOGI(TAG, "[SSA-VALUE-REG-REJECT] func=%u value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u opcode=0x%02x results=%u r0=%u r1=%u",
+                         (unsigned)func_idx, (unsigned)v, (unsigned)reg,
+                         (unsigned)register_count, (unsigned)value->flags,
+                         (unsigned)value->def_block, (unsigned)value->def_insn,
+                         (unsigned)def->opcode, (unsigned)def->result_count,
+                         (unsigned)def->result_reg[0], (unsigned)def->result_reg[1]);
+            } else {
+                ESP_LOGI(TAG, "[SSA-VALUE-REG-REJECT] func=%u value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u",
+                         (unsigned)func_idx, (unsigned)v, (unsigned)reg,
+                         (unsigned)register_count, (unsigned)value->flags,
+                         (unsigned)value->def_block, (unsigned)value->def_insn);
+            }
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x3000u | v);
             return false;
         }
