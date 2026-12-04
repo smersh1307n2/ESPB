@@ -2015,9 +2015,10 @@ static inline bool espb_jit_ir_rename_registers(
             const EspbJitIRPhi *phi = &phis[p];
             if (phi->input_count == 0u || phi->result >= value_count)
                 ESPB_JIT_IR_RENAME_FAIL(15u);
+            const uint16_t first_value = phi_inputs[phi->first_input].value;
+            if (first_value >= value_count) ESPB_JIT_IR_RENAME_FAIL(16u);
             const uint8_t width_flag = (uint8_t)(
-                values[phi_inputs[phi->first_input].value].flags &
-                ESPB_JIT_IR_VALUE_WIDTH64);
+                values[first_value].flags & ESPB_JIT_IR_VALUE_WIDTH64);
             for (uint16_t k = 1u; k < phi->input_count; ++k) {
                 const uint16_t value = phi_inputs[phi->first_input + k].value;
                 if (value >= value_count ||
