@@ -2235,6 +2235,8 @@ static inline bool espb_jit_ir_build_ssa_strided(
                        in->opcode == 0x03u) && reg == 0u &&
                       register_widths[reg] == 32u &&
                       sem->operand_width[op] == 64u) &&
+                    !(register_widths[reg] == 64u &&
+                      sem->operand_width[op] == 32u) &&
                     sem->operand_width[op] != register_widths[reg]) {
                     ws->failure_detail = (uint16_t)(0x1000u |
                         ((i & 0x7Fu) << 5) | ((op & 0x3u) << 3) |
