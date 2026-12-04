@@ -218,13 +218,20 @@ static inline bool espb_xtensa_ssa_allocate_values(
         uint8_t free_regs[2] = {ESPB_XTENSA_SSA_NO_PHYS,
                                 ESPB_XTENSA_SSA_NO_PHYS};
         uint8_t free_count = 0u;
-        const uint8_t pass_count = crosses_call[current] ? 1u : 2u;
+        /*
+         * Prefer ABI-preserved registers for values crossing a helper call,
+         * but keep caller-clobbered registers as a safe fallback: the Xtensa
+         * bridge explicitly synchronizes live values through Value[] around
+         * every call/barrier, and spill lowering is not yet available.
+         */
+        const uint8_t pass_count = 2u;
         for (uint8_t pass = 0; pass < pass_count && free_count < 2u; ++pass) {
             for (uint8_t p = 0; p < pool_count && free_count < 2u; ++p) {
                 const uint8_t reg = physical_pool[p];
                 const uint32_t bit = UINT32_C(1) << reg;
                 const bool preserved = (call_preserved_mask & bit) != 0u;
-                if (crosses_call[current] && !preserved) continue;
+                if (crosses_call[current] && pass == 0u && !preserved) continue;
+                if (crosses_call[current] && pass == 1u && preserved) continue;
                 if (crosses_branch[current] && (branch_scratch_mask & bit)) continue;
                 if (!crosses_call[current] && pass == 0u && preserved) continue;
                 if (!crosses_call[current] && pass == 1u && !preserved) continue;
