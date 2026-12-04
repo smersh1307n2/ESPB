@@ -3931,6 +3931,15 @@ static bool xtensa_try_ssa_allocate_map(
                 scratch->family_regs[family] = reg;
                 scratch->family_intervals[family] = scratch->intervals[v];
                 /*
+                 * The bytecode-register map also has to represent ABI live-in
+                 * high halves and explicit I32 high-word clears. They may not
+                 * have a separate 64-bit SSA definition, but the emitter still
+                 * needs a physical high register for the boundary operation.
+                 */
+                if ((legacy_map->livein_hi | legacy_map->high_clear_mask) &
+                    (uint8_t)(1u << reg))
+                    scratch->family_intervals[family].width = 64u;
+                /*
                  * Every call/helper barrier has an explicit Value[] save and
                  * reload around it. SSA values may therefore use caller-clobbered
                  * GPRs across the boundary; reserving only ABI-preserved GPRs
@@ -3945,7 +3954,9 @@ static bool xtensa_try_ssa_allocate_map(
                     family_interval->first = scratch->intervals[v].first;
                 if (scratch->intervals[v].last > family_interval->last)
                     family_interval->last = scratch->intervals[v].last;
-                if (scratch->intervals[v].width == 64u)
+                if (scratch->intervals[v].width == 64u ||
+                    ((legacy_map->livein_hi | legacy_map->high_clear_mask) &
+                     (uint8_t)(1u << reg)))
                     family_interval->width = 64u;
                 /* Call boundaries are synchronized through Value[] above. */
                 scratch->family_crosses_branch[family] |= scratch->crosses_branch[v];
