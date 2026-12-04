@@ -3630,8 +3630,9 @@ _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
  * Spills and call/barrier functions still use the legacy fallback.
  */
 static bool xtensa_try_ssa_allocate_map(
-    const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
-    uint8_t max_reg, XtensaNoSpillMap *legacy_map)
+    uint16_t func_idx, const XtensaNoSpillScratch *legacy,
+    uint16_t instruction_count, uint8_t max_reg,
+    XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
     if (instruction_count == 0u || instruction_count > 64u || max_reg > 7u) {
@@ -5301,7 +5302,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
     if (count <= 64u && max_reg < 8u)
-        (void)xtensa_try_ssa_allocate_map(scratch, count, max_reg, out);
+        (void)xtensa_try_ssa_allocate_map((uint16_t)func_idx, scratch, count, max_reg, out);
     heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
     if (code_size > 300u) {
