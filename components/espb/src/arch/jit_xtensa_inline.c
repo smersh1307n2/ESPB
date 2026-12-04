@@ -3668,7 +3668,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
         instruction_count > 64u || register_count == 0u || register_count > 8u ||
         ir->block_count == 0u || ir->block_count > 64u || ir->phi_count != 0u ||
-        map->call_count != 0u || map->barrier_count != 0u) {
+        ((map->call_count != 0u || map->barrier_count != 0u) &&
+         ir->block_count != 1u)) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
     }
@@ -3727,7 +3728,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    memset(scratch->crosses_call, 0, sizeof(scratch->crosses_call));
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t reg = scratch->value_reg[v];
         if (reg >= register_count) {
@@ -3740,8 +3740,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 
     uint8_t pool[13], pool_count = 0u;
     uint32_t call_preserved = 0u, branch_scratch = 0u;
+    const bool has_calls = map->call_count != 0u || map->barrier_count != 0u;
     if (!espb_xtensa_ssa_build_pool(
-            false, true, map->reserve_a8 != 0u, true,
+            has_calls, true, map->reserve_a8 != 0u, true,
             pool, 13u, &pool_count, &call_preserved, &branch_scratch)) {
         if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
