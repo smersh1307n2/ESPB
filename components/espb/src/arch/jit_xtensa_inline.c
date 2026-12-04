@@ -3865,32 +3865,53 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (first == ESPB_JIT_IR_NO_VALUE) first = v;
         }
         if (members <= 1u) continue;
+
+        const bool wide = scratch->intervals[first].width == 64u;
         bool coalesced = false;
-        for (uint16_t candidate = 0; candidate < ir->value_count && !coalesced; ++candidate) {
-            if (scratch->value_family[candidate] != root) continue;
-            const uint8_t candidate_lo = scratch->physical_map[candidate];
-            const uint8_t candidate_hi = scratch->physical_hi[candidate];
-            if (candidate_lo == ESPB_XTENSA_SSA_NO_PHYS ||
-                (scratch->intervals[first].width == 64u &&
-                 candidate_hi == ESPB_XTENSA_SSA_NO_PHYS))
-                continue;
-            for (uint16_t v = 0; v < ir->value_count; ++v) {
-                if (scratch->value_family[v] != root) continue;
-                scratch->order[v] = scratch->physical_map[v];
-                scratch->active[v] = scratch->physical_hi[v];
-                scratch->physical_map[v] = candidate_lo;
-                scratch->physical_hi[v] = candidate_hi;
-            }
-            coalesced = espb_jit_ir_validate_allocation(
-                scratch->intervals, ir->value_count,
-                scratch->physical_map, scratch->physical_hi,
-                scratch->spill_slots,
-                ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
-            if (!coalesced) {
+        for (uint8_t lo_index = 0; lo_index < pool_count && !coalesced; ++lo_index) {
+            const uint8_t candidate_lo = pool[lo_index];
+            const uint8_t hi_limit = wide ? pool_count : 1u;
+            for (uint8_t hi_index = 0; hi_index < hi_limit && !coalesced; ++hi_index) {
+                const uint8_t candidate_hi = wide ? pool[hi_index] :
+                    ESPB_XTENSA_SSA_NO_PHYS;
+                if (wide && candidate_lo == candidate_hi) continue;
+
+                bool allowed = true;
                 for (uint16_t v = 0; v < ir->value_count; ++v) {
                     if (scratch->value_family[v] != root) continue;
-                    scratch->physical_map[v] = (uint8_t)scratch->order[v];
-                    scratch->physical_hi[v] = (uint8_t)scratch->active[v];
+                    if (scratch->crosses_call[v] &&
+                        (!(call_preserved & (1u << candidate_lo)) ||
+                         (wide && !(call_preserved & (1u << candidate_hi))))) {
+                        allowed = false;
+                        break;
+                    }
+                    if (scratch->crosses_branch[v] &&
+                        ((branch_scratch & (1u << candidate_lo)) ||
+                         (wide && (branch_scratch & (1u << candidate_hi))))) {
+                        allowed = false;
+                        break;
+                    }
+                }
+                if (!allowed) continue;
+
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->value_family[v] != root) continue;
+                    scratch->order[v] = scratch->physical_map[v];
+                    scratch->active[v] = scratch->physical_hi[v];
+                    scratch->physical_map[v] = candidate_lo;
+                    scratch->physical_hi[v] = candidate_hi;
+                }
+                coalesced = espb_jit_ir_validate_allocation(
+                    scratch->intervals, ir->value_count,
+                    scratch->physical_map, scratch->physical_hi,
+                    scratch->spill_slots,
+                    ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
+                if (!coalesced) {
+                    for (uint16_t v = 0; v < ir->value_count; ++v) {
+                        if (scratch->value_family[v] != root) continue;
+                        scratch->physical_map[v] = (uint8_t)scratch->order[v];
+                        scratch->physical_hi[v] = (uint8_t)scratch->active[v];
+                    }
                 }
             }
         }
