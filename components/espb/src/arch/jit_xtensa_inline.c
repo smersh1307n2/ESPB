@@ -3611,6 +3611,12 @@ typedef struct {
     uint8_t physical_map[168], physical_hi[168];
     uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
     uint8_t reg_phys_lo[8], reg_phys_hi[8];
+    /* Conservative SSA-version coalescing: one physical pair per bytecode vreg. */
+    EspbJitIRLiveInterval family_intervals[8];
+    uint16_t family_order[8], family_active[8], family_spill_slots[8];
+    uint8_t reg_family[8], family_regs[8];
+    uint8_t family_crosses_call[8], family_crosses_branch[8];
+    uint8_t family_phys_lo[8], family_phys_hi[8];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
@@ -3795,18 +3801,6 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) ready = espb_xtensa_ssa_build_pool(
         legacy_map->call_count != 0u, true, legacy_map->reserve_a8 != 0u,
         true, pool, 13u, &pool_count, &call_preserved, &branch_scratch);
-    if (ready) ready = espb_xtensa_ssa_allocate_values(
-        scratch->intervals, value_count, scratch->crosses_call,
-        scratch->crosses_branch, pool, pool_count, call_preserved,
-        branch_scratch, scratch->order, 168u, scratch->active, 168u,
-        scratch->physical_map, scratch->physical_hi, 168u,
-        scratch->spill_slots, 168u, &spill_count, &used_preserved);
-    if (ready) reject_stage = 3u;
-    if (ready) ready = espb_jit_ir_validate_allocation(
-        scratch->intervals, value_count, scratch->physical_map,
-        scratch->physical_hi, scratch->spill_slots,
-        ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
-    if (ready) reject_stage = 4u;
     (void)position_count;
     (void)used_preserved;
 
@@ -3862,6 +3856,68 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->value_reg[value] = (uint8_t)reg;
         }
     }
+    if (ready) reject_stage = 3u;
+
+    /*
+     * The current Xtensa emitter has one physical mapping per bytecode vreg.
+     * Allocate each vreg's complete SSA-version family as one conservative
+     * live interval. This deliberately sacrifices some reuse across disjoint
+     * branches, but guarantees that PHI inputs/results need no edge copies.
+     */
+    uint8_t family_count = 0u;
+    memset(scratch->reg_family, 0xFF, sizeof(scratch->reg_family));
+    memset(scratch->family_phys_lo, ESPB_XTENSA_SSA_NO_PHYS,
+           sizeof(scratch->family_phys_lo));
+    memset(scratch->family_phys_hi, ESPB_XTENSA_SSA_NO_PHYS,
+           sizeof(scratch->family_phys_hi));
+    if (ready) {
+        for (uint16_t v = 0; v < value_count; ++v) {
+            const uint8_t reg = scratch->value_reg[v];
+            if (reg >= register_count) { ready = false; break; }
+            uint8_t family = scratch->reg_family[reg];
+            if (family == 0xFFu) {
+                if (family_count >= register_count) { ready = false; break; }
+                family = family_count++;
+                scratch->reg_family[reg] = family;
+                scratch->family_regs[family] = reg;
+                scratch->family_intervals[family] = scratch->intervals[v];
+                scratch->family_crosses_call[family] = scratch->crosses_call[v];
+                scratch->family_crosses_branch[family] = scratch->crosses_branch[v];
+            } else {
+                EspbJitIRLiveInterval *family_interval =
+                    &scratch->family_intervals[family];
+                if (scratch->intervals[v].first < family_interval->first)
+                    family_interval->first = scratch->intervals[v].first;
+                if (scratch->intervals[v].last > family_interval->last)
+                    family_interval->last = scratch->intervals[v].last;
+                if (scratch->intervals[v].width == 64u)
+                    family_interval->width = 64u;
+                scratch->family_crosses_call[family] |= scratch->crosses_call[v];
+                scratch->family_crosses_branch[family] |= scratch->crosses_branch[v];
+            }
+        }
+    }
+    if (ready) ready = espb_xtensa_ssa_allocate_values(
+        scratch->family_intervals, family_count,
+        scratch->family_crosses_call, scratch->family_crosses_branch,
+        pool, pool_count, call_preserved, branch_scratch,
+        scratch->family_order, 8u, scratch->family_active, 8u,
+        scratch->family_phys_lo, scratch->family_phys_hi, 8u,
+        scratch->family_spill_slots, 8u, &spill_count, &used_preserved);
+    if (ready) {
+        for (uint16_t v = 0; v < value_count; ++v) {
+            const uint8_t family = scratch->reg_family[scratch->value_reg[v]];
+            if (family >= family_count) { ready = false; break; }
+            scratch->physical_map[v] = scratch->family_phys_lo[family];
+            scratch->physical_hi[v] = scratch->family_phys_hi[family];
+            scratch->spill_slots[v] = scratch->family_spill_slots[family];
+        }
+    }
+    if (ready) reject_stage = 4u;
+    if (ready) ready = espb_jit_ir_validate_allocation(
+        scratch->intervals, value_count, scratch->physical_map,
+        scratch->physical_hi, scratch->spill_slots,
+        ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
     if (ready) reject_stage = 5u;
     if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
         scratch->value_reg, scratch->physical_map, scratch->physical_hi,
