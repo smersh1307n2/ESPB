@@ -3634,9 +3634,8 @@ static bool xtensa_try_ssa_allocate_map(
     uint8_t max_reg, XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
-    if (instruction_count == 0u || instruction_count > 64u || max_reg > 7u ||
-        legacy_map->call_count != 0u || legacy_map->barrier_count != 0u) {
-        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa gate insns=%u max_reg=%u calls=%u barriers=%u",
+    if (instruction_count == 0u || instruction_count > 64u || max_reg > 7u) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
@@ -5044,19 +5043,22 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         uint8_t preserved_lo = 0, preserved_hi = 0;
         for (uint8_t r = 0; r < 8; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
-            if (out->phys_lo[r] >= 3u && out->phys_lo[r] <= 7u &&
-                (low_live_out[i] & bit) && !(insns[i].write_lo & bit)) preserved_lo |= bit;
-            if (out->phys_hi[r] >= 3u && out->phys_hi[r] <= 7u &&
-                (call_hi_live_out[i] & bit) && !(insns[i].write_hi & bit)) preserved_hi |= bit;
+            /*
+             * The SSA bridge replaces this legacy physical map after analysis.
+             * Do not use the legacy assignment to elide synchronization: a
+             * value that was in a3-a7 here may be assigned elsewhere by SSA.
+             * Conservative Value[] round-trips keep call boundaries correct.
+             */
+            (void)bit;
         }
         /* Arguments still need materializing in Value[]. Only live-through
            values in the call-preserved window can skip both save and reload. */
         call->save_lo = (uint8_t)(insns[i].read_lo |
-            ((low_live_out[i] & (uint8_t)~insns[i].write_lo) & (uint8_t)~preserved_lo));
+            (low_live_out[i] & (uint8_t)~insns[i].write_lo));
         call->save_hi = (uint8_t)(insns[i].read_hi |
-            ((call_hi_live_out[i] & (uint8_t)~insns[i].write_hi) & (uint8_t)~preserved_hi));
-        call->reload_lo = (uint8_t)(low_live_out[i] & (uint8_t)~preserved_lo);
-        call->reload_hi = (uint8_t)(call_hi_live_out[i] & (uint8_t)~preserved_hi);
+            (call_hi_live_out[i] & (uint8_t)~insns[i].write_hi));
+        call->reload_lo = low_live_out[i];
+        call->reload_hi = call_hi_live_out[i];
     }
 
     /* END returns v0 as a full Value. Keep functions whose high return half
