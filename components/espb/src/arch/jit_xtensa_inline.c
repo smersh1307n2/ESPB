@@ -3634,6 +3634,234 @@ _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
                "bounded Xtensa SSA allocation scratch exceeds 16 KiB");
 
 /*
+ * First per-value emission step: straight-line, helper-free functions have
+ * no PHI edges to reconcile. Allocate every SSA value independently, then
+ * provide the existing opcode emitter with a per-instruction bytecode-register
+ * view. If an instruction reads and writes the same bytecode register, the
+ * source and result must already coalesce to the same physical pair; otherwise
+ * this conservative bridge declines and the family map remains available.
+ */
+static bool xtensa_try_ssa_allocate_per_insn_map(
+    const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
+    uint8_t register_count, const EspbJitIR *ir,
+    XtensaSsaAnalysisScratch *scratch, XtensaNoSpillMap *map)
+{
+    if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
+        instruction_count > 64u || register_count == 0u || register_count > 8u ||
+        ir->block_count != 1u || ir->phi_count != 0u ||
+        map->call_count != 0u || map->barrier_count != 0u)
+        return false;
+
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK)
+            return false;
+        const uint8_t branch = legacy->insns[i].decoded.branch_kind;
+        if (branch == 1u || branch == 2u) return false;
+    }
+
+    uint32_t position_count = 0u;
+    if (!espb_jit_ir_build_rpo_subslot_intervals(
+            ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
+            scratch->intervals, 168u, &position_count))
+        return false;
+    (void)position_count;
+
+    uint8_t force_pair_mask =
+        (uint8_t)(map->livein_hi | map->high_clear_mask);
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        for (uint8_t op = 0; op < d->operand_count; ++op) {
+            if (d->operand_reg[op] == 0u && d->operand_width[op] == 64u &&
+                (d->opcode == 0x0Fu || d->opcode == 0x02u ||
+                 d->opcode == 0x03u))
+                force_pair_mask |= 1u;
+        }
+    }
+
+    memset(scratch->crosses_call, 0, sizeof(scratch->crosses_call));
+    memset(scratch->crosses_branch, 0, sizeof(scratch->crosses_branch));
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const uint8_t reg = scratch->value_reg[v];
+        if (reg >= register_count) return false;
+        if (force_pair_mask & (uint8_t)(1u << reg))
+            scratch->intervals[v].width = 64u;
+    }
+
+    uint8_t pool[13], pool_count = 0u;
+    uint32_t call_preserved = 0u, branch_scratch = 0u;
+    if (!espb_xtensa_ssa_build_pool(
+            false, true, map->reserve_a8 != 0u, true,
+            pool, 13u, &pool_count, &call_preserved, &branch_scratch))
+        return false;
+
+    uint16_t spill_count = 0u;
+    uint32_t used_preserved = 0u;
+    if (!espb_xtensa_ssa_allocate_values(
+            scratch->intervals, ir->value_count,
+            scratch->crosses_call, scratch->crosses_branch,
+            pool, pool_count, call_preserved, branch_scratch,
+            scratch->order, 168u, scratch->active, 168u,
+            scratch->physical_map, scratch->physical_hi, 168u,
+            scratch->spill_slots, 168u, &spill_count, &used_preserved) ||
+        spill_count != 0u ||
+        !espb_jit_ir_validate_allocation(
+            scratch->intervals, ir->value_count,
+            scratch->physical_map, scratch->physical_hi,
+            scratch->spill_slots,
+            ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL))
+        return false;
+    (void)used_preserved;
+
+    uint8_t *insn_maps = (uint8_t *)heap_caps_malloc(
+        (size_t)instruction_count * 16u, MALLOC_CAP_8BIT);
+    if (!insn_maps) return false;
+    memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS,
+           (size_t)instruction_count * 16u);
+
+    uint8_t entry_lo[8], entry_hi[8];
+    memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
+    memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
+    bool valid = true;
+    bool livein_phys[16] = {false};
+    for (uint8_t r = 0; r < register_count && valid; ++r) {
+        const uint8_t bit = (uint8_t)(1u << r);
+        if (!((map->livein_lo | map->livein_hi) & bit)) continue;
+        uint16_t arg_value = ESPB_JIT_IR_NO_VALUE;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->value_reg[v] == r &&
+                (ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) {
+                arg_value = v;
+                break;
+            }
+        }
+        if (arg_value == ESPB_JIT_IR_NO_VALUE ||
+            scratch->physical_map[arg_value] == ESPB_XTENSA_SSA_NO_PHYS) {
+            valid = false;
+            break;
+        }
+        entry_lo[r] = scratch->physical_map[arg_value];
+        entry_hi[r] = scratch->physical_hi[arg_value];
+        if ((map->livein_hi & bit) &&
+            entry_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+            valid = false;
+            break;
+        }
+        const uint8_t phys = entry_lo[r];
+        if (phys < 3u || phys > 15u || livein_phys[phys]) {
+            valid = false;
+            break;
+        }
+        livein_phys[phys] = true;
+        if (map->livein_hi & bit) {
+            const uint8_t high = entry_hi[r];
+            if (high < 3u || high > 15u || livein_phys[high]) {
+                valid = false;
+                break;
+            }
+            livein_phys[high] = true;
+        }
+    }
+
+    for (uint16_t i = 0; i < instruction_count && valid; ++i) {
+        const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        const EspbJitIRInsn *in = &ir->insns[i];
+        uint8_t *lo_map = &insn_maps[(size_t)i * 16u];
+        uint8_t *hi_map = lo_map + 8u;
+        if (d->operand_count != in->operand_count ||
+            d->result_count > 2u || d->operand_count > 3u) {
+            valid = false;
+            break;
+        }
+        for (uint8_t op = 0; op < d->operand_count; ++op) {
+            const uint8_t reg = d->operand_reg[op];
+            const uint16_t value = in->operand[op];
+            if (reg >= register_count || value >= ir->value_count) {
+                valid = false;
+                break;
+            }
+            const uint8_t lo = scratch->physical_map[value];
+            const uint8_t hi = scratch->physical_hi[value];
+            if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                (d->operand_width[op] == 64u &&
+                 hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                lo >= 16u ||
+                (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
+                valid = false;
+                break;
+            }
+            if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
+                 lo_map[reg] != lo) ||
+                (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
+                 hi_map[reg] != hi)) {
+                valid = false;
+                break;
+            }
+            lo_map[reg] = lo;
+            hi_map[reg] = hi;
+        }
+        for (uint8_t def = 0; def < d->result_count && valid; ++def) {
+            const uint8_t reg = d->result_reg[def];
+            const uint16_t value = def == 0u ? in->result :
+                ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                    in->result2 : ESPB_JIT_IR_NO_VALUE);
+            if (reg >= register_count || value >= ir->value_count) {
+                valid = false;
+                break;
+            }
+            const uint8_t lo = scratch->physical_map[value];
+            const uint8_t hi = scratch->physical_hi[value];
+            if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                (d->result_width[def] == 64u &&
+                 hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                ((map->high_clear_mask & (uint8_t)(1u << reg)) &&
+                 hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                lo >= 16u ||
+                (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
+                valid = false;
+                break;
+            }
+            if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
+                 lo_map[reg] != lo) ||
+                (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
+                 hi_map[reg] != hi)) {
+                valid = false;
+                break;
+            }
+            lo_map[reg] = lo;
+            hi_map[reg] = hi;
+        }
+        if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
+    }
+
+    if (!valid) {
+        heap_caps_free(insn_maps);
+        return false;
+    }
+
+    uint16_t used_mask = 0u;
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const uint8_t lo = scratch->physical_map[v];
+        const uint8_t hi = scratch->physical_hi[v];
+        if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
+            heap_caps_free(insn_maps);
+            return false;
+        }
+        used_mask |= (uint16_t)(1u << lo);
+        if (hi != ESPB_XTENSA_SSA_NO_PHYS)
+            used_mask |= (uint16_t)(1u << hi);
+    }
+    memcpy(map->phys_lo, entry_lo, sizeof(map->phys_lo));
+    memcpy(map->phys_hi, entry_hi, sizeof(map->phys_hi));
+    map->used_phys_mask = used_mask;
+    map->phys_count = 0u;
+    for (uint8_t p = 3u; p <= 15u; ++p)
+        if (used_mask & (uint16_t)(1u << p)) ++map->phys_count;
+    map->ssa_insn_phys_maps = insn_maps;
+    map->ssa_insn_count = (uint8_t)instruction_count;
+    return true;
+}
+
+/*
  * Incremental production bridge: SSA values drive the Xtensa physical map
  * when every version of a bytecode register can be coalesced to one GPR pair.
  * PHI nodes are accepted only when the allocator coalesces the PHI result and
