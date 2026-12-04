@@ -3345,7 +3345,18 @@ typedef struct {
     /* Bytecode-offset bitmap: CMP result is dead after an immediately following BR_IF. */
     uint8_t fused_cmp_bits[256];
     XtensaNoSpillLoop loop;
+    /* Optional direct per-SSA-value map for straight-line functions. */
+    uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][lo[8], hi[8]] */
+    uint16_t ssa_insn_offsets[64];
+    uint8_t ssa_insn_count;
 } XtensaNoSpillMap;
+
+static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
+{
+    if (!map) return;
+    heap_caps_free(map->ssa_insn_phys_maps);
+    heap_caps_free(map);
+}
 
 /* Large bytecode/liveness scratch is heap-backed to keep the ESP32 task stack bounded. */
 typedef struct {
