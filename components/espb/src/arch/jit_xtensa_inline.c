@@ -3627,10 +3627,14 @@ static bool xtensa_try_ssa_allocate_map(
     const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
     uint8_t max_reg, XtensaNoSpillMap *legacy_map)
 {
-    if (!legacy || !legacy_map || instruction_count == 0u ||
-        instruction_count > 64u || max_reg > 7u ||
-        legacy_map->call_count != 0u || legacy_map->barrier_count != 0u)
+    if (!legacy || !legacy_map) return false;
+    if (instruction_count == 0u || instruction_count > 64u || max_reg > 7u ||
+        legacy_map->call_count != 0u || legacy_map->barrier_count != 0u) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa gate insns=%u max_reg=%u calls=%u barriers=%u",
+                 (unsigned)instruction_count, (unsigned)max_reg,
+                 (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
+    }
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch), MALLOC_CAP_8BIT);
@@ -3681,10 +3685,12 @@ static bool xtensa_try_ssa_allocate_map(
         register_count, legacy_map->livein_lo,
         scratch->register_types, scratch->register_widths, &scratch->ws,
         &block_count, &value_count, &ir);
+    uint8_t reject_stage = ready ? 1u : 0u;
     uint32_t position_count = 0u;
     if (ready) ready = espb_jit_ir_build_rpo_live_intervals(
         &ir, scratch->insn_to_block, 64u, scratch->block_positions, 64u,
         scratch->intervals, 168u, &position_count);
+    if (ready) reject_stage = 2u;
 
     if (ready) {
         for (uint16_t b = 0; b < block_count && ready; ++b) {
@@ -3729,10 +3735,12 @@ static bool xtensa_try_ssa_allocate_map(
         branch_scratch, scratch->order, 168u, scratch->active, 168u,
         scratch->physical_map, scratch->physical_hi, 168u,
         scratch->spill_slots, 168u, &spill_count, &used_preserved);
+    if (ready) reject_stage = 3u;
     if (ready) ready = espb_jit_ir_validate_allocation(
         scratch->intervals, value_count, scratch->physical_map,
         scratch->physical_hi, scratch->spill_slots,
         ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
+    if (ready) reject_stage = 4u;
     (void)position_count;
     (void)used_preserved;
 
@@ -3788,10 +3796,12 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->value_reg[value] = (uint8_t)reg;
         }
     }
+    if (ready) reject_stage = 5u;
     if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
         scratch->value_reg, scratch->physical_map, scratch->physical_hi,
         scratch->spill_slots, value_count, register_count,
         scratch->reg_phys_lo, scratch->reg_phys_hi, 8u);
+    if (ready) reject_stage = 6u;
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
@@ -3843,6 +3853,12 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)instruction_count, (unsigned)block_count,
                      (unsigned)value_count, (unsigned)phys_count);
         }
+    }
+    if (!ready) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa stage=%u insns=%u blocks=%u values=%u phis=%u spills=%u",
+                 (unsigned)reject_stage, (unsigned)instruction_count,
+                 (unsigned)block_count, (unsigned)value_count,
+                 (unsigned)ir.phi_count, (unsigned)spill_count);
     }
     heap_caps_free(scratch);
     return ready;
