@@ -3685,7 +3685,7 @@ static bool xtensa_try_ssa_allocate_map(
         scratch->intervals, 168u, &position_count);
 
     if (ready) {
-        for (uint16_t b = 0; b < block_count; ++b) {
+        for (uint16_t b = 0; b < block_count && ready; ++b) {
             const EspbJitIRBlock *block = &scratch->blocks[b];
             for (uint16_t n = 0; n < block->insn_count; ++n) {
                 const uint16_t index = (uint16_t)(block->first_insn + n);
