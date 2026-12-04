@@ -3611,10 +3611,10 @@ typedef struct {
     uint8_t physical_map[168], physical_hi[168];
     uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
     uint8_t reg_phys_lo[8], reg_phys_hi[8];
-    /* Conservative SSA-version coalescing: one physical pair per bytecode vreg. */
+    /* One physical pair per bytecode vreg, colored from exact SSA interference. */
     EspbJitIRLiveInterval family_intervals[8];
-    uint16_t family_order[8], family_active[8], family_spill_slots[8];
-    uint8_t reg_family[8], family_regs[8];
+    uint16_t family_order[8];
+    uint8_t reg_family[8], value_family[168], family_conflicts[8];
     uint8_t family_crosses_call[8], family_crosses_branch[8];
     uint8_t family_phys_lo[8], family_phys_hi[8];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
@@ -3990,34 +3990,32 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
-    if (ready) ready = espb_xtensa_ssa_allocate_values(
+    if (ready) {
+        for (uint16_t v = 0; v < value_count; ++v) {
+            const uint8_t reg = scratch->value_reg[v];
+            if (reg >= register_count) { ready = false; break; }
+            const uint8_t family = scratch->reg_family[reg];
+            if (family >= family_count) { ready = false; break; }
+            scratch->value_family[v] = family;
+        }
+    }
+    if (ready) ready = espb_xtensa_ssa_allocate_families(
+        scratch->intervals, value_count, scratch->value_family,
         scratch->family_intervals, family_count,
         scratch->family_crosses_call, scratch->family_crosses_branch,
         pool, pool_count, call_preserved, branch_scratch,
-        scratch->family_order, 8u, scratch->family_active, 8u,
+        scratch->family_order, 8u,
         scratch->family_phys_lo, scratch->family_phys_hi, 8u,
-        scratch->family_spill_slots, 8u, &spill_count, &used_preserved);
+        scratch->family_conflicts, 8u, &used_preserved);
     if (ready) {
         for (uint16_t v = 0; v < value_count; ++v) {
-            const uint8_t family = scratch->reg_family[scratch->value_reg[v]];
-            if (family >= family_count) { ready = false; break; }
+            const uint8_t family = scratch->value_family[v];
             scratch->physical_map[v] = scratch->family_phys_lo[family];
             scratch->physical_hi[v] = scratch->family_phys_hi[family];
-            scratch->spill_slots[v] = scratch->family_spill_slots[family];
+            scratch->spill_slots[v] = ESPB_XTENSA_SSA_NO_SPILL;
         }
     }
-    /*
-     * Validate the allocation at the same granularity used by the allocator.
-     * SSA versions in one bytecode-register family intentionally share a
-     * physical pair; validating them as independent live intervals would
-     * report a false interference between versions of that same family.
-     */
-    if (ready) reject_stage = 4u;
-    if (ready) ready = espb_jit_ir_validate_allocation(
-        scratch->family_intervals, family_count,
-        scratch->family_phys_lo, scratch->family_phys_hi,
-        scratch->family_spill_slots,
-        ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
+    /* The family allocator validates all exact interval-interference edges. */
     if (ready) reject_stage = 5u;
     if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
         scratch->value_reg, scratch->physical_map, scratch->physical_hi,
