@@ -5712,6 +5712,35 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
        definitions of that half are represented by the bytecode liveness map. */
     if (saw_end && max_reg <= 2u && (out->livein_hi & 0x01u) == 0) XNS_RETURN_FALSE();
 
+    /*
+     * SSA is the primary allocator for its supported bounded region. Try it
+     * immediately after semantic/liveness analysis, before legacy graph
+     * coloring can reject a function for bytecode-register pressure. The
+     * legacy allocator below remains a compatibility fallback only.
+     */
+    for (uint16_t ci = 0; ci < count; ++ci) {
+        if (!XNS_BIT_TEST(reachable, ci)) continue;
+        const uint16_t off = insns[ci].offset;
+        const uint8_t op = body->code[off];
+        if (op == 0x31 || op == 0x50 || op == 0x51 ||
+            op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
+            out->reserve_a8 = 1u;
+    }
+    if (count <= 64u && max_reg < 8u) {
+        if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
+            heap_caps_free(scratch);
+#if ESPB_JIT_DEBUG
+            if (code_size > 300u) {
+                const bool heap_ok = heap_caps_check_integrity_all(true);
+                ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=after_ssa_primary_free func_code=%u heap_ok=%u",
+                         (unsigned)code_size, (unsigned)heap_ok);
+            }
+#endif
+            return true;
+        }
+        ESP_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; using legacy compatibility allocator",
+                 (unsigned)func_idx);
+    }
 
     /* CFG interference is more accurate than one first-to-last interval per
        vreg half: values in disjoint branches/regions can reuse the same GPR. */
@@ -5983,9 +6012,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-    if (count <= 64u && max_reg < 8u) {
-        (void)xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out);
-    } else {
+    if (count > 64u || max_reg >= 8u) {
         ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=%s insns=%u max_reg=%u",
                  (unsigned)func_idx, count > 64u ? "insn_limit" : "vreg_limit",
                  (unsigned)count, (unsigned)max_reg);
