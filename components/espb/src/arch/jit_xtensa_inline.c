@@ -3750,6 +3750,26 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)bad->result_count);
         }
     }
+    if (!ready && scratch->ws.failure_stage == 2u &&
+        (scratch->ws.failure_detail & 0xF000u) == 0x2000u) {
+        const uint16_t bad_insn =
+            (uint16_t)((scratch->ws.failure_detail >> 1) & 0x7Fu);
+        const uint8_t bad_result =
+            (uint8_t)(scratch->ws.failure_detail & 0x1u);
+        if (bad_insn < instruction_count && bad_result < 2u) {
+            const EspbJitIRDecodedInsn *bad = &legacy->insns[bad_insn].decoded;
+            if (bad_result < bad->result_count) {
+                const uint8_t reg = bad->result_reg[bad_result];
+                ESP_LOGI(TAG, "[SSA-RESULT-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x result=%u reg=%u result_width=%u register_width=%u results=%u",
+                         (unsigned)bad_insn, (unsigned)bad->opcode,
+                         (unsigned)bad_result, (unsigned)reg,
+                         (unsigned)bad->result_width[bad_result],
+                         (unsigned)(reg < register_count ?
+                             scratch->register_widths[reg] : 0u),
+                         (unsigned)bad->result_count);
+            }
+        }
+    }
     uint8_t reject_stage = ready ? 1u : 0u;
     uint32_t position_count = 0u;
     if (ready) {
