@@ -3594,7 +3594,7 @@ typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitIRBlock blocks[64];
     uint8_t reachable_insns[8], leaders[8], phi_queued[64], processed[64];
-    uint16_t queue[64], insn_to_block[64], idom[64];
+    uint16_t queue[64], insn_to_block[64], rpo_index[64], idom[64];
     uint16_t def_mask[64], phi_mask[64], phi_worklist[64];
     uint16_t phi_regs[128], current[8], out_values[512];
     uint32_t frontier_offsets[65], frontier_cursor[64];
@@ -3663,7 +3663,8 @@ static bool xtensa_try_ssa_allocate_map(
         .reachable_insns = scratch->reachable_insns,
         .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
         .processed = scratch->processed, .queue = scratch->queue,
-        .insn_to_block = scratch->insn_to_block, .idom = scratch->idom,
+        .insn_to_block = scratch->insn_to_block,
+        .rpo_index = scratch->rpo_index, .idom = scratch->idom,
         .def_mask = scratch->def_mask, .phi_mask = scratch->phi_mask,
         .phi_worklist = scratch->phi_worklist, .phi_regs = scratch->phi_regs,
         .current = scratch->current, .out_values = scratch->out_values,
