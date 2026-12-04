@@ -5400,8 +5400,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-    if (count <= 64u && max_reg < 8u)
+    if (count <= 64u && max_reg < 8u) {
         (void)xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out);
+    } else {
+        ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=%s insns=%u max_reg=%u",
+                 (unsigned)func_idx, count > 64u ? "insn_limit" : "vreg_limit",
+                 (unsigned)count, (unsigned)max_reg);
+    }
     heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
     if (code_size > 300u) {
