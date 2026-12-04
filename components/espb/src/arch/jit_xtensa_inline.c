@@ -3824,6 +3824,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ? scratch->insn_to_block[i - 1u] : ESPB_JIT_IR_NO_BLOCK;
             if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
                 return_block = 0u;
+            if (return_block == ESPB_JIT_IR_NO_BLOCK) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
+                valid = false;
+                break;
+            }
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
             uint16_t best_def = ESPB_JIT_IR_NO_VALUE;
             for (uint16_t v = 0; v < ir->value_count; ++v) {
