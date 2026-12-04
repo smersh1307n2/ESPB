@@ -330,6 +330,127 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
     return !changed;
 }
 
+/*
+ * Build an exact CFG interference graph after collapsing SSA values into
+ * caller-defined allocation groups. A self-edge means two values that must
+ * share a group are simultaneously live and cannot be coalesced without
+ * explicit PHI edge copies.
+ */
+static inline bool espb_jit_ir_build_group_interference(
+    const EspbJitIR *ir, const uint8_t *value_group, uint16_t group_count,
+    uint8_t *conflicts, uint16_t conflict_stride,
+    uint64_t *scratch, size_t scratch_words,
+    uint64_t *live_in, uint64_t *live_out, size_t live_words,
+    uint64_t *live, size_t temporary_words)
+{
+    if (!ir || !value_group || group_count == 0u || group_count > 168u ||
+        !conflicts || !scratch || !live_in || !live_out || !live ||
+        !espb_jit_ir_validate(ir))
+        return false;
+    const size_t words = ((size_t)ir->value_count + 63u) / 64u;
+    const size_t plane = (size_t)ir->block_count * words;
+    const size_t required_scratch =
+        espb_jit_ir_liveness_scratch_words(ir->block_count, ir->value_count);
+    if (conflict_stride < (group_count + 7u) / 8u ||
+        scratch_words < required_scratch || live_words < plane ||
+        temporary_words < words)
+        return false;
+    for (uint16_t v = 0; v < ir->value_count; ++v)
+        if (value_group[v] >= group_count) return false;
+    memset(conflicts, 0, (size_t)group_count * conflict_stride);
+    if (!espb_jit_ir_liveness(ir, scratch, live_in, live_out)) return false;
+
+    for (uint16_t b = 0; b < ir->block_count; ++b) {
+        memcpy(live, live_out + (size_t)b * words, words * sizeof(uint64_t));
+        const EspbJitIRBlock *block = &ir->blocks[b];
+        for (uint16_t n = block->insn_count; n != 0u; --n) {
+            const EspbJitIRInsn *in =
+                &ir->insns[(uint16_t)(block->first_insn + n - 1u)];
+            const uint16_t defs[2] = {
+                in->result,
+                (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2)
+                    ? in->result2 : ESPB_JIT_IR_NO_VALUE
+            };
+            for (uint8_t d = 0; d < 2u; ++d) {
+                const uint16_t value = defs[d];
+                if (value == ESPB_JIT_IR_NO_VALUE) continue;
+                if (value >= ir->value_count) return false;
+                const uint8_t group = value_group[value];
+                for (size_t w = 0; w < words; ++w) {
+                    uint64_t bits = live[w];
+                    while (bits != 0u) {
+                        const uint32_t other =
+                            (uint32_t)(w * 64u) + (uint32_t)__builtin_ctzll(bits);
+                        if (other < ir->value_count) {
+                            const uint8_t other_group = value_group[other];
+                            conflicts[(size_t)group * conflict_stride +
+                                      (other_group >> 3)] |=
+                                (uint8_t)(1u << (other_group & 7u));
+                            conflicts[(size_t)other_group * conflict_stride +
+                                      (group >> 3)] |=
+                                (uint8_t)(1u << (group & 7u));
+                        }
+                        bits &= bits - 1u;
+                    }
+                }
+            }
+            for (uint8_t d = 0; d < 2u; ++d) {
+                const uint16_t value = defs[d];
+                if (value != ESPB_JIT_IR_NO_VALUE)
+                    live[value >> 6] &= ~(UINT64_C(1) << (value & 63u));
+            }
+            for (uint8_t op = 0; op < in->operand_count; ++op) {
+                const uint16_t value = in->operand[op];
+                if (value >= ir->value_count) return false;
+                live[value >> 6] |= UINT64_C(1) << (value & 63u);
+            }
+        }
+
+        /* PHI definitions occur at block entry; operands are predecessor uses. */
+        for (uint16_t p = 0; p < block->phi_count; ++p) {
+            const uint16_t value = ir->phis[block->first_phi + p].result;
+            if (value >= ir->value_count) return false;
+            const uint8_t group = value_group[value];
+            for (size_t w = 0; w < words; ++w) {
+                uint64_t bits = live[w];
+                while (bits != 0u) {
+                    const uint32_t other =
+                        (uint32_t)(w * 64u) + (uint32_t)__builtin_ctzll(bits);
+                    if (other < ir->value_count) {
+                        const uint8_t other_group = value_group[other];
+                        conflicts[(size_t)group * conflict_stride +
+                                  (other_group >> 3)] |=
+                            (uint8_t)(1u << (other_group & 7u));
+                        conflicts[(size_t)other_group * conflict_stride +
+                                  (group >> 3)] |=
+                            (uint8_t)(1u << (group & 7u));
+                    }
+                    bits &= bits - 1u;
+                }
+            }
+            live[value >> 6] &= ~(UINT64_C(1) << (value & 63u));
+        }
+
+        /* All values live at block entry interfere with each other. */
+        const uint64_t *entry = live_in + (size_t)b * words;
+        for (uint16_t a = 0; a < ir->value_count; ++a) {
+            if (!(entry[a >> 6] & (UINT64_C(1) << (a & 63u)))) continue;
+            const uint8_t ga = value_group[a];
+            for (uint16_t other = (uint16_t)(a + 1u);
+                 other < ir->value_count; ++other) {
+                if (!(entry[other >> 6] &
+                      (UINT64_C(1) << (other & 63u)))) continue;
+                const uint8_t gb = value_group[other];
+                conflicts[(size_t)ga * conflict_stride + (gb >> 3)] |=
+                    (uint8_t)(1u << (gb & 7u));
+                conflicts[(size_t)gb * conflict_stride + (ga >> 3)] |=
+                    (uint8_t)(1u << (ga & 7u));
+            }
+        }
+    }
+    return true;
+}
+
 
 /*
  * Dominance validation scratch:
