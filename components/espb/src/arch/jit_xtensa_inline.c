@@ -4032,17 +4032,21 @@ static bool xtensa_try_ssa_allocate_map(
                    sizeof(legacy_map->phys_hi));
             legacy_map->used_phys_mask = used_mask;
             legacy_map->phys_count = phys_count;
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected insns=%u blocks=%u values=%u spills=0 phys=%u",
-                     (unsigned)instruction_count, (unsigned)block_count,
-                     (unsigned)value_count, (unsigned)phys_count);
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u calls=%u barriers=%u spills=0 phys=%u",
+                     (unsigned)func_idx, (unsigned)instruction_count,
+                     (unsigned)block_count, (unsigned)value_count,
+                     (unsigned)legacy_map->call_count,
+                     (unsigned)legacy_map->barrier_count, (unsigned)phys_count);
         }
     }
     if (!ready) {
-        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa stage=%u ir_stage=%u ir_detail=0x%04x insns=%u blocks=%u values=%u phis=%u spills=%u",
-                 (unsigned)reject_stage, (unsigned)scratch->ws.failure_stage,
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa func=%u stage=%u ir_stage=%u ir_detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u",
+                 (unsigned)func_idx, (unsigned)reject_stage,
+                 (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail, (unsigned)instruction_count,
                  (unsigned)block_count, (unsigned)value_count,
-                 (unsigned)ir.phi_count, (unsigned)spill_count);
+                 (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
+                 (unsigned)legacy_map->barrier_count, (unsigned)spill_count);
     }
     heap_caps_free(scratch);
     return ready;
