@@ -7148,7 +7148,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_mov_n(&ctx, 8, branch_reg);
                         branch_reg = 8u;
                     }
-                    if (branch_reg > 15u) { ctx.error = true; break; }
+                    if (branch_reg > 15u) {
+                        ESP_LOGE(TAG, "BR_IF physical map missing func=%u bc=%u cond_vreg=%u phys=%u ssa_map=%u ssa_count=%u entry_phys=%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)cond_reg, (unsigned)branch_reg,
+                                 (unsigned)(xtensa_nospill_map->ssa_insn_phys_maps != NULL),
+                                 (unsigned)xtensa_nospill_map->ssa_insn_count,
+                                 (unsigned)xtensa_nospill_map->phys_lo[cond_reg]);
+                        ctx.error = true;
+                        break;
+                    }
                 } else {
                     int cond_slot;
                     XTENSA_VCACHE_FIND(cond_reg, cond_slot);
