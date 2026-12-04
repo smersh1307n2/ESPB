@@ -1300,6 +1300,29 @@ int main(void)
                 ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
         }
         {
+            /* Call-live values prefer preserved GPRs, then safely fall back
+               to caller-clobbered GPRs because the bridge saves/reloads them. */
+            const EspbJitIRLiveInterval ranges[] = {
+                {0, 8, 1, 32, 0, 0}, {1, 8, 1, 32, 0, 0}
+            };
+            const uint8_t calls[] = {1u, 1u};
+            const uint8_t branches[] = {0u, 0u};
+            const uint8_t small_pool[] = {3u, 10u};
+            uint16_t order[2], active[2], spills[2], spill_count = 0u;
+            uint8_t physical_lo[2], physical_hi[2];
+            uint32_t used_preserved = 0u;
+            assert(espb_xtensa_ssa_allocate_values(
+                ranges, 2u, calls, branches, small_pool, 2u,
+                UINT32_C(1) << 3, 0u, order, 2u, active, 2u,
+                physical_lo, physical_hi, 2u, spills, 2u,
+                &spill_count, &used_preserved));
+            assert(spill_count == 0u);
+            assert(physical_lo[0] == 3u && physical_lo[1] == 10u);
+            assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
+                   physical_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(used_preserved == (UINT32_C(1) << 3));
+        }
+        {
             /* Distinct SSA versions of one bytecode register must coalesce. */
             const uint8_t value_regs[] = {0u, 0u, 1u, 1u};
             uint8_t version_lo[] = {3u, 3u, 4u, 4u};
