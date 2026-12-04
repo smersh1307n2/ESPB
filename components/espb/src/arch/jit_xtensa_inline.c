@@ -5040,17 +5040,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     for (uint16_t i = 0; i < count; ++i) {
         if (!XNS_BIT_TEST(reachable, i) || insns[i].call_index == 0xFFu) continue;
         XtensaNoSpillCallSite* call = &out->calls[insns[i].call_index];
-        uint8_t preserved_lo = 0, preserved_hi = 0;
-        for (uint8_t r = 0; r < 8; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            /*
-             * The SSA bridge replaces this legacy physical map after analysis.
-             * Do not use the legacy assignment to elide synchronization: a
-             * value that was in a3-a7 here may be assigned elsewhere by SSA.
-             * Conservative Value[] round-trips keep call boundaries correct.
-             */
-            (void)bit;
-        }
+        /*
+         * The SSA bridge replaces the legacy physical map after analysis.
+         * Call preservation is therefore deliberately conservative: do not
+         * elide synchronization based on legacy a3-a7 assignments.
+         */
         /* Arguments still need materializing in Value[]. Only live-through
            values in the call-preserved window can skip both save and reload. */
         call->save_lo = (uint8_t)(insns[i].read_lo |
