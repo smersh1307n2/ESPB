@@ -3944,7 +3944,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint64_t *live_out = live_in + live_plane_words;
         uint64_t *live_temp = live_out + live_plane_words;
         const bool graph_ready = espb_jit_ir_build_group_interference(
-            &ir, scratch->value_family, group_count,
+            ir, scratch->value_family, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             live_scratch, live_scratch_words,
             live_in, live_out, live_plane_words,
