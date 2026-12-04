@@ -3610,6 +3610,7 @@ typedef struct {
     uint16_t order[168], active[168], spill_slots[168];
     uint8_t physical_map[168], physical_hi[168];
     uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
+    uint8_t reg_phys_lo[8], reg_phys_hi[8];
 } XtensaSsaAnalysisScratch;
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
                "bounded Xtensa SSA allocation scratch exceeds 16 KiB");
