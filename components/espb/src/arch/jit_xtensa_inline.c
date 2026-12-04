@@ -3679,6 +3679,29 @@ static bool xtensa_try_ssa_allocate_map(
 
     uint16_t block_count = 0u, value_count = 0u;
     EspbJitIR ir;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        if (d->operand_count > 3u || d->result_count > 2u) {
+            ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operands=%u results=%u",
+                     (unsigned)i, (unsigned)d->opcode,
+                     (unsigned)d->operand_count, (unsigned)d->result_count);
+        } else {
+            for (uint8_t op = 0; op < d->operand_count; ++op)
+                if (d->operand_reg[op] >= register_count ||
+                    (d->operand_width[op] != 32u && d->operand_width[op] != 64u))
+                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operand=%u reg=%u width=%u regs=%u",
+                             (unsigned)i, (unsigned)d->opcode, (unsigned)op,
+                             (unsigned)d->operand_reg[op],
+                             (unsigned)d->operand_width[op], (unsigned)register_count);
+            for (uint8_t def = 0; def < d->result_count; ++def)
+                if (d->result_reg[def] >= register_count ||
+                    (d->result_width[def] != 32u && d->result_width[def] != 64u))
+                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u result=%u reg=%u width=%u regs=%u",
+                             (unsigned)i, (unsigned)d->opcode, (unsigned)def,
+                             (unsigned)d->result_reg[def],
+                             (unsigned)d->result_width[def], (unsigned)register_count);
+        }
+    }
     bool ready = espb_jit_ir_build_ssa_strided(
         legacy->insns, sizeof(legacy->insns[0]),
         offsetof(XtensaNoSpillInsn, decoded), instruction_count,
