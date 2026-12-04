@@ -4708,6 +4708,17 @@ static bool xtensa_try_ssa_allocate_map(
         if (xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
+            /*
+             * The old hardware LOOP rewrite is tied to bytecode-vreg entry
+             * mappings and skips several bytecodes. Per-instruction SSA maps
+             * deliberately change locations at every instruction, so keep
+             * the CFG's ordinary BR/BR_IF and counter operations on this path.
+             */
+            if (legacy_map->loop.enabled) {
+                ESP_LOGI(TAG, "[SSA-NATIVE] disable legacy hardware-loop rewrite for per-value map func=%u",
+                         (unsigned)func_idx);
+                legacy_map->loop.enabled = 0u;
+            }
             ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
