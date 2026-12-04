@@ -1275,7 +1275,8 @@ int main(void)
             true, false, true, false, pool, 13, &pool_count,
             &preserved, &branch_scratch));
         assert((branch_scratch & (UINT32_C(1) << 8)) == 0u);
-        assert(pool_count == 12u);
+        assert(pool_count == 11u);
+        for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 11u);
         {
             const EspbJitIRLiveInterval pair_ranges[] = {
                 {0, 8, 1, 64, 0, 0}, {1, 2, 1, 32, 0, 0}
