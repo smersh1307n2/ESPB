@@ -8613,12 +8613,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_add_n(&ctx, pd_lo, p1_lo, p2_lo);
                     emit_add_n(&ctx, pd_hi, p1_hi, p2_hi);
+                    const uint32_t before_branch = (uint32_t)ctx.offset;
+                    const bool error_before_branch = ctx.error;
                     const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, carry_src);
+                    const uint32_t after_branch = (uint32_t)ctx.offset;
+                    const bool error_after_branch = ctx.error;
                     emit_addi(&ctx, pd_hi, pd_hi, 1);
                     const uint32_t after_carry = no_carry + 6u;
                     if (ctx.offset != after_carry) {
-                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u offset=%u expected=%u",
-                                 (unsigned)no_carry, (unsigned)ctx.offset, (unsigned)after_carry);
+                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u before=%u after_branch=%u offset=%u expected=%u err=%u/%u fill=%u cap=%u regs=%u,%u,%u",
+                                 (unsigned)no_carry, (unsigned)before_branch,
+                                 (unsigned)after_branch, (unsigned)ctx.offset,
+                                 (unsigned)after_carry, (unsigned)error_before_branch,
+                                 (unsigned)error_after_branch, (unsigned)ctx.word_fill,
+                                 (unsigned)ctx.capacity, (unsigned)pd_lo,
+                                 (unsigned)pd_hi, (unsigned)carry_src);
                         ctx.error = true;
                         break;
                     }
@@ -8713,15 +8722,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint32_t bgeu_pos = emit_bgeu_placeholder(&ctx, 8, 13);
 
                     // carry path: hi += 1
+                    const uint32_t before_carry_addi = (uint32_t)ctx.offset;
+                    const bool error_before_carry_addi = ctx.error;
                     emit_addi(&ctx, 9, 9, 1);
 
                     // no_carry label is exactly one 3-byte ADDI after the
                     // 3-byte BGEU placeholder; ctx.offset must agree.
                     uint32_t no_carry_target = bgeu_pos + 6u;
                     if (ctx.offset != no_carry_target) {
-                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u offset=%u expected=%u",
-                                 (unsigned)bgeu_pos, (unsigned)ctx.offset,
-                                 (unsigned)no_carry_target);
+                        ESP_LOGE(TAG, "ADD.I64 fallback carry mismatch branch=%u before_addi=%u offset=%u expected=%u err=%u fill=%u cap=%u",
+                                 (unsigned)bgeu_pos, (unsigned)before_carry_addi,
+                                 (unsigned)ctx.offset, (unsigned)no_carry_target,
+                                 (unsigned)error_before_carry_addi,
+                                 (unsigned)ctx.word_fill, (unsigned)ctx.capacity);
                         ctx.error = true;
                         break;
                     }
