@@ -3969,6 +3969,31 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             scratch->physical_map, scratch->physical_hi,
             scratch->spill_slots,
             ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL)) {
+        for (uint16_t a = 0; a < ir->value_count; ++a) {
+            if (scratch->physical_map[a] == ESPB_XTENSA_SSA_NO_PHYS) continue;
+            for (uint16_t b = (uint16_t)(a + 1u); b < ir->value_count; ++b) {
+                if (scratch->physical_map[a] == ESPB_XTENSA_SSA_NO_PHYS) continue;
+                const bool overlap =
+                    scratch->intervals[a].first <= scratch->intervals[b].last &&
+                    scratch->intervals[b].first <= scratch->intervals[a].last;
+                const bool physical_conflict =
+                    scratch->physical_map[a] == scratch->physical_map[b] ||
+                    scratch->physical_map[a] == scratch->physical_hi[b] ||
+                    scratch->physical_hi[a] == scratch->physical_map[b] ||
+                    (scratch->physical_hi[a] != ESPB_XTENSA_SSA_NO_PHYS &&
+                     scratch->physical_hi[a] == scratch->physical_hi[b]);
+                if (overlap && physical_conflict) {
+                    ESP_LOGI(TAG, "[SSA-ALLOC-CONFLICT] a=%u b=%u reg=%u/%u interval=%u-%u/%u-%u",
+                             (unsigned)a, (unsigned)b,
+                             (unsigned)scratch->physical_map[a],
+                             (unsigned)scratch->physical_map[b],
+                             (unsigned)scratch->intervals[a].first,
+                             (unsigned)scratch->intervals[a].last,
+                             (unsigned)scratch->intervals[b].first,
+                             (unsigned)scratch->intervals[b].last);
+                }
+            }
+        }
         if (out_failure_detail) *out_failure_detail = 0x4101u;
         return false;
     }
@@ -4238,6 +4263,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
+                uint16_t prior_value = ESPB_JIT_IR_NO_VALUE;
+                for (uint8_t prior = 0; prior < op; ++prior) {
+                    if (d->operand_reg[prior] == reg) {
+                        prior_value = in->operand[prior];
+                        break;
+                    }
+                }
+                ESP_LOGI(TAG, "[SSA-MAP-CONFLICT] insn=%u opcode=0x%02x reg=%u prior_value=%u prior_phys=%u/%u value=%u phys=%u/%u",
+                         (unsigned)i, (unsigned)d->opcode, (unsigned)reg,
+                         (unsigned)prior_value, (unsigned)lo_map[reg],
+                         (unsigned)hi_map[reg], (unsigned)value,
+                         (unsigned)lo, (unsigned)hi);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6220u | i);
                 valid = false;
                 break;
