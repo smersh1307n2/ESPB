@@ -3913,10 +3913,17 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->spill_slots[v] = scratch->family_spill_slots[family];
         }
     }
+    /*
+     * Validate the allocation at the same granularity used by the allocator.
+     * SSA versions in one bytecode-register family intentionally share a
+     * physical pair; validating them as independent live intervals would
+     * report a false interference between versions of that same family.
+     */
     if (ready) reject_stage = 4u;
     if (ready) ready = espb_jit_ir_validate_allocation(
-        scratch->intervals, value_count, scratch->physical_map,
-        scratch->physical_hi, scratch->spill_slots,
+        scratch->family_intervals, family_count,
+        scratch->family_phys_lo, scratch->family_phys_hi,
+        scratch->family_spill_slots,
         ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL);
     if (ready) reject_stage = 5u;
     if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
