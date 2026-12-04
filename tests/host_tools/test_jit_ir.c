@@ -1352,6 +1352,49 @@ int main(void)
         }
     }
 
+    /* Xtensa family coloring reuses registers across holes in SSA live ranges. */
+    {
+        const EspbJitIRLiveInterval ranges[] = {
+            {0u, 2u, 0u, 32u, 0u, 0u},
+            {8u, 10u, 0u, 32u, 0u, 0u},
+            {3u, 5u, 0u, 32u, 0u, 0u},
+            {6u, 7u, 0u, 64u, 0u, 0u}
+        };
+        const uint8_t value_family[] = {0u, 0u, 1u, 2u};
+        const EspbJitIRLiveInterval family_ranges[] = {
+            {0u, 10u, 0u, 32u, 0u, 0u},
+            {3u, 5u, 0u, 32u, 0u, 0u},
+            {6u, 7u, 0u, 64u, 0u, 0u}
+        };
+        const uint8_t family_calls[] = {1u, 0u, 0u};
+        const uint8_t family_branches[] = {0u, 0u, 0u};
+        const uint8_t pool[] = {3u, 4u, 8u, 9u, 10u};
+        const uint32_t preserved = (UINT32_C(1) << 3) | (UINT32_C(1) << 4);
+        uint16_t order[3];
+        uint8_t physical_lo[3], physical_hi[3], conflicts[3];
+        uint32_t used_preserved = 0u;
+        assert(espb_xtensa_ssa_allocate_families(
+            ranges, 4u, value_family, family_ranges, 3u,
+            family_calls, family_branches, pool, 5u, preserved, 0u,
+            order, 3u, physical_lo, physical_hi, 3u,
+            conflicts, 3u, &used_preserved));
+        assert((conflicts[0] & (1u << 1)) != 0u);
+        assert((conflicts[0] & (1u << 2)) == 0u);
+        assert((conflicts[1] & (1u << 2)) == 0u);
+        /* Call-live family 0 gets a preserved GPR. */
+        assert(physical_lo[0] == 3u);
+        /* Families 1 and 2 do not interfere; family 2 needs a pair. */
+        assert(physical_lo[1] != physical_lo[0]);
+        assert(physical_lo[2] != ESPB_XTENSA_SSA_NO_PHYS &&
+               physical_hi[2] != ESPB_XTENSA_SSA_NO_PHYS);
+        assert(physical_lo[1] == physical_lo[2] ||
+               physical_lo[1] == physical_hi[2] ||
+               (physical_hi[1] != ESPB_XTENSA_SSA_NO_PHYS &&
+                (physical_hi[1] == physical_lo[2] ||
+                 physical_hi[1] == physical_hi[2])));
+        assert(used_preserved == (UINT32_C(1) << 3));
+    }
+
     /* Compact dominators scale past one 64-bit frontier word. */
     {
         EspbJitIRBlock chain[96];
