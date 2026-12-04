@@ -464,10 +464,9 @@ static inline bool espb_xtensa_ssa_allocate_families(
         const uint8_t needed = family_intervals[family].width == 64u ? 2u : 1u;
         uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
                              ESPB_XTENSA_SSA_NO_PHYS};
-        bool found = false;
-        for (uint8_t pass = 0u; pass < 2u && !found; ++pass) {
-            uint8_t count = 0u;
-            for (uint8_t p = 0; p < pool_count && count < needed; ++p) {
+        uint8_t chosen_count = 0u;
+        for (uint8_t pass = 0u; pass < 2u && chosen_count < needed; ++pass) {
+            for (uint8_t p = 0; p < pool_count && chosen_count < needed; ++p) {
                 const uint8_t reg = physical_pool[p];
                 const uint32_t bit = UINT32_C(1) << reg;
                 const bool preserved = (call_preserved_mask & bit) != 0u;
@@ -481,11 +480,10 @@ static inline bool espb_xtensa_ssa_allocate_families(
                     if (pass == 0u && preserved) continue;
                     if (pass == 1u && !preserved) continue;
                 }
-                chosen[count++] = reg;
+                chosen[chosen_count++] = reg;
             }
-            if (count >= needed) found = true;
         }
-        if (!found) return false;
+        if (chosen_count < needed) return false;
         physical_lo[family] = chosen[0];
         if (needed == 2u) physical_hi[family] = chosen[1];
         if (call_preserved_mask & (UINT32_C(1) << chosen[0]))
