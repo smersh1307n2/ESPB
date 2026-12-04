@@ -3325,8 +3325,8 @@ typedef struct {
 } XtensaNoSpillLoop;
 
 typedef struct {
-    uint8_t phys_lo[8];
-    uint8_t phys_hi[8];
+    uint8_t phys_lo[16];
+    uint8_t phys_hi[16];
     uint8_t livein_lo;
     uint8_t livein_hi;
     uint8_t high_clear_mask;
@@ -3347,19 +3347,20 @@ typedef struct {
     XtensaNoSpillLoop loop;
     /*
      * Per-instruction SSA locations:
-     * [0..7] vreg lo, [8..15] vreg hi,
-     * [16..21] operand0..2 lo/hi, [22..25] result0..1 lo/hi.
+     * [0..15] vreg lo, [16..31] vreg hi,
+     * [32..37] operand0..2 lo/hi, [38..41] result0..1 lo/hi.
      */
-    uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][26] */
+    uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][42] */
     uint16_t ssa_insn_offsets[64];
     uint8_t ssa_insn_count;
     uint8_t ssa_current_index;
     uint8_t ssa_current_valid;
+    uint8_t ssa_register_count;
 } XtensaNoSpillMap;
 
-#define XTENSA_SSA_INSN_MAP_STRIDE 26u
-#define XTENSA_SSA_INSN_OPERAND_OFFSET 16u
-#define XTENSA_SSA_INSN_RESULT_OFFSET 22u
+#define XTENSA_SSA_INSN_MAP_STRIDE 42u
+#define XTENSA_SSA_INSN_OPERAND_OFFSET 32u
+#define XTENSA_SSA_INSN_RESULT_OFFSET 38u
 
 static inline uint8_t xtensa_ssa_operand_phys(
     const XtensaNoSpillMap *map, uint8_t operand, bool high, uint8_t vreg)
@@ -3372,7 +3373,7 @@ static inline uint8_t xtensa_ssa_operand_phys(
         const uint8_t phys = map->ssa_insn_phys_maps[offset];
         if (phys != ESPB_XTENSA_SSA_NO_PHYS) return phys;
     }
-    if (!map || vreg >= 8u) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (!map || vreg >= 16u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
@@ -3647,7 +3648,7 @@ typedef struct {
     uint8_t reachable_insns[8], leaders[8], phi_queued[64], processed[64];
     uint16_t queue[64], insn_to_block[64], rpo_index[64], idom[64];
     uint16_t def_mask[64], phi_mask[64], phi_worklist[64];
-    uint16_t phi_regs[128], current[8], out_values[512];
+    uint16_t phi_regs[128], current[16], out_values[512];
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[256], frontier_marks[64];
     EspbJitIRInsn ir_insns[64];
@@ -3655,13 +3656,13 @@ typedef struct {
     EspbJitIRPhi phis[128];
     EspbJitIRPhiInput phi_inputs[256];
     EspbJitIRValue values[168];
-    uint8_t register_types[8], register_widths[8];
+    uint8_t register_types[16], register_widths[16];
     uint32_t block_positions[64];
     EspbJitIRLiveInterval intervals[168];
     uint16_t order[168], active[168], spill_slots[168];
     uint8_t physical_map[168], physical_hi[168];
     uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
-    uint8_t reg_phys_lo[8], reg_phys_hi[8];
+    uint8_t reg_phys_lo[16], reg_phys_hi[16];
     /* One physical pair per bytecode vreg, colored from exact SSA interference. */
     EspbJitIRLiveInterval family_intervals[8];
     uint16_t family_order[8];
