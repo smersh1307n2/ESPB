@@ -3820,10 +3820,29 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             const uint8_t return_reg = (d->operand_count != 0u)
                 ? d->operand_reg[0] : 0u;
+            uint16_t return_block = (i != 0u)
+                ? scratch->insn_to_block[i - 1u] : ESPB_JIT_IR_NO_BLOCK;
+            if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
+                return_block = 0u;
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
-            uint16_t best_def = 0u;
+            uint16_t best_def = ESPB_JIT_IR_NO_VALUE;
             for (uint16_t v = 0; v < ir->value_count; ++v) {
                 if (scratch->value_reg[v] != return_reg) continue;
+                const uint16_t def_block = ir->values[v].def_block;
+                bool dominates_return = (def_block == ESPB_JIT_IR_NO_BLOCK);
+                uint16_t cursor = return_block;
+                for (uint16_t step = 0;
+                     !dominates_return && cursor != ESPB_JIT_IR_NO_BLOCK &&
+                     cursor < ir->block_count && step < ir->block_count; ++step) {
+                    if (cursor == def_block) {
+                        dominates_return = true;
+                        break;
+                    }
+                    const uint16_t parent = scratch->idom[cursor];
+                    if (parent == cursor || parent == ESPB_JIT_IR_NO_BLOCK) break;
+                    cursor = parent;
+                }
+                if (!dominates_return) continue;
                 const uint16_t def = ir->values[v].def_insn;
                 if (return_value == ESPB_JIT_IR_NO_VALUE ||
                     (def != ESPB_JIT_IR_NO_VALUE &&
