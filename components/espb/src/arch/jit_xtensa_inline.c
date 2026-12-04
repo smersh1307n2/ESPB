@@ -3869,8 +3869,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             (size_t)group_count * sizeof(EspbJitIRLiveInterval);
         const size_t flag_bytes = (size_t)group_count * 4u;
         const size_t spill_offset = interval_bytes + flag_bytes;
-        const size_t group_bytes =
+        const size_t conflict_stride = (group_count + 7u) / 8u;
+        const size_t conflict_offset =
             spill_offset + (size_t)group_count * sizeof(uint16_t);
+        const size_t group_bytes =
+            conflict_offset + (size_t)group_count * conflict_stride;
         uint8_t *group_mem = (uint8_t *)heap_caps_calloc(
             1u, group_bytes, MALLOC_CAP_8BIT);
         if (!group_mem) {
@@ -3886,12 +3889,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *group_physical_hi = group_physical_lo + group_count;
         uint16_t *group_spill_slots =
             (uint16_t *)(group_physical_hi + group_count);
+        uint8_t *group_conflicts =
+            (uint8_t *)(group_spill_slots + group_count);
 
-        for (uint16_t g = 0; g < group_count; ++g) {
-            group_intervals[g].first = UINT32_MAX;
-            group_intervals[g].last = 0u;
+        for (uint16_t g = 0; g < group_count; ++g)
             group_intervals[g].width = 0u;
-        }
         bool groups_valid = true;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             const uint8_t g = scratch->value_family[v];
@@ -3902,15 +3904,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 groups_valid = false;
                 break;
             }
-            if (interval->first < group->first) group->first = interval->first;
-            if (interval->last > group->last) group->last = interval->last;
             group_crosses_call[g] |= scratch->crosses_call[v];
             group_crosses_branch[g] |= scratch->crosses_branch[v];
+            group_spill_slots[g] = ESPB_XTENSA_SSA_NO_SPILL;
         }
         if (groups_valid) {
             for (uint16_t g = 0; g < group_count; ++g) {
-                if (group_intervals[g].width == 0u ||
-                    group_intervals[g].first > group_intervals[g].last) {
+                if (group_intervals[g].width == 0u) {
                     groups_valid = false;
                     break;
                 }
@@ -3921,34 +3921,48 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = 0x4341u;
             return false;
         }
-        const bool allocated = espb_xtensa_ssa_allocate_values(
-            group_intervals, group_count,
-            group_crosses_call, group_crosses_branch,
+
+        /*
+         * Build exact group interference from individual SSA intervals.
+         * A PHI component can have several disjoint live ranges; its convex
+         * hull must not make unrelated components interfere in the holes.
+         */
+        for (uint16_t a = 0; a < ir->value_count; ++a) {
+            const uint8_t ga = scratch->value_family[a];
+            const EspbJitIRLiveInterval *ia = &scratch->intervals[a];
+            for (uint16_t b = (uint16_t)(a + 1u); b < ir->value_count; ++b) {
+                const uint8_t gb = scratch->value_family[b];
+                if (ga == gb) continue;
+                const EspbJitIRLiveInterval *ib = &scratch->intervals[b];
+                if (ia->first > ib->last || ib->first > ia->last) continue;
+                group_conflicts[(size_t)ga * conflict_stride + (gb >> 3)] |=
+                    (uint8_t)(1u << (gb & 7u));
+                group_conflicts[(size_t)gb * conflict_stride + (ga >> 3)] |=
+                    (uint8_t)(1u << (ga & 7u));
+            }
+        }
+
+        const bool allocated = espb_xtensa_ssa_allocate_groups(
+            (const uint8_t *)&group_intervals[0].width,
+            group_crosses_call, group_crosses_branch, group_count,
+            group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
-            scratch->order, 168u, scratch->active, 168u,
+            scratch->order, 168u,
             group_physical_lo, group_physical_hi, group_count,
-            group_spill_slots, group_count, &spill_count, &used_preserved);
+            &used_preserved);
         if (!allocated) {
-            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=allocator",
+            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=graph-color",
                      (unsigned)ir->value_count, (unsigned)group_count,
                      (unsigned)pool_count);
             heap_caps_free(group_mem);
             if (out_failure_detail) *out_failure_detail = 0x4342u;
             return false;
         }
-        if (spill_count != 0u) {
-            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u spills=%u reason=spill",
-                     (unsigned)ir->value_count, (unsigned)group_count,
-                     (unsigned)pool_count, (unsigned)spill_count);
-            heap_caps_free(group_mem);
-            if (out_failure_detail) *out_failure_detail = 0x4343u;
-            return false;
-        }
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             const uint8_t g = scratch->value_family[v];
             scratch->physical_map[v] = group_physical_lo[g];
             scratch->physical_hi[v] = group_physical_hi[g];
-            scratch->spill_slots[v] = group_spill_slots[g];
+            scratch->spill_slots[v] = ESPB_XTENSA_SSA_NO_SPILL;
         }
         heap_caps_free(group_mem);
     }
