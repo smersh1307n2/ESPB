@@ -3929,7 +3929,13 @@ static bool xtensa_try_ssa_allocate_map(
                 scratch->reg_family[reg] = family;
                 scratch->family_regs[family] = reg;
                 scratch->family_intervals[family] = scratch->intervals[v];
-                scratch->family_crosses_call[family] = scratch->crosses_call[v];
+                /*
+                 * Every call/helper barrier has an explicit Value[] save and
+                 * reload around it. SSA values may therefore use caller-clobbered
+                 * GPRs across the boundary; reserving only ABI-preserved GPRs
+                 * needlessly creates spills and defeats the register allocator.
+                 */
+                scratch->family_crosses_call[family] = 0u;
                 scratch->family_crosses_branch[family] = scratch->crosses_branch[v];
             } else {
                 EspbJitIRLiveInterval *family_interval =
@@ -3940,7 +3946,7 @@ static bool xtensa_try_ssa_allocate_map(
                     family_interval->last = scratch->intervals[v].last;
                 if (scratch->intervals[v].width == 64u)
                     family_interval->width = 64u;
-                scratch->family_crosses_call[family] |= scratch->crosses_call[v];
+                /* Call boundaries are synchronized through Value[] above. */
                 scratch->family_crosses_branch[family] |= scratch->crosses_branch[v];
             }
         }
