@@ -1582,6 +1582,34 @@ int main(void)
         }
     }
 
+    /* Xtensa PHI-group graph coloring must preserve holes between SSA versions. */
+    {
+        const EspbJitIRLiveInterval groups[3] = {
+            {.first = 0u, .last = 10u, .width = 32u},
+            {.first = 3u, .last = 7u, .width = 32u},
+            {.first = 1u, .last = 1u, .width = 32u}
+        };
+        const uint8_t crosses_call[3] = {0u, 0u, 0u};
+        const uint8_t crosses_branch[3] = {0u, 0u, 0u};
+        /* Only groups 0 and 2 interfere. Group 1 lies in the hole between
+           the two disjoint SSA versions belonging to group 0. */
+        const uint8_t conflicts[3] = {0x04u, 0x00u, 0x01u};
+        const uint8_t pool[2] = {3u, 4u};
+        uint16_t order[3];
+        uint8_t physical_lo[3], physical_hi[3];
+        uint32_t used_preserved = 0u;
+        assert(espb_xtensa_ssa_allocate_groups(
+            groups, crosses_call, crosses_branch, 3u,
+            conflicts, 1u, pool, 2u, 0u, 0u,
+            order, 3u, physical_lo, physical_hi, 3u, &used_preserved));
+        assert(physical_lo[0] == physical_lo[1]);
+        assert(physical_lo[0] != physical_lo[2]);
+        assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
+               physical_hi[1] == ESPB_XTENSA_SSA_NO_PHYS &&
+               physical_hi[2] == ESPB_XTENSA_SSA_NO_PHYS);
+        assert(used_preserved == 0u);
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
