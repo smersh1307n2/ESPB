@@ -3849,8 +3849,9 @@ static bool xtensa_try_ssa_allocate_map(
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
     if (ready) ready = espb_xtensa_ssa_build_pool(
-        legacy_map->call_count != 0u, true, legacy_map->reserve_a8 != 0u,
-        true, pool, 13u, &pool_count, &call_preserved, &branch_scratch);
+        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u),
+        true, legacy_map->reserve_a8 != 0u, true,
+        pool, 13u, &pool_count, &call_preserved, &branch_scratch);
     (void)position_count;
     (void)used_preserved;
 
@@ -3969,7 +3970,7 @@ static bool xtensa_try_ssa_allocate_map(
                  * GPRs across the boundary; reserving only ABI-preserved GPRs
                  * needlessly creates spills and defeats the register allocator.
                  */
-                scratch->family_crosses_call[family] = 0u;
+                scratch->family_crosses_call[family] = scratch->crosses_call[v];
                 scratch->family_crosses_branch[family] = scratch->crosses_branch[v];
             } else {
                 EspbJitIRLiveInterval *family_interval =
@@ -3982,7 +3983,9 @@ static bool xtensa_try_ssa_allocate_map(
                     ((legacy_map->livein_hi | legacy_map->high_clear_mask) &
                      (uint8_t)(1u << reg)))
                     family_interval->width = 64u;
-                /* Call boundaries are synchronized through Value[] above. */
+                /* Any version crossing a helper barrier keeps the whole
+                   bytecode-register family in ABI-preserved GPRs. */
+                scratch->family_crosses_call[family] |= scratch->crosses_call[v];
                 scratch->family_crosses_branch[family] |= scratch->crosses_branch[v];
             }
         }
