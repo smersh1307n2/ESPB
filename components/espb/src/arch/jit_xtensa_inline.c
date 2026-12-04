@@ -3627,7 +3627,8 @@ _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
  * when every version of a bytecode register can be coalesced to one GPR pair.
  * PHI nodes are accepted only when the allocator coalesces the PHI result and
  * every incoming version to the same GPR pair, so no edge copy is required.
- * Spills and call/barrier functions still use the legacy fallback.
+ * Mixed-width PHIs require a proven high-word clear on every narrow definition.
+ * Functions needing spills or edge copies still use the legacy fallback.
  */
 static bool xtensa_try_ssa_allocate_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
@@ -4085,10 +4086,10 @@ static bool xtensa_try_ssa_allocate_map(
                    sizeof(legacy_map->phys_hi));
             legacy_map->used_phys_mask = used_mask;
             legacy_map->phys_count = phys_count;
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u calls=%u barriers=%u spills=0 phys=%u",
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
-                     (unsigned)legacy_map->call_count,
+                     (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
                      (unsigned)legacy_map->barrier_count, (unsigned)phys_count);
         }
     }
