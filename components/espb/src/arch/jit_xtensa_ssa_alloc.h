@@ -313,6 +313,137 @@ static inline bool espb_xtensa_ssa_allocate_values(
 }
 
 /*
+ * Color PHI-connected SSA groups from their exact interference graph.
+ * Unlike a convex union interval, the graph preserves holes between distinct
+ * versions in one PHI component. The caller builds one bit per conflicting
+ * group pair from the original SSA value intervals.
+ */
+static inline bool espb_xtensa_ssa_allocate_groups(
+    const uint8_t *group_widths, const uint8_t *group_crosses_call,
+    const uint8_t *group_crosses_branch, uint16_t group_count,
+    const uint8_t *conflicts, uint16_t conflict_stride,
+    const uint8_t *physical_pool, uint8_t pool_count,
+    uint32_t call_preserved_mask, uint32_t branch_scratch_mask,
+    uint16_t *order, uint16_t order_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi,
+    uint16_t physical_capacity, uint32_t *out_used_preserved)
+{
+    if (out_used_preserved) *out_used_preserved = 0u;
+    if (!out_used_preserved || !group_widths || !group_crosses_call ||
+        !group_crosses_branch || !conflicts || group_count == 0u ||
+        group_count > 168u || conflict_stride < (group_count + 7u) / 8u ||
+        !physical_pool || pool_count == 0u || pool_count > 16u ||
+        !order || order_capacity < group_count || !physical_lo ||
+        !physical_hi || physical_capacity < group_count)
+        return false;
+
+    uint32_t pool_mask = 0u;
+    for (uint8_t p = 0; p < pool_count; ++p) {
+        const uint8_t reg = physical_pool[p];
+        if (reg >= 16u || (pool_mask & (UINT32_C(1) << reg)))
+            return false;
+        pool_mask |= UINT32_C(1) << reg;
+    }
+    if ((call_preserved_mask | branch_scratch_mask) & ~pool_mask)
+        return false;
+
+    for (uint16_t g = 0; g < group_count; ++g) {
+        if ((group_widths[g] != 32u && group_widths[g] != 64u) ||
+            group_crosses_call[g] > 1u || group_crosses_branch[g] > 1u)
+            return false;
+        physical_lo[g] = ESPB_XTENSA_SSA_NO_PHYS;
+        physical_hi[g] = ESPB_XTENSA_SSA_NO_PHYS;
+        order[g] = g;
+        if (conflicts[(size_t)g * conflict_stride + (g >> 3)] &
+            (uint8_t)(1u << (g & 7u)))
+            return false;
+    }
+
+    uint32_t used_preserved = 0u;
+    for (uint16_t step = 0; step < group_count; ++step) {
+        int selected = -1;
+        uint16_t selected_degree = 0u;
+        for (uint16_t g = 0; g < group_count; ++g) {
+            if (physical_lo[g] != ESPB_XTENSA_SSA_NO_PHYS) continue;
+            uint16_t degree = 0u;
+            const uint8_t *row = conflicts + (size_t)g * conflict_stride;
+            for (uint16_t h = 0; h < group_count; ++h)
+                if (row[h >> 3] & (uint8_t)(1u << (h & 7u)))
+                    ++degree;
+            if (selected < 0 || degree > selected_degree ||
+                (degree == selected_degree &&
+                 group_widths[g] > group_widths[selected]) ||
+                (degree == selected_degree &&
+                 group_widths[g] == group_widths[selected] &&
+                 group_crosses_call[g] > group_crosses_call[selected])) {
+                selected = (int)g;
+                selected_degree = degree;
+            }
+        }
+        if (selected < 0) return false;
+        const uint16_t group = (uint16_t)selected;
+        order[step] = group;
+
+        uint32_t blocked = 0u;
+        const uint8_t *row = conflicts + (size_t)group * conflict_stride;
+        for (uint16_t other = 0; other < group_count; ++other) {
+            if (!(row[other >> 3] & (uint8_t)(1u << (other & 7u))) ||
+                physical_lo[other] == ESPB_XTENSA_SSA_NO_PHYS)
+                continue;
+            blocked |= UINT32_C(1) << physical_lo[other];
+            if (physical_hi[other] != ESPB_XTENSA_SSA_NO_PHYS)
+                blocked |= UINT32_C(1) << physical_hi[other];
+        }
+
+        const uint8_t needed = group_widths[group] == 64u ? 2u : 1u;
+        uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
+                             ESPB_XTENSA_SSA_NO_PHYS};
+        uint8_t chosen_count = 0u;
+        for (uint8_t pass = 0u; pass < 2u && chosen_count < needed; ++pass) {
+            for (uint8_t p = 0; p < pool_count && chosen_count < needed; ++p) {
+                const uint8_t reg = physical_pool[p];
+                const uint32_t bit = UINT32_C(1) << reg;
+                const bool preserved = (call_preserved_mask & bit) != 0u;
+                if ((blocked & bit) ||
+                    (group_crosses_branch[group] &&
+                     (branch_scratch_mask & bit)))
+                    continue;
+                if (group_crosses_call[group]) {
+                    if (pass == 0u && !preserved) continue;
+                    if (pass == 1u && preserved) continue;
+                } else {
+                    if (pass == 0u && preserved) continue;
+                    if (pass == 1u && !preserved) continue;
+                }
+                if (chosen_count != 0u && chosen[0] == reg) continue;
+                chosen[chosen_count++] = reg;
+            }
+        }
+        if (chosen_count < needed) return false;
+        physical_lo[group] = chosen[0];
+        if (needed == 2u) physical_hi[group] = chosen[1];
+        for (uint8_t k = 0; k < needed; ++k)
+            if (call_preserved_mask & (UINT32_C(1) << chosen[k]))
+                used_preserved |= UINT32_C(1) << chosen[k];
+    }
+
+    for (uint16_t g = 0; g < group_count; ++g) {
+        const uint8_t *row = conflicts + (size_t)g * conflict_stride;
+        for (uint16_t h = (uint16_t)(g + 1u); h < group_count; ++h) {
+            if (!(row[h >> 3] & (uint8_t)(1u << (h & 7u)))) continue;
+            const uint8_t a[2] = {physical_lo[g], physical_hi[g]};
+            const uint8_t b[2] = {physical_lo[h], physical_hi[h]};
+            for (uint8_t x = 0; x < 2u; ++x)
+                for (uint8_t y = 0; y < 2u; ++y)
+                    if (a[x] != ESPB_XTENSA_SSA_NO_PHYS && a[x] == b[y])
+                        return false;
+        }
+    }
+    *out_used_preserved = used_preserved;
+    return true;
+}
+
+/*
  * Collapse SSA value assignments into the bytecode-register map consumed by
  * the current Xtensa emitter. Multiple SSA versions (including PHI results
  * and edge inputs) are legal only when they were allocated to the same GPR
