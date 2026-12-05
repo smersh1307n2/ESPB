@@ -8976,6 +8976,40 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
+                // 64-bit bitwise operations are two independent native
+                // 32-bit ALU operations; keep both halves in SSA GPR pairs.
+                if (xtensa_nospill_fastpath &&
+                    (op == 0x38 || op == 0x39 || op == 0x3A) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
+                    const uint8_t pd_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t p1_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
+                    if (pd_lo < 16u && pd_hi < 16u &&
+                        p1_lo < 16u && p1_hi < 16u &&
+                        p2_lo < 16u && p2_hi < 16u) {
+                        const uint8_t op2 =
+                            op == 0x38 ? 0x10u : (op == 0x39 ? 0x20u : 0x30u);
+                        emit_u8(&ctx, (uint8_t)(p2_lo << 4));
+                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | p1_lo));
+                        emit_u8(&ctx, op2);
+                        emit_u8(&ctx, (uint8_t)(p2_hi << 4));
+                        emit_u8(&ctx, (uint8_t)((pd_hi << 4) | p1_hi));
+                        emit_u8(&ctx, op2);
+                        break;
+                    }
+                }
+
                 // Fast path: inline NOT.I64
                 if (op == 0x3E) {
                     // Use a6 as base for v_regs
