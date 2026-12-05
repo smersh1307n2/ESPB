@@ -7680,7 +7680,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, xtensa_nospill_map->phys_lo[counter],
                               xtensa_nospill_map->phys_lo[bound],
                               xtensa_nospill_map->loop.count_adjust);
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << counter))
+                    if (counter < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << counter)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[counter], 0);
                     break;
                 }
@@ -7693,7 +7693,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && (int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) {
                     emit_movi(&ctx, xtensa_nospill_map->phys_lo[rd], (int16_t)(int32_t)imm32);
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx,
                             xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
                     break;
@@ -7836,7 +7836,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         emit_u8(&ctx, op2);
                     }
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
@@ -7947,7 +7947,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_u8(&ctx, (uint8_t)(p2 << 4));
                     emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                     emit_u8(&ctx, op2);
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
@@ -9441,7 +9441,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     emit_addi(&ctx, xtensa_nospill_map->phys_lo[rd],
                               xtensa_nospill_map->phys_lo[r1], imm8);
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
@@ -9523,7 +9523,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
                     }
-                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
                         xtensa_nospill_map->phys_hi[rd] != 0xFF)
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
@@ -9729,7 +9729,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
                     const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
                     emit_srai(&ctx, pd, p1, (uint8_t)(imm8 & 0x1F));
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
@@ -9765,7 +9765,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
                     const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
                     emit_srli(&ctx, pd, p1, (uint8_t)(imm8 & 0x1F));
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
@@ -10038,7 +10038,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
                         patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
                     }
-                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
                         xtensa_nospill_map->phys_hi[rd] != 0xFF)
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     if (rd == 0) {
@@ -10167,7 +10167,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
                         patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
                     }
-                    if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
                         xtensa_nospill_map->phys_hi[rd] != 0xFF)
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     emit_flush_words(&ctx);
@@ -10967,7 +10967,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t done = (uint32_t)ctx.offset;
                         patch_bcc_reg_at(ctx.buffer, is_result_true, (int32_t)done);
-                        if ((xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) && pd_hi != 0xFF)
+                        if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
                         emit_flush_words(&ctx);
                         break;
@@ -11790,7 +11790,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
                     emit_extui(&ctx, xtensa_nospill_map->phys_lo[rd],
                                xtensa_nospill_map->phys_lo[rs], 0, 8);
-                    if (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
                         emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
                     break;
                 }
