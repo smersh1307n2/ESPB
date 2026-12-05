@@ -616,7 +616,7 @@ static inline bool espb_riscv_ssa_allocate_values_hinted(
                         if (crosses_call[current] && !(callee_saved_mask & bit)) continue;
                         
                         if (reg == victim_regs[0]) continue;
-                        if (reclaimed == 0u && candidate0 == ESPB_RISCV_SSA_NO_PHYS)
+                        if (candidate0 == ESPB_RISCV_SSA_NO_PHYS)
                             candidate0 = reg;
                         else if (candidate0 != reg &&
                                  candidate1 == ESPB_RISCV_SSA_NO_PHYS)
