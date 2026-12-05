@@ -8269,6 +8269,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd_hi, 0);
                         break;
                     }
+                }
 
                 // Load low 32 bits from v_regs[rs]
                 emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8));
