@@ -323,7 +323,7 @@ static inline bool espb_xtensa_ssa_allocate_values(
                         if (crosses_call[current] && !(call_preserved_mask & bit)) continue;
                         if (crosses_branch[current] && (branch_scratch_mask & bit)) continue;
                         if (reg == victim_regs[0]) continue;
-                        if (reclaimed == 0u && candidate0 == ESPB_XTENSA_SSA_NO_PHYS)
+                        if (candidate0 == ESPB_XTENSA_SSA_NO_PHYS)
                             candidate0 = reg;
                         else if (candidate0 != reg &&
                                  candidate1 == ESPB_XTENSA_SSA_NO_PHYS)
