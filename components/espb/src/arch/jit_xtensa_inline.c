@@ -6172,7 +6172,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
             out->reserve_a8 = 1u;
     }
-    if (count <= 64u && max_reg < 8u) {
+    if (count <= 64u && max_reg <= 63u &&
+        (max_reg < 8u || (out->call_count == 0u && out->barrier_count == 0u))) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
             heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
