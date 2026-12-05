@@ -1480,25 +1480,25 @@ static inline bool espb_jit_ir_compute_cfg_dominance_sparse(
 
 /* Iterated dominance-frontier PHI placement over sparse CSR rows. */
 static inline bool espb_jit_ir_place_phis_sparse(
-    uint16_t block_count, uint8_t register_count, const uint16_t *def_mask,
+    uint16_t block_count, uint8_t register_count, const uint64_t *def_mask,
     const uint32_t *frontier_offsets, const uint16_t *frontier_blocks,
-    uint32_t frontier_edge_count, uint16_t *phi_mask,
+    uint32_t frontier_edge_count, uint64_t *phi_mask,
     uint16_t *worklist, uint8_t *queued)
 {
     if (!def_mask || !frontier_offsets || !frontier_blocks || !phi_mask ||
         !worklist || !queued || block_count == 0u || register_count == 0u ||
-        register_count > 16u || frontier_offsets[0] != 0u ||
+        register_count > 64u || frontier_offsets[0] != 0u ||
         frontier_offsets[block_count] != frontier_edge_count) return false;
-    const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
-        (uint16_t)((1u << register_count) - 1u);
+    const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
+        ((UINT64_C(1) << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
-        if (def_mask[b] & (uint16_t)~valid_mask ||
+        if (def_mask[b] & ~valid_mask ||
             frontier_offsets[b] > frontier_offsets[b + 1u] ||
             frontier_offsets[b + 1u] > frontier_edge_count) return false;
         phi_mask[b] = 0u;
     }
     for (uint8_t reg = 0; reg < register_count; ++reg) {
-        const uint16_t bit = (uint16_t)(1u << reg);
+        const uint64_t bit = UINT64_C(1) << reg;
         memset(queued, 0, block_count);
         uint16_t head = 0u, tail = 0u;
         for (uint16_t b = 0; b < block_count; ++b) {
@@ -1533,36 +1533,36 @@ static inline bool espb_jit_ir_place_phis_sparse(
 static inline bool espb_jit_ir_compute_block_live_in_masks(
     const EspbJitIRBlock *blocks, uint16_t block_count,
     const EspbJitIRInsn *insns, uint16_t instruction_count,
-    uint8_t register_count, const uint16_t *def_mask,
-    uint16_t *use_masks, uint32_t *live_in_masks)
+    uint8_t register_count, const uint64_t *def_mask,
+    uint64_t *use_masks, uint64_t *live_in_masks)
 {
     if (!blocks || !insns || !def_mask || !use_masks || !live_in_masks ||
-        block_count == 0u || register_count == 0u || register_count > 16u)
+        block_count == 0u || register_count == 0u || register_count > 64u)
         return false;
-    const uint32_t valid_mask = register_count == 16u ? 0xFFFFu :
+    const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
         ((1u << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
         const uint32_t first = blocks[b].first_insn;
         const uint32_t end = first + blocks[b].insn_count;
         if (end > instruction_count || (def_mask[b] & ~valid_mask))
             return false;
-        uint16_t defined = 0u, use = 0u;
+        uint64_t defined = 0u, use = 0u;
         for (uint32_t i = first; i < end; ++i) {
             const EspbJitIRInsn *in = &insns[i];
             if (in->operand_count > 3u) return false;
             for (uint8_t op = 0; op < in->operand_count; ++op) {
                 const uint16_t reg = in->operand[op];
                 if (reg >= register_count) return false;
-                const uint16_t bit = (uint16_t)(1u << reg);
+                const uint64_t bit = UINT64_C(1) << reg;
                 if (!(defined & bit)) use |= bit;
             }
             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                 if (in->result >= register_count) return false;
-                defined |= (uint16_t)(1u << in->result);
+                defined |= (UINT64_C(1) << in->result);
             }
             if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
                 if (in->result2 >= register_count) return false;
-                defined |= (uint16_t)(1u << in->result2);
+                defined |= (UINT64_C(1) << in->result2);
             }
         }
         use_masks[b] = use;
@@ -1575,7 +1575,7 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
         bool changed = false;
         for (uint16_t rev = block_count; rev > 0u; --rev) {
             const uint16_t b = (uint16_t)(rev - 1u);
-            uint32_t live_out = 0u;
+            uint64_t live_out = 0u;
             const uint16_t succ0 = blocks[b].succ0;
             const uint16_t succ1 = blocks[b].succ1;
             if (succ0 != ESPB_JIT_IR_NO_BLOCK) {
@@ -1586,8 +1586,8 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
                 if (succ1 >= block_count) return false;
                 live_out |= live_in_masks[succ1];
             }
-            const uint32_t next_in = (uint32_t)use_masks[b] |
-                (live_out & ~(uint32_t)def_mask[b]);
+            const uint64_t next_in = use_masks[b] |
+                (live_out & ~def_mask[b]);
             if (next_in != live_in_masks[b]) {
                 live_in_masks[b] = next_in;
                 changed = true;
@@ -1605,17 +1605,17 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
  * write registers.
  */
 static inline bool espb_jit_ir_place_phis_pruned_sparse(
-    uint16_t block_count, uint8_t register_count, const uint16_t *def_mask,
+    uint16_t block_count, uint8_t register_count, const uint64_t *def_mask,
     const uint32_t *frontier_offsets, const uint16_t *frontier_blocks,
-    uint32_t frontier_edge_count, const uint32_t *live_in_masks,
-    uint16_t *phi_mask, uint16_t *worklist, uint8_t *queued)
+    uint32_t frontier_edge_count, const uint64_t *live_in_masks,
+    uint64_t *phi_mask, uint16_t *worklist, uint8_t *queued)
 {
     if (!live_in_masks || !def_mask || !frontier_offsets || !frontier_blocks ||
         !phi_mask || !worklist || !queued || block_count == 0u ||
-        register_count == 0u || register_count > 16u ||
+        register_count == 0u || register_count > 64u ||
         frontier_offsets[0] != 0u ||
         frontier_offsets[block_count] != frontier_edge_count) return false;
-    const uint32_t valid_mask = register_count == 16u ? 0xFFFFu :
+    const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
         ((1u << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
         if ((def_mask[b] & ~valid_mask) ||
@@ -1625,7 +1625,7 @@ static inline bool espb_jit_ir_place_phis_pruned_sparse(
         phi_mask[b] = 0u;
     }
     for (uint8_t reg = 0; reg < register_count; ++reg) {
-        const uint16_t bit = (uint16_t)(1u << reg);
+        const uint64_t bit = UINT64_C(1) << reg;
         memset(queued, 0, block_count);
         uint16_t head = 0u, tail = 0u;
         for (uint16_t b = 0; b < block_count; ++b) {
@@ -1730,30 +1730,30 @@ static inline bool espb_jit_ir_compute_idom_frontier(
 
 
 /*
- * Iterated dominance-frontier phi placement for up to 16 bytecode registers.
+ * Iterated dominance-frontier phi placement for up to 64 bytecode registers.
  * def_mask[b] identifies registers assigned in block b. phi_mask is the
  * resulting per-block placement mask. worklist and queued each hold
  * block_count entries; all storage is caller-owned.
  */
 static inline bool espb_jit_ir_place_phis(
     uint16_t block_count, uint8_t register_count,
-    const uint16_t *def_mask, const uint64_t *frontier,
-    uint16_t *phi_mask, uint16_t *worklist, uint8_t *queued)
+    const uint64_t *def_mask, const uint64_t *frontier,
+    uint64_t *phi_mask, uint16_t *worklist, uint8_t *queued)
 {
     if (!def_mask || !frontier || !phi_mask || !worklist || !queued ||
-        block_count == 0 || register_count == 0 || register_count > 16u)
+        block_count == 0 || register_count == 0 || register_count > 64u)
         return false;
 
     const size_t words = ((size_t)block_count + 63u) / 64u;
-    const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
-        (uint16_t)((1u << register_count) - 1u);
+    const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
+        ((UINT64_C(1) << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
-        if (def_mask[b] & (uint16_t)~valid_mask) return false;
+        if (def_mask[b] & ~valid_mask) return false;
         phi_mask[b] = 0;
     }
 
     for (uint8_t reg = 0; reg < register_count; ++reg) {
-        const uint16_t bit = (uint16_t)(1u << reg);
+        const uint64_t bit = UINT64_C(1) << reg;
         memset(queued, 0, (size_t)block_count);
         uint16_t head = 0, tail = 0;
 
@@ -1815,7 +1815,7 @@ static inline bool espb_jit_ir_lower_decoded_insns_strided(
         decoded_offset > record_stride - sizeof(EspbJitIRDecodedInsn) ||
         (count > 1u && (size_t)(count - 1u) >
             (SIZE_MAX - decoded_offset - sizeof(EspbJitIRDecodedInsn)) / record_stride) ||
-        register_count == 0 || register_count > 16u) return false;
+        register_count == 0 || register_count > 64u) return false;
 
 #define ESPB_JIT_IR_DECODED_AT(index) \
     ((const EspbJitIRDecodedInsn *)((const uint8_t *)records + \
@@ -1874,12 +1874,12 @@ static inline bool espb_jit_ir_lower_decoded_insns(
 static inline bool espb_jit_ir_collect_def_masks(
     const EspbJitIRBlock *blocks, uint16_t block_count,
     const EspbJitIRInsn *insns, uint16_t insn_count,
-    uint8_t register_count, uint16_t *def_mask)
+    uint8_t register_count, uint64_t *def_mask)
 {
     if (!blocks || !insns || !def_mask || block_count == 0 ||
-        register_count == 0 || register_count > 16u) return false;
-    const uint16_t valid = register_count == 16u ? UINT16_MAX :
-        (uint16_t)((1u << register_count) - 1u);
+        register_count == 0 || register_count > 64u) return false;
+    const uint64_t valid = register_count == 64u ? UINT64_MAX :
+        ((UINT64_C(1) << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
         if ((uint32_t)blocks[b].first_insn + blocks[b].insn_count > insn_count)
             return false;
@@ -1889,14 +1889,14 @@ static inline bool espb_jit_ir_collect_def_masks(
             if (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2) return false;
             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                 if (in->result >= register_count) return false;
-                def_mask[b] |= (uint16_t)(1u << in->result);
+                def_mask[b] |= (UINT64_C(1) << in->result);
             }
             if (in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) {
                 if (in->result2 >= register_count ||
                     in->result2 == in->result) return false;
-                def_mask[b] |= (uint16_t)(1u << in->result2);
+                def_mask[b] |= (UINT64_C(1) << in->result2);
             }
-            if (def_mask[b] & (uint16_t)~valid) return false;
+            if (def_mask[b] & ~valid) return false;
         }
     }
     return true;
@@ -1906,23 +1906,23 @@ static inline bool espb_jit_ir_collect_def_masks(
  * from the placement masks produced by espb_jit_ir_place_phis(). */
 static inline bool espb_jit_ir_build_phi_layout(
     const EspbJitIRBlock *blocks, uint16_t block_count,
-    uint8_t register_count, const uint16_t *phi_mask,
+    uint8_t register_count, const uint64_t *phi_mask,
     EspbJitIRPhi *phis, uint16_t phi_capacity,
     EspbJitIRPhiInput *inputs, uint16_t input_capacity,
     uint16_t *out_phi_count, uint16_t *out_input_count)
 {
     if (!blocks || !phi_mask || !out_phi_count || !out_input_count ||
         (phi_capacity && !phis) || (input_capacity && !inputs) ||
-        block_count == 0 || register_count == 0 || register_count > 16u)
+        block_count == 0 || register_count == 0 || register_count > 64u)
         return false;
     *out_phi_count = 0;
     *out_input_count = 0;
-    const uint16_t valid = register_count == 16u ? UINT16_MAX :
-        (uint16_t)((1u << register_count) - 1u);
+    const uint64_t valid = register_count == 64u ? UINT64_MAX :
+        ((UINT64_C(1) << register_count) - 1u);
     uint32_t phi_total = 0, input_total = 0;
 
     for (uint16_t b = 0; b < block_count; ++b) {
-        if (phi_mask[b] & (uint16_t)~valid) return false;
+        if (phi_mask[b] & ~valid) return false;
         uint16_t predecessors = 0;
         for (uint16_t p = 0; p < block_count; ++p) {
             if ((blocks[p].succ0 != ESPB_JIT_IR_NO_BLOCK &&
@@ -1933,7 +1933,7 @@ static inline bool espb_jit_ir_build_phi_layout(
         }
         if (phi_mask[b] && predecessors < 2u) return false;
         for (uint8_t reg = 0; reg < register_count; ++reg) {
-            if (!(phi_mask[b] & (uint16_t)(1u << reg))) continue;
+            if (!(phi_mask[b] & (UINT64_C(1) << reg))) continue;
             if (++phi_total > phi_capacity ||
                 input_total + predecessors > input_capacity ||
                 input_total + predecessors > UINT16_MAX) return false;
@@ -1966,7 +1966,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
     EspbJitIRPhi *phis, uint16_t phi_count,
     EspbJitIRPhiInput *phi_inputs, uint16_t phi_input_capacity,
     EspbJitIRValue *values, uint16_t value_capacity,
-    uint8_t register_count, uint16_t argument_mask,
+    uint8_t register_count, uint64_t argument_mask,
     const uint8_t *register_types, const uint8_t *register_widths,
     const uint16_t *idom,
     uint16_t *phi_regs, uint16_t *current,
@@ -1979,12 +1979,12 @@ static inline bool espb_jit_ir_rename_registers_ex(
         !values || !idom || !register_types || !register_widths ||
         !phi_regs || !current || !out_values || !processed ||
         !out_value_count || !out_ir || block_count == 0 ||
-        register_count == 0 || register_count > 16u || value_capacity == 0)
+        register_count == 0 || register_count > 64u || value_capacity == 0)
         ESPB_JIT_IR_RENAME_FAIL(1u);
 
-    const uint16_t valid_mask = register_count == 16u ? UINT16_MAX :
-        (uint16_t)((1u << register_count) - 1u);
-    if (argument_mask & (uint16_t)~valid_mask) ESPB_JIT_IR_RENAME_FAIL(2u);
+    const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
+        ((UINT64_C(1) << register_count) - 1u);
+    if (argument_mask & ~valid_mask) ESPB_JIT_IR_RENAME_FAIL(2u);
     for (uint8_t r = 0; r < register_count; ++r)
         if (register_widths[r] != 32u && register_widths[r] != 64u)
             ESPB_JIT_IR_RENAME_FAIL(3u);
@@ -2013,7 +2013,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
     for (uint8_t r = 0; r < register_count; ++r)
         current[r] = ESPB_JIT_IR_NO_VALUE;
     for (uint8_t r = 0; r < register_count; ++r) {
-        if (!(argument_mask & (uint16_t)(1u << r))) continue;
+        if (!(argument_mask & (UINT64_C(1) << r))) continue;
         if (value_count >= value_capacity) ESPB_JIT_IR_RENAME_FAIL(5u);
         values[value_count] = (EspbJitIRValue){
             0, ESPB_JIT_IR_NO_VALUE, register_types[r],
@@ -2164,7 +2164,7 @@ static inline bool espb_jit_ir_rename_registers(
     EspbJitIRPhi *phis, uint16_t phi_count,
     EspbJitIRPhiInput *phi_inputs, uint16_t phi_input_capacity,
     EspbJitIRValue *values, uint16_t value_capacity,
-    uint8_t register_count, uint16_t argument_mask,
+    uint8_t register_count, uint64_t argument_mask,
     const uint8_t *register_types, const uint8_t *register_widths,
     const uint16_t *idom,
     uint16_t *phi_regs, uint16_t *current,
@@ -2207,7 +2207,7 @@ typedef struct {
     uint8_t *reachable_insns, *leaders;
     uint8_t *phi_queued, *processed;
     uint16_t *queue, *insn_to_block, *rpo_index, *idom;
-    uint16_t *def_mask, *phi_mask, *phi_worklist;
+    uint64_t *def_mask, *phi_mask, *phi_worklist;
     uint16_t *phi_regs, *current, *out_values;
     uint32_t *frontier_offsets, *frontier_cursor;
     uint16_t *frontier_blocks, *frontier_marks;
@@ -2282,7 +2282,7 @@ static inline bool espb_jit_ir_validate_register_widths_ex(
     const uint8_t *register_widths, bool per_definition_width)
 {
     if (!insns || !semantics || !register_widths || register_count == 0u ||
-        register_count > 16u) return false;
+        register_count > 64u) return false;
     for (uint8_t r = 0; r < register_count; ++r)
         if (register_widths[r] != 32u && register_widths[r] != 64u) return false;
     for (uint16_t i = 0; i < instruction_count; ++i) {
@@ -2345,7 +2345,7 @@ static inline bool espb_jit_ir_validate_register_widths(
 static inline bool espb_jit_ir_build_ssa_strided_ex(
     const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t instruction_count, uint8_t register_count,
-    uint16_t argument_mask, const uint8_t *register_types,
+    uint64_t argument_mask, const uint8_t *register_types,
     const uint8_t *register_widths, bool per_definition_width,
     EspbJitIRBuildWorkspace *ws, uint16_t *out_block_count,
     uint16_t *out_value_count, EspbJitIR *out_ir)
@@ -2354,7 +2354,7 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
     if (out_value_count) *out_value_count = 0;
     if (!records || !register_types || !register_widths || !ws || !out_block_count ||
         !out_value_count || !out_ir || instruction_count == 0 ||
-        register_count == 0 || register_count > 16u ||
+        register_count == 0 || register_count > 64u ||
         ws->block_capacity == 0 ||
         instruction_count > ws->instruction_capacity ||
         ws->reachable_insns_byte_capacity <
@@ -2489,7 +2489,7 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
     for (uint16_t b = 0; b < block_count; ++b) {
         uint16_t count = 0;
         for (uint8_t reg = 0; reg < register_count; ++reg)
-            if (ws->phi_mask[b] & (uint16_t)(1u << reg)) ++count;
+            if (ws->phi_mask[b] & (UINT64_C(1) << reg)) ++count;
         if ((uint32_t)first_phi + count > phi_count) return false;
         ws->blocks[b].first_phi = first_phi;
         ws->blocks[b].phi_count = count;
@@ -2520,7 +2520,7 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
 static inline bool espb_jit_ir_build_ssa_strided(
     const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t instruction_count, uint8_t register_count,
-    uint16_t argument_mask, const uint8_t *register_types,
+    uint64_t argument_mask, const uint8_t *register_types,
     const uint8_t *register_widths, EspbJitIRBuildWorkspace *ws,
     uint16_t *out_block_count, uint16_t *out_value_count, EspbJitIR *out_ir)
 {
