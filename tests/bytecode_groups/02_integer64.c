@@ -71,6 +71,23 @@ JIT_PROBE static uint64_t spill_pressure_call_probe(
     return ab ^ cd ^ transformed ^ a ^ b ^ c ^ d;
 }
 
+/* Loop-carried 64-bit values form PHI families. Five simultaneously live
+   pairs exceed the Xtensa GPR pool, exercising whole-PHI-group spill slots. */
+JIT_PROBE static uint64_t spill_phi_pressure_probe(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+    uint32_t rounds)
+{
+    while (rounds != 0u) {
+        a += b;
+        b ^= c;
+        c += d;
+        d ^= e;
+        e += a;
+        --rounds;
+    }
+    return a ^ b ^ c ^ d ^ e;
+}
+
 JIT_HOT static int64_t signed_divrem(int64_t value)
 {
     return (value / -10) + (value % 13);
@@ -106,6 +123,10 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1020304050607080ull, 0x0102030405060708ull,
         0x1112131415161718ull, 0x2122232425262728ull,
         0x5152535455565758ull);
+    uint64_t spill_phi_pressure = spill_phi_pressure_probe(
+        0x1020304050607080ull, 0x0102030405060708ull,
+        0x1112131415161718ull, 0x2122232425262728ull,
+        0x5152535455565758ull, 3u);
 
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
@@ -113,6 +134,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (immediate_probe == 28201811865ull) &&
              (spill_pressure == 0x5356555C5F5A5928ull) &&
              (spill_pressure_call == 0x8DFBEBB395A4E396ull) &&
+             (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
