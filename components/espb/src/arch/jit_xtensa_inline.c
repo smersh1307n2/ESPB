@@ -3325,8 +3325,8 @@ typedef struct {
 } XtensaNoSpillLoop;
 
 typedef struct {
-    uint8_t phys_lo[16];
-    uint8_t phys_hi[16];
+    uint8_t phys_lo[64];
+    uint8_t phys_hi[64];
     uint8_t livein_lo;
     uint8_t livein_hi;
     uint8_t high_clear_mask;
@@ -3347,10 +3347,10 @@ typedef struct {
     XtensaNoSpillLoop loop;
     /*
      * Per-instruction SSA locations:
-     * [0..15] vreg lo, [16..31] vreg hi,
-     * [32..37] operand0..2 lo/hi, [38..41] result0..1 lo/hi.
+     * [0..63] vreg lo, [64..127] vreg hi,
+     * [128..133] operand0..2 lo/hi, [134..137] result0..1 lo/hi.
      */
-    uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][42] */
+    uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][138] */
     uint16_t ssa_insn_offsets[64];
     uint8_t ssa_insn_count;
     uint8_t ssa_current_index;
@@ -3358,9 +3358,9 @@ typedef struct {
     uint8_t ssa_register_count;
 } XtensaNoSpillMap;
 
-#define XTENSA_SSA_INSN_MAP_STRIDE 42u
-#define XTENSA_SSA_INSN_OPERAND_OFFSET 32u
-#define XTENSA_SSA_INSN_RESULT_OFFSET 38u
+#define XTENSA_SSA_INSN_MAP_STRIDE 138u
+#define XTENSA_SSA_INSN_OPERAND_OFFSET 128u
+#define XTENSA_SSA_INSN_RESULT_OFFSET 134u
 
 static inline uint8_t xtensa_ssa_operand_phys(
     const XtensaNoSpillMap *map, uint8_t operand, bool high, uint8_t vreg)
@@ -3373,7 +3373,7 @@ static inline uint8_t xtensa_ssa_operand_phys(
         const uint8_t phys = map->ssa_insn_phys_maps[offset];
         if (phys != ESPB_XTENSA_SSA_NO_PHYS) return phys;
     }
-    if (!map || vreg >= 16u) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (!map || vreg >= 64u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
@@ -3388,7 +3388,7 @@ static inline uint8_t xtensa_ssa_result_phys(
         const uint8_t phys = map->ssa_insn_phys_maps[offset];
         if (phys != ESPB_XTENSA_SSA_NO_PHYS) return phys;
     }
-    if (!map || vreg >= 16u) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (!map || vreg >= 64u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
@@ -3655,26 +3655,29 @@ typedef struct {
     EspbJitIRBlock blocks[64];
     uint8_t reachable_insns[8], leaders[8], phi_queued[64], processed[64];
     uint16_t queue[64], insn_to_block[64], rpo_index[64], idom[64];
-    uint16_t def_mask[64], phi_mask[64], phi_worklist[64];
-    uint16_t phi_regs[128], current[16], out_values[512];
+    uint64_t def_mask[64], phi_mask[64];
+    uint16_t phi_worklist[64];
+    uint16_t phi_regs[256], current[64];
+    uint16_t *out_values;
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[256], frontier_marks[64];
+    uint64_t use_masks[64], live_in_masks[64];
     EspbJitIRInsn ir_insns[64];
     EspbJitIRInsnSemantics semantics[64];
-    EspbJitIRPhi phis[128];
-    EspbJitIRPhiInput phi_inputs[256];
-    EspbJitIRValue values[168];
-    uint8_t register_types[16], register_widths[16];
+    EspbJitIRPhi phis[256];
+    EspbJitIRPhiInput phi_inputs[512];
+    EspbJitIRValue values[256];
+    uint8_t register_types[64], register_widths[64];
     uint32_t block_positions[64];
-    EspbJitIRLiveInterval intervals[168];
-    uint16_t order[168], active[168], spill_slots[168];
-    uint8_t physical_map[168], physical_hi[168];
-    uint8_t crosses_call[168], crosses_branch[168], value_reg[168];
-    uint8_t reg_phys_lo[16], reg_phys_hi[16];
+    EspbJitIRLiveInterval intervals[256];
+    uint16_t order[256], active[256], spill_slots[256];
+    uint8_t physical_map[256], physical_hi[256];
+    uint8_t crosses_call[256], crosses_branch[256], value_reg[256];
+    uint8_t reg_phys_lo[64], reg_phys_hi[64];
     /* One physical pair per bytecode vreg, colored from exact SSA interference. */
     EspbJitIRLiveInterval family_intervals[8];
     uint16_t family_order[8];
-    uint8_t reg_family[8], value_family[168], family_conflicts[8];
+    uint8_t reg_family[8], value_family[256], family_conflicts[8];
     uint8_t family_crosses_call[8], family_crosses_branch[8];
     uint8_t family_phys_lo[8], family_phys_hi[8];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
@@ -3715,7 +3718,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 {
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
-        instruction_count > 64u || register_count == 0u || register_count > 16u ||
+        instruction_count > 64u || register_count == 0u || register_count > 64u ||
         ir->block_count == 0u || ir->block_count > 64u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
@@ -3744,7 +3747,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t position_count = 0u;
     if (!espb_jit_ir_build_rpo_subslot_intervals(
             ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 168u, &position_count)) {
+            scratch->intervals, 256u, &position_count)) {
         if (out_failure_detail) *out_failure_detail = 0x2000u;
         return false;
     }
@@ -3880,9 +3883,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->intervals, ir->value_count,
                 scratch->crosses_call, scratch->crosses_branch,
                 pool, pool_count, call_preserved, branch_scratch,
-                scratch->order, 168u, scratch->active, 168u,
-                scratch->physical_map, scratch->physical_hi, 168u,
-                scratch->spill_slots, 168u, &spill_count, &used_preserved) ||
+                scratch->order, 256u, scratch->active, 256u,
+                scratch->physical_map, scratch->physical_hi, 256u,
+                scratch->spill_slots, 256u, &spill_count, &used_preserved) ||
             spill_count != 0u) {
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
@@ -3921,7 +3924,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
 
-        uint8_t root_to_group[168];
+        uint8_t root_to_group[256];
         memset(root_to_group, 0xFF, sizeof(root_to_group));
         uint16_t group_count = 0u;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
@@ -3930,7 +3933,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 root_to_group[root] = (uint8_t)group_count++;
             scratch->value_family[v] = root_to_group[root];
         }
-        if (group_count == 0u || group_count > 168u) {
+        if (group_count == 0u || group_count > 256u) {
             if (out_failure_detail) *out_failure_detail = 0x4320u;
             return false;
         }
@@ -4031,7 +4034,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
-            scratch->order, 168u,
+            scratch->order, 256u,
             group_physical_lo, group_physical_hi, group_count,
             &used_preserved);
         if (!allocated) {
@@ -4163,7 +4166,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS,
            (size_t)instruction_count * XTENSA_SSA_INSN_MAP_STRIDE);
 
-    uint8_t entry_lo[16], entry_hi[16];
+    uint8_t entry_lo[64], entry_hi[64];
     memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
     memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
     bool valid = true;
@@ -4216,7 +4219,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *insn_map =
             &insn_maps[(size_t)i * XTENSA_SSA_INSN_MAP_STRIDE];
         uint8_t *lo_map = insn_map;
-        uint8_t *hi_map = lo_map + 16u;
+        uint8_t *hi_map = lo_map + 64u;
         uint8_t *operand_map = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
         uint8_t *result_map = insn_map + XTENSA_SSA_INSN_RESULT_OFFSET;
         if (d->opcode == 0x0Fu) {
@@ -4643,7 +4646,7 @@ static bool xtensa_try_ssa_allocate_map(
         .instruction_capacity = 64u,
         .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
         .queue_capacity = 64u,
-        .register_capacity = 16u, .out_value_capacity = 512u,
+        .register_capacity = 64u, .out_value_capacity = 4096u,
         .frontier_offset_capacity = 65u, .frontier_edge_capacity = 256u,
         .frontier_cursor_capacity = 64u, .frontier_mark_capacity = 64u,
         .reachable_insns = scratch->reachable_insns,
@@ -4658,10 +4661,11 @@ static bool xtensa_try_ssa_allocate_map(
         .frontier_cursor = scratch->frontier_cursor,
         .frontier_blocks = scratch->frontier_blocks,
         .frontier_marks = scratch->frontier_marks,
+        .use_masks = scratch->use_masks, .live_in_masks = scratch->live_in_masks,
         .insns = scratch->ir_insns, .semantics = scratch->semantics,
-        .phis = scratch->phis, .phi_capacity = 128u,
-        .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 256u,
-        .values = scratch->values, .value_capacity = 168u
+        .phis = scratch->phis, .phi_capacity = 256u,
+        .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 512u,
+        .values = scratch->values, .value_capacity = 256u
     };
 
     uint16_t block_count = 0u, value_count = 0u;
@@ -4698,7 +4702,7 @@ static bool xtensa_try_ssa_allocate_map(
         legacy->insns, sizeof(legacy->insns[0]),
         offsetof(XtensaNoSpillInsn, decoded), instruction_count,
         register_count,
-        (uint16_t)(legacy_map->livein_lo | legacy_map->livein_hi),
+        (uint64_t)(legacy_map->livein_lo | legacy_map->livein_hi),
         scratch->register_types, scratch->register_widths, true, &scratch->ws,
         &block_count, &value_count, &ir);
     if (!ready && scratch->ws.failure_stage == 2u &&
@@ -4744,7 +4748,7 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) {
         ready = espb_jit_ir_build_rpo_live_intervals(
             &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 168u, &position_count);
+            scratch->intervals, 256u, &position_count);
         if (!ready) {
             ESP_LOGI(TAG, "[SSA-INTERVAL-FAIL] Xtensa blocks=%u values=%u",
                      (unsigned)block_count, (unsigned)value_count);
@@ -4933,7 +4937,7 @@ static bool xtensa_try_ssa_allocate_map(
         /* The family allocator below consumes coarse RPO intervals. */
         ready = espb_jit_ir_build_rpo_live_intervals(
             &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 168u, &position_count);
+            scratch->intervals, 256u, &position_count);
         if (!ready) reject_stage = 4u;
     }
 
@@ -7086,8 +7090,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const uint8_t *ssa_map =
                     &xtensa_nospill_map->ssa_insn_phys_maps[
                         (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE];
-                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 16u);
-                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 16u, 16u);
+                memcpy(xtensa_nospill_map->phys_lo, ssa_map, 64u);
+                memcpy(xtensa_nospill_map->phys_hi, ssa_map + 64u, 64u);
                 xtensa_nospill_map->ssa_current_index = si;
                 xtensa_nospill_map->ssa_current_valid = 1u;
                 found_ssa_map = true;
