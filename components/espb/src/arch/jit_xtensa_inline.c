@@ -4349,7 +4349,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 /* Explicit operand locations are retained separately. The
                  * common emitter may still use one vreg view for implicit
                  * operations; those remain guarded by the conflict checks. */
-                if (d->opcode != 0x21u && d->opcode != 0x3Au) {
+                if (d->opcode != 0x21u && d->opcode != 0x3Au && d->opcode != 0xC0u) {
                     if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6120u | i);
                     valid = false;
                     break;
@@ -9992,8 +9992,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const int32_t target_signed = (int32_t)br_off + (int32_t)br_rel;
                     if (target_signed < 0 || target_signed > (int32_t)code_size) { ctx.error = true; break; }
                     const uint32_t target_bc = (uint32_t)target_signed;
-                    const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
-                    const uint8_t p2 = xtensa_nospill_map->phys_lo[r2];
+                    const uint8_t p1 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t p2 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r2);
                     const uint32_t false_branch = emit_bcc_reg_placeholder(&ctx, 0x9u, p1, p2);
                     bc_to_native[br_off] = false_branch;
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
@@ -10014,9 +10016,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1) && xtensa_nospill_reg_valid(xtensa_nospill_map, r2)) {
-                    const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
-                    const uint8_t p2 = xtensa_nospill_map->phys_lo[r2];
+                    const uint8_t pd = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t p1 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t p2 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r2);
                     if (pd != p1 && pd != p2) {
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t br = emit_bcc_reg_placeholder(&ctx, 0x9, p1, p2); /* bne -> done */
