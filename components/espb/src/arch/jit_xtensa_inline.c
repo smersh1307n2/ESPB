@@ -4823,7 +4823,9 @@ static bool xtensa_try_ssa_allocate_map(
     uint16_t arg_value = 0u;
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
-            if (!(legacy_map->livein_lo & (uint8_t)(1u << r))) continue;
+            /* An incoming I64 may be observed only through its high word. */
+            if (!((legacy_map->livein_lo | legacy_map->livein_hi) &
+                  (uint8_t)(1u << r))) continue;
             while (arg_value < value_count &&
                    !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
                 ++arg_value;
