@@ -7939,17 +7939,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs2 = *pc++;
 
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) && xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
-                    const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t p1 = xtensa_nospill_map->phys_lo[rs1];
-                    const uint8_t p2 = xtensa_nospill_map->phys_lo[rs2];
-                    const uint8_t op2 = op == 0x28 ? 0x10 : (op == 0x29 ? 0x20 : 0x30);
-                    // AND/OR/XOR use the same Xtensa RRR register layout.
-                    emit_u8(&ctx, (uint8_t)(p2 << 4));
-                    emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                    emit_u8(&ctx, op2);
-                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
-                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
-                    break;
+                    /* Use the exact SSA locations for this instruction. A
+                       bytecode vreg may have different physical locations at
+                       different definitions/uses after linear-scan allocation. */
+                    const uint8_t pd = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t p1 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p2 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, rs2);
+                    if (pd < 16u && p1 < 16u && p2 < 16u) {
+                        const uint8_t op2 = op == 0x28 ? 0x10 : (op == 0x29 ? 0x20 : 0x30);
+                        // AND/OR/XOR use the same Xtensa RRR register layout.
+                        emit_u8(&ctx, (uint8_t)(p2 << 4));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        emit_u8(&ctx, op2);
+                        if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
                 }
 
                 // Resolve operands from the block-local vreg cache when possible.
