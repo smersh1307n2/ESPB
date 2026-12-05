@@ -2058,8 +2058,12 @@ static inline bool espb_jit_ir_rename_registers_ex(
                     ESPB_JIT_IR_RENAME_FAIL(8u);
                 for (uint8_t op = 0; op < in->operand_count; ++op) {
                     const uint16_t reg = in->operand[op];
-                    if (reg >= register_count ||
-                        current[reg] == ESPB_JIT_IR_NO_VALUE) ESPB_JIT_IR_RENAME_FAIL(9u);
+                    if (reg >= register_count) ESPB_JIT_IR_RENAME_FAIL(9u);
+                    if (current[reg] == ESPB_JIT_IR_NO_VALUE) {
+                        if (failure_detail)
+                            *failure_detail = (uint16_t)(0x0900u | (reg & 0x3Fu));
+                        return false;
+                    }
                     in->operand[op] = current[reg];
                 }
 
