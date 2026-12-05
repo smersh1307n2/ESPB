@@ -9524,38 +9524,41 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x42 MUL.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
-                    const uint8_t pd = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t p1 = xtensa_nospill_map->phys_lo[r1];
-                    if (imm8 == 0) {
-                        emit_movi_n(&ctx, pd, 0);
-                    } else if (imm8 == 1) {
-                        if (pd != p1) emit_mov_n(&ctx, pd, p1);
-                    } else if (imm8 == -1) {
-                        emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | 0x00u));
-                        emit_u8(&ctx, 0x60u); /* neg pd, p1 */
-                    } else if (imm8 == 3 || imm8 == 5 || imm8 == 9 || imm8 == 7) {
-                        const uint8_t op2 = (imm8 == 3) ? 0x90u :
-                                            ((imm8 == 5) ? 0xA0u :
-                                            ((imm8 == 9) ? 0xB0u : 0xF0u));
-                        emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                        emit_u8(&ctx, op2); /* addx2/addx4/addx8/subx8 pd, p1, p1 */
-                    } else if (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)) {
-                        uint8_t k = 0;
-                        uint8_t v = (uint8_t)imm8;
-                        while ((v >>= 1u) != 0u) ++k;
-                        emit_slli(&ctx, pd, p1, k);
-                    } else {
-                        emit_movi(&ctx, 9, (int16_t)imm8);
-                        emit_u8(&ctx, 0x90u);
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                        emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
+                    const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
+                    if (pd < 16u && p1 < 16u) {
+                        if (imm8 == 0) {
+                            emit_movi_n(&ctx, pd, 0);
+                        } else if (imm8 == 1) {
+                            if (pd != p1) emit_mov_n(&ctx, pd, p1);
+                        } else if (imm8 == -1) {
+                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | 0x00u));
+                            emit_u8(&ctx, 0x60u); /* neg pd, p1 */
+                        } else if (imm8 == 3 || imm8 == 5 || imm8 == 9 || imm8 == 7) {
+                            const uint8_t op2 = (imm8 == 3) ? 0x90u :
+                                                ((imm8 == 5) ? 0xA0u :
+                                                ((imm8 == 9) ? 0xB0u : 0xF0u));
+                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                            emit_u8(&ctx, op2); /* addx2/addx4/addx8/subx8 pd, p1, p1 */
+                        } else if (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)) {
+                            uint8_t k = 0;
+                            uint8_t v = (uint8_t)imm8;
+                            while ((v >>= 1u) != 0u) ++k;
+                            emit_slli(&ctx, pd, p1, k);
+                        } else {
+                            emit_movi(&ctx, 9, (int16_t)imm8);
+                            emit_u8(&ctx, 0x90u);
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                            emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
+                        }
+                        if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
                     }
-                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
-                        xtensa_nospill_map->phys_hi[rd] != 0xFF)
-                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
-                    break;
                 }
 
                 // In-place multiply can update the cached register directly,
