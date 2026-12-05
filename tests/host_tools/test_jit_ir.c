@@ -1663,7 +1663,8 @@ int main(void)
     }
 
 
-    /* A 64-bit interval can reclaim two long-lived scalar registers instead
+    /* Pair-pressure regression: both target allocators must reclaim two scalars.
+       A 64-bit interval can reclaim two long-lived scalar registers instead
        of being spilled merely because the free-register count is one short. */
     {
         const EspbJitIRLiveInterval ranges[] = {
