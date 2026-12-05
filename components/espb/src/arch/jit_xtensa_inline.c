@@ -8055,7 +8055,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x40);
                         // SLL/SRA/SRL encode destination in the high nibble
                         // and source in the low nibble of the second byte.
-                        emit_u8(&ctx, (uint8_t)(p1 << 4));
+                        emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         emit_u8(&ctx, op == 0x2B ? 0xA1u :
                                          (op == 0x2C ? 0xB1u : 0x91u));
