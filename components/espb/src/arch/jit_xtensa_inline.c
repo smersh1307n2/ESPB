@@ -3449,7 +3449,7 @@ static void xtensa_ssa_spill_stage_in(
     }
     for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
         const uint8_t r = map->ssa_insn_operand_regs[index][oi];
-        if (r < 8u || r >= 64u) continue;
+        if (r >= 64u) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
@@ -3502,7 +3502,7 @@ static void xtensa_ssa_spill_stage_out(
     }
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
-        if (r < 8u || r >= 64u) continue;
+        if (r >= 64u) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
