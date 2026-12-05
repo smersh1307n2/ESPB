@@ -3408,7 +3408,75 @@ static inline bool xtensa_nospill_reg_valid(
 {
     const uint8_t count = map && map->ssa_current_valid &&
         map->ssa_register_count ? map->ssa_register_count : 8u;
-    return reg < count && map->phys_lo[reg] != ESPB_XTENSA_SSA_NO_PHYS;
+    return map && reg < count && !map->ssa_current_spill &&
+        map->phys_lo[reg] != ESPB_XTENSA_SSA_NO_PHYS;
+}
+
+/*
+ * Spill bridges use Value[] only at instruction boundaries. The authoritative
+ * copy remains in the native stack frame; resident SSA values are copied from
+ * or back to their assigned physical registers.
+ */
+static void xtensa_ssa_spill_stage_in(
+    JitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+        index >= map->ssa_insn_count || !map->ssa_current_spill) return;
+    const uint8_t reads_lo = map->ssa_insn_read_lo[index];
+    const uint8_t reads_hi = map->ssa_insn_read_hi[index];
+    const uint16_t *slots = &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    for (uint8_t r = 0; r < 8u; ++r) {
+        const uint8_t bit = (uint8_t)(1u << r);
+        if (!((reads_lo | reads_hi) & bit)) continue;
+        const uint16_t slot = slots[r];
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + slot * 8u);
+            emit_l32i(ctx, 8u, 1u, off);
+            emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
+            if (reads_hi & bit) {
+                emit_l32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
+                emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+            }
+        } else {
+            if ((reads_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+            if ((reads_hi & bit) && map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 8u + 4u));
+        }
+    }
+}
+
+static void xtensa_ssa_spill_stage_out(
+    JitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+        index >= map->ssa_insn_count || !map->ssa_current_spill) return;
+    const uint8_t writes_lo = map->ssa_insn_write_lo[index];
+    const uint8_t writes_hi = map->ssa_insn_write_hi[index];
+    const uint16_t *slots = &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    for (uint8_t r = 0; r < 8u; ++r) {
+        const uint8_t bit = (uint8_t)(1u << r);
+        if (!((writes_lo | writes_hi) & bit)) continue;
+        const uint16_t slot = slots[r];
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + slot * 8u);
+            emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
+            emit_s32i(ctx, 8u, 1u, off);
+            if (writes_hi & bit) {
+                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
+            }
+        } else {
+            if ((writes_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS) {
+                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
+                emit_mov_n(ctx, map->phys_lo[r], 8u);
+            }
+            if ((writes_hi & bit) && map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS) {
+                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_mov_n(ctx, map->phys_hi[r], 8u);
+            }
+        }
+    }
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
@@ -4907,7 +4975,11 @@ static bool xtensa_try_ssa_allocate_map(
      * correctness condition that lets this map become a true SSA allocation
      * without inserting PHI edge moves into machine code.
      */
-    if (ready && spill_count != 0u) ready = false;
+    if (ready && spill_count != 0u &&
+        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u))
+        ready = false;
+    if (ready && (64u + (uint32_t)spill_count * 8u) > 1008u)
+        ready = false;
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
     uint16_t arg_value = 0u;
     if (ready) {
@@ -6885,7 +6957,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                           t == ESPB_TYPE_PTR || t == ESPB_TYPE_BOOL)) supported = false;
                 }
                 if (supported) {
-                    xtensa_internal_abi = true;
+                    xtensa_internal_abi =
+                        xtensa_nospill_map->ssa_spill_count == 0u;
                     xtensa_internal_num_args = sig->num_params;
                     xtensa_internal_num_returns = sig->num_returns;
                     for (uint8_t r = xtensa_internal_num_args; r < 8; ++r) {
@@ -6907,7 +6980,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     // Prologue: Windowed ABI
-    emit_entry(&ctx, 1, 64);
+    const uint16_t xtensa_jit_frame_size =
+        (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_spill_count != 0u)
+            ? xtensa_nospill_map->ssa_frame_size : 64u;
+    emit_entry(&ctx, 1, xtensa_jit_frame_size);
 
     // Pre-seed literal pool with common helper addresses to avoid frequent flushes
     // (dedup will keep them unique). This typically reduces pool flushes to 1 per function.
@@ -6963,10 +7039,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (xtensa_nospill_fastpath) {
         for (uint8_t r = 0; r < 8; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
-            if (xtensa_nospill_map->livein_lo & bit)
-                emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-            if (xtensa_nospill_map->livein_hi & bit)
-                emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+            if (!(xtensa_nospill_map->livein_lo & bit) &&
+                !(xtensa_nospill_map->livein_hi & bit)) continue;
+            const uint16_t spill = xtensa_nospill_map->ssa_entry_spill_slots[r];
+            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                const uint16_t off = (uint16_t)(64u + spill * 8u);
+                if (xtensa_nospill_map->livein_lo & bit) {
+                    emit_l32i(&ctx, 8u, 6u, (uint16_t)(r * 8u));
+                    emit_s32i(&ctx, 8u, 1u, off);
+                }
+                if (xtensa_nospill_map->livein_hi & bit) {
+                    emit_l32i(&ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_s32i(&ctx, 8u, 1u, (uint16_t)(off + 4u));
+                }
+            } else {
+                if (xtensa_nospill_map->livein_lo & bit)
+                    emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
+                if (xtensa_nospill_map->livein_hi & bit)
+                    emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+            }
         }
     }
     if (xtensa_internal_abi) xtensa_internal_body_offset = (uint32_t)ctx.offset;
@@ -7194,6 +7285,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 memcpy(xtensa_nospill_map->phys_hi, ssa_map + 64u, 64u);
                 xtensa_nospill_map->ssa_current_index = si;
                 xtensa_nospill_map->ssa_current_valid = 1u;
+                xtensa_nospill_map->ssa_current_spill = 0u;
+                const uint16_t *spill_slots =
+                    &xtensa_nospill_map->ssa_insn_spill_slots[(size_t)si * 64u];
+                const uint8_t spill_mask =
+                    (uint8_t)(xtensa_nospill_map->ssa_insn_read_lo[si] |
+                              xtensa_nospill_map->ssa_insn_read_hi[si] |
+                              xtensa_nospill_map->ssa_insn_write_lo[si] |
+                              xtensa_nospill_map->ssa_insn_write_hi[si]);
+                for (uint8_t sr = 0; sr < 8u; ++sr) {
+                    if ((spill_mask & (uint8_t)(1u << sr)) &&
+                        spill_slots[sr] != ESPB_XTENSA_SSA_NO_SPILL) {
+                        xtensa_nospill_map->ssa_current_spill = 1u;
+                        break;
+                    }
+                }
                 found_ssa_map = true;
                 break;
             }
@@ -7204,6 +7310,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
             }
         }
+
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill)
+            xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
+                                      xtensa_nospill_map->ssa_current_index);
 
         if (xtensa_nospill_barrier) {
             if (xtensa_nospill_barrier_index == 0xFFFFu) { ctx.error = true; }
@@ -7406,9 +7516,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
 
             case 0x0F: { // END
-                if (xtensa_nospill_fastpath) {
-                    // The leaf NO_SPILL path keeps v0 in physical registers.
-                    // Materialize only the externally visible return Value.
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, 0u)) {
                     emit_s32i(&ctx, xtensa_nospill_map->phys_lo[0], 6, 0);
                     if (xtensa_nospill_map->phys_hi[0] != 0xFF) {
                         emit_s32i(&ctx, xtensa_nospill_map->phys_hi[0], 6, 4);
@@ -13024,6 +13133,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
         }
 
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill &&
+            !ctx.error)
+            xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
+                                       xtensa_nospill_map->ssa_current_index);
+
         if (xtensa_nospill_barrier && !ctx.error) {
             XTENSA_VCACHE_FLUSH();
             emit_l32i(&ctx, 11, 1, 8);
@@ -13081,7 +13195,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (xtensa_internal_abi && !ctx.error) {
         emit_align4_with_nops(&ctx);
         xtensa_internal_entry_offset = (uint32_t)ctx.offset;
-        emit_entry(&ctx, 1, 64);
+        emit_entry(&ctx, 1, xtensa_jit_frame_size);
         if (xtensa_callee_save_mask & 0x01u) emit_s32i(&ctx, 12, 1, 16);
         if (xtensa_callee_save_mask & 0x02u) emit_s32i(&ctx, 13, 1, 20);
         if (xtensa_callee_save_mask & 0x04u) emit_s32i(&ctx, 14, 1, 24);
