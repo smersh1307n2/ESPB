@@ -2207,10 +2207,12 @@ typedef struct {
     uint8_t *reachable_insns, *leaders;
     uint8_t *phi_queued, *processed;
     uint16_t *queue, *insn_to_block, *rpo_index, *idom;
-    uint64_t *def_mask, *phi_mask, *phi_worklist;
+    uint64_t *def_mask, *phi_mask;
+    uint16_t *phi_worklist;
     uint16_t *phi_regs, *current, *out_values;
     uint32_t *frontier_offsets, *frontier_cursor;
     uint16_t *frontier_blocks, *frontier_marks;
+    uint64_t *use_masks, *live_in_masks;
     EspbJitIRInsn *insns;
     EspbJitIRInsnSemantics *semantics;
     EspbJitIRPhi *phis;
@@ -2370,7 +2372,8 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
         !ws->def_mask || !ws->phi_mask || !ws->phi_worklist ||
         !ws->phi_regs || !ws->current || !ws->out_values ||
         !ws->frontier_offsets || !ws->frontier_cursor ||
-        !ws->frontier_blocks || !ws->frontier_marks || !ws->insns ||
+        !ws->frontier_blocks || !ws->frontier_marks ||
+        !ws->use_masks || !ws->live_in_masks || !ws->insns ||
         !ws->semantics || !ws->phis || !ws->phi_inputs || !ws->values)
         return false;
 
@@ -2467,12 +2470,12 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
             register_count, ws->def_mask)) return false;
     if (!espb_jit_ir_compute_block_live_in_masks(
             ws->blocks, block_count, ws->insns, instruction_count,
-            register_count, ws->def_mask, ws->frontier_marks,
-            ws->frontier_cursor)) return false;
+            register_count, ws->def_mask, ws->use_masks,
+            ws->live_in_masks)) return false;
     ws->failure_stage = 6u;
     if (!espb_jit_ir_place_phis_pruned_sparse(
             block_count, register_count, ws->def_mask, ws->frontier_offsets,
-            ws->frontier_blocks, ws->frontier_edge_count, ws->frontier_cursor,
+            ws->frontier_blocks, ws->frontier_edge_count, ws->live_in_masks,
             ws->phi_mask, ws->phi_worklist, ws->phi_queued)) return false;
 
     uint16_t phi_count = 0, phi_input_count = 0;
