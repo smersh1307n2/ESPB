@@ -4166,6 +4166,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             group_physical_lo, group_physical_hi, group_count,
             group_spill_slots, group_count, &group_spill_count,
             &used_preserved);
+        spill_count = group_spill_count;
         if (!allocated) {
             ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=cfg-graph-color",
                      (unsigned)ir->value_count, (unsigned)group_count,
