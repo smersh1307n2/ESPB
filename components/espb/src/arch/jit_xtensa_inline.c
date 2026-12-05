@@ -8889,13 +8889,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             case 0x3B: // SHL.I64 Rd, Rs1, Rs2 (shift left)
             case 0x3C: // SHR.I64 Rd, Rs1, Rs2 (arithmetic shift right)
             case 0x3D: // USHR.I64 Rd, Rs1, Rs2 (logical shift right)
+            case 0x3E: // NOT.I64 Rd, Rs
             {
-                if (pc + 3 > end) { ctx.error = true; break; }
+                const uint32_t operand_bytes = (op == 0x3E) ? 2u : 3u;
+                if ((uint32_t)(end - pc) < operand_bytes) { ctx.error = true; break; }
                 uint8_t rd = *pc++;
-
                 uint8_t rs1 = *pc++;
-
-                uint8_t rs2 = *pc++;
+                uint8_t rs2 = (op == 0x3E) ? 0u : *pc++;
 
                 if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39 || op == 0x3A) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
@@ -9010,7 +9010,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Fast path: inline NOT.I64
+                // NOT.I64 operates on the SSA pair directly; a9 is the
+                // allocator-reserved constant scratch used by NOT.I32 too.
+                if (op == 0x3E && xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs1)) {
+                    const uint8_t pd_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t ps_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t ps_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    if (pd_lo < 16u && pd_hi < 16u &&
+                        ps_lo < 16u && ps_hi < 16u) {
+                        emit_movi_n(&ctx, 9u, -1);
+                        emit_u8(&ctx, (uint8_t)(9u << 4));
+                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | ps_lo));
+                        emit_u8(&ctx, 0x30u);
+                        emit_u8(&ctx, (uint8_t)(9u << 4));
+                        emit_u8(&ctx, (uint8_t)((pd_hi << 4) | ps_hi));
+                        emit_u8(&ctx, 0x30u);
+                        break;
+                    }
+                }
+
+                // Legacy fallback: inline NOT.I64 through v_regs.
                 if (op == 0x3E) {
                     // Use a6 as base for v_regs
 
