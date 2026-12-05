@@ -4658,24 +4658,42 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          */
         uint8_t boundary_save_lo = 0u, boundary_save_hi = 0u;
         uint8_t boundary_reload_lo = 0u, boundary_reload_hi = 0u;
+        bool has_call_boundary = false;
         for (uint8_t c = 0; c < map->call_count; ++c) {
             if (map->calls[c].offset != legacy->insns[i].offset) continue;
+            has_call_boundary = true;
             boundary_save_lo |= map->calls[c].save_lo;
             boundary_save_hi |= map->calls[c].save_hi;
             boundary_reload_lo |= map->calls[c].reload_lo;
             boundary_reload_hi |= map->calls[c].reload_hi;
         }
+        bool has_helper_boundary = false;
         for (uint16_t bi = 0; bi < map->barrier_count; ++bi) {
             if (map->barrier_offsets[bi] != legacy->insns[i].offset) continue;
+            has_helper_boundary = true;
             boundary_save_lo |= map->barrier_save_lo[bi];
             boundary_save_hi |= map->barrier_save_hi[bi];
             boundary_reload_lo |= map->barrier_reload_lo[bi];
             boundary_reload_hi |= map->barrier_reload_hi[bi];
         }
+        const uint8_t implicit_read_lo =
+            (has_call_boundary || has_helper_boundary)
+                ? legacy->insns[i].read_lo : 0u;
+        const uint8_t implicit_read_hi =
+            (has_call_boundary || has_helper_boundary)
+                ? legacy->insns[i].read_hi : 0u;
+        const uint8_t implicit_write_lo =
+            (has_call_boundary || has_helper_boundary)
+                ? legacy->insns[i].write_lo : 0u;
+        const uint8_t implicit_write_hi =
+            (has_call_boundary || has_helper_boundary)
+                ? legacy->insns[i].write_hi : 0u;
         const uint8_t boundary_lo =
-            (uint8_t)(boundary_save_lo | boundary_reload_lo);
+            (uint8_t)(boundary_save_lo | boundary_reload_lo |
+                      implicit_read_lo | implicit_write_lo);
         const uint8_t boundary_hi =
-            (uint8_t)(boundary_save_hi | boundary_reload_hi);
+            (uint8_t)(boundary_save_hi | boundary_reload_hi |
+                      implicit_read_hi | implicit_write_hi);
         for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (!((boundary_lo | boundary_hi) & bit)) continue;
