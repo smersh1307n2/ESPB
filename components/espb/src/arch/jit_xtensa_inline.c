@@ -3428,43 +3428,43 @@ static void xtensa_ssa_spill_stage_in(
     const uint8_t reads_lo = map->ssa_insn_read_lo[index];
     const uint8_t reads_hi = map->ssa_insn_read_hi[index];
     const uint16_t *slots = &map->ssa_insn_spill_slots[(size_t)index * 64u];
-    for (uint8_t r = 0; r < 8u; ++r) {
+    for (uint8_t r = 0; r < 2u; ++r) {
         const uint8_t bit = (uint8_t)(1u << r);
         if (!((reads_lo | reads_hi) & bit)) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 8u, 1u, off);
-            emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
+            const uint16_t off = (uint16_t)(64u + slot * 2u);
+            emit_l32i(ctx, 2u, 1u, off);
+            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
             if (reads_hi & bit) {
-                emit_l32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
-                emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
             }
         } else {
             if ((reads_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 2u));
             if ((reads_hi & bit) && map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 2u + 4u));
         }
     }
     for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
         const uint8_t r = map->ssa_insn_operand_regs[index][oi];
-        if (r < 8u || r >= 64u) continue;
+        if (r < 2u || r >= 64u) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 8u, 1u, off);
-            emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
+            const uint16_t off = (uint16_t)(64u + slot * 2u);
+            emit_l32i(ctx, 2u, 1u, off);
+            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
             if (map->ssa_insn_operand_widths[index][oi] == 64u) {
-                emit_l32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
-                emit_s32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
             }
         } else {
             if (map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 2u));
             if (map->ssa_insn_operand_widths[index][oi] == 64u &&
                 map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 2u + 4u));
         }
     }
 }
@@ -3477,50 +3477,50 @@ static void xtensa_ssa_spill_stage_out(
     const uint8_t writes_lo = map->ssa_insn_write_lo[index];
     const uint8_t writes_hi = map->ssa_insn_write_hi[index];
     const uint16_t *slots = &map->ssa_insn_spill_slots[(size_t)index * 64u];
-    for (uint8_t r = 0; r < 8u; ++r) {
+    for (uint8_t r = 0; r < 2u; ++r) {
         const uint8_t bit = (uint8_t)(1u << r);
         if (!((writes_lo | writes_hi) & bit)) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
-            emit_s32i(ctx, 8u, 1u, off);
+            const uint16_t off = (uint16_t)(64u + slot * 2u);
+            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
+            emit_s32i(ctx, 2u, 1u, off);
             if (writes_hi & bit) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_s32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
             }
         } else {
             if ((writes_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
-                emit_mov_n(ctx, map->phys_lo[r], 8u);
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
+                emit_mov_n(ctx, map->phys_lo[r], 2u);
             }
             if ((writes_hi & bit) && map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_mov_n(ctx, map->phys_hi[r], 8u);
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
+                emit_mov_n(ctx, map->phys_hi[r], 2u);
             }
         }
     }
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
-        if (r < 8u || r >= 64u) continue;
+        if (r < 2u || r >= 64u) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
-            emit_s32i(ctx, 8u, 1u, off);
+            const uint16_t off = (uint16_t)(64u + slot * 2u);
+            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
+            emit_s32i(ctx, 2u, 1u, off);
             if (map->ssa_insn_result_widths[index][ri] == 64u) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_s32i(ctx, 8u, 1u, (uint16_t)(off + 4u));
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
             }
         } else {
             if (map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u));
-                emit_mov_n(ctx, map->phys_lo[r], 8u);
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u));
+                emit_mov_n(ctx, map->phys_lo[r], 2u);
             }
             if (map->ssa_insn_result_widths[index][ri] == 64u &&
                 map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_mov_n(ctx, map->phys_hi[r], 8u);
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 2u + 4u));
+                emit_mov_n(ctx, map->phys_hi[r], 2u);
             }
         }
     }
@@ -7137,12 +7137,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
                 const uint16_t off = (uint16_t)(64u + spill * 8u);
                 if (xtensa_nospill_map->livein_lo & bit) {
-                    emit_l32i(&ctx, 8u, 6u, (uint16_t)(r * 8u));
-                    emit_s32i(&ctx, 8u, 1u, off);
+                    emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u));
+                    emit_s32i(&ctx, 2u, 1u, off);
                 }
                 if (xtensa_nospill_map->livein_hi & bit) {
-                    emit_l32i(&ctx, 8u, 6u, (uint16_t)(r * 8u + 4u));
-                    emit_s32i(&ctx, 8u, 1u, (uint16_t)(off + 4u));
+                    emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_s32i(&ctx, 2u, 1u, (uint16_t)(off + 4u));
                 }
             } else {
                 if (xtensa_nospill_map->livein_lo & bit)
