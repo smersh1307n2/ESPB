@@ -293,6 +293,77 @@ static inline bool espb_xtensa_ssa_allocate_values(
             }
         }
 
+        /*
+         * A 64-bit value needs two GPRs. Before spilling it, evict one
+         * longer-lived pair or two longer-lived scalars as a unit. The old
+         * path only evicted for scalar destinations, needlessly spilling
+         * I64 values even when two registers could be reclaimed.
+         */
+        if (needed == 2u) {
+            uint16_t victims[2] = {UINT16_MAX, UINT16_MAX};
+            uint8_t victim_regs[2] = {ESPB_XTENSA_SSA_NO_PHYS,
+                                      ESPB_XTENSA_SSA_NO_PHYS};
+            uint8_t reclaimed = 0u;
+            while (reclaimed < 2u) {
+                int best_index = -1;
+                uint32_t best_end = 0u;
+                uint8_t best_reg0 = ESPB_XTENSA_SSA_NO_PHYS;
+                uint8_t best_reg1 = ESPB_XTENSA_SSA_NO_PHYS;
+                for (uint16_t a = 0; a < active_count; ++a) {
+                    const uint16_t v = active[a];
+                    if (intervals[v].last <= intervals[current].last ||
+                        v == victims[0] || v == victims[1]) continue;
+                    const uint8_t regs[2] = {physical_lo[v], physical_hi[v]};
+                    uint8_t candidate0 = ESPB_XTENSA_SSA_NO_PHYS;
+                    uint8_t candidate1 = ESPB_XTENSA_SSA_NO_PHYS;
+                    for (uint8_t k = 0; k < 2u; ++k) {
+                        const uint8_t reg = regs[k];
+                        if (reg == ESPB_XTENSA_SSA_NO_PHYS) continue;
+                        const uint32_t bit = UINT32_C(1) << reg;
+                        if (crosses_call[current] && !(call_preserved_mask & bit)) continue;
+                        if (crosses_branch[current] && (branch_scratch_mask & bit)) continue;
+                        if (reg == victim_regs[0]) continue;
+                        if (reclaimed == 0u && candidate0 == ESPB_XTENSA_SSA_NO_PHYS)
+                            candidate0 = reg;
+                        else if (candidate0 != reg &&
+                                 candidate1 == ESPB_XTENSA_SSA_NO_PHYS)
+                            candidate1 = reg;
+                    }
+                    if (candidate0 == ESPB_XTENSA_SSA_NO_PHYS) continue;
+                    if (best_index < 0 || intervals[v].last > best_end) {
+                        best_index = (int)a;
+                        best_end = intervals[v].last;
+                        best_reg0 = candidate0;
+                        best_reg1 = candidate1;
+                    }
+                }
+                if (best_index < 0) break;
+                const uint16_t victim = active[best_index];
+                victims[reclaimed == 0u ? 0u : 1u] = victim;
+                victim_regs[reclaimed++] = best_reg0;
+                if (best_reg1 != ESPB_XTENSA_SSA_NO_PHYS && reclaimed < 2u)
+                    victim_regs[reclaimed++] = best_reg1;
+            }
+            if (reclaimed == 2u &&
+                spill_count <= (uint16_t)(ESPB_XTENSA_SSA_NO_SPILL - 2u)) {
+                for (uint16_t a = 0; a < active_count;) {
+                    const uint16_t v = active[a];
+                    if (v == victims[0] || v == victims[1]) {
+                        spill_slots[v] = spill_count++;
+                        physical_lo[v] = ESPB_XTENSA_SSA_NO_PHYS;
+                        physical_hi[v] = ESPB_XTENSA_SSA_NO_PHYS;
+                        active[a] = active[--active_count];
+                    } else {
+                        ++a;
+                    }
+                }
+                physical_lo[current] = victim_regs[0];
+                physical_hi[current] = victim_regs[1];
+                active[active_count++] = current;
+                continue;
+            }
+        }
+
         if (spill_count == ESPB_XTENSA_SSA_NO_SPILL) return false;
         spill_slots[current] = spill_count++;
     }
