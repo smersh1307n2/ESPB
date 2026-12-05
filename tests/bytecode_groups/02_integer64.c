@@ -46,6 +46,19 @@ JIT_PROBE static uint64_t integer64_immediate_probe(int64_t signed_value,
            divu_imm ^ remu_imm ^ shru_imm;
 }
 
+/* Deliberately keep seven 64-bit arguments live across several independent
+   definitions. This exceeds the Xtensa native GPR-pair budget and exercises
+   stack spill/reload in the SSA JIT path without calls or memory barriers. */
+JIT_PROBE static uint64_t spill_pressure_probe(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d,
+    uint64_t e, uint64_t f, uint64_t g)
+{
+    uint64_t ab = a + b;
+    uint64_t cd = c + d;
+    uint64_t ef = e + f;
+    return ab ^ cd ^ ef ^ g ^ a ^ b ^ c ^ d ^ e ^ f;
+}
+
 JIT_HOT static int64_t signed_divrem(int64_t value)
 {
     return (value / -10) + (value % 13);
@@ -73,11 +86,17 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         -1234567890123ll, 37ll, 0x123456789abcdef0ull, 29ull);
     uint64_t immediate_probe =
         integer64_immediate_probe(-10000000000ll, 10000000000ull);
+    uint64_t spill_pressure = spill_pressure_probe(
+        0x1020304050607080ull, 0x0102030405060708ull,
+        0x1112131415161718ull, 0x2122232425262728ull,
+        0x3132333435363738ull, 0x4142434445464748ull,
+        0x5152535455565758ull);
 
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
              (register_probe == 9119519501662434067ull) &&
              (immediate_probe == 28201811865ull) &&
+             (spill_pressure == 0x51525354555657D8ull) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
