@@ -4984,14 +4984,26 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
-    bool ready = espb_jit_ir_build_ssa_strided_ex(
-        legacy->insns, sizeof(legacy->insns[0]),
-        offsetof(XtensaNoSpillInsn, decoded), instruction_count,
-        register_count,
-        (register_count == 64u ? UINT64_MAX :
-            ((UINT64_C(1) << register_count) - 1u)),
-        scratch->register_types, scratch->register_widths, true, &scratch->ws,
-        &block_count, &value_count, &ir);
+    uint64_t argument_mask =
+        (uint64_t)legacy_map->livein_lo | (uint64_t)legacy_map->livein_hi;
+    bool ready = false;
+    for (uint8_t attempt = 0; attempt <= register_count; ++attempt) {
+        ready = espb_jit_ir_build_ssa_strided_ex(
+            legacy->insns, sizeof(legacy->insns[0]),
+            offsetof(XtensaNoSpillInsn, decoded), instruction_count,
+            register_count, argument_mask,
+            scratch->register_types, scratch->register_widths, true, &scratch->ws,
+            &block_count, &value_count, &ir);
+        if (ready) break;
+        if (scratch->ws.failure_stage != 9u ||
+            (scratch->ws.failure_detail & 0xFF00u) != 0x0900u)
+            break;
+        const uint8_t missing_reg = (uint8_t)(scratch->ws.failure_detail & 0x3Fu);
+        if (missing_reg >= register_count) break;
+        const uint64_t bit = UINT64_C(1) << missing_reg;
+        if (argument_mask & bit) break;
+        argument_mask |= bit; /* High vreg is read before any local definition. */
+    }
     if (!ready && scratch->ws.failure_stage == 2u &&
         (scratch->ws.failure_detail & 0xF000u) == 0x1000u) {
         const uint16_t bad_insn =
@@ -5116,6 +5128,7 @@ static bool xtensa_try_ssa_allocate_map(
     uint16_t arg_value = 0u;
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
+            if (!(argument_mask & (UINT64_C(1) << r))) continue;
             while (arg_value < value_count &&
                    !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
                 ++arg_value;
