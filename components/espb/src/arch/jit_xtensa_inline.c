@@ -3358,6 +3358,8 @@ typedef struct {
     uint8_t ssa_insn_operand_regs[64][3], ssa_insn_result_regs[64][2];
     uint8_t ssa_insn_operand_widths[64][3], ssa_insn_result_widths[64][2];
     uint16_t ssa_entry_spill_slots[64];
+    uint64_t ssa_entry_arg_mask;
+    uint64_t ssa_entry_i64_mask;
     uint16_t ssa_spill_count;
     uint16_t ssa_frame_size;
     uint16_t ssa_insn_offsets[64];
@@ -4304,50 +4306,45 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         map->ssa_entry_spill_slots[r] = ESPB_XTENSA_SSA_NO_SPILL;
     bool valid = true;
     bool livein_phys[16] = {false};
-    for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
-        const uint8_t bit = (uint8_t)(1u << r);
-        if (!((map->livein_lo | map->livein_hi) & bit)) continue;
-        uint16_t arg_value = ESPB_JIT_IR_NO_VALUE;
-        for (uint16_t v = 0; v < ir->value_count; ++v) {
-            if (scratch->value_reg[v] == r &&
-                (ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) {
-                arg_value = v;
-                break;
-            }
-        }
-        if (arg_value == ESPB_JIT_IR_NO_VALUE) {
-            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5000u | r);
+    map->ssa_entry_arg_mask = 0u;
+    map->ssa_entry_i64_mask = 0u;
+    for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
+        if (!(ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) continue;
+        const uint8_t r = scratch->value_reg[v];
+        if (r >= register_count || r >= 64u) {
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5000u | (r & 0x3Fu));
             valid = false;
             break;
         }
-        entry_lo[r] = scratch->physical_map[arg_value];
-        entry_hi[r] = scratch->physical_hi[arg_value];
+        if (scratch->physical_map[v] == ESPB_XTENSA_SSA_NO_PHYS &&
+            scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL)
+            continue; /* Dead entry value: no materialization is required. */
+        const uint64_t bit = UINT64_C(1) << r;
+        map->ssa_entry_arg_mask |= bit;
+        if (scratch->intervals[v].width == 64u)
+            map->ssa_entry_i64_mask |= bit;
+        entry_lo[r] = scratch->physical_map[v];
+        entry_hi[r] = scratch->physical_hi[v];
         if (entry_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
-            if (scratch->spill_slots[arg_value] == ESPB_XTENSA_SSA_NO_SPILL) {
-                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5010u | r);
+            if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5010u | (r & 0x3Fu));
                 valid = false;
                 break;
             }
-            map->ssa_entry_spill_slots[r] = scratch->spill_slots[arg_value];
+            map->ssa_entry_spill_slots[r] = scratch->spill_slots[v];
             continue;
-        }
-        if ((map->livein_hi & bit) &&
-            entry_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
-            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5100u | r);
-            valid = false;
-            break;
         }
         const uint8_t phys = entry_lo[r];
         if (phys < 3u || phys > 15u || livein_phys[phys]) {
-            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | r);
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | (r & 0x3Fu));
             valid = false;
             break;
         }
         livein_phys[phys] = true;
-        if (map->livein_hi & bit) {
+        if (scratch->intervals[v].width == 64u) {
             const uint8_t high = entry_hi[r];
             if (high < 3u || high > 15u || livein_phys[high]) {
-                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5300u | r);
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5300u | (r & 0x3Fu));
                 valid = false;
                 break;
             }
@@ -4990,7 +4987,8 @@ static bool xtensa_try_ssa_allocate_map(
         legacy->insns, sizeof(legacy->insns[0]),
         offsetof(XtensaNoSpillInsn, decoded), instruction_count,
         register_count,
-        (uint64_t)(legacy_map->livein_lo | legacy_map->livein_hi),
+        (register_count == 64u ? UINT64_MAX :
+            ((UINT64_C(1) << register_count) - 1u)),
         scratch->register_types, scratch->register_widths, true, &scratch->ws,
         &block_count, &value_count, &ir);
     if (!ready && scratch->ws.failure_stage == 2u &&
@@ -5116,10 +5114,7 @@ static bool xtensa_try_ssa_allocate_map(
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
     uint16_t arg_value = 0u;
     if (ready) {
-        for (uint8_t r = 0; r < register_count && r < 8u; ++r) {
-            /* High-numbered vregs are locals on this bounded path. */
-            if (!((legacy_map->livein_lo | legacy_map->livein_hi) &
-                  (uint8_t)(1u << r))) continue;
+        for (uint8_t r = 0; r < register_count; ++r) {
             while (arg_value < value_count &&
                    !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
                 ++arg_value;
