@@ -11875,12 +11875,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, 9, 0);
                     /* Clear only NO_SPILL live-ins not supplied as arguments.
                        All other slots are provably overwritten before use. */
-                    for (uint16_t r = direct_num_args; r < direct_needed_regs && r < 8u; ++r) {
-                        const uint8_t bit = (uint8_t)(1u << r);
-                        if (direct_callee_map->livein_lo & bit)
+                    if (direct_callee_map->ssa_insn_phys_maps) {
+                        for (uint16_t r = direct_num_args;
+                             r < direct_needed_regs && r < 64u; ++r) {
+                            const uint64_t bit = UINT64_C(1) << r;
+                            if (!(direct_callee_map->ssa_entry_arg_mask & bit)) continue;
                             emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));
-                        if (direct_callee_map->livein_hi & bit)
                             emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value) + 4u));
+                        }
+                    } else {
+                        for (uint16_t r = direct_num_args;
+                             r < direct_needed_regs && r < 8u; ++r) {
+                            const uint8_t bit = (uint8_t)(1u << r);
+                            if (direct_callee_map->livein_lo & bit)
+                                emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));
+                            if (direct_callee_map->livein_hi & bit)
+                                emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value) + 4u));
+                        }
                     }
                     for (uint8_t a = 0; a < direct_num_args; ++a) {
                         const uint16_t off = (uint16_t)(a * sizeof(Value));
