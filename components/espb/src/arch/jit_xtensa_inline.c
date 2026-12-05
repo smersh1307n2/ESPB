@@ -3421,7 +3421,7 @@ static inline bool xtensa_nospill_reg_valid(
  * or back to their assigned physical registers.
  */
 static void xtensa_ssa_spill_stage_in(
-    JitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         index >= map->ssa_insn_count || !map->ssa_current_spill) return;
@@ -3470,7 +3470,7 @@ static void xtensa_ssa_spill_stage_in(
 }
 
 static void xtensa_ssa_spill_stage_out(
-    JitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         index >= map->ssa_insn_count || !map->ssa_current_spill) return;
