@@ -4388,10 +4388,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
-                /* SUB.I32 and XOR.I64 have explicit per-operand/result
-                 * physical locations in the direct emitter. Keep the source
-                 * vreg view for legacy masks and use the separate result map. */
-                if (d->opcode != 0x21u && d->opcode != 0x3Au) {
+                /* SUB.I32, XOR.I64 and CMP.EQ.I32 consume explicit
+                 * per-operand/result locations in the direct emitter. */
+                if (d->opcode != 0x21u && d->opcode != 0x3Au &&
+                    d->opcode != 0xC0u) {
                     ESP_LOGI(TAG, "[SSA-LOC-CONFLICT] stage=result insn=%u opcode=0x%02x def=%u reg=%u value=%u old=%u/%u new=%u/%u operands=%u",
                              (unsigned)i, (unsigned)d->opcode, (unsigned)def,
                              (unsigned)reg, (unsigned)value,
