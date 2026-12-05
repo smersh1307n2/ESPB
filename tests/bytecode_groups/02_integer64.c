@@ -59,6 +59,22 @@ JIT_PROBE static uint64_t spill_pressure_probe(
     return ab ^ cd ^ ef ^ g ^ a ^ b ^ c ^ d ^ e ^ f;
 }
 
+JIT_PROBE static uint64_t spill_call_transform(uint64_t value)
+{
+    return value ^ 0xDEADBEEFCAFEBABEull;
+}
+
+JIT_PROBE static uint64_t spill_pressure_call_probe(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d,
+    uint64_t e, uint64_t f, uint64_t g)
+{
+    uint64_t ab = a + b;
+    uint64_t cd = c + d;
+    uint64_t ef = e + f;
+    uint64_t transformed = spill_call_transform(g);
+    return ab ^ cd ^ ef ^ transformed ^ a ^ b ^ c ^ d ^ e ^ f;
+}
+
 JIT_HOT static int64_t signed_divrem(int64_t value)
 {
     return (value / -10) + (value % 13);
@@ -91,12 +107,18 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1112131415161718ull, 0x2122232425262728ull,
         0x3132333435363738ull, 0x4142434445464748ull,
         0x5152535455565758ull);
+    uint64_t spill_pressure_call = spill_pressure_call_probe(
+        0x1020304050607080ull, 0x0102030405060708ull,
+        0x1112131415161718ull, 0x2122232425262728ull,
+        0x3132333435363738ull, 0x4142434445464748ull,
+        0x5152535455565758ull);
 
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
              (register_probe == 9119519501662434067ull) &&
              (immediate_probe == 28201811865ull) &&
              (spill_pressure == 0x51525354555657D8ull) &&
+             (spill_pressure_call == 0x8FFFEDBB9FA8ED66ull) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
