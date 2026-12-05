@@ -549,7 +549,7 @@ int main(void)
         };
         EspbJitIRPhi rename_phis[1];
         EspbJitIRPhiInput rename_inputs[2];
-        uint16_t rename_defs[4];
+        uint64_t rename_defs[4];
         uint64_t rename_phi_mask[4]; uint16_t rename_work[4];
         uint8_t rename_queued[4];
         uint16_t rename_phi_count, rename_input_count;
