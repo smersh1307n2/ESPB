@@ -1662,8 +1662,46 @@ int main(void)
                physical_hi[1] == ESPB_XTENSA_SSA_NO_PHYS &&
                physical_hi[2] == ESPB_XTENSA_SSA_NO_PHYS);
         assert(used_preserved == 0u);
+        assert(spill_count == 0u);
     }
 
+    /* Xtensa PHI groups spill as a whole 64-bit family when the graph cannot
+       be colored. Every member of a PHI-connected group shares one 8-byte slot. */
+    {
+        const EspbJitIRLiveInterval groups[3] = {
+            {.first = 0u, .last = 8u, .width = 64u},
+            {.first = 1u, .last = 7u, .width = 64u},
+            {.first = 2u, .last = 6u, .width = 64u}
+        };
+        const uint8_t crosses_call[3] = {0u, 0u, 0u};
+        const uint8_t crosses_branch[3] = {0u, 0u, 0u};
+        const uint8_t conflicts[3] = {0x06u, 0x05u, 0x03u};
+        const uint8_t pool[4] = {3u, 4u, 5u, 7u};
+        uint16_t order[3], spill_slots[3], spill_count = 0u;
+        uint8_t physical_lo[3], physical_hi[3];
+        uint32_t used_preserved = 0u;
+        assert(espb_xtensa_ssa_allocate_groups(
+            groups, crosses_call, crosses_branch, 3u,
+            conflicts, 1u, pool, 4u, 0u, 0u,
+            order, 3u, physical_lo, physical_hi, 3u,
+            spill_slots, 3u, &spill_count, &used_preserved));
+        assert(spill_count == 1u);
+        uint8_t spilled = 0u, resident = 0u;
+        for (uint8_t g = 0; g < 3u; ++g) {
+            if (spill_slots[g] != ESPB_XTENSA_SSA_NO_SPILL) {
+                spilled++;
+                assert(spill_slots[g] == 0u);
+                assert(physical_lo[g] == ESPB_XTENSA_SSA_NO_PHYS);
+                assert(physical_hi[g] == ESPB_XTENSA_SSA_NO_PHYS);
+            } else {
+                resident++;
+                assert(physical_lo[g] != ESPB_XTENSA_SSA_NO_PHYS);
+                assert(physical_hi[g] != ESPB_XTENSA_SSA_NO_PHYS);
+                assert(physical_lo[g] != physical_hi[g]);
+            }
+        }
+        assert(spilled == 1u && resident == 2u);
+    }
 
     /* Pair-pressure regression: both target allocators must reclaim two scalars.
        A 64-bit interval can reclaim two long-lived scalar registers instead
