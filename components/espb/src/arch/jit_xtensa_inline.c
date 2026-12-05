@@ -7164,7 +7164,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Emit initial pool now (jump+pool) so subsequent helper calls can use backward l32r without extra flushes.
     flush_literal_pool(&ctx, &litpool);
 
-    if (xtensa_nospill_fastpath) {
+    if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
+        for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
+            const uint64_t bit = UINT64_C(1) << r;
+            if (!(xtensa_nospill_map->ssa_entry_arg_mask & bit)) continue;
+            const uint16_t spill = xtensa_nospill_map->ssa_entry_spill_slots[r];
+            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                const uint16_t off = (uint16_t)(64u + spill * 8u);
+                emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u));
+                emit_s32i(&ctx, 2u, 1u, off);
+                /* Preserve the complete Value[] payload, including I32 tags. */
+                emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(&ctx, 2u, 1u, (uint16_t)(off + 4u));
+            } else {
+                emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6,
+                          (uint16_t)(r * 8u));
+                if (xtensa_nospill_map->ssa_entry_i64_mask & bit)
+                    emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6,
+                              (uint16_t)(r * 8u + 4u));
+            }
+        }
+    } else if (xtensa_nospill_fastpath) {
+        /* Legacy eight-vreg map remains unchanged until the SSA map is admitted. */
         for (uint8_t r = 0; r < 8; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (!(xtensa_nospill_map->livein_lo & bit) &&
