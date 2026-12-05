@@ -4682,18 +4682,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const uint8_t implicit_read_hi =
             (has_call_boundary || has_helper_boundary)
                 ? legacy->insns[i].read_hi : 0u;
-        const uint8_t implicit_write_lo =
-            (has_call_boundary || has_helper_boundary)
-                ? legacy->insns[i].write_lo : 0u;
-        const uint8_t implicit_write_hi =
-            (has_call_boundary || has_helper_boundary)
-                ? legacy->insns[i].write_hi : 0u;
         const uint8_t boundary_lo =
             (uint8_t)(boundary_save_lo | boundary_reload_lo |
-                      implicit_read_lo | implicit_write_lo);
+                      implicit_read_lo);
         const uint8_t boundary_hi =
             (uint8_t)(boundary_save_hi | boundary_reload_hi |
-                      implicit_read_hi | implicit_write_hi);
+                      implicit_read_hi);
         for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (!((boundary_lo | boundary_hi) & bit)) continue;
