@@ -13359,7 +13359,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        allocate v0 in any of those registers. */
     if (xtensa_internal_abi && xtensa_internal_num_returns > 0) {
         emit_mov_n(&ctx, 2, xtensa_nospill_map->phys_lo[0]);
-        emit_mov_n(&ctx, 3, xtensa_nospill_map->phys_hi[0]);
+        /* A 32-bit SSA return has no high physical register. The internal
+         * ABI still returns a full Value pair, so explicitly zero a3 instead
+         * of encoding the NO_PHYS sentinel as an Xtensa register number. */
+        if (xtensa_nospill_map->phys_hi[0] != ESPB_XTENSA_SSA_NO_PHYS)
+            emit_mov_n(&ctx, 3, xtensa_nospill_map->phys_hi[0]);
+        else
+            emit_movi_n(&ctx, 3, 0);
     }
     /* Restore exactly the callee-save registers stored by this entry. */
     if (xtensa_callee_save_mask & 0x01u) emit_l32i(&ctx, 12, 1, 16);
