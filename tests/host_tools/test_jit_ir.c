@@ -550,7 +550,7 @@ int main(void)
         EspbJitIRPhi rename_phis[1];
         EspbJitIRPhiInput rename_inputs[2];
         uint16_t rename_defs[4];
-        uint16_t rename_phi_mask[4], rename_work[4];
+        uint64_t rename_phi_mask[4]; uint16_t rename_work[4];
         uint8_t rename_queued[4];
         uint16_t rename_phi_count, rename_input_count;
         EspbJitIRValue rename_values[4];
@@ -727,7 +727,7 @@ int main(void)
         uint16_t queue[6], insn_to_block[6], block_count = 0;
         uint64_t frontier[4];
         uint8_t reachable_blocks[1];
-        uint16_t idom[6], def_mask[6], phi_mask[6], phi_work[6];
+        uint16_t idom[6], phi_work[6]; uint64_t def_mask[6], phi_mask[6];
         uint8_t phi_queued[6];
         EspbJitIRPhi phis[6];
         EspbJitIRPhiInput phi_inputs[12];
@@ -812,7 +812,7 @@ int main(void)
         uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
         uint16_t queue[7], insn_to_block[7], block_count = 0;
         uint64_t dom_scratch[8], frontier[4];
-        uint16_t idom[7], def_mask[7], phi_mask[7], phi_work[7];
+        uint16_t idom[7], phi_work[7]; uint64_t def_mask[7], phi_mask[7];
         uint8_t phi_queued[7];
         EspbJitIRPhi phis[7];
         EspbJitIRPhiInput phi_inputs[14];
@@ -902,8 +902,9 @@ int main(void)
         uint16_t queue[6], insn_to_block[6], idom[4];
         uint8_t cfg_visited[4], cfg_stack_edge[4];
         uint16_t cfg_stack[4], cfg_postorder[4], rpo_index[4];
-        uint16_t def_mask[4], phi_mask[4], phi_worklist[4];
+        uint64_t def_mask[4], phi_mask[4]; uint16_t phi_worklist[4];
         uint16_t phi_regs[4], current[2], out_values[8];
+        uint64_t use_masks[4], live_in_masks[4];
         EspbJitIRPhi phis[4];
         EspbJitIRPhiInput phi_inputs[8];
         EspbJitIRValue values[8];
@@ -927,6 +928,7 @@ int main(void)
             .frontier_offsets = frontier_offsets,
             .frontier_cursor = frontier_cursor,
             .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
+            .use_masks = use_masks, .live_in_masks = live_in_masks,
             .insns = insns, .semantics = semantics,
             .phis = phis, .phi_capacity = 4,
             .phi_inputs = phi_inputs, .phi_input_capacity = 8,
@@ -1102,7 +1104,7 @@ int main(void)
         };
         uint8_t visited[4], stack_edge[4];
         uint16_t stack[4], postorder[4], rpo_index[4], idom[4], marks[4];
-        uint16_t frontier_blocks[4], phi_mask[4], defs[4] = {0, 0, 1, 0};
+        uint16_t frontier_blocks[4]; uint64_t phi_mask[4], defs[4] = {0, 0, 1, 0};
         uint16_t worklist[4];
         uint8_t queued[4];
         uint32_t offsets[5], cursor[4], edge_count = 0;
@@ -1444,9 +1446,10 @@ int main(void)
         };
         EspbJitIRBlock blocks[4];
         uint8_t reachable[1], leaders[1], phi_queued[4], processed[4];
-        uint16_t queue[4], insn_to_block[3], idom[4], def_mask[4], phi_mask[4], phi_worklist[4];
+        uint16_t queue[4], insn_to_block[3], idom[4], phi_worklist[4]; uint64_t def_mask[4], phi_mask[4];
         uint16_t build_rpo[4];
         uint16_t phi_regs[8], current[2], out_values[8], frontier_blocks[16], frontier_marks[4];
+        uint64_t use_masks[4], live_in_masks[4];
         uint32_t frontier_offsets[5], frontier_cursor[4];
         EspbJitIRInsn ir_insns[3];
         EspbJitIRInsnSemantics semantics[3];
@@ -1467,6 +1470,7 @@ int main(void)
             .phi_regs = phi_regs, .current = current, .out_values = out_values,
             .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
             .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
+            .use_masks = use_masks, .live_in_masks = live_in_masks,
             .insns = ir_insns, .semantics = semantics,
             .phis = phis, .phi_capacity = 8u,
             .phi_inputs = phi_inputs, .phi_input_capacity = 16u,
@@ -1515,9 +1519,10 @@ int main(void)
         };
         EspbJitIRBlock blocks[8];
         uint8_t reachable[1], leaders[1], phi_queued[8], processed[8];
-        uint16_t queue[8], insn_to_block[6], idom[8], def_mask[8], phi_mask[8], phi_worklist[8];
+        uint16_t queue[8], insn_to_block[6], idom[8], phi_worklist[8]; uint64_t def_mask[8], phi_mask[8];
         uint16_t build_rpo[8];
         uint16_t phi_regs[24], current[3], out_values[24], frontier_blocks[32], frontier_marks[8];
+        uint64_t use_masks[8], live_in_masks[8];
         uint32_t frontier_offsets[9], frontier_cursor[8];
         EspbJitIRInsn ir_insns[6];
         EspbJitIRInsnSemantics semantics[6];
@@ -1538,6 +1543,7 @@ int main(void)
             .phi_regs = phi_regs, .current = current, .out_values = out_values,
             .frontier_offsets = frontier_offsets, .frontier_cursor = frontier_cursor,
             .frontier_blocks = frontier_blocks, .frontier_marks = frontier_marks,
+            .use_masks = use_masks, .live_in_masks = live_in_masks,
             .insns = ir_insns, .semantics = semantics,
             .phis = phis, .phi_capacity = 16u,
             .phi_inputs = phi_inputs, .phi_input_capacity = 32u,
