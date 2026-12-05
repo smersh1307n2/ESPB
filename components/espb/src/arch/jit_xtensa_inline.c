@@ -4595,6 +4595,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         /*
+         * The compatibility emitter exposes one Value[] location per vreg.
+         * If this instruction reads and redefines the same vreg through
+         * different SSA locations, the spill bridge cannot represent both
+         * simultaneously; reject this optional map instead of miscompiling.
+         */
+        for (uint8_t r = 0; r < register_count; ++r) {
+            if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
+                (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+                 hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS)) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6240u | (i & 0x3Fu));
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) break;
+        /*
          * Calls and helper barriers synchronize every live-through vreg via
          * Value[]. Their masks may include values that are not direct operands
          * of the barrier instruction, so materialize the current SSA value for
