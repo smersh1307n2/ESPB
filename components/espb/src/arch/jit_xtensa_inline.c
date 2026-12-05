@@ -4750,9 +4750,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 const uint8_t lo = scratch->physical_map[current_value];
                 const uint8_t hi = scratch->physical_hi[current_value];
-                if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
-                    ((boundary_hi & bit) &&
+                const uint16_t spill = scratch->spill_slots[current_value];
+                if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
+                    if (spill == ESPB_XTENSA_SSA_NO_SPILL ||
+                        lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+                        hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+                        (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
+                         reg_spills[r] != spill)) {
+                        if (out_failure_detail)
+                            *out_failure_detail = (uint16_t)(0x7210u | i);
+                        valid = false;
+                        break;
+                    }
+                    reg_spills[r] = spill;
+                    lo_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
+                    hi_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
+                    continue;
+                }
+                if (((boundary_hi & bit) &&
                      hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                    reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL ||
                     (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
                      lo_map[r] != lo) ||
                     (hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
@@ -5089,7 +5106,8 @@ static bool xtensa_try_ssa_allocate_map(
      * without inserting PHI edge moves into machine code.
      */
     if (ready && spill_count != 0u &&
-        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u))
+        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u) &&
+        register_count > 8u)
         ready = false;
     if (ready && (64u + (uint32_t)spill_count * 8u) > 1008u)
         ready = false;
@@ -7430,8 +7448,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const uint8_t save_hi = xtensa_nospill_map->barrier_save_hi[xtensa_nospill_barrier_index];
                 for (uint8_t r = 0; r < 8; ++r) {
                     const uint8_t bit = (uint8_t)(1u << r);
-                    if (save_lo & bit) emit_s32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                    if (save_hi & bit) emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                    if ((save_lo & bit) &&
+                        xtensa_nospill_map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_s32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
+                    if ((save_hi & bit) &&
+                        xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                 }
                 emit_l32i(&ctx, 11, 1, 8);
             }
@@ -13253,8 +13275,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             const uint8_t reload_hi = xtensa_nospill_map->barrier_reload_hi[xtensa_nospill_barrier_index];
             for (uint8_t r = 0; r < 8; ++r) {
                 const uint8_t bit = (uint8_t)(1u << r);
-                if (reload_lo & bit) emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                if (reload_hi & bit) emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                if ((reload_lo & bit) &&
+                    xtensa_nospill_map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
+                if ((reload_hi & bit) &&
+                    xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
             }
         }
 #if ESPB_JIT_DEBUG
