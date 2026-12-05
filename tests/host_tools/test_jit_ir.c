@@ -1712,6 +1712,57 @@ int main(void)
         }
     }
 
+    /* A whole live I64 pair is one spill object: reclaiming it for a
+       shorter I64 must consume one 8-byte spill slot, not two scalar slots. */
+    {
+        const EspbJitIRLiveInterval ranges[] = {
+            {0u, 10u, 0u, 64u, 0u, 0u},
+            {2u,  5u, 0u, 64u, 0u, 0u}
+        };
+        const uint8_t calls[] = {0u, 0u};
+        const uint8_t branches[] = {0u, 0u};
+        {
+            const uint8_t pool[] = {3u, 4u};
+            uint16_t order[2], active[2], spills[2], spill_count = 0u;
+            uint8_t lo[2], hi[2];
+            uint32_t preserved = 0u;
+            assert(espb_xtensa_ssa_allocate_values(
+                ranges, 2u, calls, branches, pool, 2u, 0u, 0u,
+                order, 2u, active, 2u, lo, hi, 2u, spills, 2u,
+                &spill_count, &preserved));
+            assert(spill_count == 1u);
+            assert(lo[0] == ESPB_XTENSA_SSA_NO_PHYS &&
+                   hi[0] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(spills[0] == 0u &&
+                   lo[1] != ESPB_XTENSA_SSA_NO_PHYS &&
+                   hi[1] != ESPB_XTENSA_SSA_NO_PHYS &&
+                   lo[1] != hi[1]);
+            assert(espb_jit_ir_validate_allocation(
+                ranges, 2u, lo, hi, spills,
+                ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
+        }
+        {
+            const uint8_t pool[] = {12u, 13u};
+            uint16_t order[2], active[2], spills[2], spill_count = 0u;
+            uint8_t lo[2], hi[2];
+            uint32_t saved = 0u;
+            assert(espb_riscv_ssa_allocate_values_hinted(
+                NULL, ranges, 2u, calls, pool, 2u, 0u, 0u,
+                order, 2u, active, 2u, lo, hi, 2u, spills, 2u,
+                &spill_count, &saved));
+            assert(spill_count == 1u);
+            assert(lo[0] == ESPB_RISCV_SSA_NO_PHYS &&
+                   hi[0] == ESPB_RISCV_SSA_NO_PHYS);
+            assert(spills[0] == 0u &&
+                   lo[1] != ESPB_RISCV_SSA_NO_PHYS &&
+                   hi[1] != ESPB_RISCV_SSA_NO_PHYS &&
+                   lo[1] != hi[1]);
+            assert(espb_jit_ir_validate_allocation(
+                ranges, 2u, lo, hi, spills,
+                ESPB_RISCV_SSA_NO_PHYS, ESPB_RISCV_SSA_NO_SPILL));
+        }
+    }
+
     puts("ESPB JIT IR liveness tests: PASS");
     return 0;
 }
