@@ -4157,12 +4157,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             return false;
         }
 
+        uint16_t group_spill_count = 0u;
         const bool allocated = espb_xtensa_ssa_allocate_groups(
             group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
             scratch->order, 256u,
             group_physical_lo, group_physical_hi, group_count,
+            group_spill_slots, group_count, &group_spill_count,
             &used_preserved);
         if (!allocated) {
             ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=cfg-graph-color",
@@ -4177,7 +4179,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const uint8_t g = scratch->value_family[v];
             scratch->physical_map[v] = group_physical_lo[g];
             scratch->physical_hi[v] = group_physical_hi[g];
-            scratch->spill_slots[v] = ESPB_XTENSA_SSA_NO_SPILL;
+            scratch->spill_slots[v] = group_spill_slots[g];
         }
         heap_caps_free(group_mem);
     }
@@ -4188,10 +4190,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const uint8_t lo = scratch->physical_map[v];
             const uint8_t hi = scratch->physical_hi[v];
             const bool width64 = scratch->intervals[v].width == 64u;
-            if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
-                scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL ||
-                (width64 && (hi == ESPB_XTENSA_SSA_NO_PHYS || hi == lo)) ||
-                (!width64 && hi != ESPB_XTENSA_SSA_NO_PHYS)) {
+            const bool spilled = scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL;
+            if ((spilled && (lo != ESPB_XTENSA_SSA_NO_PHYS ||
+                             hi != ESPB_XTENSA_SSA_NO_PHYS)) ||
+                (!spilled && (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                              (width64 && (hi == ESPB_XTENSA_SSA_NO_PHYS || hi == lo)) ||
+                              (!width64 && hi != ESPB_XTENSA_SSA_NO_PHYS)))) {
                 allocation_valid = false;
                 break;
             }
@@ -5161,11 +5165,11 @@ static bool xtensa_try_ssa_allocate_map(
                          (unsigned)func_idx);
                 legacy_map->loop.enabled = 0u;
             }
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u",
+            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
                      (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
-                     (unsigned)legacy_map->barrier_count,
+                     (unsigned)legacy_map->barrier_count, (unsigned)spill_count,
                      (unsigned)legacy_map->phys_count);
             heap_caps_free(scratch);
             return true;
