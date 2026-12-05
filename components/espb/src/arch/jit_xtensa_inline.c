@@ -4171,7 +4171,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
     bool valid = true;
     bool livein_phys[16] = {false};
-    for (uint8_t r = 0; r < register_count && valid; ++r) {
+    for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
         const uint8_t bit = (uint8_t)(1u << r);
         if (!((map->livein_lo | map->livein_hi) & bit)) continue;
         uint16_t arg_value = ESPB_JIT_IR_NO_VALUE;
@@ -4298,7 +4298,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             hi_map[return_reg] = hi;
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
-            if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
+            if (return_reg < 8u &&
+                ((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
                 hi == ESPB_XTENSA_SSA_NO_PHYS) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
                 valid = false;
@@ -4372,7 +4373,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
                 (d->result_width[def] == 64u &&
                  hi == ESPB_XTENSA_SSA_NO_PHYS) ||
-                ((map->high_clear_mask & (uint8_t)(1u << reg)) &&
+                (reg < 8u && (map->high_clear_mask & (uint8_t)(1u << reg)) &&
                  hi == ESPB_XTENSA_SSA_NO_PHYS) ||
                 lo >= 16u ||
                 (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
@@ -4425,7 +4426,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             (uint8_t)(boundary_save_lo | boundary_reload_lo);
         const uint8_t boundary_hi =
             (uint8_t)(boundary_save_hi | boundary_reload_hi);
-        for (uint8_t r = 0; r < register_count && valid; ++r) {
+        for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
             const uint8_t bit = (uint8_t)(1u << r);
             if (!((boundary_lo | boundary_hi) & bit)) continue;
             if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
@@ -4523,6 +4524,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          */
         const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
         for (uint8_t r = 0; r < register_count && valid; ++r) {
+            if (r >= 8u) continue; /* Legacy implicit masks cover vregs 0..7 only. */
             const uint8_t bit = (uint8_t)(1u << r);
             if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS) {
@@ -4595,7 +4597,7 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
-    if (instruction_count == 0u || instruction_count > 64u || max_reg > 15u) {
+    if (instruction_count == 0u || instruction_count > 64u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
@@ -4828,8 +4830,8 @@ static bool xtensa_try_ssa_allocate_map(
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
     uint16_t arg_value = 0u;
     if (ready) {
-        for (uint8_t r = 0; r < register_count; ++r) {
-            /* An incoming I64 may be observed only through its high word. */
+        for (uint8_t r = 0; r < register_count && r < 8u; ++r) {
+            /* High-numbered vregs are locals on this bounded path. */
             if (!((legacy_map->livein_lo | legacy_map->livein_hi) &
                   (uint8_t)(1u << r))) continue;
             while (arg_value < value_count &&
