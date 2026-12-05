@@ -5323,6 +5323,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8 && op >= 0xC0 && op <= 0xC9)
                     in->write_hi |= (uint8_t)(1u << rd); /* boolean high word = 0 */
                 break;
+            case 0x2E: /* NOT.I32 */
+                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1;
+                if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
+                if (rd >= 8 || r1 >= 8) in->barrier = 1;
+                break;
             case 0x23: /* DIVS.I32 */
             case 0x24: /* REMS.I32 */
             case 0x26: /* DIVU.I32 */
@@ -6269,7 +6282,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             reserve_a8_scratch = true;
         if (op == 0x30 || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF)
             reserve_a2_scratch = true;
-        if (op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
+        if (op == 0x2E || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
             reserve_a9_scratch = true;
         if (op == 0x42 && off + 3u < code_size) {
             const int8_t imm8 = (int8_t)body->code[off + 3u];
@@ -8008,8 +8021,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
                 
-                // NOT.I32 participates in the same branch-free I32 cache
-                // as the binary ALU ops; load the source from cache when present.
+                // The allocator reserves a9 as the constant scratch for NOT.
+                // Keep the source and destination in their exact SSA locations.
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
+                    const uint8_t pd =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t ps =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs);
+                    if (pd < 16u && ps < 16u) {
+                        emit_movi_n(&ctx, 9u, -1);
+                        emit_u8(&ctx, (uint8_t)(9u << 4));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | ps));
+                        emit_u8(&ctx, 0x30u); /* XOR */
+                        if (rd < 8u &&
+                            (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi =
+                                xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
+                }
+
+                // Legacy fallback uses the block-local vreg cache.
                 XTENSA_VCACHE_LOAD(rs, 8);
                 
                 // Xtensa doesn't have a native NOT instruction.
