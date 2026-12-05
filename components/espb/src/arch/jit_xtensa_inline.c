@@ -3646,9 +3646,10 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
 }
 
 /*
- * Bounded Xtensa SSA analysis-only path. It runs beside the legacy allocator
- * for tiny functions and never changes the emitted code. All scratch is
- * heap-backed, caller-owned by the workspace, and freed before returning.
+ * Bounded Xtensa SSA allocation path. It produces per-instruction physical
+ * maps consumed directly by the native emitter; unsupported shapes retain
+ * the conservative legacy fallback. Scratch is heap-backed and freed after
+ * each function's compilation.
  */
 typedef struct {
     EspbJitIRBuildWorkspace ws;
@@ -4391,6 +4392,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  * physical locations in the direct emitter. Keep the source
                  * vreg view for legacy masks and use the separate result map. */
                 if (d->opcode != 0x21u && d->opcode != 0x3Au) {
+                    ESP_LOGI(TAG, "[SSA-LOC-CONFLICT] stage=result insn=%u opcode=0x%02x def=%u reg=%u value=%u old=%u/%u new=%u/%u operands=%u",
+                             (unsigned)i, (unsigned)d->opcode, (unsigned)def,
+                             (unsigned)reg, (unsigned)value,
+                             (unsigned)lo_map[reg], (unsigned)hi_map[reg],
+                             (unsigned)lo, (unsigned)hi,
+                             (unsigned)d->operand_count);
+                    for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                        const uint16_t ov = in->operand[oi];
+                        ESP_LOGI(TAG, "[SSA-LOC-CONFLICT-OPERAND] op=%u reg=%u value=%u phys=%u/%u",
+                                 (unsigned)oi, (unsigned)d->operand_reg[oi],
+                                 (unsigned)ov,
+                                 (unsigned)(ov < ir->value_count ? scratch->physical_map[ov] : ESPB_XTENSA_SSA_NO_PHYS),
+                                 (unsigned)(ov < ir->value_count ? scratch->physical_hi[ov] : ESPB_XTENSA_SSA_NO_PHYS));
+                    }
                     if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6220u | i);
                     valid = false;
                     break;
@@ -4889,7 +4904,8 @@ static bool xtensa_try_ssa_allocate_map(
                 if (input >= value_count) { ready = false; break; }
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
-                if (!(legacy_map->high_clear_mask & (uint8_t)(1u << reg))) {
+                if (reg >= 8u ||
+                    !(legacy_map->high_clear_mask & (uint8_t)(1u << reg))) {
                     ESP_LOGI(TAG, "[SSA-PHI-REJECT] Xtensa func=%u phi=%u reg=%u reason=i32_input_without_high_clear",
                              (unsigned)func_idx, (unsigned)p, (unsigned)reg);
                     ready = false;
