@@ -397,7 +397,9 @@ static inline bool espb_xtensa_ssa_allocate_groups(
     uint32_t call_preserved_mask, uint32_t branch_scratch_mask,
     uint16_t *order, uint16_t order_capacity,
     uint8_t *physical_lo, uint8_t *physical_hi,
-    uint16_t physical_capacity, uint32_t *out_used_preserved)
+    uint16_t physical_capacity, uint16_t *spill_slots,
+    uint16_t spill_capacity, uint16_t *out_spill_count,
+    uint32_t *out_used_preserved)
 {
     if (out_used_preserved) *out_used_preserved = 0u;
     if (!out_used_preserved || !group_intervals || !group_crosses_call ||
@@ -405,8 +407,10 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         group_count > 168u || conflict_stride < (group_count + 7u) / 8u ||
         !physical_pool || pool_count == 0u || pool_count > 16u ||
         !order || order_capacity < group_count || !physical_lo ||
-        !physical_hi || physical_capacity < group_count)
+        !physical_hi || physical_capacity < group_count || !spill_slots ||
+        spill_capacity < group_count || !out_spill_count)
         return false;
+    *out_spill_count = 0u;
 
     uint32_t pool_mask = 0u;
     for (uint8_t p = 0; p < pool_count; ++p) {
@@ -424,6 +428,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
             return false;
         physical_lo[g] = ESPB_XTENSA_SSA_NO_PHYS;
         physical_hi[g] = ESPB_XTENSA_SSA_NO_PHYS;
+        spill_slots[g] = ESPB_XTENSA_SSA_NO_SPILL;
         order[g] = g;
         if (conflicts[(size_t)g * conflict_stride + (g >> 3)] &
             (uint8_t)(1u << (g & 7u)))
@@ -435,7 +440,8 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         int selected = -1;
         uint16_t selected_degree = 0u;
         for (uint16_t g = 0; g < group_count; ++g) {
-            if (physical_lo[g] != ESPB_XTENSA_SSA_NO_PHYS) continue;
+            if (physical_lo[g] != ESPB_XTENSA_SSA_NO_PHYS ||
+                spill_slots[g] != ESPB_XTENSA_SSA_NO_SPILL) continue;
             uint16_t degree = 0u;
             const uint8_t *row = conflicts + (size_t)g * conflict_stride;
             for (uint16_t h = 0; h < group_count; ++h)
@@ -490,7 +496,11 @@ static inline bool espb_xtensa_ssa_allocate_groups(
                 chosen[chosen_count++] = reg;
             }
         }
-        if (chosen_count < needed) return false;
+        if (chosen_count < needed) {
+            if (*out_spill_count == ESPB_XTENSA_SSA_NO_SPILL) return false;
+            spill_slots[group] = (*out_spill_count)++;
+            continue;
+        }
         physical_lo[group] = chosen[0];
         if (needed == 2u) physical_hi[group] = chosen[1];
         for (uint8_t k = 0; k < needed; ++k)
