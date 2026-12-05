@@ -2420,7 +2420,7 @@ typedef struct {
     uint8_t cfg_visited[RISCV_SSA_MAX_BLOCKS], cfg_stack_edge[RISCV_SSA_MAX_BLOCKS];
     uint16_t cfg_stack[RISCV_SSA_MAX_BLOCKS], cfg_postorder[RISCV_SSA_MAX_BLOCKS];
     uint16_t rpo_index[RISCV_SSA_MAX_BLOCKS];
-    uint16_t def_mask[RISCV_SSA_MAX_BLOCKS], phi_mask[RISCV_SSA_MAX_BLOCKS];
+    uint64_t def_mask[RISCV_SSA_MAX_BLOCKS], phi_mask[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_worklist[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_regs[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
     uint16_t current[RISCV_SSA_MAX_REGS];
@@ -2429,6 +2429,7 @@ typedef struct {
     uint32_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
     uint16_t frontier_marks[RISCV_SSA_MAX_BLOCKS];
+    uint64_t use_masks[RISCV_SSA_MAX_BLOCKS], live_in_masks[RISCV_SSA_MAX_BLOCKS];
     EspbJitIRInsn ir_insns[RISCV_SSA_MAX_INSNS];
     EspbJitIRInsnSemantics semantics[RISCV_SSA_MAX_INSNS];
     EspbJitIRPhi phis[RISCV_SSA_MAX_PHIS];
@@ -3176,6 +3177,8 @@ static bool jit_riscv_try_compile_ssa_native(
         .frontier_cursor = sc->frontier_cursor,
         .frontier_blocks = sc->frontier_blocks,
         .frontier_marks = sc->frontier_marks,
+        .use_masks = sc->use_masks,
+        .live_in_masks = sc->live_in_masks,
         .insns = sc->ir_insns,
         .semantics = sc->semantics,
         .phis = sc->phis,
