@@ -1649,11 +1649,13 @@ int main(void)
         const uint8_t pool[2] = {3u, 4u};
         uint16_t order[3];
         uint8_t physical_lo[3], physical_hi[3];
+        uint16_t spill_slots[3], spill_count = 0u;
         uint32_t used_preserved = 0u;
         assert(espb_xtensa_ssa_allocate_groups(
             groups, crosses_call, crosses_branch, 3u,
             conflicts, 1u, pool, 2u, 0u, 0u,
-            order, 3u, physical_lo, physical_hi, 3u, &used_preserved));
+            order, 3u, physical_lo, physical_hi, 3u,
+            spill_slots, 3u, &spill_count, &used_preserved));
         assert(physical_lo[0] == physical_lo[1]);
         assert(physical_lo[0] != physical_lo[2]);
         assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
