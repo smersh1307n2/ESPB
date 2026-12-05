@@ -4601,12 +4601,14 @@ static bool xtensa_try_ssa_allocate_map(
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
     }
+    const uint8_t register_count = (uint8_t)(max_reg + 1u);
+    const size_t out_value_count = 64u * (size_t)register_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
-            1u, sizeof(*scratch), MALLOC_CAP_8BIT);
+            1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t),
+            MALLOC_CAP_8BIT);
     if (!scratch) return false;
-
-    const uint8_t register_count = (uint8_t)(max_reg + 1u);
+    scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
     for (uint8_t r = 0; r < register_count; ++r) {
         scratch->register_types[r] = 1u;
         scratch->register_widths[r] = 32u;
@@ -4646,7 +4648,7 @@ static bool xtensa_try_ssa_allocate_map(
         .instruction_capacity = 64u,
         .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
         .queue_capacity = 64u,
-        .register_capacity = 64u, .out_value_capacity = 4096u,
+        .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
         .frontier_offset_capacity = 65u, .frontier_edge_capacity = 256u,
         .frontier_cursor_capacity = 64u, .frontier_mark_capacity = 64u,
         .reachable_insns = scratch->reachable_insns,
