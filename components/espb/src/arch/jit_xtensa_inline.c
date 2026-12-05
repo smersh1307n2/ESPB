@@ -4995,10 +4995,14 @@ static bool xtensa_try_ssa_allocate_map(
             scratch->register_types, scratch->register_widths, true, &scratch->ws,
             &block_count, &value_count, &ir);
         if (ready) break;
+        const uint16_t detail = scratch->ws.failure_detail;
+        const bool missing_operand =
+            (detail & 0xFF00u) == 0x0900u;
+        const bool missing_phi_input = (detail & 0x8000u) != 0u;
         if (scratch->ws.failure_stage != 9u ||
-            (scratch->ws.failure_detail & 0xFF00u) != 0x0900u)
+            (!missing_operand && !missing_phi_input))
             break;
-        const uint8_t missing_reg = (uint8_t)(scratch->ws.failure_detail & 0x3Fu);
+        const uint8_t missing_reg = (uint8_t)(detail & 0x3Fu);
         if (missing_reg >= register_count) break;
         const uint64_t bit = UINT64_C(1) << missing_reg;
         if (argument_mask & bit) break;
