@@ -2124,9 +2124,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
                     out_values[(size_t)pred * register_count + reg];
                 if (value == ESPB_JIT_IR_NO_VALUE) {
                     if (failure_detail)
-                        *failure_detail = (uint16_t)(0x8000u |
-                            ((pi & 0x3Fu) << 8) |
-                            ((pred & 0x0Fu) << 4) | (reg & 0x0Fu));
+                        *failure_detail = (uint16_t)(0x8000u | (reg & 0x3Fu));
                     return false;
                 }
                 phi_inputs[phis[pi].first_input + slot++] =
