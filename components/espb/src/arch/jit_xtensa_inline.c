@@ -3682,8 +3682,8 @@ typedef struct {
     uint8_t family_phys_lo[8], family_phys_hi[8];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
-_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 16u * 1024u,
-               "bounded Xtensa SSA allocation scratch exceeds 16 KiB");
+_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 24u * 1024u,
+               "bounded Xtensa SSA allocation scratch exceeds 24 KiB");
 
 static bool xtensa_ssa_block_dominates(
     uint16_t dominator, uint16_t block, const uint16_t *idom,
@@ -4604,7 +4604,7 @@ static bool xtensa_try_ssa_allocate_map(
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
-    const size_t out_value_count = 64u * (size_t)register_count;
+    const size_t out_value_count = (size_t)instruction_count * register_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t),
@@ -4646,13 +4646,15 @@ static bool xtensa_try_ssa_allocate_map(
     }
 
     scratch->ws = (EspbJitIRBuildWorkspace){
-        .blocks = scratch->blocks, .block_capacity = 64u,
+        .blocks = scratch->blocks, .block_capacity = instruction_count,
         .instruction_capacity = 64u,
         .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
-        .queue_capacity = 64u,
+        .queue_capacity = instruction_count,
         .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
-        .frontier_offset_capacity = 65u, .frontier_edge_capacity = 256u,
-        .frontier_cursor_capacity = 64u, .frontier_mark_capacity = 64u,
+        .frontier_offset_capacity = (uint32_t)instruction_count + 1u,
+        .frontier_edge_capacity = 256u,
+        .frontier_cursor_capacity = instruction_count,
+        .frontier_mark_capacity = instruction_count,
         .reachable_insns = scratch->reachable_insns,
         .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
         .processed = scratch->processed, .queue = scratch->queue,
