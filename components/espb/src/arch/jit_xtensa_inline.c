@@ -5105,10 +5105,7 @@ static bool xtensa_try_ssa_allocate_map(
      * correctness condition that lets this map become a true SSA allocation
      * without inserting PHI edge moves into machine code.
      */
-    if (ready && spill_count != 0u &&
-        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u) &&
-        register_count > 8u)
-        ready = false;
+
     if (ready && (64u + (uint32_t)spill_count * 8u) > 1008u)
         ready = false;
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
