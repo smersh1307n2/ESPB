@@ -4628,6 +4628,28 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         if (!valid) break;
+        bool instruction_has_spill = false;
+        for (uint8_t r = 0; r < register_count; ++r)
+            if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL)
+                instruction_has_spill = true;
+        if (instruction_has_spill) {
+            for (uint8_t op = 0; op < d->operand_count && valid; ++op) {
+                const uint8_t reg = d->operand_reg[op];
+                if (lo_map[reg] != operand_map[(size_t)op * 2u] ||
+                    hi_map[reg] != operand_map[(size_t)op * 2u + 1u])
+                    valid = false;
+            }
+            for (uint8_t def = 0; def < d->result_count && valid; ++def) {
+                const uint8_t reg = d->result_reg[def];
+                if (lo_map[reg] != result_map[(size_t)def * 2u] ||
+                    hi_map[reg] != result_map[(size_t)def * 2u + 1u])
+                    valid = false;
+            }
+            if (!valid) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6250u | (i & 0x3Fu));
+                break;
+            }
+        }
         /*
          * Calls and helper barriers synchronize every live-through vreg via
          * Value[]. Their masks may include values that are not direct operands
