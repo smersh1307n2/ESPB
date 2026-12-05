@@ -215,7 +215,8 @@ int main(void)
             {.result = 63u, .result2 = ESPB_JIT_IR_NO_VALUE}
         };
         uint64_t defs[4], phi_masks[4];
-        uint8_t frontier[16] = {0}, queued[4] = {0};
+        uint64_t frontier[4] = {0};
+        uint8_t queued[4] = {0};
         uint16_t worklist[4];
         const uint64_t high_reg = UINT64_C(1) << 63;
         blocks[0].succ0 = 1u; blocks[0].succ1 = 2u;
@@ -224,8 +225,8 @@ int main(void)
         blocks[2].first_insn = 1u; blocks[2].insn_count = 1u;
         blocks[2].succ0 = 3u;
         blocks[3].first_insn = 2u;
-        frontier[1u * 4u + 3u] = 1u;
-        frontier[2u * 4u + 3u] = 1u;
+        frontier[1] |= UINT64_C(1) << 3;
+        frontier[2] |= UINT64_C(1) << 3;
         assert(espb_jit_ir_collect_def_masks(
             blocks, 4u, insns, 2u, 64u, defs));
         assert(defs[1] == high_reg && defs[2] == high_reg);
