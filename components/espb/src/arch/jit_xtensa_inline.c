@@ -7176,8 +7176,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        a6 aliases caller a14, so every generated NO_SPILL callee must preserve
        a14 even when the allocator did not assign it to an SSA value. */
     if (xtensa_nospill_fastpath)
-        xtensa_callee_save_mask = (uint8_t)(
-            ((xtensa_nospill_map->used_phys_mask >> 12) & 0x0Fu) | 0x04u);
+        xtensa_callee_save_mask = 0x0Fu;
     if (xtensa_callee_save_mask & 0x01u) emit_s32i(&ctx, 12, 1, 16);
     if (xtensa_callee_save_mask & 0x02u) emit_s32i(&ctx, 13, 1, 20);
     if (xtensa_callee_save_mask & 0x04u) emit_s32i(&ctx, 14, 1, 24);
