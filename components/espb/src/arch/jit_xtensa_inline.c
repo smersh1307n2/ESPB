@@ -3851,12 +3851,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         return false;
     }
 
-    if (register_count > 8u &&
-        (map->barrier_count != 0u || map->call_count != 0u)) {
-        if (out_failure_detail) *out_failure_detail = 0x1011u;
-        return false; /* High-vreg boundary maps are not widened yet. */
-    }
-
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
         if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
