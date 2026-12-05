@@ -8034,57 +8034,74 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = *pc++;
-                
-                // Resolve shift operands from the block-local vreg cache.
+
+                // Keep both operands and the result in their allocated CPU
+                // registers. SSL/SSR consume the shift-count register directly.
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
+                    const uint8_t pd =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t p1 =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p2 =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    if (pd < 16u && p1 < 16u && p2 < 16u) {
+                        // SSL encodes its source in the low nibble and uses
+                        // function 1; SSR uses function 0.
+                        emit_u8(&ctx, 0x00);
+                        emit_u8(&ctx, (uint8_t)((op == 0x2B ? 0x10u : 0x00u) | p2));
+                        emit_u8(&ctx, 0x40);
+                        // SLL/SRA/SRL encode destination in the high nibble
+                        // and source in the low nibble of the second byte.
+                        emit_u8(&ctx, (uint8_t)(p1 << 4));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        emit_u8(&ctx, op == 0x2B ? 0xA1u :
+                                         (op == 0x2C ? 0xB1u : 0x91u));
+                        if (rd < 8u &&
+                            (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi =
+                                xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
+                }
+
+                // Fallback: resolve shift operands from the block-local cache.
                 XTENSA_VCACHE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
                 else XTENSA_VCACHE_LOAD(rs2, 9);
-                
-                // Xtensa variable shift uses a two-step sequence:
-                //   1) set shift amount register via SSL/SSR
-                //   2) execute SLL/SRA/SRL
-                // Verified via objdump (see obj_test/tmp_shift_test.o):
-                //   ssl a9      => 0x401900 (bytes: 00 19 40)
-                //   ssr a9      => 0x400900 (bytes: 00 09 40)
-                //   sll a8, a8  => 0xa18800 (bytes: 00 88 A1)
-                //   sra a8, a8  => 0xb18080 (bytes: 80 80 B1)
-                //   srl a8, a8  => 0x918080 (bytes: 80 80 91)
-                
+
+                // Xtensa variable shift uses SSL/SSR followed by SLL/SRA/SRL.
                 switch (op) {
-                    case 0x2B: // SHL.I32: a8 = a8 << a9
-                        // ssl a9
+                    case 0x2B: // SHL.I32
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x19);
                         emit_u8(&ctx, 0x40);
-                        // sll a8, a8
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x88);
                         emit_u8(&ctx, 0xA1);
                         break;
-
-                    case 0x2C: // SHRS.I32: a8 = (int32_t)a8 >> a9 (arithmetic)
-                        // ssr a9
+                    case 0x2C: // SHRS.I32
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x09);
                         emit_u8(&ctx, 0x40);
-                        // sra a8, a8
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0xB1);
                         break;
-
-                    case 0x2D: // SHRU.I32: a8 = (uint32_t)a8 >> a9 (logical)
-                        // ssr a9
+                    case 0x2D: // SHRU.I32
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x09);
                         emit_u8(&ctx, 0x40);
-                        // srl a8, a8
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x91);
                         break;
                 }
-                
+
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
                 break;
             }
