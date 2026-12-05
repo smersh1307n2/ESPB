@@ -124,8 +124,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 
     const int32_t nospill_result = integer32_nospill_probe(1234567, 37);
     const int ok_nospill = (nospill_result == 1234530);
-    const uint32_t chain_actual = integer32_long_chain(0x12345678u);
-    const uint32_t chain_expected = 0x7D6DD14Cu;
+    const uint32_t chain_actual = integer32_long_chain((uint32_t)arg);
+    /* QEMU group harness supplies arg=1112; this constant is the independent result. */
+    const uint32_t chain_expected = 0xBDF5D2E2u;
     const int ok_chain = (chain_actual == chain_expected);
     const int32_t mix = integer_mix(a, b);
     const int32_t expected_mix =
