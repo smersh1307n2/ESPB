@@ -4828,6 +4828,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const uint8_t hi = scratch->physical_hi[v];
         if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
             if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) {
+                bool has_use = false;
+                for (uint16_t ii = 0; ii < ir->insn_count && !has_use; ++ii) {
+                    for (uint8_t op = 0; op < ir->insns[ii].operand_count; ++op)
+                        if (ir->insns[ii].operand[op] == v) { has_use = true; break; }
+                }
+                for (uint16_t pi = 0; pi < ir->phi_input_count && !has_use; ++pi)
+                    if (ir->phi_inputs[pi].value == v) has_use = true;
+                if ((ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT) && !has_use)
+                    continue; /* Synthetic, unused entry definition. */
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x8000u | v);
                 heap_caps_free(insn_maps);
                 heap_caps_free(insn_spills);
