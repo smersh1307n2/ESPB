@@ -3411,7 +3411,7 @@ static inline bool xtensa_nospill_reg_valid(
 {
     const uint8_t count = map && map->ssa_current_valid &&
         map->ssa_register_count ? map->ssa_register_count : 8u;
-    return reg < count && (!map || !map->ssa_current_spill);
+    return map && reg < count && !map->ssa_current_spill;
 }
 
 /*
