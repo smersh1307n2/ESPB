@@ -4443,17 +4443,30 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             const uint8_t lo = scratch->physical_map[return_value];
             const uint8_t hi = scratch->physical_hi[return_value];
-            if (lo == ESPB_XTENSA_SSA_NO_PHYS ||
+            const uint16_t spill = scratch->spill_slots[return_value];
+            if ((lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                 spill == ESPB_XTENSA_SSA_NO_SPILL) ||
                 (d->operand_count != 0u && d->operand_width[0] == 64u &&
-                 hi == ESPB_XTENSA_SSA_NO_PHYS) ||
-                lo >= 16u ||
+                 hi == ESPB_XTENSA_SSA_NO_PHYS &&
+                 spill == ESPB_XTENSA_SSA_NO_SPILL) ||
+                (lo != ESPB_XTENSA_SSA_NO_PHYS && lo >= 16u) ||
                 (hi != ESPB_XTENSA_SSA_NO_PHYS && hi >= 16u)) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6310u | i);
                 valid = false;
                 break;
             }
-            lo_map[return_reg] = lo;
-            hi_map[return_reg] = hi;
+            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                if (reg_spills[return_reg] != ESPB_XTENSA_SSA_NO_SPILL &&
+                    reg_spills[return_reg] != spill) {
+                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6318u | i);
+                    valid = false;
+                    break;
+                }
+                reg_spills[return_reg] = spill;
+            } else {
+                lo_map[return_reg] = lo;
+                hi_map[return_reg] = hi;
+            }
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
             if (return_reg < 8u &&
