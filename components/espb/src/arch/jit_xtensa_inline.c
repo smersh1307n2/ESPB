@@ -4802,12 +4802,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint64_t boundary_i64_mask =
             (uint64_t)boundary_save_hi | (uint64_t)boundary_reload_hi;
         const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
-        boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
-                              (uint64_t)legacy_insn->read_hi;
-        boundary_reload_mask |= (uint64_t)legacy_insn->write_lo |
-                                (uint64_t)legacy_insn->write_hi;
-        boundary_i64_mask |= (uint64_t)legacy_insn->read_hi |
-                             (uint64_t)legacy_insn->write_hi;
+        if (has_call_boundary || has_helper_boundary) {
+            boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
+                                  (uint64_t)legacy_insn->read_hi;
+            boundary_reload_mask |= (uint64_t)legacy_insn->write_lo |
+                                    (uint64_t)legacy_insn->write_hi;
+            boundary_i64_mask |= (uint64_t)legacy_insn->read_hi |
+                                 (uint64_t)legacy_insn->write_hi;
+        }
 
         const uint16_t boundary_block = scratch->insn_to_block[i];
         if ((has_call_boundary || has_helper_boundary) &&
