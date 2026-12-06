@@ -6576,18 +6576,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB ||
             op == 0x1C) {
             out->reserve_a8 = 1u;
-        } else if (op == 0x18 && (uint32_t)off + 5u <= code_size) {
-            int32_t imm32;
-            memcpy(&imm32, &body->code[off + 1u], sizeof(imm32));
-            if (imm32 < -2048 || imm32 > 2047)
-                out->reserve_a8 = 1u;
-        } else if (op == 0x19 && (uint32_t)off + 9u <= code_size) {
-            uint64_t imm64;
-            memcpy(&imm64, &body->code[off + 1u], sizeof(imm64));
-            const int32_t lo = (int32_t)(uint32_t)imm64;
-            const int32_t hi = (int32_t)(uint32_t)(imm64 >> 32);
-            if (lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
-                out->reserve_a8 = 1u;
         }
     }
     if (count > 128u) {
@@ -8235,9 +8223,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 JIT_LOGD(TAG, "LDC.I32 rd=%u imm32=%u", rd, imm32);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
-                    (((int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) ||
-                     xtensa_nospill_map->reserve_a8)) {
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd)) {
                     const uint8_t pd = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, false, rd);
                     if (pd < 16u) {
@@ -8302,10 +8288,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint32_t hi = (uint32_t)((imm64 >> 32) & 0xFFFFFFFFu);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
-                    (((int32_t)lo >= -2048 && (int32_t)lo <= 2047 &&
-                      (int32_t)hi >= -2048 && (int32_t)hi <= 2047) ||
-                     xtensa_nospill_map->reserve_a8)) {
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd)) {
                     const uint8_t pd_lo = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, false, rd);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(
