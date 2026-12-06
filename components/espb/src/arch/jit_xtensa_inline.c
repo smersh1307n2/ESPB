@@ -5721,9 +5721,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (op >= 0xC0 && (rd >= 8 || r1 >= 8 || r2 >= 8)) in->barrier = 1;
                 if (rd < 8 && op >= 0x2B && op <= 0x2D)
                     in->write_hi |= (uint8_t)(1u << rd);
-                /* Aliasing comparisons use the Value[] lowering. Round-trip
-                   mapped operands before the operation and reload live-outs after. */
-                if ((op >= 0xC0 && op <= 0xC9) && (rd == r1 || rd == r2)) in->barrier = 1;
+                /*
+                 * CMP.I32 lowering now handles destination/source aliasing
+                 * directly in physical registers (the equal case writes the
+                 * boolean after testing both old operands). Do not force a
+                 * Value[] barrier for this case: that would reject otherwise
+                 * straight-line SSA functions such as compare+select.
+                 */
                 if (rd < 8 && (op == 0x20 || op == 0x21 || op == 0x22 ||
                     op == 0x28 || op == 0x29 || op == 0x2A ||
                     (op >= 0xC0 && op <= 0xC9) || (op >= 0x2B && op <= 0x2D)))
