@@ -7604,18 +7604,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const uint8_t b1 = (last_off + 1u < body->code_size) ? bc[1] : 0xFFu;
                 const uint8_t b2 = (last_off + 2u < body->code_size) ? bc[2] : 0xFFu;
                 const uint8_t b3 = (last_off + 3u < body->code_size) ? bc[3] : 0xFFu;
-                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u v1=%u/%u v2=%u/%u v3=%u/%u v4=%u/%u v5=%u/%u",
+                const size_t trace_map_off =
+                    (size_t)xtensa_nospill_map->ssa_current_index *
+                    XTENSA_SSA_INSN_MAP_STRIDE;
+                const uint8_t *trace_map =
+                    &xtensa_nospill_map->ssa_insn_phys_maps[trace_map_off];
+                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u op0=%u/%u op1=%u/%u res0=%u/%u",
                          (unsigned)func_idx, (unsigned)body->code_size,
                          (unsigned)last_off, (unsigned)b0,
                          (unsigned)b0, (unsigned)b1, (unsigned)b2, (unsigned)b3,
                          (unsigned)xtensa_nospill_map->ssa_current_index,
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
-                         (unsigned)xtensa_nospill_map->phys_lo[0], (unsigned)xtensa_nospill_map->phys_hi[0],
-                         (unsigned)xtensa_nospill_map->phys_lo[1], (unsigned)xtensa_nospill_map->phys_hi[1],
-                         (unsigned)xtensa_nospill_map->phys_lo[2], (unsigned)xtensa_nospill_map->phys_hi[2],
-                         (unsigned)xtensa_nospill_map->phys_lo[3], (unsigned)xtensa_nospill_map->phys_hi[3],
-                         (unsigned)xtensa_nospill_map->phys_lo[4], (unsigned)xtensa_nospill_map->phys_hi[4],
-                         (unsigned)xtensa_nospill_map->phys_lo[5], (unsigned)xtensa_nospill_map->phys_hi[5]);
+                         (unsigned)xtensa_nospill_map->phys_lo[0],
+                         (unsigned)xtensa_nospill_map->phys_hi[0],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 1u],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 2u],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 3u],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_RESULT_OFFSET],
+                         (unsigned)trace_map[XTENSA_SSA_INSN_RESULT_OFFSET + 1u]);
             }
         }
 
