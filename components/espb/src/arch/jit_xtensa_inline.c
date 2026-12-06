@@ -8022,16 +8022,29 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          * native registers. Round-tripping them through Value[] would reload
          * stale words over freshly produced SSA values (notably LDC.I32 r8+).
          */
-        if (xtensa_nospill_barrier &&
-            xtensa_nospill_map->ssa_current_valid &&
+        /*
+         * Native SELECT lowering consumes and defines only the physical
+         * locations. The generic barrier bridge would reload the old Value[]
+         * destination after the SELECT and silently discard that result.
+         * Suppress that bridge only when every operand has a resident,
+         * non-spilled physical mapping; otherwise the verified helper path
+         * must retain the Value[] synchronization.
+         */
+        const bool xtensa_native_select_no_sync =
+            xtensa_nospill_fastpath &&
             !xtensa_nospill_map->ssa_current_spill &&
-            ((op >= 0x10u && op <= 0x13u) ||
-             op == 0x18u || op == 0x19u ||
-             (op == 0xD6u && last_off + 5u <= body->code_size &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 1u]) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u]) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 4u])))) {
+            (op == 0xBEu || op == 0xBFu || op == 0xD6u) &&
+            last_off + 5u <= body->code_size &&
+            xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 1u]) &&
+            xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
+            xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u]) &&
+            xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 4u]);
+        if (xtensa_nospill_barrier &&
+            ((xtensa_nospill_map->ssa_current_valid &&
+              !xtensa_nospill_map->ssa_current_spill &&
+              ((op >= 0x10u && op <= 0x13u) ||
+               op == 0x18u || op == 0x19u)) ||
+             xtensa_native_select_no_sync)) {
             xtensa_nospill_barrier = false;
         }
 
