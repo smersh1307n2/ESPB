@@ -5428,8 +5428,9 @@ static bool xtensa_try_ssa_allocate_map(
      * one straight-line block: literal materialization, scalar memory/ALLOCA,
      * alias-safe CMP.EQ.I32, and SELECT.PTR. The IR marks helper operations as
      * call-clobber points so live values are spilled/reloaded around them.
-     * The bytecode boundary bridge uses 8-bit vreg masks; require no local
-     * calls and max_reg <= 7 until a wider bridge is proven.
+     * The per-value bridge now carries 64-bit vreg masks and uses the current
+     * instruction's SSA spill/physical map. Keep admission to one block, no
+     * local CALLs, and at most 32 audited barriers until CFG/call joins are proven.
      */
     if (ready) {
         uint16_t per_value_failure = 0u;
