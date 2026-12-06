@@ -10185,13 +10185,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
                             emit_u8(&ctx, (uint8_t)((pd << 4) | 0x00u));
                             emit_u8(&ctx, 0x60u); /* neg pd, p1 */
-                        } else if (imm8 == 3 || imm8 == 5 || imm8 == 9 || imm8 == 7) {
-                            const uint8_t op2 = (imm8 == 3) ? 0x90u :
-                                                ((imm8 == 5) ? 0xA0u :
-                                                ((imm8 == 9) ? 0xB0u : 0xF0u));
-                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
-                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                            emit_u8(&ctx, op2); /* addx2/addx4/addx8/subx8 pd, p1, p1 */
                         } else if (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)) {
                             uint8_t k = 0;
                             uint8_t v = (uint8_t)imm8;
