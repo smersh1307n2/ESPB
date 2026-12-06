@@ -11876,16 +11876,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const bool direct_self_recursive = (direct_callee == body);
                         if (!direct_entry && direct_self_recursive)
                             direct_entry = buffer;
-                        /* The inline Xtensa CALL8 outgoing-frame path still corrupts
-                           caller state on the paired Fibonacci module (the subsequent
-                           imported printf receives an invalid pointer). Until its
-                           window-spill/frame ownership is proven, route calls through
-                           jit_call_espb_function_xtensa, which uses a compiler-managed
-                           Value[] frame and the standard JIT entry ABI. Keep the
-                           candidate analysis above for diagnostics and future re-enable. */
-                        const bool direct_call_frame_abi_verified = false;
-                        direct_candidate = direct_call_frame_abi_verified &&
-                                           direct_types_supported && direct_callee_nospill &&
+                        direct_candidate = direct_types_supported && direct_callee_nospill &&
                                            !direct_self_recursive && direct_entry != NULL &&
                                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
                                            direct_num_args <= 8u && direct_num_returns <= 1u &&
