@@ -12507,17 +12507,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // Write arg_types_u8[] to frame at a1+16+i
                     // We have verified s8i a8,a1,16 and addi a8,a1,16 patterns.
                     // We'll use a9 as a running pointer (a9 = a1+16).
-                    emit_addi_a8_a1_16(&ctx);      // a8 = a1+16
+                    emit_addi(&ctx, 8, 1, 32);       // a8 = a1+32 (outside callee-save slots)
                     emit_mov_n(&ctx, 9, 8);        // a9 = a8
 
                     for (uint8_t i = 0; i < num_args && i < 16; i++) {
                         // a8 = arg_types_u8[i] (0..15 expected)
                         emit_movi_n(&ctx, 8, (int8_t)arg_types_u8[i]);
-                        emit_s8i(&ctx, 8, 1, (uint16_t)(16 + i));
+                        emit_s8i(&ctx, 8, 1, (uint16_t)(32 + i));
                     }
 
                     // arg_types_ptr = a1+16 -> pass as 7th arg via a1+0
-                    emit_addi_a8_a1_16(&ctx);
+                    emit_addi(&ctx, 8, 1, 32);       // arg_types_ptr = a1+32
                     emit_s32i(&ctx, 8, 1, 0);
                 } else {
                     emit_movi_n(&ctx, 8, 0);
