@@ -5611,7 +5611,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] = 32u;
                 in->decoded.result_count = 1u;
-                int32_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 4;
+                pc += 4;
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
@@ -5626,7 +5626,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] = 64u;
                 in->decoded.result_count = 1u;
-                int64_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 8;
+                pc += 8;
                 if (rd >= 8) in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
