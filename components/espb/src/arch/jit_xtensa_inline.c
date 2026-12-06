@@ -4572,7 +4572,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 /* Explicit operand locations are retained separately. The
                  * common emitter may still use one vreg view for implicit
                  * operations; those remain guarded by the conflict checks. */
-                if (d->opcode != 0x21u && d->opcode != 0x3Au && d->opcode != 0xC0u) {
+                if (d->opcode != 0x21u && d->opcode != 0x2Au &&
+                    d->opcode != 0x3Au && d->opcode != 0xC0u) {
                     if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6120u | i);
                     valid = false;
                     break;
@@ -4623,8 +4624,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  hi_map[reg] != hi)) {
                 /* SUB.I32, XOR.I64 and CMP.EQ.I32 consume explicit
                  * per-operand/result locations in the direct emitter. */
-                if (d->opcode != 0x21u && d->opcode != 0x3Au &&
-                    d->opcode != 0xC0u) {
+                if (d->opcode != 0x21u && d->opcode != 0x2Au &&
+                    d->opcode != 0x3Au && d->opcode != 0xC0u) {
                     ESP_LOGI(TAG, "[SSA-LOC-CONFLICT] stage=result insn=%u opcode=0x%02x def=%u reg=%u value=%u old=%u/%u new=%u/%u operands=%u",
                              (unsigned)i, (unsigned)d->opcode, (unsigned)def,
                              (unsigned)reg, (unsigned)value,
