@@ -840,6 +840,16 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      num_args ? (unsigned)V_U32(callee_regs[0]) : 0u,
                      (unsigned)entry_words[0], (unsigned)entry_words[1],
                      (unsigned)entry_words[2]);
+            /* Capture the failing integer32 function around PC=entry+0x7e.
+               Keep this narrowly scoped so normal QEMU logs stay manageable. */
+            if (local_func_idx == 5u && global_func_idx == 6u) {
+                ESP_LOGI(TAG,
+                         "[JIT-ENTRY-BYTES] +120=%08x +124=%08x +128=%08x +132=%08x +136=%08x +140=%08x +144=%08x +148=%08x",
+                         (unsigned)entry_words[30], (unsigned)entry_words[31],
+                         (unsigned)entry_words[32], (unsigned)entry_words[33],
+                         (unsigned)entry_words[34], (unsigned)entry_words[35],
+                         (unsigned)entry_words[36], (unsigned)entry_words[37]);
+            }
             ++jit_entry_probe_count;
         }
         jit_func(instance, callee_regs);
