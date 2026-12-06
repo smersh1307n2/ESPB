@@ -5596,6 +5596,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x18: { /* LDC.I32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 int32_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 4;
                 if (imm < -2048 || imm > 2047) out->reserve_a8 = 1u;
                 if (rd < 8 && imm >= -2048 && imm <= 2047) {
@@ -5613,6 +5616,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x19: { /* LDC.I64 */
                 if ((size_t)(end - pc) < 9 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 int64_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 8;
                 const int32_t lo = (int32_t)(uint32_t)(uint64_t)imm;
                 const int32_t hi = (int32_t)(uint32_t)((uint64_t)imm >> 32);
