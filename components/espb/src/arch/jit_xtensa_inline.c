@@ -6557,6 +6557,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         call->reload_hi = call_hi_live_out[i];
     }
 
+    /*
+     * Local CALL currently crosses both the Xtensa windowed ABI and the
+     * interpreter Value[] boundary. The native no-spill call bridge still
+     * miscompiles recursive/call-heavy functions (including Fibonacci), so
+     * keep every function containing a local CALL on the verified vcache
+     * path until caller-save/live-through handling is unified.
+     */
+    if (out->call_count != 0u) {
+        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa local-call path func=%u calls=%u",
+                 (unsigned)func_idx, (unsigned)out->call_count);
+        XNS_RETURN_FALSE();
+    }
+
     /* END returns v0 as a full Value. Keep functions whose high return half
        is not an entry live-in on the general path until all implicit ABI
        definitions of that half are represented by the bytecode liveness map. */
