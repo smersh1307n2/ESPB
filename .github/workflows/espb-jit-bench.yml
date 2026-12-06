@@ -91,7 +91,7 @@ jobs:
 
           root = Path(".work/jit_bench")
           paired = root / "paired"
-          expected = {"01_arithmetic", "02_branches", "03_memory", "04_calls", "05_mul_imm", "06_ssa_leaf", "07_fibonacci"}
+          expected = {"01_arithmetic", "02_branches", "03_memory", "04_calls", "05_mul_imm", "06_ssa_leaf", "07_fibonacci", "08_register_pressure"}
           bitcode = {p.stem for p in root.glob("*.bc")}
           jit = {p.name[:-len(".jit.espb")].removeprefix("bench_jit__") for p in paired.glob("*.jit.espb")}
           interp = {p.name[:-len(".interpreter.espb")].removeprefix("bench_interp__") for p in paired.glob("*.interpreter.espb")}
@@ -211,7 +211,7 @@ jobs:
           fi
 
           grep -F -- "--- ESPB dual-mode QEMU tests finished ---" qemu-jit-bench.log
-          grep -F -- "[ESPB_BENCH] suite=PASS passed=7 expected=7" qemu-jit-bench.log
+          grep -F -- "[ESPB_BENCH] suite=PASS passed=8 expected=8" qemu-jit-bench.log
           if grep -E -m1 '^\[ESPB_BENCH\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)( |$)' qemu-jit-bench.log; then
             echo "Paired JIT benchmark failure"
             exit 1
@@ -234,8 +234,8 @@ jobs:
               }
             }
             END {
-              if (cases!=7) {
-                printf "Expected 7 benchmark cases, found %d\n", cases > "/dev/stderr"
+              if (cases!=8) {
+                printf "Expected 8 benchmark cases, found %d\n", cases > "/dev/stderr"
                 failed=1
               }
               exit failed
