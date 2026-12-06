@@ -4171,14 +4171,19 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         return false;
     }
 
-    FastInsn insns[MAX_FASTPATH_INSNS];
+    FastInsn *insns = (FastInsn *)heap_caps_calloc(
+        MAX_FASTPATH_INSNS, sizeof(*insns), MALLOC_CAP_8BIT);
+    if (!insns) return false;
+#define FASTPATH_REJECT() do { heap_caps_free(insns); return false; } while (0)
+
+
     uint16_t count = 0;
     const uint8_t *pc = body->code;
     const uint8_t *end = body->code + body->code_size;
     bool saw_i64 = false;
 
     while (pc < end) {
-        if (count >= MAX_FASTPATH_INSNS) return false;
+        if (count >= MAX_FASTPATH_INSNS) FASTPATH_REJECT();
         FastInsn *in = &insns[count++];
         memset(in, 0, sizeof(*in));
         in->offset = (uint16_t)(pc - body->code);
@@ -4200,13 +4205,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 in->decoded.branch_kind = 3;
                 break;
             case 0x02: // BR offset16
-                if ((size_t)(end - pc) < 2) return false;
+                if ((size_t)(end - pc) < 2) FASTPATH_REJECT();
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
                 in->decoded.branch_kind = 1;
                 break;
             case 0x03: // BR_IF Rcond, offset16
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) FASTPATH_REJECT();
                 rs1 = *pc++;
                 in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
@@ -4215,14 +4220,14 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 in->decoded.branch_kind = 2;
                 break;
             case 0x18: // LDC.I32.IMM Rd, imm32
-                if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 pc += 4;
                 break;
             case 0x19: // LDC.I64.IMM Rd, imm64
-                if ((size_t)(end - pc) < 9 || pc[0] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 9 || pc[0] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i64_mask |= (UINT64_C(1) << rd);
@@ -4230,7 +4235,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 saw_i64 = true;
                 break;
             case 0x13: // MOV.64 Rd, Rs
-                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
@@ -4243,7 +4248,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             case 0x30: // ADD.I64 Rd, Rs1, Rs2
             case 0xC0: // CMP.EQ.I32 Rd, Rs1, Rs2
             case 0xC2: // CMP.LTS.I32 Rd, Rs1, Rs2
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++; rs1 = *pc++; rs2 = *pc++;
                 in->read_mask |= ((UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_reg[1] = rs2; in->decoded.operand_count = 2;
@@ -4257,7 +4262,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 }
                 break;
             case 0x40: // ADD.I32.IMM8 Rd, Rs, imm8
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
@@ -4266,7 +4271,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 pc++;
                 break;
             case 0xA1: // SEXT.I32.I64 Rd, Rs
-                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
+                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
                 rd = *pc++; rs1 = *pc++;
                 in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
@@ -4275,7 +4280,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 saw_i64 = true;
                 break;
             default:
-                return false;
+                FASTPATH_REJECT();
         }
 
         in->decoded.result_reg[0] = rd;
@@ -4283,7 +4288,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         in->target_offset = (uint16_t)(pc - body->code);
         if (in->decoded.branch_kind == 1 || in->decoded.branch_kind == 2) {
             int32_t target = (int32_t)in->offset + (int32_t)rel;
-            if (target < 0 || target > (int32_t)body->code_size) return false;
+            if (target < 0 || target > (int32_t)body->code_size) FASTPATH_REJECT();
             in->target_offset = (uint16_t)target;
             if (target == (int32_t)body->code_size) {
                 in->read_mask |= 0x0001u;
@@ -4294,7 +4299,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         /* Materialize widths only after control-flow decoding has added
            synthetic exit operands. Otherwise a branch to function exit could
            reach SSA lowering with a source slot whose width is still zero. */
-        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) return false;
+        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) FASTPATH_REJECT();
         /* Validate the persistent shared record in place; do not keep a
            second normalized instruction stream beside the analysis records. */
         {
@@ -4302,12 +4307,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             EspbJitIRInsnSemantics semantics;
             if (!espb_jit_ir_lower_decoded_insns(
                     &in->decoded, 1u, (uint8_t)(max_reg_used + 1u),
-                    &lowered, &semantics)) return false;
+                    &lowered, &semantics)) FASTPATH_REJECT();
         }
     }
 
-    if ((require_i64 && !saw_i64) || count == 0) return false;
-    if (!espb_jit_analysis_validate_operands(insns, count, max_reg_used)) return false;
+    if ((require_i64 && !saw_i64) || count == 0) FASTPATH_REJECT();
+    if (!espb_jit_analysis_validate_operands(insns, count, max_reg_used)) FASTPATH_REJECT();
 
     // Resolve branch targets to instruction indices; branches to code end are exits.
     for (uint16_t i = 0; i < count; i++) {
@@ -4321,7 +4326,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 break;
             }
         }
-        if (!found) return false;
+        if (!found) FASTPATH_REJECT();
     }
 
     // Forward must-analysis: a bit is set only when the vreg is initialized on
@@ -4330,12 +4335,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
     uint8_t initialized[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
     uint16_t reach_queue[MAX_FASTPATH_INSNS];
-    if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) return false;
+    if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) FASTPATH_REJECT();
 
     const uint64_t entry_mask = num_args >= 64u
         ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
     if (!espb_jit_analysis_definite_init(insns, count, reachable,
-                                         entry_mask, in_mask, initialized)) return false;
+                                         entry_mask, in_mask, initialized)) FASTPATH_REJECT();
 
     uint64_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
@@ -4349,7 +4354,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     /* The forward definite-init array is dead after zero_mask extraction.
        Reuse it for high-word liveness instead of another 128-byte stack array. */
     uint64_t *high_in = in_mask;
-    if (!espb_jit_analysis_high_liveness(insns, count, reachable, high_in)) return false;
+    if (!espb_jit_analysis_high_liveness(insns, count, reachable, high_in)) FASTPATH_REJECT();
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
@@ -4369,7 +4374,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
     /* high_in is dead after high_clear_mask extraction; reuse the same storage
        for full-register liveness. */
     uint64_t *live_in = in_mask;
-    if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) return false;
+    if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) FASTPATH_REJECT();
 
     uint8_t i64_mask = 0;
     for (uint16_t i = 0; i < count; i++) if (espb_jit_analysis_reachable(reachable, i)) i64_mask |= insns[i].i64_mask;
@@ -4460,13 +4465,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             for (uint8_t c = 0; c < 16; ++c) {
                 if (!(unavailable & (UINT64_C(1) << c))) { chosen = c; break; }
             }
-            if (chosen == 0xFF) return false;
+            if (chosen == 0xFF) FASTPATH_REJECT();
             out_phys_map[best] = phys_pool[chosen];
             colored[best] = 1u;
         }
         uint8_t max_saved = 0;
         for (uint8_t v = 0; v <= max_reg_used; ++v) {
-            if (!colored[v]) return false;
+            if (!colored[v]) FASTPATH_REJECT();
             if (out_phys_map[v] >= 19u) {
                 const uint8_t count = (uint8_t)(out_phys_map[v] - 18u);
                 if (count > max_saved) max_saved = count;
@@ -4495,6 +4500,8 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         }
         *out_cmp_fuse_count = fused;
     }
+    heap_caps_free(insns);
+#undef FASTPATH_REJECT
     return true;
 }
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
