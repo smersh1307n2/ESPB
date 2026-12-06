@@ -5146,6 +5146,22 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     if (ready) reject_stage = 2u;
+    bool has_backedge = false;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const XtensaNoSpillInsn *in = &legacy->insns[i];
+        if ((in->decoded.branch_kind == 1u || in->decoded.branch_kind == 2u) &&
+            in->target_offset <= in->offset) {
+            has_backedge = true;
+            break;
+        }
+    }
+    if (ready && ir.phi_count != 0u && has_backedge) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa loop-PHI path func=%u phis=%u insns=%u blocks=%u",
+                 (unsigned)func_idx, (unsigned)ir.phi_count,
+                 (unsigned)instruction_count, (unsigned)block_count);
+        heap_caps_free(scratch);
+        return false;
+    }
 
     if (ready) {
         for (uint16_t b = 0; b < block_count && ready; ++b) {
