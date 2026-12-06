@@ -2452,25 +2452,31 @@ static void emit_call8(XtensaJitContext* ctx, int32_t offset_bytes) {
 // Encoding:
 //   byte0 encodes target reg (we use a8 only => 0x81)
 //   bytes1..2 are signed 16-bit offset_words (little-endian) relative to base = ((PC+3) & ~3)
-static void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t lit_abs) {
-    // PC here is address of first byte of l32r
-    uintptr_t base = (pc_abs + 3u) & ~3u;
-    int32_t off_bytes = (int32_t)((intptr_t)lit_abs - (intptr_t)base);
+static void emit_l32r_reg_back_to(XtensaJitContext* ctx, uint8_t ar,
+                                  uintptr_t pc_abs, uintptr_t lit_abs) {
+    if (ar >= 16u) { ctx->error = true; return; }
+    const uintptr_t base = (pc_abs + 3u) & ~3u;
+    const int32_t off_bytes = (int32_t)((intptr_t)lit_abs - (intptr_t)base);
     if ((off_bytes % 4) != 0) {
         ESP_LOGE(TAG, "l32r: off_bytes not aligned: pc=%p base=%p lit=%p off_bytes=%d", (void*)pc_abs, (void*)base, (void*)lit_abs, (int)off_bytes);
         ctx->error = true;
         return;
     }
-    int32_t off_words = off_bytes / 4;
+    const int32_t off_words = off_bytes / 4;
     if (off_words < -32768 || off_words > 32767) {
         ESP_LOGE(TAG, "l32r: off_words out of range: pc=%p base=%p lit=%p off_words=%d", (void*)pc_abs, (void*)base, (void*)lit_abs, (int)off_words);
         ctx->error = true;
         return;
     }
-
-    emit_u8(ctx, 0x81);
+    /* L32R: low nibble is opcode 1, high nibble selects destination GPR. */
+    emit_u8(ctx, (uint8_t)((ar << 4) | 0x01u));
     emit_u8(ctx, (uint8_t)(off_words & 0xFF));
     emit_u8(ctx, (uint8_t)((off_words >> 8) & 0xFF));
+}
+
+static void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs,
+                                 uintptr_t lit_abs) {
+    emit_l32r_reg_back_to(ctx, 8u, pc_abs, lit_abs);
 }
 
 // CALLX8 a8
@@ -2897,45 +2903,40 @@ static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
     pool->has_pool = true;
 }
 
-static void emit_load_u32_to_a8(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint32_t value) {
+static void emit_load_u32_to_reg(XtensaJitContext* ctx, XtensaLiteralPool* pool,
+                                    uint8_t ar, uint32_t value) {
+    if (ar >= 16u) { ctx->error = true; return; }
     int idx = lit_find(pool, value);
     if (idx < 0) {
         idx = lit_add(pool, value);
         if (idx < 0) {
-            // Literal pool overflow (XTENSA_LIT_MAX). Flush pending literals and start a fresh pool.
-            // Multiple pools are supported because l32r is always used backward.
             JIT_LOGW(TAG, "[lit] pool full (count=%u). flushing and starting new pool", (unsigned)pool->count);
             flush_literal_pool(ctx, pool);
-
-            // Reset pool state for the next batch of literals.
-            // Keep has_pool=true so flush logic remains consistent.
             memset(pool->entries, 0, sizeof(pool->entries));
             pool->count = 0;
             pool->has_pool = true;
-
             idx = lit_add(pool, value);
         }
-
-        JIT_LOGI(TAG, "[lit] Added new literal idx=%d value=0x%08X at pool->count=%u", 
+        JIT_LOGI(TAG, "[lit] Added new literal idx=%d value=0x%08X at pool->count=%u",
                  idx, (unsigned)value, (unsigned)pool->count);
     }
     if (idx < 0) { ctx->error = true; return; }
-
-    // Ensure this literal is emitted BEFORE we emit l32r (backward)
     if (pool->entries[idx].offset == 0xFFFFFFFFu) {
         JIT_LOGI(TAG, "[lit] Flushing pool for literal idx=%d value=0x%08X", idx, (unsigned)value);
         flush_literal_pool(ctx, pool);
         JIT_LOGI(TAG, "[lit] After flush: literal idx=%d offset=%u", idx, (unsigned)pool->entries[idx].offset);
     }
+    const uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
+    const uintptr_t lit_abs = (uintptr_t)(ctx->buffer + pool->entries[idx].offset);
+    JIT_LOGI(TAG, "[L32R] reg=a%u idx=%d value=0x%08X pc_off=%u lit_off=%u",
+             (unsigned)ar, idx, (unsigned)value, (unsigned)ctx->offset,
+             (unsigned)pool->entries[idx].offset);
+    emit_l32r_reg_back_to(ctx, ar, pc_abs, lit_abs);
+}
 
-    uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
-    uintptr_t lit_abs = (uintptr_t)(ctx->buffer + pool->entries[idx].offset);
-
-    JIT_LOGI(TAG, "[L32R] idx=%d value=0x%08X pc_off=%u lit_off=%u pc_abs=0x%08X lit_abs=0x%08X", 
-             idx, (unsigned)value, (unsigned)ctx->offset, (unsigned)pool->entries[idx].offset,
-             (unsigned)pc_abs, (unsigned)lit_abs);
-    
-    emit_l32r_a8_back_to(ctx, pc_abs, lit_abs);
+static void emit_load_u32_to_a8(XtensaJitContext* ctx, XtensaLiteralPool* pool,
+                                uint32_t value) {
+    emit_load_u32_to_reg(ctx, pool, 8u, value);
 }
 
 static void emit_jump_to_target(XtensaJitContext* ctx, XtensaLiteralPool* lp, uint32_t target_off, bool prefer_abs) {
@@ -3025,11 +3026,8 @@ static void emit_load_imm32(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint
         return;
     }
 
-    // Load imm32 into a8 via literal pool, then mov.n to target reg.
-    emit_load_u32_to_a8(ctx, pool, imm32);
-    if (ar != 8) {
-        emit_mov_n(ctx, ar, 8);
-    }
+    /* L32R supports every GPR; loading the destination directly preserves live a8 values. */
+    emit_load_u32_to_reg(ctx, pool, ar, imm32);
 }
 
 // Load v_regs[rd] into register ar
@@ -5600,16 +5598,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_width[0] = 32u;
                 in->decoded.result_count = 1u;
                 int32_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 4;
-                if (imm < -2048 || imm > 2047) out->reserve_a8 = 1u;
-                if (rd < 8 && imm >= -2048 && imm <= 2047) {
+                if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 } else {
-                    in->barrier = 1;
-                    if (rd < 8) {
-                        in->write_lo |= (uint8_t)(1u << rd);
-                        in->write_hi |= (uint8_t)(1u << rd);
-                    }
+                    in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 }
                 break;
             }
@@ -5622,10 +5615,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 int64_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 8;
                 const int32_t lo = (int32_t)(uint32_t)(uint64_t)imm;
                 const int32_t hi = (int32_t)(uint32_t)((uint64_t)imm >> 32);
-                if (lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
-                    out->reserve_a8 = 1u;
-                if (rd >= 8 || lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
-                    in->barrier = 1;
+                if (rd >= 8) in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->write_hi |= (uint8_t)(1u << rd);
