@@ -813,10 +813,13 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         for (uint8_t i = 0; i < num_args; i++) {
             callee_regs[i] = v_regs[i];
         }
-        if (module->num_functions == 10u && local_func_idx == 4u && num_args == 1u) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] callee=%u caller0=%016llx caller4=%016llx arg0=%016llx jit_internal=%u",
+        if (module->num_functions == 10u && num_args == 1u) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] callee=%u caller0=%016llx caller1=%016llx caller2=%016llx caller3=%016llx caller4=%016llx arg0=%016llx jit_internal=%u",
                      (unsigned)local_func_idx,
                      (unsigned long long)V_I64(v_regs[0]),
+                     (unsigned long long)V_I64(v_regs[1]),
+                     (unsigned long long)V_I64(v_regs[2]),
+                     (unsigned long long)V_I64(v_regs[3]),
                      (unsigned long long)V_I64(v_regs[4]),
                      (unsigned long long)V_I64(callee_regs[0]),
                      (unsigned)callee_body->jit_internal_abi);
