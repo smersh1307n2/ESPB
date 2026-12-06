@@ -7574,6 +7574,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
+            if (func_idx == 4u && body->header.max_reg_used <= 5u &&
+                body->code_size <= 64u) {
+                const uint8_t *bc = &body->code[last_off];
+                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u v1=%u/%u v2=%u/%u v3=%u/%u v4=%u/%u v5=%u/%u",
+                         (unsigned)func_idx, (unsigned)body->code_size,
+                         (unsigned)last_off, (unsigned)bc[0],
+                         (unsigned)bc[1], (unsigned)bc[2], (unsigned)bc[3],
+                         (unsigned)xtensa_nospill_map->ssa_current_index,
+                         (unsigned)xtensa_nospill_map->ssa_current_spill,
+                         (unsigned)xtensa_nospill_map->phys_lo[0], (unsigned)xtensa_nospill_map->phys_hi[0],
+                         (unsigned)xtensa_nospill_map->phys_lo[1], (unsigned)xtensa_nospill_map->phys_hi[1],
+                         (unsigned)xtensa_nospill_map->phys_lo[2], (unsigned)xtensa_nospill_map->phys_hi[2],
+                         (unsigned)xtensa_nospill_map->phys_lo[3], (unsigned)xtensa_nospill_map->phys_hi[3],
+                         (unsigned)xtensa_nospill_map->phys_lo[4], (unsigned)xtensa_nospill_map->phys_hi[4],
+                         (unsigned)xtensa_nospill_map->phys_lo[5], (unsigned)xtensa_nospill_map->phys_hi[5]);
+            }
         }
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill)
