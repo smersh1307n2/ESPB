@@ -7930,8 +7930,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // existing block-local vreg cache and memory-backed fallback.
                 uint8_t branch_reg = 8u;
                 if (xtensa_nospill_fastpath) {
-                    if (xtensa_nospill_reg_valid(xtensa_nospill_map, cond_reg)) {
-                        branch_reg = xtensa_nospill_map->phys_lo[cond_reg];
+                    /*
+                     * BR_IF consumes the exact SSA version selected for this
+                     * instruction. The per-vreg view can name a different
+                     * version at loop/merge boundaries, so prefer operand0's
+                     * explicit per-instruction physical location.
+                     */
+                    const uint8_t mapped_cond = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, cond_reg);
+                    if (mapped_cond != XTENSA_SSA_NO_PHYS) {
+                        branch_reg = mapped_cond;
                     } else {
                         emit_l32i(&ctx, 8, 6, (uint16_t)(cond_reg * 8u));
                         branch_reg = 8u;
