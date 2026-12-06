@@ -12298,6 +12298,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                       xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
                       xtensa_nospill_reg_valid(xtensa_nospill_map, r_true) &&
                       xtensa_nospill_reg_valid(xtensa_nospill_map, r_false))) {
+                    /*
+                     * The helper consumes Value[] directly. A non-SSA
+                     * compatibility function may still have dirty operands
+                     * in the local Xtensa vcache, so commit them before the
+                     * helper observes the frame. Flush again after the call
+                     * to discard any cached pre-SELECT copy of rd.
+                     */
+                    XTENSA_VCACHE_FLUSH();
                     // a10 = v_regs
                     emit_l32i(&ctx, 10, 1, 8);
 
@@ -12321,8 +12329,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_select);
                     emit_callx8_a8(&ctx);
 
-                    // Restore a11 back to v_regs
+                    // Restore a11 back to v_regs and invalidate cached Values.
                     emit_l32i(&ctx, 11, 1, 8);
+                    XTENSA_VCACHE_FLUSH();
                     break;
                 }
 
