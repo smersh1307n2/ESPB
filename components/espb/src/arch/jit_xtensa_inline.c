@@ -11876,7 +11876,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const bool direct_self_recursive = (direct_callee == body);
                         if (!direct_entry && direct_self_recursive)
                             direct_entry = buffer;
-                        direct_candidate = direct_types_supported && direct_callee_nospill &&
+                        /* Inline CALL8 passed correctness tests, but did not improve the
+                           paired calls benchmark versus the compiler-managed helper frame.
+                           Keep the verified helper path until the direct frame is profitable. */
+                        const bool direct_call_frame_profitable = false;
+                        direct_candidate = direct_call_frame_profitable &&
+                                           direct_types_supported && direct_callee_nospill &&
                                            !direct_self_recursive && direct_entry != NULL &&
                                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
                                            direct_num_args <= 8u && direct_num_returns <= 1u &&
