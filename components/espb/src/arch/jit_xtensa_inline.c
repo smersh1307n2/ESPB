@@ -4592,7 +4592,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
             if (return_reg < 8u &&
-                ((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
+                ((legacy_check_insn->read_hi | legacy_check_insn->write_hi) & bit) &&
                 hi == ESPB_XTENSA_SSA_NO_PHYS) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
                 valid = false;
@@ -4774,6 +4774,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * of the barrier instruction, so materialize the current SSA value for
          * each such vreg in this instruction's physical view.
          */
+        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
         uint8_t boundary_save_lo = 0u, boundary_save_hi = 0u;
         uint8_t boundary_reload_lo = 0u, boundary_reload_hi = 0u;
         bool has_call_boundary = false;
@@ -4988,11 +4989,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * backend's complete read/write masks. Any implicit register use not
          * represented by the SSA record rejects this optional fast path.
          */
-        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+        const XtensaNoSpillInsn *legacy_check_insn = &legacy->insns[i];
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             if (r >= 8u) continue; /* Legacy implicit masks cover vregs 0..7 only. */
             const uint8_t bit = (uint8_t)(1u << r);
-            if (((legacy_insn->read_lo | legacy_insn->write_lo) & bit) &&
+            if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail)
@@ -5005,7 +5006,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
                 valid = false;
             }
-            if (legacy_insn->write_lo & bit) {
+            if (legacy_check_insn->write_lo & bit) {
                 bool has_result = false;
                 for (uint8_t def = 0; def < d->result_count; ++def)
                     if (d->result_reg[def] == r) has_result = true;
