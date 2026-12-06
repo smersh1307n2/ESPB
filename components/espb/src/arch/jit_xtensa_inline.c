@@ -5331,9 +5331,16 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)func_idx, (unsigned)legacy_map->barrier_count);
             for (uint16_t bi = 0; bi < legacy_map->barrier_count && bi < 4u; ++bi) {
                 const uint16_t off = legacy_map->barrier_offsets[bi];
+                uint8_t barrier_opcode = 0xFFu;
+                for (uint16_t ii = 0; ii < instruction_count; ++ii) {
+                    if (legacy->insns[ii].offset == off) {
+                        barrier_opcode = legacy->insns[ii].decoded.opcode;
+                        break;
+                    }
+                }
                 ESP_LOGI(TAG, "[SSA-BARRIER-TRACE] func=%u index=%u offset=%u opcode=0x%02x",
                          (unsigned)func_idx, (unsigned)bi, (unsigned)off,
-                         (unsigned)body->code[off]);
+                         (unsigned)barrier_opcode);
             }
             heap_caps_free(scratch);
             return false;
