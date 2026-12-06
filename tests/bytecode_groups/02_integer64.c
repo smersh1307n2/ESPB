@@ -137,6 +137,16 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
+    printf("[ESPB_I64_TRACE] signed=%lld unsigned=%016llx narrow=%d\\n",
+           (long long)signed_result, (unsigned long long)unsigned_result, (int)narrowed);
+    printf("[ESPB_I64_TRACE] register=%016llx expected=%016llx immediate=%016llx expected=%016llx\\n",
+           (unsigned long long)register_probe, 9119519501662434067ull,
+           (unsigned long long)immediate_probe, 28201811865ull);
+    printf("[ESPB_I64_TRACE] spill=%016llx expected=%016llx call=%016llx expected=%016llx phi=%016llx expected=%016llx\\n",
+           (unsigned long long)spill_pressure, 0x5356555C5F5A5928ull,
+           (unsigned long long)spill_pressure_call, 0x8DFBEBB395A4E396ull,
+           (unsigned long long)spill_phi_pressure, 0x20207801DF72BCC0ull);
+
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;
