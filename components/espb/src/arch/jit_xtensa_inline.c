@@ -7620,7 +7620,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
-            const bool trace_bits = (func_idx >= 3u && func_idx <= 5u &&
+            const bool trace_bits = (func_idx >= 3u && func_idx <= 7u &&
                 body->header.num_virtual_regs <= 24u && body->code_size <= 512u);
             const bool trace_chain_tail = (func_idx == 2u &&
                 body->code_size > 100u &&
