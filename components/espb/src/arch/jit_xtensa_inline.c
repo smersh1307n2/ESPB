@@ -5283,7 +5283,17 @@ static bool xtensa_try_ssa_allocate_map(
      */
     if (ready) {
         uint16_t per_value_failure = 0u;
-        if (xtensa_try_ssa_allocate_per_insn_map(
+        /*
+         * Keep branch/barrier functions on the verified family map until
+         * native edge synchronization has a runtime proof. The per-value
+         * map changes physical locations at each instruction; its current
+         * barrier bridge is not yet safe for all CFG joins/loop backedges.
+         */
+        if (legacy_map->barrier_count != 0u) {
+            per_value_failure = 0xB001u;
+        }
+        if (legacy_map->barrier_count == 0u &&
+            xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
             /*
