@@ -26,9 +26,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "esp_log.h"
 
-static const char *TAG = "espb_jit_import";
 
 // Minimal, JIT-side implementation of CALL_IMPORT.
 // Interpreter remains unchanged; this helper is only used from JIT-generated code.
@@ -74,20 +72,6 @@ void espb_jit_call_import(EspbInstance *instance,
 
     if (!instance || !instance->module || !v_regs) return;
 
-    /* Temporary Xtensa varargs diagnostic: validate the stack-built type
-       vector and Value[] arguments before libffi constructs the va_list. */
-    if (has_variadic_info && num_total_args >= 4u && arg_types_u8) {
-        ESP_LOGI(TAG, "[JIT-VARARGS] import=%u regs=%p n=%u types=%p raw=%u,%u,%u,%u v0=%p v1=0x%08x v2=0x%08x%08x v3=0x%08x%08x",
-                 (unsigned)import_idx, (void *)v_regs, (unsigned)num_total_args,
-                 (const void *)arg_types_u8,
-                 (unsigned)arg_types_u8[0], (unsigned)arg_types_u8[1],
-                 (unsigned)arg_types_u8[2], (unsigned)arg_types_u8[3],
-                 V_PTR(v_regs[0]), (unsigned)V_U32(v_regs[1]),
-                 (unsigned)(uint32_t)((uint64_t)V_I64(v_regs[2]) >> 32),
-                 (unsigned)(uint32_t)V_I64(v_regs[2]),
-                 (unsigned)(uint32_t)((uint64_t)V_I64(v_regs[3]) >> 32),
-                 (unsigned)(uint32_t)V_I64(v_regs[3]));
-    }
 
     const EspbModule *module = instance->module;
     if (import_idx >= module->num_imports) return;
