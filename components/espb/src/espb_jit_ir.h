@@ -1540,7 +1540,7 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
         block_count == 0u || register_count == 0u || register_count > 64u)
         return false;
     const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
-        ((1u << register_count) - 1u);
+        ((UINT64_C(1) << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
         const uint32_t first = blocks[b].first_insn;
         const uint32_t end = first + blocks[b].insn_count;
@@ -1616,7 +1616,7 @@ static inline bool espb_jit_ir_place_phis_pruned_sparse(
         frontier_offsets[0] != 0u ||
         frontier_offsets[block_count] != frontier_edge_count) return false;
     const uint64_t valid_mask = register_count == 64u ? UINT64_MAX :
-        ((1u << register_count) - 1u);
+        ((UINT64_C(1) << register_count) - 1u);
     for (uint16_t b = 0; b < block_count; ++b) {
         if ((def_mask[b] & ~valid_mask) ||
             (live_in_masks[b] & ~valid_mask) ||
