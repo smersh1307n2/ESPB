@@ -2858,8 +2858,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x13:
             case 0x3E:
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ||
-                    ) {
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2871,7 +2870,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
                 break;
             case 0x90: /* TRUNC.I64.I32 Rd, Rs */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used || ) {
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2888,7 +2887,7 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x9E:
             case 0xA0:
             case 0xA1: /* I32 -> I64 */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used || ) {
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2912,7 +2911,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x19: /* LDC.I64.IMM Rd, imm64 */
-                if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used || ) {
+                if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 8;
@@ -2938,8 +2937,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x30: case 0x31: case 0x38: case 0x39: case 0x3A:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used ||
-                    ) {
+                    pc[1] > max_reg_used || pc[2] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2953,8 +2951,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0xCA: case 0xCB:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used ||
-                    ) {
+                    pc[1] > max_reg_used || pc[2] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2981,8 +2978,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x50: case 0x51: case 0x58:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used ||
-                    ) {
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc++;
@@ -3006,7 +3002,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x85: /* LOAD.I64 */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used || ) {
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
@@ -3027,7 +3023,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_count = 2u;
                 break;
             case 0x76: /* STORE.I64 */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used || ) {
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2;
