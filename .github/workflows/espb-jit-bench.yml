@@ -192,7 +192,8 @@ jobs:
           set -e
           tr -d '\r' < qemu-jit-bench.log > qemu-jit-bench.log.tmp
           mv qemu-jit-bench.log.tmp qemu-jit-bench.log
-          cat qemu-jit-bench.log
+          echo "QEMU benchmark log: $(wc -l < qemu-jit-bench.log) lines; full log is uploaded as an artifact"
+          tail -n 2000 qemu-jit-bench.log
 
           if grep -Eq "Guru Meditation Error|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault" qemu-jit-bench.log; then
             echo "QEMU runtime panic detected"
