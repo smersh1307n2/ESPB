@@ -5213,13 +5213,20 @@ static bool xtensa_try_ssa_allocate_map(
                 if (input >= value_count) { ready = false; break; }
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
-                if (reg >= 8u ||
-                    !(legacy_map->high_clear_mask & (uint8_t)(1u << reg))) {
-                    ESP_LOGI(TAG, "[SSA-PHI-REJECT] Xtensa func=%u phi=%u reg=%u reason=i32_input_without_high_clear",
+                if (reg >= 8u) {
+                    ESP_LOGI(TAG, "[SSA-PHI-REJECT] Xtensa func=%u phi=%u reg=%u reason=i32_input_requires_low_vreg",
                              (unsigned)func_idx, (unsigned)p, (unsigned)reg);
                     ready = false;
                     break;
                 }
+                /*
+                 * An I32 predecessor entering an I64 PHI must contribute a
+                 * zero-extended pair. Force the bytecode register's high half
+                 * to be allocated and cleared after every I32 definition;
+                 * relying on an unrelated pre-existing high_clear analysis
+                 * incorrectly rejected otherwise valid mixed-width PHIs.
+                 */
+                legacy_map->high_clear_mask |= (uint8_t)(1u << reg);
             }
             if (!ready) break;
         }
