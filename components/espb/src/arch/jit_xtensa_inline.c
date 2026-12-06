@@ -12309,6 +12309,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
+                    JIT_LOGI(TAG, "[SELECT-MAP] op=0x%02x rd=%u cond=%u true=%u false=%u phys=%u,%u,%u,%u hi=%u,%u,%u idx=%u",
+                             (unsigned)op, (unsigned)rd, (unsigned)r_cond,
+                             (unsigned)r_true, (unsigned)r_false,
+                             (unsigned)pd_lo, (unsigned)pc_lo,
+                             (unsigned)pt_lo, (unsigned)pf_lo,
+                             (unsigned)pd_hi, (unsigned)pt_hi, (unsigned)pf_hi,
+                             (unsigned)xtensa_nospill_map->ssa_current_index);
                     /* Keep the branch condition in reserved a8, then write the
                        false arm first. This ordering is alias-safe even when pd
                        coalesces with pf or pt: the opposite arm is skipped before
