@@ -832,14 +832,15 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 #if ESPB_JIT_DEBUG
         static uint32_t jit_entry_probe_count = 0u;
         if (jit_entry_probe_count < 32u) {
-            const volatile uint8_t *entry = (const volatile uint8_t *)jit_func;
+            const volatile uint32_t *entry_words =
+                (const volatile uint32_t *)((uintptr_t)jit_func & ~(uintptr_t)3u);
             ESP_LOGI(TAG,
-                     "[JIT-ENTRY-PROBE] local=%u global=%u entry=%p arg0=%08x bytes=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+                     "[JIT-ENTRY-PROBE] local=%u global=%u entry=%p arg0=%08x words=%08x %08x %08x",
                      (unsigned)local_func_idx, (unsigned)global_func_idx,
                      (void *)jit_func,
                      num_args ? (unsigned)V_U32(callee_regs[0]) : 0u,
-                     entry[0], entry[1], entry[2], entry[3], entry[4], entry[5],
-                     entry[6], entry[7], entry[8], entry[9], entry[10], entry[11]);
+                     (unsigned)entry_words[0], (unsigned)entry_words[1],
+                     (unsigned)entry_words[2]);
             ++jit_entry_probe_count;
         }
 #endif
