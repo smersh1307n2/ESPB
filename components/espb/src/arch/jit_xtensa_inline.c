@@ -6380,9 +6380,21 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->decoded.result_width[0] = 32u;
                     in->decoded.result_count = 1u;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                    if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
-                    if (rf < 8) in->read_lo |= (uint8_t)(1u << rf);
-                    if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
+                    /* SELECT.PTR helper copies complete Value slots, not just
+                       pointer low words. Make both source high words and the
+                       destination high word part of the barrier round-trip. */
+                    if (r2 < 8) {
+                        in->read_lo |= (uint8_t)(1u << r2);
+                        in->read_hi |= (uint8_t)(1u << r2);
+                    }
+                    if (rf < 8) {
+                        in->read_lo |= (uint8_t)(1u << rf);
+                        in->read_hi |= (uint8_t)(1u << rf);
+                    }
+                    if (rd < 8) {
+                        in->write_lo |= (uint8_t)(1u << rd);
+                        in->write_hi |= (uint8_t)(1u << rd);
+                    }
                 }
                 in->barrier = 1;
                 break;
