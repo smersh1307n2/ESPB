@@ -5329,6 +5329,12 @@ static bool xtensa_try_ssa_allocate_map(
         if (legacy_map->barrier_count != 0u) {
             ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa barrier family map not yet safe func=%u barriers=%u; use compatibility allocator",
                      (unsigned)func_idx, (unsigned)legacy_map->barrier_count);
+            for (uint16_t bi = 0; bi < legacy_map->barrier_count && bi < 4u; ++bi) {
+                const uint16_t off = legacy_map->barrier_offsets[bi];
+                ESP_LOGI(TAG, "[SSA-BARRIER-TRACE] func=%u index=%u offset=%u opcode=0x%02x",
+                         (unsigned)func_idx, (unsigned)bi, (unsigned)off,
+                         (unsigned)body->code[off]);
+            }
             heap_caps_free(scratch);
             return false;
         }
