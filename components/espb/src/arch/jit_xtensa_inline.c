@@ -2075,14 +2075,15 @@ static void emit_or(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
 }
 
 // EXTUI aR, aS, shift, width (3-byte) - extract unsigned immediate
-// Verified by objdump (big-endian display, little-endian memory):
-//   extui a10, a9, 8, 8   => 74a890 => bytes: a0 98 74 (shift=8, width=8)
-//   extui a10, a9, 16, 8  => 75a090 => bytes: a0 90 75 (shift=16, width=8)
-//   extui a10, a9, 24, 8  => 75a890 => bytes: a0 98 75 (shift=24, width=8)
-//   extui a8, a8, 0, 16   => 8080f4 => bytes: 80 80 f4 (shift=0, width=16)
+// Xtensa RRR encoding (little-endian instruction bytes):
+//   extui a10, a9, 8, 8   => bytes: 90 a8 74
+//   extui a10, a9, 16, 8  => bytes: 90 a0 75
+//   extui a10, a9, 24, 8  => bytes: 90 a8 75
+//   extui a8, a8, 0, 16   => bytes: 80 80 f4
+// Destination ar is in byte1; source as is in byte0.
 // Encoding:
-//   byte0 = (ar << 4) | 0x0
-//   byte1 = (as << 4) | (shift & 0xF)
+//   byte0 = (as << 4) | 0x0
+//   byte1 = (ar << 4) | (shift & 0xF)
 //   byte2 = ((width-1) << 4) | 0x04 | (shift >= 16 ? 1 : 0)
 static void emit_extui(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t shift, uint8_t width) {
     if ((ar | as) & 0xF0) {
@@ -2092,8 +2093,8 @@ static void emit_extui(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sh
     }
     uint8_t shift_low = shift & 0xF;
     uint8_t shift_high = (shift >> 4) & 0x1;
-    uint8_t b0 = (uint8_t)(((ar & 0xF) << 4) | 0x0u);
-    uint8_t b1 = (uint8_t)(((as & 0xF) << 4) | shift_low);
+    uint8_t b0 = (uint8_t)(((as & 0xF) << 4) | 0x0u);
+    uint8_t b1 = (uint8_t)(((ar & 0xF) << 4) | shift_low);
     uint8_t b2 = (uint8_t)(((width - 1) << 4) | 0x04u | shift_high);
     emit_u8(ctx, b0);
     emit_u8(ctx, b1);
