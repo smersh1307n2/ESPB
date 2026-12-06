@@ -3547,12 +3547,17 @@ static void xtensa_ssa_barrier_save_to_vregs(
             }
         } else {
             if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
+                ESP_LOGE(TAG, "[SSA-BARRIER-SAVE-REJECT] index=%u reg=%u slot=%u mask=0x%016llx",
+                         (unsigned)index, (unsigned)r, (unsigned)slot,
+                         (unsigned long long)mask);
                 ctx->error = true;
                 return;
             }
             emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
                 if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    ESP_LOGE(TAG, "[SSA-BARRIER-SAVE-REJECT] missing i64 high index=%u reg=%u slot=%u",
+                             (unsigned)index, (unsigned)r, (unsigned)slot);
                     ctx->error = true;
                     return;
                 }
@@ -3598,13 +3603,28 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
             }
         } else {
+            /*
+             * Dead barrier results are present in the opcode result mask but
+             * need no post-barrier location. Live values always have either
+             * a resident GPR or a spill slot in the next instruction map.
+             */
+            if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                continue;
+            }
             if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
+                ESP_LOGE(TAG, "[SSA-BARRIER-RELOAD-REJECT] missing low barrier=%u reload=%u reg=%u slot=%u",
+                         (unsigned)barrier_index, (unsigned)reload_index,
+                         (unsigned)r, (unsigned)slot);
                 ctx->error = true;
                 return;
             }
             emit_l32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
                 if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    ESP_LOGE(TAG, "[SSA-BARRIER-RELOAD-REJECT] missing i64 high barrier=%u reload=%u reg=%u slot=%u",
+                             (unsigned)barrier_index, (unsigned)reload_index,
+                             (unsigned)r, (unsigned)slot);
                     ctx->error = true;
                     return;
                 }
