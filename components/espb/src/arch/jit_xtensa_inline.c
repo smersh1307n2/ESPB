@@ -11861,10 +11861,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* A self-recursive function can target its own code buffer
                            before jit_code is published in the module. The buffer
                            address is stable for the lifetime of this compilation. */
-                        if (!direct_entry &&
-                            local_func_idx + call_module->num_imported_funcs == func_idx)
+                        /* Self-recursive CALL8 currently re-enters the same generated
+                           frame while its outgoing window/Value[] area overlaps the
+                           caller's live frame. Keep recursion on the ABI-safe dispatcher
+                           until recursive frame ownership is explicitly modelled. */
+                        const bool direct_self_recursive =
+                            local_func_idx + call_module->num_imported_funcs == func_idx;
+                        if (!direct_entry && direct_self_recursive)
                             direct_entry = buffer;
                         direct_candidate = direct_types_supported && direct_callee_nospill &&
+                                           !direct_self_recursive &&
                                            direct_entry != NULL && direct_call_sites < 2u &&
                                            direct_needed_regs <= 128u && direct_num_args <= 8u &&
                                            direct_num_returns <= 1u && direct_frame_bytes <= 1024u;
