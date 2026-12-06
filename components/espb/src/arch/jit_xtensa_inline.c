@@ -4179,7 +4179,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * to be coherent, so retain the conservative fallback for spilled
      * high-vreg functions that contain calls.
      */
-    if (spill_count != 0u && legacy_map->call_count != 0u) {
+    if (spill_count != 0u && map->call_count != 0u) {
         bool has_high_vreg = false;
         for (uint16_t i = 0; i < instruction_count && !has_high_vreg; ++i) {
             const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
