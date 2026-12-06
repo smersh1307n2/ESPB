@@ -829,7 +829,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         }
 #endif
 
-#if ESPB_JIT_DEBUG
         static uint32_t jit_entry_probe_count = 0u;
         if (jit_entry_probe_count < 32u) {
             const volatile uint32_t *entry_words =
@@ -843,7 +842,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (unsigned)entry_words[2]);
             ++jit_entry_probe_count;
         }
-#endif
         jit_func(instance, callee_regs);
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
