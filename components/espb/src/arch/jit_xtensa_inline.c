@@ -12449,6 +12449,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint16_t local_func_idx = (uint16_t)pc[0] | ((uint16_t)pc[1] << 8);
                 pc += 2;
 
+                /*
+                 * Local-call helpers copy arguments from Value[]. Commit any
+                 * dirty legacy vcache entries before exposing that frame;
+                 * after the call, discard cached copies so the returned v0
+                 * and any live-through values are reloaded from the frame.
+                 */
+                XTENSA_VCACHE_FLUSH();
+
                 JIT_LOGI(TAG, "[CALL] Generating call to local_func_idx=%u at bc_off=%zu", 
                          (unsigned)local_func_idx, (size_t)(pc - start - 3));
 
@@ -12644,6 +12652,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
                 xtensa_free_nospill_map(direct_callee_map);
+                XTENSA_VCACHE_FLUSH();
                 break;
             }
 
