@@ -5570,15 +5570,16 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) {
         uint16_t per_value_failure = 0u;
         /*
-         * Keep the per-instruction physical map on the no-helper-boundary
-         * subset until the native Value[] save/reload bridge is validated
-         * against real Xtensa execution. The previous opcode-family allowlist
-         * admitted barrier-bearing functions that still faulted in QEMU.
-         * This is a correctness gate, not a permanent allocator limitation:
-         * leaf straight-line/CFG functions continue to use the SSA map.
+         * The per-instruction map now has an explicit Value[] bridge:
+         * save the exact pre-helper SSA locations, execute the helper against
+         * the stable Value[] base, then reload live values into the next
+         * instruction's locations. Keep the first admission bounded to
+         * helper barriers without local CALLs; CALL frame ownership remains
+         * a separate migration step. More than 32 barriers stays on fallback.
          */
         const bool per_value_barriers_supported =
-            (legacy_map->barrier_count == 0u);
+            (legacy_map->call_count == 0u &&
+             legacy_map->barrier_count <= 32u);
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
