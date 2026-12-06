@@ -820,6 +820,14 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         for (uint8_t i = 0; i < num_args; i++) {
             callee_regs[i] = v_regs[i];
         }
+        if (local_func_idx == 5u && num_args >= 3u) {
+            ESP_LOGI(TAG, "[CALL-ARGS] func=5 caller=%p a0=%016llx a1=%016llx a2=%016llx callee=%p",
+                     (void*)v_regs,
+                     (unsigned long long)V_U64(v_regs[0]),
+                     (unsigned long long)V_U64(v_regs[1]),
+                     (unsigned long long)V_U64(v_regs[2]),
+                     (void*)callee_regs);
+        }
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
         static uint32_t debug_call_logs = 0;
@@ -860,6 +868,12 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             ++jit_entry_probe_count;
         }
         jit_func(instance, callee_regs);
+        if (local_func_idx == 5u && num_args >= 3u) {
+            ESP_LOGI(TAG, "[CALL-RETURN] func=5 a0=%016llx a1=%016llx a2=%016llx",
+                     (unsigned long long)V_U64(callee_regs[0]),
+                     (unsigned long long)V_U64(callee_regs[1]),
+                     (unsigned long long)V_U64(callee_regs[2]));
+        }
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
         if (trace_call) {
