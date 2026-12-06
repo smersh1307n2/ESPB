@@ -852,7 +852,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         // Copy return value back
         if (sig->num_returns > 0) {
-            if (module->num_functions == 10u && local_func_idx == 4u && num_args == 1u) {
+            if (module->num_functions == 10u && num_args == 1u) {
                 ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] callee=%u result=%016llx caller0_before=%016llx",
                          (unsigned)local_func_idx,
                          (unsigned long long)V_I64(callee_regs[0]),
