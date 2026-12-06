@@ -4329,6 +4329,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_entry_i64_mask = 0u;
     for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
         if (!(ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) continue;
+        /*
+         * The allocator may give an unused entry value a zero-length
+         * interval and reuse its physical register. It must not participate
+         * in entry materialization: there is no read to satisfy.
+         */
+        if (scratch->intervals[v].first == scratch->intervals[v].last)
+            continue;
         const uint8_t r = scratch->value_reg[v];
         if (r >= register_count || r >= 64u) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5000u | (r & 0x3Fu));
