@@ -6371,6 +6371,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         if (value_width == 64u) in->write_hi |= (uint8_t)(1u << rd);
                     }
                 }
+                /*
+                 * The compatibility emitter writes SELECT results through
+                 * Value[] while the legacy register cache may still hold an
+                 * older version of rd (or its sources). Treat SELECT as a
+                 * synchronization boundary unless the validated per-value
+                 * SSA native lowering explicitly suppresses this bridge.
+                 */
+                in->barrier = 1u;
                 break;
             case 0xD6: /* SELECT.PTR */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
