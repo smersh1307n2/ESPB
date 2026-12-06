@@ -8032,6 +8032,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          */
         const bool xtensa_native_select_no_sync =
             xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_current_valid &&
             !xtensa_nospill_map->ssa_current_spill &&
             (op == 0xBEu || op == 0xBFu || op == 0xD6u) &&
             last_off + 5u <= body->code_size &&
@@ -12283,6 +12284,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Helper copies full Value slot.
                 if (op == 0xD6 &&
                     !(xtensa_nospill_fastpath &&
+                      xtensa_nospill_map->ssa_current_valid &&
+                      !xtensa_nospill_map->ssa_current_spill &&
                       xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                       xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
                       xtensa_nospill_reg_valid(xtensa_nospill_map, r_true) &&
@@ -12316,6 +12319,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    !xtensa_nospill_map->ssa_current_spill &&
                     (op == 0xBE || op == 0xBF || op == 0xD6) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
