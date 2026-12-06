@@ -14006,7 +14006,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
         if (xtensa_nospill_barrier && !ctx.error) {
             XTENSA_VCACHE_FLUSH();
-            emit_l32i(&ctx, 11, 1, 8);
+            emit_mov_n(&ctx, 11, 6);
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_insn_phys_maps) {
                 const uint8_t barrier_index =
