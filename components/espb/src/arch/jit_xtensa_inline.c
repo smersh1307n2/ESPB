@@ -8228,9 +8228,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, false, rd);
                     if (pd < 16u) {
                         /*
-                         * emit_load_imm32 uses a8 as its literal scratch.
-                         * The parser reserves a8 for every large immediate,
-                         * so it cannot alias a live SSA value here.
+                         * L32R writes directly to the assigned destination GPR.
+                         * Do not route large literals through the legacy a8/vcache
+                         * path: that path is not coherent with per-value SSA maps.
                          */
                         emit_load_imm32(&ctx, &litpool, pd, imm32);
                         if (rd < 8u &&
