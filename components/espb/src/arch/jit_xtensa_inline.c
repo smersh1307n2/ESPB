@@ -6266,11 +6266,20 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         const uint8_t written = (uint8_t)(in->write_lo | in->write_hi);
         /* rd is the primary bytecode result; preserve it ahead of secondary
            results (for example CMPXCHG's updated expected-value register). */
-        if (rd < 8u && (written & (uint8_t)(1u << rd))) {
-            in->decoded.result_reg[in->decoded.result_count] = rd;
-            in->decoded.result_width[in->decoded.result_count] = (uint8_t)(
+        bool primary_result_present = false;
+        for (uint8_t di = 0; di < in->decoded.result_count; ++di) {
+            if (in->decoded.result_reg[di] == rd) {
+                primary_result_present = true;
+                break;
+            }
+        }
+        if (rd < 8u && (written & (uint8_t)(1u << rd)) &&
+            !primary_result_present) {
+            if (in->decoded.result_count >= 2u) XNS_RETURN_FALSE();
+            const uint8_t di = in->decoded.result_count++;
+            in->decoded.result_reg[di] = rd;
+            in->decoded.result_width[di] = (uint8_t)(
                 (in->write_hi & (uint8_t)(1u << rd)) ? 64u : 32u);
-            ++in->decoded.result_count;
         }
         for (uint8_t vr = 0; vr < 8u; ++vr) {
             if (vr == rd || !(written & (uint8_t)(1u << vr))) continue;
