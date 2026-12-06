@@ -7455,6 +7455,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 
+    if (func_idx == 5u && code_size <= 256u) {
+        for (uint32_t dump_off = 0; dump_off < code_size; dump_off += 16u) {
+            char dump_line[64];
+            size_t dump_len = 0;
+            for (uint32_t j = dump_off; j < code_size && j < dump_off + 16u; ++j) {
+                dump_len += (size_t)snprintf(dump_line + dump_len, sizeof(dump_line) - dump_len,
+                                             "%02x ", code[j]);
+            }
+            ESP_LOGI(TAG, "[BC-DUMP] func=5 off=%u %s", (unsigned)dump_off, dump_line);
+        }
+    }
+
     // Allocate JIT buffer
     // NOTE: Allocating a fixed 32KB per function quickly exhausts/fragment EXEC heap.
     // Use a conservative upper bound based on bytecode size instead.
