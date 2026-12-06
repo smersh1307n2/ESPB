@@ -4349,18 +4349,41 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         map->ssa_entry_arg_mask |= bit;
         if (scratch->intervals[v].width == 64u)
             map->ssa_entry_i64_mask |= bit;
-        entry_lo[r] = scratch->physical_map[v];
-        entry_hi[r] = scratch->physical_hi[v];
-        if (entry_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
-            if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) {
+        const uint8_t phys = scratch->physical_map[v];
+        const uint8_t high = scratch->physical_hi[v];
+        const uint16_t spill = scratch->spill_slots[v];
+
+        /*
+         * Several entry SSA values can represent the same virtual register
+         * at different widths. They share one incoming v_regs slot and must
+         * be merged into one entry mapping instead of being counted as two
+         * independent physical live-ins.
+         */
+        if (entry_lo[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+            map->ssa_entry_spill_slots[r] != ESPB_XTENSA_SSA_NO_SPILL) {
+            if (entry_lo[r] == phys &&
+                map->ssa_entry_spill_slots[r] == spill &&
+                (entry_hi[r] == ESPB_XTENSA_SSA_NO_PHYS ||
+                 high == ESPB_XTENSA_SSA_NO_PHYS || entry_hi[r] == high)) {
+                if (high != ESPB_XTENSA_SSA_NO_PHYS) entry_hi[r] = high;
+                continue;
+            }
+            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5400u | (r & 0x3Fu));
+            valid = false;
+            break;
+        }
+
+        entry_lo[r] = phys;
+        entry_hi[r] = high;
+        if (phys == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (spill == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5010u | (r & 0x3Fu));
                 valid = false;
                 break;
             }
-            map->ssa_entry_spill_slots[r] = scratch->spill_slots[v];
+            map->ssa_entry_spill_slots[r] = spill;
             continue;
         }
-        const uint8_t phys = entry_lo[r];
         if (phys < 3u || phys > 15u || livein_phys[phys]) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | (r & 0x3Fu));
             valid = false;
@@ -4368,7 +4391,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         livein_phys[phys] = true;
         if (scratch->intervals[v].width == 64u) {
-            const uint8_t high = entry_hi[r];
             if (high < 3u || high > 15u || livein_phys[high]) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5300u | (r & 0x3Fu));
                 valid = false;
