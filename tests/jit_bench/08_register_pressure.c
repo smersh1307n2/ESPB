@@ -30,6 +30,7 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
         a11 ^= a6 + (i * 13u);
     }
 
-    return ((uint64_t)(a0 ^ a3 ^ a6 ^ a9) << 32) |
-           (uint64_t)(a1 + a2 + a4 + a5 + a7 + a8 + a10 + a11);
+    uint64_t checksum = (uint64_t)(a0 ^ a3 ^ a6 ^ a9);
+    checksum += (uint64_t)(a1 + a2 + a4 + a5 + a7 + a8 + a10 + a11);
+    return checksum;
 }
