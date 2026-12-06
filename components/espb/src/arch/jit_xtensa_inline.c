@@ -3545,14 +3545,28 @@ static void xtensa_ssa_barrier_save_to_vregs(
     const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)index * 64u];
-    const uint8_t *phys =
-        &map->ssa_insn_phys_maps[(size_t)index * 138u];
+    const uint8_t *insn_map =
+        &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE];
+    const uint8_t *phys = insn_map;
+    const uint8_t *operand_map = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
         const uint16_t slot = slots[r];
-        const uint8_t phys_lo = phys[r];
-        const uint8_t phys_hi = phys[64u + r];
+        uint8_t phys_lo = phys[r];
+        uint8_t phys_hi = phys[64u + r];
+        /*
+         * Explicit operands can have a location distinct from the vreg
+         * compatibility view (notably alias-sensitive ALU/atomic opcodes).
+         * Save the exact SSA operand location; use the vreg view only for
+         * live-through values that are not explicit operands.
+         */
+        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
+            if (map->ssa_insn_operand_regs[index][oi] != r) continue;
+            phys_lo = operand_map[(size_t)oi * 2u];
+            phys_hi = operand_map[(size_t)oi * 2u + 1u];
+            break;
+        }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
