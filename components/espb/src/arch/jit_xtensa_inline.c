@@ -4592,7 +4592,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
             if (return_reg < 8u &&
-                ((legacy_check_insn->read_hi | legacy_check_insn->write_hi) & bit) &&
+                ((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
                 hi == ESPB_XTENSA_SSA_NO_PHYS) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
                 valid = false;
