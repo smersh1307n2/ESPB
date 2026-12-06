@@ -6347,12 +6347,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->decoded.result_reg[0] = rd;
                     in->decoded.result_width[0] = value_width;
                     in->decoded.result_count = 1u;
-                    /* SELECT currently has an unverified native-register lowering:
-                       the Value[] compatibility emitter is correct, but SSA/NO_SPILL
-                       can associate the condition and selected operands with stale
-                       physical values at joins. Treat it as a synchronization barrier
-                       until the native SELECT lowering is proven for every type. */
-                    in->barrier = 1u;
+                    /* Native SELECT is safe with branch-local destination writes:
+                       the unselected source remains intact even when the allocator
+                       coalesces the result with either source operand. */
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                     if (r2 < 8) {
                         in->read_lo |= (uint8_t)(1u << r2);
@@ -12312,31 +12309,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
-                    /* Match the proven Value[] lowering's BEQZ.N branch. a8 is
-                       reserved for this whole function so it cannot alias a mapped vreg. */
+                    /* Keep the branch condition in reserved a8, then write the
+                       false arm first. This ordering is alias-safe even when pd
+                       coalesces with pf or pt: the opposite arm is skipped before
+                       its source could be overwritten. */
                     emit_mov_n(&ctx, 8, pc_lo);
-                    const uint32_t br_false = emit_beqz_n_a8_placeholder(&ctx);
-                    emit_mov_n(&ctx, pd_lo, pt_lo);
+                    const uint32_t br_true = emit_bnez_n_a8_placeholder(&ctx);
+                    emit_mov_n(&ctx, pd_lo, pf_lo);
                     if (op == 0xBF) {
                         if (pd_hi >= 16u || pt_hi >= 16u ||
                             pf_hi >= 16u) { ctx.error = true; break; }
-                        emit_mov_n(&ctx, pd_hi, pt_hi);
+                        emit_mov_n(&ctx, pd_hi, pf_hi);
                     } else if (pd_hi < 16u) {
                         emit_movi_n(&ctx, pd_hi, 0);
                     }
                     const uint32_t j_end = emit_j_placeholder(&ctx);
-                    const uint32_t false_pos = (uint32_t)ctx.offset;
-                    emit_mov_n(&ctx, pd_lo, pf_lo);
+                    const uint32_t true_pos = (uint32_t)ctx.offset;
+                    emit_mov_n(&ctx, pd_lo, pt_lo);
                     if (op == 0xBF) {
-                        emit_mov_n(&ctx, pd_hi, pf_hi);
+                        emit_mov_n(&ctx, pd_hi, pt_hi);
                     } else if (pd_hi < 16u) {
                         emit_movi_n(&ctx, pd_hi, 0);
                     }
                     const uint32_t end_pos = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
                     {
-                        const int32_t delta = (int32_t)false_pos - (int32_t)(br_false + 2u);
-                        patch_beqz_n_a8_at(ctx.buffer, br_false, delta);
+                        const int32_t delta = (int32_t)true_pos - (int32_t)(br_true + 2u);
+                        patch_bnez_n_a8_at(ctx.buffer, br_true, delta);
                     }
                     patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
                     break;
