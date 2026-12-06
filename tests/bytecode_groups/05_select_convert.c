@@ -92,6 +92,11 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_select = i32 == 123 && i64 == -987654321ll &&
                           f32 == 4.5f && f64 == 3.5 &&
                           selected_ptr == (void *)text;
+    printf("[ESPB_SELECT_TRACE] i32=%ld i64=%lld f32_x100=%ld f64_x100=%lld ptr=%u expected_ptr=%u\\n",
+           (long)i32, (long long)i64, (long)(f32 * 100.0f),
+           (long long)(f64 * 100.0),
+           selected_ptr == (void *)text,
+           1u);
     const int ok_pointer = pointer_value == 1234;
     const int ok_converted = converted == 0xffffcdedf8dbbd27ull;
     const int ok_truncated = truncated == 42;
