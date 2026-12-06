@@ -5311,7 +5311,8 @@ static bool xtensa_try_ssa_allocate_map(
                         break;
                     }
                 }
-                if (barrier_opcode != 0xC0u && barrier_opcode != 0xD6u) {
+                if (barrier_opcode != 0x18u &&
+                    barrier_opcode != 0xC0u && barrier_opcode != 0xD6u) {
                     per_value_barriers_supported = false;
                     break;
                 }
