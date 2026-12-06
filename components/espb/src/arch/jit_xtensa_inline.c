@@ -7455,7 +7455,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 
-    if (func_idx == 5u && code_size <= 256u) {
+    if (func_idx == 6u && code_size <= 256u) {
         for (uint32_t dump_off = 0; dump_off < code_size; dump_off += 16u) {
             char dump_line[64];
             size_t dump_len = 0;
@@ -7463,7 +7463,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 dump_len += (size_t)snprintf(dump_line + dump_len, sizeof(dump_line) - dump_len,
                                              "%02x ", code[j]);
             }
-            ESP_LOGI(TAG, "[BC-DUMP] func=5 off=%u %s", (unsigned)dump_off, dump_line);
+            ESP_LOGI(TAG, "[BC-DUMP] func=6 off=%u %s", (unsigned)dump_off, dump_line);
         }
     }
 
