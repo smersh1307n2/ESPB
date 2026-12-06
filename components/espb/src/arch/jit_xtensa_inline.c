@@ -5289,23 +5289,33 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
-     * Per-value SSA maps also cover call/barrier functions. Boundary
-     * synchronization selects the dominating SSA definition for each vreg
-     * at the call/barrier block; ambiguous reaching definitions conservatively
-     * fall back to the family allocator.
+     * Per-value SSA maps can safely cross a very small audited barrier set
+     * in a single straight-line block: CMP.EQ.I32 has alias-safe native
+     * lowering, while SELECT.PTR uses the existing Value[] bridge. The bridge
+     * is bytecode-register based (8-bit masks), so keep this admission narrow.
      */
     if (ready) {
         uint16_t per_value_failure = 0u;
-        /*
-         * Keep branch/barrier functions on the verified family map until
-         * native edge synchronization has a runtime proof. The per-value
-         * map changes physical locations at each instruction; its current
-         * barrier bridge is not yet safe for all CFG joins/loop backedges.
-         */
-        if (legacy_map->barrier_count != 0u) {
-            per_value_failure = 0xB001u;
+        bool per_value_barriers_supported = (legacy_map->barrier_count == 0u);
+        if (!per_value_barriers_supported && block_count == 1u &&
+            legacy_map->call_count == 0u && max_reg <= 7u) {
+            per_value_barriers_supported = true;
+            for (uint16_t bi = 0; bi < legacy_map->barrier_count; ++bi) {
+                uint8_t barrier_opcode = 0xFFu;
+                for (uint16_t ii = 0; ii < instruction_count; ++ii) {
+                    if (legacy->insns[ii].offset == legacy_map->barrier_offsets[bi]) {
+                        barrier_opcode = legacy->insns[ii].decoded.opcode;
+                        break;
+                    }
+                }
+                if (barrier_opcode != 0xC0u && barrier_opcode != 0xD6u) {
+                    per_value_barriers_supported = false;
+                    break;
+                }
+            }
         }
-        if (legacy_map->barrier_count == 0u &&
+        if (!per_value_barriers_supported) per_value_failure = 0xB001u;
+        if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
                 legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
