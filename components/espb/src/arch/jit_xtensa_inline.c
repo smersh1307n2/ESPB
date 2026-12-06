@@ -6400,8 +6400,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         in->write_hi |= (uint8_t)(1u << rd);
                     }
                 }
-                /* Native SSA SELECT.PTR consumes physical operands directly. The legacy
-                   Value[] path below still reads the synchronized vregs when SSA is off. */
+                in->barrier = 1;
                 break;
             case 0xFC: { /* Extended helper operations: Value[] barrier with exact vreg effects. */
                 if (pc >= end) XNS_RETURN_FALSE();
@@ -8027,7 +8026,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_nospill_map->ssa_current_valid &&
             !xtensa_nospill_map->ssa_current_spill &&
             ((op >= 0x10u && op <= 0x13u) ||
-             op == 0x18u || op == 0x19u)) {
+             op == 0x18u || op == 0x19u ||
+             (op == 0xD6u &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rd) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rcond) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rtrue) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rfalse)))) {
             xtensa_nospill_barrier = false;
         }
 
@@ -12264,7 +12268,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // SELECT.PTR: use helper to avoid subtle issues when pointer values are materialized via INTTOPTR/LDC.
                 // Helper copies full Value slot.
-                if (op == 0xD6) {
+                if (op == 0xD6 &&
+                    !(xtensa_nospill_fastpath &&
+                      xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                      xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
+                      xtensa_nospill_reg_valid(xtensa_nospill_map, r_true) &&
+                      xtensa_nospill_reg_valid(xtensa_nospill_map, r_false))) {
                     // a10 = v_regs
                     emit_l32i(&ctx, 10, 1, 8);
 
