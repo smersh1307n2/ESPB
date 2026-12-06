@@ -1378,7 +1378,7 @@ void jit_call_espb_function(EspbInstance* instance, uint32_t local_func_idx, Val
         if (compact_no_spill_callee) {
             const uint8_t zero_mask = callee_body->jit_call_zero_mask;
             for (uint16_t i = num_args; i < zero_regs && i < 8; i++) {
-                if (zero_mask & (uint8_t)(1u << i)) {
+                if (zero_mask & (UINT64_C(1) << i)) {
                     memset(&callee_regs[i], 0, sizeof(Value));
                 }
             }
@@ -2400,7 +2400,7 @@ static void jit_context_free(JitContext* ctx) {
 enum {
     RISCV_SSA_MAX_INSNS = 256,
     RISCV_SSA_MAX_BLOCKS = 64,
-    RISCV_SSA_MAX_REGS = 16,
+    RISCV_SSA_MAX_REGS = 64,
     RISCV_SSA_MAX_VALUES = 512,
     RISCV_SSA_MAX_PHIS = 256,
     RISCV_SSA_MAX_PHI_INPUTS = 512,
@@ -2443,7 +2443,7 @@ typedef struct {
     uint8_t physical_lo[RISCV_SSA_MAX_VALUES], physical_hi[RISCV_SSA_MAX_VALUES];
     uint8_t crosses_call[RISCV_SSA_MAX_VALUES];
     uint16_t use_counts[RISCV_SSA_MAX_VALUES];
-    uint16_t in_mask[RISCV_SSA_MAX_INSNS];
+    uint64_t in_mask[RISCV_SSA_MAX_INSNS];
     uint32_t block_native_off[RISCV_SSA_MAX_BLOCKS];
     struct {
         uint32_t patch_off;
@@ -2831,7 +2831,7 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x03:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 r1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
                 memcpy(&rel, pc, sizeof(rel));
@@ -2850,11 +2850,11 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x13:
             case 0x3E:
@@ -2863,25 +2863,25 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->high_read_mask |= (uint8_t)(1u << r1);
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)((1u << rd) | (1u << r1));
+                in->high_read_mask |= (UINT64_C(1) << r1);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
                 break;
             case 0x90: /* TRUNC.I64.I32 Rd, Rs */
                 if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[1] > 7u) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->high_read_mask |= (uint8_t)(1u << r1);
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << r1);
+                in->high_read_mask |= (UINT64_C(1) << r1);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << r1);
                 break;
             case 0x98:
             case 0x9B:
@@ -2892,32 +2892,32 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x16: /* LDC.I16.IMM Rd, imm16 */
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 rd = *pc++; pc += 2;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x18: /* LDC.I32.IMM Rd, imm32 */
             case 0x1C: /* LDC.PTR.IMM Rd, ptr32 */
                 if ((size_t)(end - pc) < 5u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 rd = *pc++; pc += 4;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x19: /* LDC.I64.IMM Rd, imm64 */
                 if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used || pc[0] > 7u) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 8;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
             case 0x26: case 0x27: case 0x28: case 0x29: case 0x2A:
@@ -2929,12 +2929,12 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x30: case 0x31: case 0x38: case 0x39: case 0x3A:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
@@ -2943,13 +2943,13 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
-                in->high_read_mask |= (uint8_t)((1u << r1) | (1u << r2));
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)((1u << rd) | (1u << r1) | (1u << r2));
+                in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 break;
             case 0xCA: case 0xCB:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
@@ -2958,14 +2958,14 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
-                in->high_read_mask |= (uint8_t)((1u << r1) | (1u << r2));
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)((1u << r1) | (1u << r2));
+                in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 break;
             case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
             case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
@@ -2974,11 +2974,11 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x50: case 0x51: case 0x58:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used ||
@@ -2986,12 +2986,12 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc++;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->high_read_mask |= (uint8_t)(1u << r1);
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)((1u << rd) | (1u << r1));
+                in->high_read_mask |= (UINT64_C(1) << r1);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
                 break;
             case 0x80: case 0x81: case 0x82: case 0x83:
             case 0x84: case 0x88: case 0x89:
@@ -2999,29 +2999,29 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x85: /* LOAD.I64 */
                 if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[0] > 7u) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
-                in->read_mask |= (uint16_t)(1u << r1);
+                in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
                 if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2; /* Rs, Ra, offset */
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
@@ -3031,12 +3031,12 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2;
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
-                in->high_read_mask |= (uint8_t)(1u << r1);
-                in->i64_mask |= (uint8_t)(1u << r1);
+                in->high_read_mask |= (UINT64_C(1) << r1);
+                in->i64_mask |= (UINT64_C(1) << r1);
                 break;
             case 0xBE:
             case 0xD6: /* SELECT.I32 / PTR: rd, rcond, rtrue, rfalse */
@@ -3045,13 +3045,13 @@ static bool jit_riscv_try_compile_ssa_native(
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
-                in->read_mask |= (uint16_t)((1u << r1) | (1u << r2) | (1u << r3));
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_reg[2] = r3;
                 in->decoded.operand_count = 3u;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             default:
                 heap_caps_free(sc);
@@ -3110,7 +3110,7 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     /* Compute register widths from reachable instructions; reject mixed-width slots. */
-    uint8_t agg_i64_mask = 0u;
+    uint64_t agg_i64_mask = 0u;
     for (uint16_t i = 0; i < insn_count; ++i) {
         if (!espb_jit_analysis_reachable(sc->reachable_insns, i)) continue;
         agg_i64_mask |= sc->insns[i].i64_mask;
@@ -3123,27 +3123,27 @@ static bool jit_riscv_try_compile_ssa_native(
      * only the default slot width remains the widest observed representation.
      */
     for (uint8_t r = 0; r < reg_count; ++r) {
-        const bool is_64 = (r < 8u) && ((agg_i64_mask & (uint8_t)(1u << r)) != 0u);
+        const bool is_64 = (r < 8u) && ((agg_i64_mask & (UINT64_C(1) << r)) != 0u);
         sc->register_types[r] = is_64 ? 2u : 1u;
         sc->register_widths[r] = is_64 ? 64u : 32u;
     }
 
     /* Identify uninitialized locals read before any definite write. */
-    const uint16_t arg_mask = (num_args >= 16u) ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
+    const uint64_t arg_mask = (num_args >= 64u) ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
     if (!espb_jit_analysis_definite_init(sc->insns, insn_count, sc->reachable_insns, arg_mask, sc->in_mask, sc->initialized)) {
         heap_caps_free(sc);
         RISCV_SSA_REJECT();
     }
-    uint16_t zero_mask = 0u;
+    uint64_t zero_mask = 0u;
     for (uint16_t i = 0; i < insn_count; ++i) {
         if (!espb_jit_analysis_reachable(sc->reachable_insns, i)) continue;
-        zero_mask |= (uint16_t)(sc->insns[i].read_mask & (uint16_t)~sc->in_mask[i]);
+        zero_mask |= sc->insns[i].read_mask & ~sc->in_mask[i];
     }
-    zero_mask &= (uint16_t)~arg_mask;
-    const uint16_t valid_mask = (reg_count >= 16u) ? 0xFFFFu : (uint16_t)((1u << reg_count) - 1u);
+    zero_mask &= ~arg_mask;
+    const uint64_t valid_mask = (reg_count >= 64u) ? UINT64_MAX : ((UINT64_C(1) << reg_count) - 1u);
     zero_mask &= valid_mask;
     /* Only arguments and locals read before a definite write need entry SSA values. */
-    const uint16_t entry_mask = (uint16_t)(arg_mask | zero_mask);
+    const uint64_t entry_mask = arg_mask | zero_mask;
 
     /* 2. Build pruned SSA IR. */
     sc->ws = (EspbJitIRBuildWorkspace){
@@ -3297,7 +3297,7 @@ static bool jit_riscv_try_compile_ssa_native(
     {
         uint16_t av = 0u;
         for (uint8_t r = 0; r < reg_count; ++r) {
-            if (!(entry_mask & (uint16_t)(1u << r))) continue;
+            if (!(entry_mask & (UINT64_C(1) << r))) continue;
             while (av < value_count && !(ir.values[av].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) ++av;
             if (av >= value_count) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
             entry_vals[r] = av++;
@@ -3357,7 +3357,7 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     for (uint8_t r = num_args; r < reg_count; ++r) {
-        if (!(zero_mask & (uint16_t)(1u << r))) continue;
+        if (!(zero_mask & (UINT64_C(1) << r))) continue;
         const uint16_t ev = entry_vals[r];
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
         if (sc->physical_lo[ev] != ESPB_RISCV_SSA_NO_PHYS) {
@@ -4208,7 +4208,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             case 0x03: // BR_IF Rcond, offset16
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) return false;
                 rs1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << rs1);
+                in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
                 memcpy(&rel, pc, sizeof(rel));
                 pc += 2;
@@ -4217,26 +4217,26 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             case 0x18: // LDC.I32.IMM Rd, imm32
                 if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) return false;
                 rd = *pc++;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 pc += 4;
                 break;
             case 0x19: // LDC.I64.IMM Rd, imm64
                 if ((size_t)(end - pc) < 9 || pc[0] > max_reg_used) return false;
                 rd = *pc++;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 pc += 8;
                 saw_i64 = true;
                 break;
             case 0x13: // MOV.64 Rd, Rs
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << rs1);
+                in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->high_read_mask |= (uint8_t)(1u << rs1);
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1));
+                in->high_read_mask |= (UINT64_C(1) << rs1);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << rs1));
                 saw_i64 = true;
                 break;
             case 0x21: // SUB.I32 Rd, Rs1, Rs2
@@ -4245,33 +4245,33 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             case 0xC2: // CMP.LTS.I32 Rd, Rs1, Rs2
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++; rs2 = *pc++;
-                in->read_mask |= (uint16_t)((1u << rs1) | (1u << rs2));
+                in->read_mask |= ((UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_reg[1] = rs2; in->decoded.operand_count = 2;
-                in->write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
                 if (op == 0x30) {
-                    in->high_read_mask |= (uint8_t)((1u << rs1) | (1u << rs2));
-                    in->i64_mask |= (uint8_t)((1u << rd) | (1u << rs1) | (1u << rs2));
+                    in->high_read_mask |= ((UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
+                    in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
                     saw_i64 = true;
                 } else {
-                    in->i32_write_mask |= (uint16_t)(1u << rd);
+                    in->i32_write_mask |= (UINT64_C(1) << rd);
                 }
                 break;
             case 0x40: // ADD.I32.IMM8 Rd, Rs, imm8
                 if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << rs1);
+                in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i32_write_mask |= (uint16_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
                 pc++;
                 break;
             case 0xA1: // SEXT.I32.I64 Rd, Rs
                 if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) return false;
                 rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (uint16_t)(1u << rs1);
+                in->read_mask |= (UINT64_C(1) << rs1);
                 in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->write_mask |= (uint16_t)(1u << rd);
-                in->i64_mask |= (uint8_t)(1u << rd);
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 saw_i64 = true;
                 break;
             default:
@@ -4326,35 +4326,35 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
     // Forward must-analysis: a bit is set only when the vreg is initialized on
     // every path reaching the instruction. This permits safe selective zeroing.
-    uint16_t in_mask[MAX_FASTPATH_INSNS] = {0};
+    uint64_t in_mask[MAX_FASTPATH_INSNS] = {0};
     uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
     uint8_t initialized[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
     uint16_t reach_queue[MAX_FASTPATH_INSNS];
     if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) return false;
 
-    const uint16_t entry_mask = num_args >= 16
-        ? 0xFFFFu : (uint16_t)((1u << num_args) - 1u);
+    const uint64_t entry_mask = num_args >= 64u
+        ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
     if (!espb_jit_analysis_definite_init(insns, count, reachable,
                                          entry_mask, in_mask, initialized)) return false;
 
-    uint16_t zero_mask = 0;
+    uint64_t zero_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
-        if (espb_jit_analysis_reachable(reachable, i)) zero_mask |= (uint16_t)(insns[i].read_mask & (uint16_t)~in_mask[i]);
+        if (espb_jit_analysis_reachable(reachable, i)) zero_mask |= insns[i].read_mask & ~in_mask[i];
     }
-    const uint16_t valid_mask = max_reg_used == 15 ? 0xFFFFu : (uint16_t)((1u << (max_reg_used + 1)) - 1u);
+    const uint64_t valid_mask = max_reg_used == 63u ? UINT64_MAX : ((UINT64_C(1) << (max_reg_used + 1u)) - 1u);
     if (out_zero_mask) *out_zero_mask = (uint16_t)(zero_mask & valid_mask);
 
     // Backward liveness of the high 32-bit word. An I32 write only needs an
     // explicit high-word clear when that high word is read before the next write.
     /* The forward definite-init array is dead after zero_mask extraction.
        Reuse it for high-word liveness instead of another 128-byte stack array. */
-    uint8_t *high_in = (uint8_t*)in_mask;
+    uint64_t *high_in = in_mask;
     if (!espb_jit_analysis_high_liveness(insns, count, reachable, high_in)) return false;
 
     uint8_t high_clear_mask = 0;
     for (uint16_t i = 0; i < count; i++) {
         if (!espb_jit_analysis_reachable(reachable, i)) continue;
-        uint8_t high_live_out = 0;
+        uint64_t high_live_out = 0;
         if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
             int16_t dst = insns[i].decoded.target_index;
             if (dst >= 0 && dst < (int16_t)count &&
@@ -4368,7 +4368,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
 
     /* high_in is dead after high_clear_mask extraction; reuse the same storage
        for full-register liveness. */
-    uint16_t *live_in = in_mask;
+    uint64_t *live_in = in_mask;
     if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) return false;
 
     uint8_t i64_mask = 0;
@@ -4385,19 +4385,19 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             19, 20, 21, 22, 23, 24, 25, 26
         };
         uint16_t interference[16] = {0};
-        uint16_t active_mask = (uint16_t)((1u << (max_reg_used + 1u)) - 1u);
+        uint16_t active_mask = ((UINT64_C(1) << (max_reg_used + 1u)) - 1u);
         memset(out_phys_map, 0, 16);
         if (out_saved_reg_count) *out_saved_reg_count = 0;
-        live_in[0] |= (uint16_t)((num_args >= 16) ? 0xFFFFu : ((1u << num_args) - 1u));
+        live_in[0] |= (num_args >= 64u) ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
 
         for (uint16_t i = 0; i < count; ++i) {
             if (!espb_jit_analysis_reachable(reachable, i)) continue;
             uint16_t live = live_in[i] & active_mask;
             for (uint8_t v = 0; v <= max_reg_used; ++v) {
-                if (!(live & (uint16_t)(1u << v))) continue;
+                if (!(live & (UINT64_C(1) << v))) continue;
                 interference[v] |= (uint16_t)(live & (uint16_t)~(1u << v));
             }
-            uint16_t live_out = 0;
+            uint64_t live_out = 0;
             if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
                 int16_t dst = insns[i].decoded.target_index;
                 if (dst >= 0 && dst < (int16_t)count &&
@@ -4409,12 +4409,12 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             }
             live_out &= active_mask;
             for (uint8_t d = 0; d <= max_reg_used; ++d) {
-                if (!(insns[i].write_mask & (uint16_t)(1u << d))) continue;
-                uint16_t conflicts = (uint16_t)(live_out & (uint16_t)~(1u << d));
+                if (!(insns[i].write_mask & (UINT64_C(1) << d))) continue;
+                uint16_t conflicts = (uint16_t)(live_out & ~(UINT64_C(1) << d));
                 interference[d] |= conflicts;
                 for (uint8_t v = 0; v <= max_reg_used; ++v) {
-                    if (conflicts & (uint16_t)(1u << v))
-                        interference[v] |= (uint16_t)(1u << d);
+                    if (conflicts & (UINT64_C(1) << v))
+                        interference[v] |= (UINT64_C(1) << d);
                 }
             }
         }
@@ -4431,17 +4431,17 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
                 uint16_t neighbor_colors = 0;
                 uint8_t degree = 0;
                 for (uint8_t n = 0; n <= max_reg_used; ++n) {
-                    if (interference[v] & (uint16_t)(1u << n)) {
+                    if (interference[v] & (UINT64_C(1) << n)) {
                         degree++;
                         if (colored[n]) {
                             for (uint8_t c = 0; c < 16; ++c)
-                                if (out_phys_map[n] == phys_pool[c]) neighbor_colors |= (uint16_t)(1u << c);
+                                if (out_phys_map[n] == phys_pool[c]) neighbor_colors |= (UINT64_C(1) << c);
                         }
                     }
                 }
                 uint8_t saturation = 0;
                 for (uint8_t c = 0; c < 16; ++c)
-                    if (neighbor_colors & (uint16_t)(1u << c)) saturation++;
+                    if (neighbor_colors & (UINT64_C(1) << c)) saturation++;
                 if (best < 0 || saturation > best_sat ||
                     (saturation == best_sat && degree > best_degree)) {
                     best = v;
@@ -4452,13 +4452,13 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
             if (best < 0) break;
             uint16_t unavailable = 0;
             for (uint8_t n = 0; n <= max_reg_used; ++n) {
-                if (!(interference[best] & (uint16_t)(1u << n)) || !colored[n]) continue;
+                if (!(interference[best] & (UINT64_C(1) << n)) || !colored[n]) continue;
                 for (uint8_t c = 0; c < 16; ++c)
-                    if (out_phys_map[n] == phys_pool[c]) unavailable |= (uint16_t)(1u << c);
+                    if (out_phys_map[n] == phys_pool[c]) unavailable |= (UINT64_C(1) << c);
             }
             uint8_t chosen = 0xFF;
             for (uint8_t c = 0; c < 16; ++c) {
-                if (!(unavailable & (uint16_t)(1u << c))) { chosen = c; break; }
+                if (!(unavailable & (UINT64_C(1) << c))) { chosen = c; break; }
             }
             if (chosen == 0xFF) return false;
             out_phys_map[best] = phys_pool[chosen];
@@ -4479,7 +4479,7 @@ static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body
         uint16_t fused = 0;
         for (uint16_t i = 0; i + 1 < count; i++) {
             if (!espb_jit_analysis_reachable(reachable, i) || !espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)) || insns[i].decoded.opcode != 0xC0 || insns[i + 1].decoded.branch_kind != 2) continue;
-            const uint16_t result_bit = (uint16_t)(1u << insns[i].decoded.result_reg[0]);
+            const uint16_t result_bit = (UINT64_C(1) << insns[i].decoded.result_reg[0]);
             uint16_t branch_live_out = 0;
             const FastInsn *branch = &insns[i + 1];
             if (branch->decoded.branch_kind == 1 || branch->decoded.branch_kind == 2) {
@@ -4710,7 +4710,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
         (i32_only ? no_spill_i32_saved_reg_count :
          (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0))) : 0;
-    const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : (uint16_t)((1u << no_spill_num_args) - 1u);
+    const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : ((UINT64_C(1) << no_spill_num_args) - 1u);
     const uint16_t no_spill_entry_load_mask = (uint16_t)(no_spill_arg_mask | no_spill_zero_mask);
 
     if (no_spill_fastpath) {
@@ -4838,7 +4838,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             for (uint8_t v = 0; v <= max_reg_used; v++) {
                 uint8_t phys = FP_MAP_VREG(v);
                 if (phys != 0) {
-                    if (no_spill_entry_load_mask & (uint16_t)(1u << v))
+                    if (no_spill_entry_load_mask & (UINT64_C(1) << v))
                         emit_lw_phys(&ctx, phys, v * 8, no_spill_vregs_base_reg);  // Load low 32-bit word
                 }
             }
@@ -4852,7 +4852,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 phys_hi = FP_I64_HI(v);
                 
                 // Only arguments and verifier-proven read-before-write vregs are live at entry.
-                if (no_spill_entry_load_mask & (uint8_t)(1u << v)) {
+                if (no_spill_entry_load_mask & (UINT64_C(1) << v)) {
                     emit_lw_phys(&ctx, phys_lo, v * 8 + 0, no_spill_vregs_base_reg);
                     if (!(no_spill_stackless && v == 6))
                         emit_lw_phys(&ctx, phys_hi, v * 8 + 4, no_spill_vregs_base_reg);
@@ -5448,7 +5448,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                                 emit_lw_phys(&ctx, callee->jit_vreg_phys_hi[i], (int16_t)(off + 4), 18);
                         }
                         for (uint8_t i = num_args; i <= callee->jit_max_reg_used && i < 8; i++) {
-                            if (callee->jit_call_zero_mask & (uint8_t)(1u << i)) {
+                            if (callee->jit_call_zero_mask & (UINT64_C(1) << i)) {
                                 emit_addi_phys(&ctx, callee->jit_vreg_phys_lo[i], 0, 0);
                                 if (!callee->jit_internal_i32_abi && callee->jit_vreg_phys_hi[i] != 31)
                                     emit_addi_phys(&ctx, callee->jit_vreg_phys_hi[i], 0, 0);
@@ -5496,7 +5496,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                             emit_sw_phys(&ctx, 6, (int16_t)(off + 4), 2);
                         }
                         for (uint8_t i = num_args; i < callee_regs; i++) {
-                            if (callee->jit_call_zero_mask & (uint8_t)(1u << i)) {
+                            if (callee->jit_call_zero_mask & (UINT64_C(1) << i)) {
                                 int16_t off = (int16_t)(i * sizeof(Value));
                                 emit_sw_phys(&ctx, 0, off, 2);
                                 emit_sw_phys(&ctx, 0, (int16_t)(off + 4), 2);
@@ -8404,7 +8404,7 @@ divs_i64_general_case:
                             emit_lui_phys(&ctx, phys, hi);
                             if (lo != 0) emit_addi_phys(&ctx, phys, phys, lo);
                         }
-                        if (!i32_only && (no_spill_i32_high_clear_mask & (uint8_t)(1u << rd)))
+                        if (!i32_only && (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd)))
                             emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
                         break;
                     }
@@ -8746,7 +8746,7 @@ divs_i64_general_case:
                     // If any register is out of range (returns 0), fall back to slow path
                     if (pd != 0 && p1 != 0 && p2 != 0) {
                         emit_sub_phys(&ctx, pd, p1, p2);
-                        if (no_spill_i32_high_clear_mask & (uint8_t)(1u << rd))
+                        if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
                             emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0); // clear paired high word when live
                         break;
                     }
@@ -9501,7 +9501,7 @@ divs_i64_general_case:
                     const uint8_t src = FP_MAP_VREG(rs);
                     const uint8_t dst = FP_MAP_VREG(rd);
                     emit_addi_phys(&ctx, dst, src, imm);
-                    if (no_spill_i32_high_clear_mask & (uint8_t)(1u << rd))
+                    if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
                         emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
                     ctx.last_cmp_result_reg = 0xFF;
                     ctx.last_cmp_in_t0 = false;
@@ -9775,7 +9775,7 @@ divs_i64_general_case:
                             (1u << 20) | ((uint32_t)pd << 15) | (0b011u << 12) |
                             ((uint32_t)pd << 7) | 0b0010011u;
                         emit_instr(&ctx, sltiu_instr);
-                        if (no_spill_i32_high_clear_mask & (uint8_t)(1u << rd))
+                        if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
                             emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
                         ctx.last_cmp_result_reg = 0xFF;
                         ctx.last_cmp_in_t0 = false;
@@ -9843,7 +9843,7 @@ divs_i64_general_case:
                     uint32_t instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b010 << 12) | (pd << 7) | 0b0110011;
                     emit_instr(&ctx, instr);
                     // BOOL: clear high word in memory (v_regs[rd]+4)
-                    if (no_spill_i32_high_clear_mask & (uint8_t)(1u << rd))
+                    if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
                         emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
                     // CMP+BR_IF tracking: result in pd, not t0; clear only when live
                     ctx.last_cmp_result_reg = 0xFF;
