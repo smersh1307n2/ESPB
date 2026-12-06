@@ -805,22 +805,15 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         // max_reg_used covers translator temporaries even when num_virtual_regs is smaller.
 
         /*
-         * Do not use alloca for the Value[] passed to generated code. The
-         * Xtensa JIT callee creates its own 64-byte native frame; a dynamic
-         * alloca immediately before the call can place the Value[] in that
-         * outgoing stack area, letting the callee prologue overwrite args.
-         * Keep the common small frames in a fixed local array and use heap
-         * storage only for larger bytecode register files.
+         * Keep the Value[] passed to generated code outside the native call
+         * stack. Xtensa JIT callees own a 64-byte ENTRY frame, and placing
+         * their virtual-register frame in the caller's stack area lets that
+         * prologue overwrite arguments before the first bytecode executes.
          */
-        Value local_callee_regs[16];
-        bool callee_regs_heap = false;
-        Value *callee_regs = local_callee_regs;
-        if (needed_regs > 16u) {
-            callee_regs = (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value),
-                                                   MALLOC_CAP_8BIT);
-            if (!callee_regs) goto slow_path;
-            callee_regs_heap = true;
-        }
+        bool callee_regs_heap = true;
+        Value *callee_regs = (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value),
+                                                       MALLOC_CAP_8BIT);
+        if (!callee_regs) goto slow_path;
 
         uint16_t zero_regs = needed_regs;
         if (zero_regs < num_args) zero_regs = num_args;
