@@ -6520,12 +6520,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             break;
         }
     }
-    if (unsupported_backedge) {
-        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa unrecognized loop backedge func=%u",
-                 (unsigned)func_idx);
-        XNS_RETURN_FALSE();
-    }
-
     /* Barriers round-trip only values read by the operation or live across it. */
     for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
         bool found = false;
@@ -6615,6 +6609,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         ESP_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; using legacy compatibility allocator",
                  (unsigned)func_idx);
+    }
+    if (unsupported_backedge) {
+        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa unrecognized loop backedge func=%u",
+                 (unsigned)func_idx);
+        XNS_RETURN_FALSE();
     }
 
     /* CFG interference is more accurate than one first-to-last interval per
