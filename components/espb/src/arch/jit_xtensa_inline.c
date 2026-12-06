@@ -3518,8 +3518,13 @@ static void xtensa_ssa_spill_stage_out(
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
             emit_s32i(ctx, 2u, 1u, off);
-            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-            emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            if (map->ssa_insn_result_widths[index][ri] == 64u) {
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            } else {
+                emit_movi_n(ctx, 2u, 0u);
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            }
         } else {
             const uint8_t phys_lo = result_map[(size_t)ri * 2u];
             const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
@@ -5928,6 +5933,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
+                /* The legacy read/write bitsets cover only vregs 0..7.
+                   SSA needs explicit result metadata for every vreg, including
+                   high-register destinations used by the native allocator. */
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
                 if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
@@ -5955,6 +5966,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 rd = *pc++; r1 = *pc++;
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
