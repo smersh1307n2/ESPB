@@ -5318,6 +5318,20 @@ static bool xtensa_try_ssa_allocate_map(
         }
         ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x",
                  (unsigned)func_idx, (unsigned)per_value_failure);
+        /*
+         * The family map still has no proven synchronization for helper
+         * barriers. A single physical location per bytecode register is not
+         * sufficient when the value can be clobbered/reloaded across a
+         * barrier and different SSA versions reach the continuation.
+         * Keep barrier-bearing functions on the compatibility allocator
+         * until the native boundary bridge is implemented and tested.
+         */
+        if (legacy_map->barrier_count != 0u) {
+            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa barrier family map not yet safe func=%u barriers=%u; use compatibility allocator",
+                     (unsigned)func_idx, (unsigned)legacy_map->barrier_count);
+            heap_caps_free(scratch);
+            return false;
+        }
         if (max_reg > 7u) {
             ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] skip 8-vreg family fallback func=%u max_reg=%u",
                      (unsigned)func_idx, (unsigned)max_reg);
