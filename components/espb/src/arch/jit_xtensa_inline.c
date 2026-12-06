@@ -813,17 +813,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         for (uint8_t i = 0; i < num_args; i++) {
             callee_regs[i] = v_regs[i];
         }
-        if (module->num_functions == 10u && num_args == 1u) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] callee=%u caller0=%016llx caller1=%016llx caller2=%016llx caller3=%016llx caller4=%016llx arg0=%016llx jit_internal=%u",
-                     (unsigned)local_func_idx,
-                     (unsigned long long)V_I64(v_regs[0]),
-                     (unsigned long long)V_I64(v_regs[1]),
-                     (unsigned long long)V_I64(v_regs[2]),
-                     (unsigned long long)V_I64(v_regs[3]),
-                     (unsigned long long)V_I64(v_regs[4]),
-                     (unsigned long long)V_I64(callee_regs[0]),
-                     (unsigned)callee_body->jit_internal_abi);
-        }
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
         static uint32_t debug_call_logs = 0;
@@ -852,12 +841,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         // Copy return value back
         if (sig->num_returns > 0) {
-            if (module->num_functions == 10u && num_args == 1u) {
-                ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] callee=%u result=%016llx caller0_before=%016llx",
-                         (unsigned)local_func_idx,
-                         (unsigned long long)V_I64(callee_regs[0]),
-                         (unsigned long long)V_I64(v_regs[0]));
-            }
             v_regs[0] = callee_regs[0];
         }
         return;
@@ -5292,10 +5275,12 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
-     * Per-value SSA maps can safely cross a very small audited barrier set
-     * in a single straight-line block: CMP.EQ.I32 has alias-safe native
-     * lowering, while SELECT.PTR uses the existing Value[] bridge. The bridge
-     * is bytecode-register based (8-bit masks), so keep this admission narrow.
+     * Per-value SSA maps may cross only a bounded set of audited barriers in
+     * one straight-line block: literal materialization, scalar memory/ALLOCA,
+     * alias-safe CMP.EQ.I32, and SELECT.PTR. The IR marks helper operations as
+     * call-clobber points so live values are spilled/reloaded around them.
+     * The bytecode boundary bridge uses 8-bit vreg masks; require no local
+     * calls and max_reg <= 7 until a wider bridge is proven.
      */
     if (ready) {
         uint16_t per_value_failure = 0u;
@@ -5358,19 +5343,6 @@ static bool xtensa_try_ssa_allocate_map(
         if (legacy_map->barrier_count != 0u) {
             ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa barrier family map not yet safe func=%u barriers=%u; use compatibility allocator",
                      (unsigned)func_idx, (unsigned)legacy_map->barrier_count);
-            for (uint16_t bi = 0; bi < legacy_map->barrier_count && bi < 4u; ++bi) {
-                const uint16_t off = legacy_map->barrier_offsets[bi];
-                uint8_t barrier_opcode = 0xFFu;
-                for (uint16_t ii = 0; ii < instruction_count; ++ii) {
-                    if (legacy->insns[ii].offset == off) {
-                        barrier_opcode = legacy->insns[ii].decoded.opcode;
-                        break;
-                    }
-                }
-                ESP_LOGI(TAG, "[SSA-BARRIER-TRACE] func=%u index=%u offset=%u opcode=0x%02x",
-                         (unsigned)func_idx, (unsigned)bi, (unsigned)off,
-                         (unsigned)barrier_opcode);
-            }
             heap_caps_free(scratch);
             return false;
         }
