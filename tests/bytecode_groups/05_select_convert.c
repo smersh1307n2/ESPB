@@ -24,6 +24,11 @@ JIT_HOT static double select_f64(int condition, double a, double b)
     return condition ? a : b;
 }
 
+/*
+ * Keep both pointer arguments live while the condition is normalized in the
+ * same destination register. This exercises SELECT.PTR operand preservation
+ * when its condition register aliases the result register.
+ */
 JIT_HOT static void *select_ptr(int condition, void *a, void *b)
 {
     return condition ? a : b;
