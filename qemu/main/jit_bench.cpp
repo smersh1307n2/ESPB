@@ -28,6 +28,7 @@ extern "C" uint64_t espb_native_bench_calls(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);
 extern "C" uint32_t espb_native_bench_ssa_leaf_body(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_fibonacci(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_register_pressure(uint32_t, uint32_t);
 
 static uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)
 {
@@ -57,6 +58,7 @@ const BenchCase kCases[] = {
     {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},
     {"ssa_leaf", "06_ssa_leaf", espb_native_bench_ssa_leaf},
     {"fibonacci", "07_fibonacci", espb_native_bench_fibonacci},
+    {"register_pressure", "08_register_pressure", espb_native_bench_register_pressure},
 };
 
 uint32_t median_cycles(uint32_t samples[kSamples])
