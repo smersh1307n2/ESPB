@@ -13,11 +13,11 @@
 typedef struct {
     uint16_t offset;
     uint16_t target_offset;
-    uint16_t read_mask;
-    uint16_t write_mask;
-    uint8_t high_read_mask;
-    uint16_t i32_write_mask;
-    uint8_t i64_mask;
+    uint64_t read_mask;
+    uint64_t write_mask;
+    uint64_t high_read_mask;
+    uint64_t i32_write_mask;
+    uint64_t i64_mask;
     /* Persistent common decoded record; no parallel operand/CFG arrays. */
     EspbJitIRDecodedInsn decoded;
 } EspbJitAnalysisInsn;
@@ -29,17 +29,17 @@ typedef struct {
 static inline bool espb_jit_analysis_materialize_widths(EspbJitAnalysisInsn *insn,
                                                          uint8_t max_reg)
 {
-    if (!insn || max_reg > 15u || insn->decoded.operand_count > 3u) return false;
+    if (!insn || max_reg >= 64u || insn->decoded.operand_count > 3u) return false;
     for (uint8_t i = 0; i < insn->decoded.operand_count; ++i) {
         const uint8_t reg = insn->decoded.operand_reg[i];
         if (reg > max_reg) return false;
         insn->decoded.operand_width[i] = (uint8_t)(
-            (insn->high_read_mask & (uint8_t)(1u << reg)) ? 64u : 32u);
+            (insn->high_read_mask & (UINT64_C(1) << reg)) ? 64u : 32u);
     }
     if (insn->decoded.result_count) {
         if (insn->decoded.result_reg[0] > max_reg) return false;
         insn->decoded.result_width[0] = (uint8_t)(
-            (insn->i64_mask & (uint8_t)(1u << insn->decoded.result_reg[0])) ? 64u : 32u);
+            (insn->i64_mask & (UINT64_C(1) << insn->decoded.result_reg[0])) ? 64u : 32u);
     } else {
         insn->decoded.result_width[0] = 0u;
     }
@@ -151,8 +151,8 @@ static inline bool espb_jit_analysis_build_reachable_edges(const uint8_t *branch
 static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *insns,
                                                     uint16_t count,
                                                     const uint8_t *reachable,
-                                                    uint16_t entry_mask,
-                                                    uint16_t *in_mask,
+                                                    uint64_t entry_mask,
+                                                    uint64_t *in_mask,
                                                     uint8_t *initialized)
 {
     if (!insns || !reachable || !in_mask || !initialized || count == 0) return false;
@@ -170,7 +170,7 @@ static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *in
             if (!espb_jit_analysis_reachable(reachable, i) ||
                 !espb_jit_analysis_reachable(initialized, i)) continue;
 
-            const uint16_t out = (uint16_t)(in_mask[i] | insns[i].write_mask);
+            const uint64_t out = in_mask[i] | insns[i].write_mask;
             int16_t successors[2] = {-1, -1};
             uint8_t successor_count = 0;
             if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2)
@@ -189,7 +189,7 @@ static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *in
                     in_mask[dst] = out;
                     changed = true;
                 } else {
-                    const uint16_t merged = (uint16_t)(in_mask[dst] & out);
+                    const uint64_t merged = in_mask[dst] & out;
                     if (merged != in_mask[dst]) {
                         in_mask[dst] = merged;
                         changed = true;
@@ -213,10 +213,10 @@ static inline bool espb_jit_analysis_definite_init(const EspbJitAnalysisInsn *in
 static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *insns,
                                                     uint16_t count,
                                                     const uint8_t *reachable,
-                                                    uint8_t *live_in)
+                                                    uint64_t *live_in)
 {
     if (!insns || !reachable || !live_in || count == 0) return false;
-    memset(live_in, 0, (size_t)count);
+    memset(live_in, 0, (size_t)count * sizeof(*live_in));
 
     bool changed = true;
     uint32_t iterations = 0;
@@ -226,7 +226,7 @@ static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *in
         for (int32_t i = (int32_t)count - 1; i >= 0; --i) {
             if (!espb_jit_analysis_reachable(reachable, (uint16_t)i)) continue;
 
-            uint8_t out = 0;
+            uint64_t out = 0;
             if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
                 const int16_t target = insns[i].decoded.target_index;
                 if (target >= 0 && target < (int16_t)count &&
@@ -238,8 +238,7 @@ static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *in
                 espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)))
                 out |= live_in[i + 1];
 
-            const uint8_t in = (uint8_t)(insns[i].high_read_mask |
-                                         (out & (uint8_t)~insns[i].write_mask));
+            const uint64_t in = insns[i].high_read_mask | (out & ~insns[i].write_mask);
             if (in != live_in[i]) {
                 live_in[i] = in;
                 changed = true;
@@ -257,7 +256,7 @@ static inline bool espb_jit_analysis_high_liveness(const EspbJitAnalysisInsn *in
 static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
                                                uint16_t count,
                                                const uint8_t *reachable,
-                                               uint16_t *live_in)
+                                               uint64_t *live_in)
 {
     if (!insns || !reachable || !live_in || count == 0) return false;
     memset(live_in, 0, (size_t)count * sizeof(*live_in));
@@ -270,7 +269,7 @@ static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
         for (int32_t i = (int32_t)count - 1; i >= 0; --i) {
             if (!espb_jit_analysis_reachable(reachable, (uint16_t)i)) continue;
 
-            uint16_t out = 0;
+            uint64_t out = 0;
             if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
                 const int16_t target = insns[i].decoded.target_index;
                 if (target >= 0 && target < (int16_t)count &&
@@ -284,8 +283,7 @@ static inline bool espb_jit_analysis_liveness(const EspbJitAnalysisInsn *insns,
                 out |= live_in[i + 1];
             }
 
-            const uint16_t in = (uint16_t)(insns[i].read_mask |
-                                           (out & (uint16_t)~insns[i].write_mask));
+            const uint64_t in = insns[i].read_mask | (out & ~insns[i].write_mask);
             if (in != live_in[i]) {
                 live_in[i] = in;
                 changed = true;
@@ -419,19 +417,19 @@ static inline bool espb_jit_analysis_validate_operands(const EspbJitAnalysisInsn
                                                         uint16_t count,
                                                         uint8_t max_reg)
 {
-    if (!insns || count == 0 || max_reg >= 16u) return false;
+    if (!insns || count == 0 || max_reg >= 64u) return false;
     for (uint16_t i = 0; i < count; ++i) {
         const EspbJitAnalysisInsn *in = &insns[i];
         if (in->decoded.operand_count > 3u) return false;
-        uint16_t source_mask = 0;
+        uint64_t source_mask = 0;
         for (uint8_t s = 0; s < in->decoded.operand_count; ++s) {
             if (in->decoded.operand_reg[s] > max_reg) return false;
-            source_mask |= (uint16_t)(1u << in->decoded.operand_reg[s]);
+            source_mask |= UINT64_C(1) << in->decoded.operand_reg[s];
         }
         if (source_mask != in->read_mask) return false;
         if (in->decoded.result_count) {
             if (in->decoded.result_reg[0] > max_reg ||
-                in->write_mask != (uint16_t)(1u << in->decoded.result_reg[0])) return false;
+                in->write_mask != (UINT64_C(1) << in->decoded.result_reg[0])) return false;
         } else if (in->write_mask != 0u) {
             return false;
         }
