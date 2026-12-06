@@ -6315,6 +6315,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
+                in->decoded.operand_width[0] = 64u;
+                in->decoded.operand_width[1] = 64u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
@@ -6325,10 +6330,26 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     !XNS_VALID_REG(pc[2]) || !XNS_VALID_REG(pc[3])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2; {
                     const uint8_t rf = *pc++; in->decoded.operand_reg[2] = rf; in->decoded.operand_count = 3;
+                    const uint8_t value_width = (op == 0xBF) ? 64u : 32u;
+                    in->decoded.operand_width[0] = 32u;
+                    in->decoded.operand_width[1] = value_width;
+                    in->decoded.operand_width[2] = value_width;
+                    in->decoded.result_reg[0] = rd;
+                    in->decoded.result_width[0] = value_width;
+                    in->decoded.result_count = 1u;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                    if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
-                    if (rf < 8) { in->read_lo |= (uint8_t)(1u << rf); in->read_hi |= (uint8_t)(1u << rf); }
-                    if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                    if (r2 < 8) {
+                        in->read_lo |= (uint8_t)(1u << r2);
+                        if (value_width == 64u) in->read_hi |= (uint8_t)(1u << r2);
+                    }
+                    if (rf < 8) {
+                        in->read_lo |= (uint8_t)(1u << rf);
+                        if (value_width == 64u) in->read_hi |= (uint8_t)(1u << rf);
+                    }
+                    if (rd < 8) {
+                        in->write_lo |= (uint8_t)(1u << rd);
+                        if (value_width == 64u) in->write_hi |= (uint8_t)(1u << rd);
+                    }
                 }
                 break;
             case 0xD6: /* SELECT.PTR */
@@ -6336,10 +6357,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2]) || !XNS_VALID_REG(pc[3])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2; {
                     const uint8_t rf = *pc++; in->decoded.operand_reg[2] = rf; in->decoded.operand_count = 3;
+                    in->decoded.operand_width[0] = 32u;
+                    in->decoded.operand_width[1] = 32u;
+                    in->decoded.operand_width[2] = 32u;
+                    in->decoded.result_reg[0] = rd;
+                    in->decoded.result_width[0] = 32u;
+                    in->decoded.result_count = 1u;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                    if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
-                    if (rf < 8) { in->read_lo |= (uint8_t)(1u << rf); in->read_hi |= (uint8_t)(1u << rf); }
-                    if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                    if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
+                    if (rf < 8) in->read_lo |= (uint8_t)(1u << rf);
+                    if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
                 }
                 in->barrier = 1;
                 break;
@@ -6568,8 +6595,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
          */
         for (uint8_t si = 0; si < in->decoded.operand_count; ++si) {
             const uint8_t sr = in->decoded.operand_reg[si];
-            in->decoded.operand_width[si] = (uint8_t)(
-                (sr < 8u && (in->read_hi & (uint8_t)(1u << sr))) ? 64u : 32u);
+            if (in->decoded.operand_width[si] == 0u) {
+                in->decoded.operand_width[si] = (uint8_t)(
+                    (sr < 8u && (in->read_hi & (uint8_t)(1u << sr))) ? 64u : 32u);
+            }
         }
         const uint8_t written = (uint8_t)(in->write_lo | in->write_hi);
         /* rd is the primary bytecode result; preserve it ahead of secondary
@@ -12236,23 +12265,45 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_true) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_false)) {
-                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
-                    const uint8_t pc_lo = xtensa_nospill_map->phys_lo[r_cond];
-                    const uint8_t pt_lo = xtensa_nospill_map->phys_lo[r_true];
-                    const uint8_t pt_hi = xtensa_nospill_map->phys_hi[r_true];
-                    const uint8_t pf_lo = xtensa_nospill_map->phys_lo[r_false];
-                    const uint8_t pf_hi = xtensa_nospill_map->phys_hi[r_false];
+                    const uint8_t pd_lo = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t pc_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r_cond);
+                    const uint8_t pt_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r_true);
+                    const uint8_t pt_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, true, r_true);
+                    const uint8_t pf_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 2u, false, r_false);
+                    const uint8_t pf_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 2u, true, r_false);
+                    if (pd_lo >= 16u || pc_lo >= 16u ||
+                        pt_lo >= 16u || pf_lo >= 16u) {
+                        ctx.error = true;
+                        break;
+                    }
                     /* Match the proven Value[] lowering's BEQZ.N branch. a8 is
                        reserved for this whole function so it cannot alias a mapped vreg. */
                     emit_mov_n(&ctx, 8, pc_lo);
                     const uint32_t br_false = emit_beqz_n_a8_placeholder(&ctx);
                     emit_mov_n(&ctx, pd_lo, pt_lo);
-                    emit_mov_n(&ctx, pd_hi, pt_hi);
+                    if (op == 0xBF) {
+                        if (pd_hi >= 16u || pt_hi >= 16u ||
+                            pf_hi >= 16u) { ctx.error = true; break; }
+                        emit_mov_n(&ctx, pd_hi, pt_hi);
+                    } else if (pd_hi < 16u) {
+                        emit_movi_n(&ctx, pd_hi, 0);
+                    }
                     const uint32_t j_end = emit_j_placeholder(&ctx);
                     const uint32_t false_pos = (uint32_t)ctx.offset;
                     emit_mov_n(&ctx, pd_lo, pf_lo);
-                    emit_mov_n(&ctx, pd_hi, pf_hi);
+                    if (op == 0xBF) {
+                        emit_mov_n(&ctx, pd_hi, pf_hi);
+                    } else if (pd_hi < 16u) {
+                        emit_movi_n(&ctx, pd_hi, 0);
+                    }
                     const uint32_t end_pos = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
                     {
