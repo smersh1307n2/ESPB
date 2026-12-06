@@ -5000,7 +5000,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     *out_failure_detail = (uint16_t)(0x7100u | (i & 0xFFu));
                 valid = false;
             }
-            if (((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
+            if (((legacy_check_insn->read_hi | legacy_check_insn->write_hi) & bit) &&
                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
