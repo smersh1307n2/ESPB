@@ -3282,6 +3282,17 @@ static bool jit_riscv_try_compile_ssa_native(
     for (uint8_t r = 19u; r <= 26u; ++r) {
         if (used_callee_saved & (UINT32_C(1) << r)) saved_regs[saved_count++] = r;
     }
+    /*
+     * The current RV32 spill bridge has not yet been proven for mixed I32/I64
+     * pressure: the paired i64-pressure probe exposed a wrong high/low result
+     * when this allocator emitted spill slots. Keep that case on the verified
+     * compatibility path until 64-bit spill/reload pairs are validated.
+     */
+    if (agg_i64_mask != 0u && spill_count != 0u) {
+        heap_caps_free(sc);
+        RISCV_SSA_REJECT();
+    }
+
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
     const uint16_t raw_frame = (uint16_t)(spill_bytes + saved_count * 4u);
     const uint16_t total_frame_size = (uint16_t)((raw_frame + 15u) & ~15u);
