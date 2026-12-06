@@ -7047,7 +7047,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
     }
+    /* The call-aware SSA map currently misses at least one CALL_IMPORT
+       argument spill in the Xtensa Fibonacci module. Keep native-register
+       allocation for leaf functions; route call-containing functions through
+       the proven Value[] path until argument materialization is fully covered. */
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
+        !xtensa_nospill_has_calls &&
         !(xtensa_nospill_has_barriers && !xtensa_nospill_call_barriers_safe);
     if (xtensa_nospill_fastpath) {
         ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL enabled func=%u max_reg=%u phys=%u pressure=%u livein_lo=0x%02x livein_hi=0x%02x",
