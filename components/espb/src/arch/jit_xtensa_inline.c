@@ -6343,6 +6343,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->decoded.result_reg[0] = rd;
                     in->decoded.result_width[0] = value_width;
                     in->decoded.result_count = 1u;
+                    /* SELECT currently has an unverified native-register lowering:
+                       the Value[] compatibility emitter is correct, but SSA/NO_SPILL
+                       can associate the condition and selected operands with stale
+                       physical values at joins. Treat it as a synchronization barrier
+                       until the native SELECT lowering is proven for every type. */
+                    in->barrier = 1u;
                     if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                     if (r2 < 8) {
                         in->read_lo |= (uint8_t)(1u << r2);
