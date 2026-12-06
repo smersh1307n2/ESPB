@@ -17,11 +17,11 @@
       "name": "02_integer64",
       "qemu_group": "integer64",
       "jit": "02_integer64.jit.espb",
-      "jit_git_blob_sha": "e38026755acfb18361c9a5a9154f6d784d252446",
-      "jit_size_bytes": 3155,
+      "jit_git_blob_sha": "171bb16dca2775715b8219598bd8f4f19d0b9309",
+      "jit_size_bytes": 3322,
       "interpreter": "02_integer64.interpreter.espb",
-      "interpreter_git_blob_sha": "656a37fd3800c0a0d3755020571efd55c74b09bd",
-      "interpreter_size_bytes": 3155
+      "interpreter_git_blob_sha": "0ba8c03a8dd4ce3cd138b0ab593672b4d1583828",
+      "interpreter_size_bytes": 3322
     },
     {
       "name": "03_float",
@@ -47,11 +47,11 @@
       "name": "05_select_convert",
       "qemu_group": "select_convert",
       "jit": "05_select_convert.jit.espb",
-      "jit_git_blob_sha": "4e786d904e32e80a831f8c15f3bfc1aa924fe5ed",
-      "jit_size_bytes": 2145,
+      "jit_git_blob_sha": "dc05fe2e3295115d05f2c3507ed7141d7255587c",
+      "jit_size_bytes": 2314,
       "interpreter": "05_select_convert.interpreter.espb",
-      "interpreter_git_blob_sha": "cde8aaeaf726382416a1b52300d9a9eb43034843",
-      "interpreter_size_bytes": 2145
+      "interpreter_git_blob_sha": "c7a3003236cc2435545eaa482c811ee722be8bf5",
+      "interpreter_size_bytes": 2314
     },
     {
       "name": "06_memory",
