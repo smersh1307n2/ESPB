@@ -6580,7 +6580,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     uint8_t phys_pool[13], alloc_count = 0, callee_saved_count = 0;
     if (out->call_count != 0) {
         out->reserve_a8 = 1u;
-        for (uint8_t p = 3; p <= 7; ++p) if (p != 6u) phys_pool[alloc_count++] = p;
+        /* CALL8 rotates caller a8-a15 into callee a0-a7. Only caller
+           a4-a7 map to callee a12-a15 (the preserved window); a3 maps to
+           callee a11 and is volatile. a6 remains reserved for Value[]. */
+        for (uint8_t p = 4; p <= 7; ++p) if (p != 6u) phys_pool[alloc_count++] = p;
         if (!reserve_a2_scratch) phys_pool[alloc_count++] = 2;
         callee_saved_count = alloc_count;
         if (!reserve_a8_scratch) phys_pool[alloc_count++] = 8;
