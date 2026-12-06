@@ -7655,9 +7655,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
 
-        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill)
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill) {
+            /*
+             * Spill bridges synchronize through Value[]. The legacy vcache
+             * must not retain dirty or stale copies across that boundary:
+             * flush it before importing the current SSA locations.
+             */
+            XTENSA_VCACHE_FLUSH();
             xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
                                       xtensa_nospill_map->ssa_current_index);
+        }
 
         if (xtensa_nospill_barrier) {
             if (xtensa_nospill_barrier_index == 0xFFFFu) { ctx.error = true; }
@@ -13531,9 +13538,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill &&
-            !ctx.error)
+            !ctx.error) {
+            /*
+             * VCACHE_FINISH may leave a result dirty when the legacy opcode
+             * path coalesces writes. Publish those writes before copying
+             * Value[] results back into the SSA spill/native locations.
+             */
+            XTENSA_VCACHE_FLUSH();
             xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
                                        xtensa_nospill_map->ssa_current_index);
+        }
 
         if (xtensa_nospill_barrier && !ctx.error) {
             XTENSA_VCACHE_FLUSH();
