@@ -8027,11 +8027,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             !xtensa_nospill_map->ssa_current_spill &&
             ((op >= 0x10u && op <= 0x13u) ||
              op == 0x18u || op == 0x19u ||
-             (op == 0xD6u &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rd) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rcond) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rtrue) &&
-              xtensa_nospill_reg_valid(xtensa_nospill_map, decoded_rfalse)))) {
+             (op == 0xD6u && last_off + 5u <= body->code_size &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 1u]) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u]) &&
+              xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 4u])))) {
             xtensa_nospill_barrier = false;
         }
 
