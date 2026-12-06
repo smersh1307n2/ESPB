@@ -1988,8 +1988,8 @@ static void emit_slli(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa)
 //   srai a8, a8, 24  => 808831 => bytes: 80 88 31
 //   srai a8, a9, 16  => 908031 => bytes: 90 80 31
 // Encoding:
-//   byte0 = ar << 4
-//   byte1 = (as << 4) | (sa & 0xF)
+//   byte0 = (as << 4)
+//   byte1 = (ar << 4) | (sa & 0xF)
 //   byte2 = ((sa >> 4) << 4) | 0x21
 static void emit_srai(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa) {
     if (sa > 31) {
