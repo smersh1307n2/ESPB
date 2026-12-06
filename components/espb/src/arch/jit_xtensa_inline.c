@@ -4801,7 +4801,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             (uint64_t)boundary_reload_lo | (uint64_t)boundary_reload_hi;
         uint64_t boundary_i64_mask =
             (uint64_t)boundary_save_hi | (uint64_t)boundary_reload_hi;
-        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
         if (has_call_boundary || has_helper_boundary) {
             boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
                                   (uint64_t)legacy_insn->read_hi;
