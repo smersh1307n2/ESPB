@@ -236,7 +236,7 @@ jobs:
             }
             END {
               if (cases!=9) {
-                printf "Expected 8 benchmark cases, found %d\n", cases > "/dev/stderr"
+                printf "Expected 9 benchmark cases, found %d\n", cases > "/dev/stderr"
                 failed=1
               }
               exit failed
