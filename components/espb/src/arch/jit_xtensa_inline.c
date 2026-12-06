@@ -5531,33 +5531,16 @@ static bool xtensa_try_ssa_allocate_map(
      */
     if (ready) {
         uint16_t per_value_failure = 0u;
-        bool per_value_barriers_supported = (legacy_map->barrier_count == 0u);
-        if (!per_value_barriers_supported && block_count == 1u &&
-            legacy_map->call_count == 0u &&
-            legacy_map->barrier_count <= 32u) {
-            per_value_barriers_supported = true;
-            for (uint16_t bi = 0; bi < legacy_map->barrier_count; ++bi) {
-                uint8_t barrier_opcode = 0xFFu;
-                for (uint16_t ii = 0; ii < instruction_count; ++ii) {
-                    if (legacy->insns[ii].offset == legacy_map->barrier_offsets[bi]) {
-                        barrier_opcode = legacy->insns[ii].decoded.opcode;
-                        break;
-                    }
-                }
-                const bool audited =
-                    barrier_opcode == 0x12u || barrier_opcode == 0x13u ||
-                    barrier_opcode == 0x18u || barrier_opcode == 0x19u ||
-                    barrier_opcode == 0x1Du || barrier_opcode == 0x40u ||
-                    barrier_opcode == 0x41u || barrier_opcode == 0x8Fu ||
-                    barrier_opcode == 0x9Bu || barrier_opcode == 0xD6u ||
-                    (barrier_opcode >= 0x70u && barrier_opcode <= 0x88u) ||
-                    (barrier_opcode >= 0xC0u && barrier_opcode <= 0xC9u);
-                if (!audited) {
-                    per_value_barriers_supported = false;
-                    break;
-                }
-            }
-        }
+        /*
+         * Keep the per-instruction physical map on the no-helper-boundary
+         * subset until the native Value[] save/reload bridge is validated
+         * against real Xtensa execution. The previous opcode-family allowlist
+         * admitted barrier-bearing functions that still faulted in QEMU.
+         * This is a correctness gate, not a permanent allocator limitation:
+         * leaf straight-line/CFG functions continue to use the SSA map.
+         */
+        const bool per_value_barriers_supported =
+            (legacy_map->barrier_count == 0u);
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
