@@ -171,6 +171,39 @@ jobs:
                   compatible_candidates.append(run)
           candidates = compatible_candidates
 
+          # A push starts this QEMU workflow and the translator workflow in
+          # parallel. If this commit changes the bytecode corpus, the previous
+          # translated artifact is intentionally incompatible; wait for the
+          # translator run for this exact SHA instead of silently testing the
+          # stale qemu_seed fallback.
+          if not candidates and not triggering_run and not requested:
+              import time
+              for attempt in range(30):
+                  payload = get_json(
+                      f"{api}/actions/runs?branch=ESPB_WORK&per_page=100"
+                  )
+                  exact = [
+                      run for run in payload.get("workflow_runs", [])
+                      if run.get("path") == ".github/workflows/translate_llvm_espb.yml"
+                      and run.get("head_branch") == "ESPB_WORK"
+                      and run.get("head_sha") == expected_source_sha
+                      and run.get("repository", {}).get("full_name", repository) == repository
+                  ]
+                  exact.sort(key=lambda run: run.get("created_at", ""), reverse=True)
+                  if exact and exact[0].get("status") == "completed":
+                      if exact[0].get("conclusion") != "success":
+                          reject(
+                              f"Translation for source SHA {expected_source_sha} "
+                              f"completed with {exact[0].get('conclusion')}."
+                          )
+                      candidates = [exact[0]]
+                      print(
+                          f"Using exact-SHA translation run {exact[0]['id']} "
+                          f"after waiting for parallel workflow."
+                      )
+                      break
+                  time.sleep(20)
+
           for run in candidates:
               try:
                   artifacts = get_json(run["artifacts_url"]).get("artifacts", [])
