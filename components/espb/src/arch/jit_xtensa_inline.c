@@ -3352,17 +3352,17 @@ typedef struct {
      */
     uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][138] */
     uint16_t *ssa_insn_spill_slots; /* [ssa_insn_count][64], NO_SPILL if resident */
-    uint8_t ssa_insn_read_lo[64], ssa_insn_read_hi[64];
-    uint8_t ssa_insn_write_lo[64], ssa_insn_write_hi[64];
-    uint8_t ssa_insn_operand_count[64], ssa_insn_result_count[64];
-    uint8_t ssa_insn_operand_regs[64][3], ssa_insn_result_regs[64][2];
-    uint8_t ssa_insn_operand_widths[64][3], ssa_insn_result_widths[64][2];
+    uint8_t ssa_insn_read_lo[128], ssa_insn_read_hi[128];
+    uint8_t ssa_insn_write_lo[128], ssa_insn_write_hi[128];
+    uint8_t ssa_insn_operand_count[128], ssa_insn_result_count[128];
+    uint8_t ssa_insn_operand_regs[128][3], ssa_insn_result_regs[128][2];
+    uint8_t ssa_insn_operand_widths[128][3], ssa_insn_result_widths[128][2];
     uint16_t ssa_entry_spill_slots[64];
     uint64_t ssa_entry_arg_mask;
     uint64_t ssa_entry_i64_mask;
     uint16_t ssa_spill_count;
     uint16_t ssa_frame_size;
-    uint16_t ssa_insn_offsets[64];
+    uint16_t ssa_insn_offsets[128];
     uint8_t ssa_insn_count;
     uint8_t ssa_current_index;
     uint8_t ssa_current_valid;
@@ -3774,8 +3774,8 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
 typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitIRBlock blocks[64];
-    uint8_t reachable_insns[8], leaders[8], phi_queued[64], processed[64];
-    uint16_t queue[64], insn_to_block[64], rpo_index[64], idom[64];
+    uint8_t reachable_insns[16], leaders[16], phi_queued[64], processed[64];
+    uint16_t queue[128], insn_to_block[128], rpo_index[64], idom[64];
     uint64_t def_mask[64], phi_mask[64];
     uint16_t phi_worklist[64];
     uint16_t phi_regs[256], current[64];
@@ -3783,8 +3783,8 @@ typedef struct {
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[256], frontier_marks[64];
     uint64_t use_masks[64], live_in_masks[64];
-    EspbJitIRInsn ir_insns[64];
-    EspbJitIRInsnSemantics semantics[64];
+    EspbJitIRInsn ir_insns[128];
+    EspbJitIRInsnSemantics semantics[128];
     EspbJitIRPhi phis[256];
     EspbJitIRPhiInput phi_inputs[512];
     EspbJitIRValue values[256];
@@ -3839,7 +3839,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 {
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
-        instruction_count > 64u || register_count == 0u || register_count > 64u ||
+        instruction_count > 128u || register_count == 0u || register_count > 64u ||
         ir->block_count == 0u || ir->block_count > 64u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
@@ -4903,7 +4903,7 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
-    if (instruction_count == 0u || instruction_count > 64u || max_reg > 63u) {
+    if (instruction_count == 0u || instruction_count > 128u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
@@ -4952,15 +4952,15 @@ static bool xtensa_try_ssa_allocate_map(
     }
 
     scratch->ws = (EspbJitIRBuildWorkspace){
-        .blocks = scratch->blocks, .block_capacity = instruction_count,
-        .instruction_capacity = 64u,
-        .reachable_insns_byte_capacity = 8u, .leaders_byte_capacity = 8u,
+        .blocks = scratch->blocks, .block_capacity = 64u,
+        .instruction_capacity = 128u,
+        .reachable_insns_byte_capacity = 16u, .leaders_byte_capacity = 16u,
         .queue_capacity = instruction_count,
         .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
-        .frontier_offset_capacity = (uint32_t)instruction_count + 1u,
+        .frontier_offset_capacity = 65u,
         .frontier_edge_capacity = 256u,
-        .frontier_cursor_capacity = instruction_count,
-        .frontier_mark_capacity = instruction_count,
+        .frontier_cursor_capacity = 64u,
+        .frontier_mark_capacity = 64u,
         .reachable_insns = scratch->reachable_insns,
         .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
         .processed = scratch->processed, .queue = scratch->queue,
@@ -6494,7 +6494,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
             out->reserve_a8 = 1u;
     }
-    if (count <= 64u && max_reg <= 63u) {
+    if (count <= 128u && max_reg <= 63u) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
             heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
@@ -6783,9 +6783,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-    if (count > 64u || max_reg >= 8u) {
+    if (count > 128u || max_reg >= 64u) {
         ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=%s insns=%u max_reg=%u",
-                 (unsigned)func_idx, count > 64u ? "insn_limit" : "vreg_limit",
+                 (unsigned)func_idx, count > 128u ? "insn_limit" : "vreg_limit",
                  (unsigned)count, (unsigned)max_reg);
     }
     heap_caps_free(scratch);
