@@ -3564,16 +3564,25 @@ static void xtensa_ssa_barrier_save_to_vregs(
 }
 
 static void xtensa_ssa_barrier_reload_from_vregs(
-    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+    XtensaJitContext *ctx, XtensaNoSpillMap *map,
+    uint8_t barrier_index, uint8_t reload_index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        !map->ssa_insn_phys_maps || index >= map->ssa_insn_count) return;
-    const uint64_t mask = map->ssa_insn_barrier_reload_mask[index];
-    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
+        !map->ssa_insn_phys_maps || barrier_index >= map->ssa_insn_count ||
+        reload_index >= map->ssa_insn_count) return;
+    /*
+     * The barrier instruction consumes the pre-instruction physical map,
+     * but helper results and live-through values must be restored into the
+     * post-instruction map. SSA allocation is allowed to change locations
+     * between adjacent instructions, so using barrier_index for both sides
+     * silently restores values into stale registers.
+     */
+    const uint64_t mask = map->ssa_insn_barrier_reload_mask[barrier_index];
+    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[barrier_index];
     const uint16_t *slots =
-        &map->ssa_insn_spill_slots[(size_t)index * 64u];
+        &map->ssa_insn_spill_slots[(size_t)reload_index * 64u];
     const uint8_t *phys =
-        &map->ssa_insn_phys_maps[(size_t)index * 138u];
+        &map->ssa_insn_phys_maps[(size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE];
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
@@ -13780,9 +13789,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             emit_l32i(&ctx, 11, 1, 8);
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_insn_phys_maps) {
-                xtensa_ssa_barrier_reload_from_vregs(
-                    &ctx, xtensa_nospill_map,
-                    xtensa_nospill_map->ssa_current_index);
+                const uint8_t barrier_index =
+                    xtensa_nospill_map->ssa_current_index;
+                const uint8_t reload_index =
+                    (uint8_t)(barrier_index + 1u);
+                if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
+                    ctx.error = true;
+                } else {
+                    xtensa_ssa_barrier_reload_from_vregs(
+                        &ctx, xtensa_nospill_map,
+                        barrier_index, reload_index);
+                }
             } else {
                 const uint8_t reload_lo = xtensa_nospill_map->barrier_reload_lo[xtensa_nospill_barrier_index];
                 const uint8_t reload_hi = xtensa_nospill_map->barrier_reload_hi[xtensa_nospill_barrier_index];
