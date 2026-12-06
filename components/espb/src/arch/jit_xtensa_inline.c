@@ -4911,7 +4911,7 @@ static bool xtensa_try_ssa_allocate_map(
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
-    const size_t out_value_count = (size_t)instruction_count * register_count;
+    const size_t out_value_count = (size_t)(instruction_count > 64u ? instruction_count : 64u) * register_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t),
@@ -4956,7 +4956,7 @@ static bool xtensa_try_ssa_allocate_map(
         .blocks = scratch->blocks, .block_capacity = 64u,
         .instruction_capacity = 128u,
         .reachable_insns_byte_capacity = 16u, .leaders_byte_capacity = 16u,
-        .queue_capacity = instruction_count,
+        .queue_capacity = 128u,
         .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
         .frontier_offset_capacity = 65u,
         .frontier_edge_capacity = 256u,
