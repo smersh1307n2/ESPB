@@ -3866,17 +3866,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x2000u;
         return false;
     }
-    /*
-     * Entry arguments exist at function entry even when their first use is
-     * much later. Keep their live ranges anchored at position zero so two
-     * distinct incoming values cannot be assigned one physical register
-     * merely because their first-use ranges do not overlap.
-     */
-    for (uint16_t v = 0; v < ir->value_count; ++v) {
-        if (!(ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) continue;
-        if (scratch->intervals[v].last > scratch->intervals[v].first)
-            scratch->intervals[v].first = 0u;
-    }
     (void)position_count;
 
     /*
