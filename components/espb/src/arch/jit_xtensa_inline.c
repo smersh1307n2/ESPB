@@ -3524,15 +3524,19 @@ static void xtensa_ssa_barrier_save_to_vregs(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        index >= map->ssa_insn_count) return;
+        !map->ssa_insn_phys_maps || index >= map->ssa_insn_count) return;
     const uint64_t mask = map->ssa_insn_barrier_save_mask[index];
     const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    const uint8_t *phys =
+        &map->ssa_insn_phys_maps[(size_t)index * 138u];
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
         const uint16_t slot = slots[r];
+        const uint8_t phys_lo = phys[r];
+        const uint8_t phys_hi = phys[64u + r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
@@ -3542,17 +3546,17 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
             }
         } else {
-            if (map->phys_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
                 ctx->error = true;
                 return;
             }
-            emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+            emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
-                if (map->phys_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
                     ctx->error = true;
                     return;
                 }
-                emit_s32i(ctx, map->phys_hi[r], 6u,
+                emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
             }
         }
@@ -3563,15 +3567,19 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        index >= map->ssa_insn_count) return;
+        !map->ssa_insn_phys_maps || index >= map->ssa_insn_count) return;
     const uint64_t mask = map->ssa_insn_barrier_reload_mask[index];
     const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    const uint8_t *phys =
+        &map->ssa_insn_phys_maps[(size_t)index * 138u];
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
         const uint16_t slot = slots[r];
+        const uint8_t phys_lo = phys[r];
+        const uint8_t phys_hi = phys[64u + r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
@@ -3581,17 +3589,17 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
             }
         } else {
-            if (map->phys_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
                 ctx->error = true;
                 return;
             }
-            emit_l32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+            emit_l32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
-                if (map->phys_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
                     ctx->error = true;
                     return;
                 }
-                emit_l32i(ctx, map->phys_hi[r], 6u,
+                emit_l32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
             }
         }
