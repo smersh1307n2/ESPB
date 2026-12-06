@@ -6400,7 +6400,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         in->write_hi |= (uint8_t)(1u << rd);
                     }
                 }
-                in->barrier = 1;
+                /* Native SSA SELECT.PTR consumes physical operands directly. The legacy
+                   Value[] path below still reads the synchronized vregs when SSA is off. */
                 break;
             case 0xFC: { /* Extended helper operations: Value[] barrier with exact vreg effects. */
                 if (pc >= end) XNS_RETURN_FALSE();
@@ -12292,7 +12293,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                if (xtensa_nospill_fastpath && (op == 0xBE || op == 0xBF) &&
+                if (xtensa_nospill_fastpath &&
+                    (op == 0xBE || op == 0xBF || op == 0xD6) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_cond) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, r_true) &&
@@ -12332,7 +12334,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 8, pc_lo);
                     const uint32_t br_true = emit_bnez_n_a8_placeholder(&ctx);
                     emit_mov_n(&ctx, pd_lo, pf_lo);
-                    if (op == 0xBF) {
+                    if (op == 0xBF || op == 0xD6) {
                         if (pd_hi >= 16u || pt_hi >= 16u ||
                             pf_hi >= 16u) { ctx.error = true; break; }
                         emit_mov_n(&ctx, pd_hi, pf_hi);
@@ -12342,7 +12344,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t j_end = emit_j_placeholder(&ctx);
                     const uint32_t true_pos = (uint32_t)ctx.offset;
                     emit_mov_n(&ctx, pd_lo, pt_lo);
-                    if (op == 0xBF) {
+                    if (op == 0xBF || op == 0xD6) {
                         emit_mov_n(&ctx, pd_hi, pt_hi);
                     } else if (pd_hi < 16u) {
                         emit_movi_n(&ctx, pd_hi, 0);
