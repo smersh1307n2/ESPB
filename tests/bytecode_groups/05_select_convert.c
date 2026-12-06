@@ -26,8 +26,8 @@ JIT_HOT static double select_f64(int condition, double a, double b)
 
 /*
  * Keep both pointer arguments live while the condition is normalized in the
- * same destination register. This exercises SELECT.PTR operand preservation
- * when its condition register aliases the result register.
+ * same destination register. The NULL false arm makes stale or clobbered
+ * pointer operands visible in both interpreter and JIT execution.
  */
 JIT_HOT static void *select_ptr(int condition, void *a, void *b)
 {
