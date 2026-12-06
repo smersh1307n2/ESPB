@@ -5597,6 +5597,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++;
                 int32_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 4;
+                if (imm < -2048 || imm > 2047) out->reserve_a8 = 1u;
                 if (rd < 8 && imm >= -2048 && imm <= 2047) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
@@ -5615,6 +5616,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 int64_t imm; memcpy(&imm, pc, sizeof(imm)); pc += 8;
                 const int32_t lo = (int32_t)(uint32_t)(uint64_t)imm;
                 const int32_t hi = (int32_t)(uint32_t)((uint64_t)imm >> 32);
+                if (lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
+                    out->reserve_a8 = 1u;
                 if (rd >= 8 || lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
                     in->barrier = 1;
                 if (rd < 8) {
@@ -7099,8 +7102,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_map->calls[ci].offset == off) { is_call_site = true; break; }
             }
             const bool audited_barrier =
-                (op == 0x12u || op == 0x13u || op == 0x19u || op == 0x1Du || op == 0xD6u) ||
-                (op >= 0x70u && op <= 0x88u) || op == 0x8Fu || (op >= 0xC0u && op <= 0xC9u);
+                (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u ||
+                 op == 0x1Du || op == 0x40u || op == 0x41u || op == 0x9Bu ||
+                 op == 0xD6u) ||
+                (op >= 0x70u && op <= 0x88u) || op == 0x8Fu ||
+                (op >= 0xC0u && op <= 0xC9u);
             if (!is_call_site && !audited_barrier) {
                 ESP_LOGI(TAG, "[NO_SPILL-BARRIER-REJECT] func=%u offset=%u opcode=0x%02x calls=%u barriers=%u",
                          (unsigned)func_idx, (unsigned)off, (unsigned)op,
@@ -8117,12 +8123,27 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 JIT_LOGD(TAG, "LDC.I32 rd=%u imm32=%u", rd, imm32);
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && (int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) {
-                    emit_movi(&ctx, xtensa_nospill_map->phys_lo[rd], (int16_t)(int32_t)imm32);
-                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)))
-                        emit_movi_n(&ctx,
-                            xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
-                    break;
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    ((int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047 ||
+                     xtensa_nospill_map->reserve_a8)) {
+                    const uint8_t pd = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    if (pd < 16u) {
+                        /*
+                         * emit_load_imm32 uses a8 as its literal scratch.
+                         * The parser reserves a8 for every large immediate,
+                         * so it cannot alias a live SSA value here.
+                         */
+                        emit_load_imm32(&ctx, &litpool, pd, imm32);
+                        if (rd < 8u &&
+                            (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
                 }
 
                 // Load imm32 into a8, keeping it in vcache when the next op consumes it.
@@ -8169,10 +8190,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint32_t lo = (uint32_t)(imm64 & 0xFFFFFFFFu);
                 uint32_t hi = (uint32_t)((imm64 >> 32) & 0xFFFFFFFFu);
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && (int32_t)lo >= -2048 && (int32_t)lo <= 2047 && (int32_t)hi >= -2048 && (int32_t)hi <= 2047) {
-                    emit_movi(&ctx, xtensa_nospill_map->phys_lo[rd], (int16_t)(int32_t)lo);
-                    emit_movi(&ctx, xtensa_nospill_map->phys_hi[rd], (int16_t)(int32_t)hi);
-                    break;
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    (((int32_t)lo >= -2048 && (int32_t)lo <= 2047 &&
+                      (int32_t)hi >= -2048 && (int32_t)hi <= 2047) ||
+                     xtensa_nospill_map->reserve_a8)) {
+                    const uint8_t pd_lo = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t pd_hi = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, true, rd);
+                    if (pd_lo < 16u && pd_hi < 16u) {
+                        emit_load_imm32(&ctx, &litpool, pd_lo, lo);
+                        emit_load_imm32(&ctx, &litpool, pd_hi, hi);
+                        break;
+                    }
                 }
 
                 uint16_t off = (uint16_t)(rd * 8);
