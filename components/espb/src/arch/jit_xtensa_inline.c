@@ -3352,6 +3352,9 @@ typedef struct {
     uint16_t *ssa_insn_spill_slots; /* [ssa_insn_count][64], NO_SPILL if resident */
     uint8_t ssa_insn_read_lo[192], ssa_insn_read_hi[192];
     uint8_t ssa_insn_write_lo[192], ssa_insn_write_hi[192];
+    uint64_t ssa_insn_barrier_save_mask[192];
+    uint64_t ssa_insn_barrier_reload_mask[192];
+    uint64_t ssa_insn_barrier_i64_mask[192];
     uint8_t ssa_insn_operand_count[192], ssa_insn_result_count[192];
     uint8_t ssa_insn_operand_regs[192][3], ssa_insn_result_regs[192][2];
     uint8_t ssa_insn_operand_widths[192][3], ssa_insn_result_widths[192][2];
@@ -3512,6 +3515,84 @@ static void xtensa_ssa_spill_stage_out(
                 map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS) {
                 emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
                 emit_mov_n(ctx, map->phys_hi[r], 2u);
+            }
+        }
+    }
+}
+
+static void xtensa_ssa_barrier_save_to_vregs(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+        index >= map->ssa_insn_count) return;
+    const uint64_t mask = map->ssa_insn_barrier_save_mask[index];
+    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
+    const uint16_t *slots =
+        &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
+        const uint64_t bit = UINT64_C(1) << r;
+        if (!(mask & bit)) continue;
+        const uint16_t slot = slots[r];
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + slot * 8u);
+            emit_l32i(ctx, 2u, 1u, off);
+            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+            if (i64_mask & bit) {
+                emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+            }
+        } else {
+            if (map->phys_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                ctx->error = true;
+                return;
+            }
+            emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+            if (i64_mask & bit) {
+                if (map->phys_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                    ctx->error = true;
+                    return;
+                }
+                emit_s32i(ctx, map->phys_hi[r], 6u,
+                          (uint16_t)(r * 8u + 4u));
+            }
+        }
+    }
+}
+
+static void xtensa_ssa_barrier_reload_from_vregs(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+        index >= map->ssa_insn_count) return;
+    const uint64_t mask = map->ssa_insn_barrier_reload_mask[index];
+    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
+    const uint16_t *slots =
+        &map->ssa_insn_spill_slots[(size_t)index * 64u];
+    for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
+        const uint64_t bit = UINT64_C(1) << r;
+        if (!(mask & bit)) continue;
+        const uint16_t slot = slots[r];
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + slot * 8u);
+            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+            emit_s32i(ctx, 2u, 1u, off);
+            if (i64_mask & bit) {
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            }
+        } else {
+            if (map->phys_lo[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                ctx->error = true;
+                return;
+            }
+            emit_l32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
+            if (i64_mask & bit) {
+                if (map->phys_hi[r] == ESPB_XTENSA_SSA_NO_PHYS) {
+                    ctx->error = true;
+                    return;
+                }
+                emit_l32i(ctx, map->phys_hi[r], 6u,
+                          (uint16_t)(r * 8u + 4u));
             }
         }
     }
@@ -4696,13 +4777,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t boundary_save_lo = 0u, boundary_save_hi = 0u;
         uint8_t boundary_reload_lo = 0u, boundary_reload_hi = 0u;
         bool has_call_boundary = false;
-        for (uint8_t c = 0; c < map->call_count; ++c) {
-            if (map->calls[c].offset != legacy->insns[i].offset) continue;
+        for (uint8_t cidx = 0; cidx < map->call_count; ++cidx) {
+            if (map->calls[cidx].offset != legacy->insns[i].offset) continue;
             has_call_boundary = true;
-            boundary_save_lo |= map->calls[c].save_lo;
-            boundary_save_hi |= map->calls[c].save_hi;
-            boundary_reload_lo |= map->calls[c].reload_lo;
-            boundary_reload_hi |= map->calls[c].reload_hi;
+            boundary_save_lo |= map->calls[cidx].save_lo;
+            boundary_save_hi |= map->calls[cidx].save_hi;
+            boundary_reload_lo |= map->calls[cidx].reload_lo;
+            boundary_reload_hi |= map->calls[cidx].reload_hi;
         }
         bool has_helper_boundary = false;
         for (uint16_t bi = 0; bi < map->barrier_count; ++bi) {
@@ -4713,25 +4794,95 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             boundary_reload_lo |= map->barrier_reload_lo[bi];
             boundary_reload_hi |= map->barrier_reload_hi[bi];
         }
-        const uint8_t implicit_read_lo =
-            (has_call_boundary || has_helper_boundary)
-                ? legacy->insns[i].read_lo : 0u;
-        const uint8_t implicit_read_hi =
-            (has_call_boundary || has_helper_boundary)
-                ? legacy->insns[i].read_hi : 0u;
-        const uint8_t boundary_lo =
-            (uint8_t)(boundary_save_lo | boundary_reload_lo |
-                      implicit_read_lo);
-        const uint8_t boundary_hi =
-            (uint8_t)(boundary_save_hi | boundary_reload_hi |
-                      implicit_read_hi);
-        for (uint8_t r = 0; r < register_count && r < 8u && valid; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (!((boundary_lo | boundary_hi) & bit)) continue;
+
+        uint64_t boundary_save_mask =
+            (uint64_t)boundary_save_lo | (uint64_t)boundary_save_hi;
+        uint64_t boundary_reload_mask =
+            (uint64_t)boundary_reload_lo | (uint64_t)boundary_reload_hi;
+        uint64_t boundary_i64_mask =
+            (uint64_t)boundary_save_hi | (uint64_t)boundary_reload_hi;
+        const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+        boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
+                              (uint64_t)legacy_insn->read_hi;
+        boundary_reload_mask |= (uint64_t)legacy_insn->write_lo |
+                                (uint64_t)legacy_insn->write_hi;
+        boundary_i64_mask |= (uint64_t)legacy_insn->read_hi |
+                             (uint64_t)legacy_insn->write_hi;
+
+        const uint16_t boundary_block = scratch->insn_to_block[i];
+        if ((has_call_boundary || has_helper_boundary) &&
+            boundary_block != ESPB_JIT_IR_NO_BLOCK &&
+            boundary_block < ir->block_count) {
+            const EspbJitIRBlock *bb = &ir->blocks[boundary_block];
+            const uint32_t pos = scratch->block_positions[boundary_block] +
+                1u + (uint32_t)(i - bb->first_insn);
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->intervals[v].first < pos &&
+                    scratch->intervals[v].last > pos) {
+                    const uint8_t reg = scratch->value_reg[v];
+                    if (reg >= register_count || reg >= 64u) {
+                        if (out_failure_detail)
+                            *out_failure_detail = (uint16_t)(0x7200u | i);
+                        valid = false;
+                        break;
+                    }
+                    const uint64_t bit = UINT64_C(1) << reg;
+                    boundary_save_mask |= bit;
+                    boundary_reload_mask |= bit;
+                    if (scratch->intervals[v].width == 64u)
+                        boundary_i64_mask |= bit;
+                }
+            }
+            for (uint8_t oi = 0; oi < d->operand_count && valid; ++oi) {
+                const uint8_t reg = d->operand_reg[oi];
+                if (reg >= register_count || reg >= 64u) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7220u | i);
+                    valid = false;
+                    break;
+                }
+                const uint64_t bit = UINT64_C(1) << reg;
+                boundary_save_mask |= bit;
+                if (d->operand_width[oi] == 64u) boundary_i64_mask |= bit;
+            }
+            for (uint8_t ri = 0; ri < d->result_count && valid; ++ri) {
+                const uint8_t reg = d->result_reg[ri];
+                if (reg >= register_count || reg >= 64u) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7230u | i);
+                    valid = false;
+                    break;
+                }
+                const uint64_t bit = UINT64_C(1) << reg;
+                boundary_reload_mask |= bit;
+                if (d->result_width[ri] == 64u) boundary_i64_mask |= bit;
+            }
+        }
+        if (!valid) break;
+
+        if (has_helper_boundary || has_call_boundary) {
+            map->ssa_insn_barrier_save_mask[i] = boundary_save_mask;
+            map->ssa_insn_barrier_reload_mask[i] = boundary_reload_mask;
+            map->ssa_insn_barrier_i64_mask[i] = boundary_i64_mask;
+        }
+
+        const uint64_t boundary_mask =
+            boundary_save_mask | boundary_reload_mask;
+        for (uint8_t r = 0; r < register_count && valid; ++r) {
+            const uint64_t bit = UINT64_C(1) << r;
+            if (!(boundary_mask & bit)) continue;
+            const bool needs_hi = (boundary_i64_mask & bit) != 0u;
             if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
-                ((boundary_hi & bit) &&
-                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
-                const uint16_t boundary_block = scratch->insn_to_block[i];
+                (needs_hi && hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
+                if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL) {
+                    if (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+                        hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS) {
+                        if (out_failure_detail)
+                            *out_failure_detail = (uint16_t)(0x7210u | i);
+                        valid = false;
+                    }
+                    continue;
+                }
                 if (boundary_block == ESPB_JIT_IR_NO_BLOCK ||
                     boundary_block >= ir->block_count) {
                     if (out_failure_detail)
@@ -4764,7 +4915,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         value->def_insn != ESPB_JIT_IR_NO_VALUE &&
                         value->def_insn >= i)
                         continue;
-
                     const uint32_t order =
                         value->def_insn == ESPB_JIT_IR_NO_VALUE
                             ? 0u : (uint32_t)value->def_insn + 1u;
@@ -4816,8 +4966,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     hi_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
                     continue;
                 }
-                if (((boundary_hi & bit) &&
-                     hi == ESPB_XTENSA_SSA_NO_PHYS) ||
+                if ((needs_hi && hi == ESPB_XTENSA_SSA_NO_PHYS) ||
                     reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL ||
                     (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
                      lo_map[r] != lo) ||
@@ -5286,7 +5435,8 @@ static bool xtensa_try_ssa_allocate_map(
         uint16_t per_value_failure = 0u;
         bool per_value_barriers_supported = (legacy_map->barrier_count == 0u);
         if (!per_value_barriers_supported && block_count == 1u &&
-            legacy_map->call_count == 0u && max_reg <= 7u) {
+            legacy_map->call_count == 0u &&
+            legacy_map->barrier_count <= 32u) {
             per_value_barriers_supported = true;
             for (uint16_t bi = 0; bi < legacy_map->barrier_count; ++bi) {
                 uint8_t barrier_opcode = 0xFFu;
@@ -5296,10 +5446,15 @@ static bool xtensa_try_ssa_allocate_map(
                         break;
                     }
                 }
-                if (barrier_opcode != 0x18u &&
-                    barrier_opcode != 0x76u && barrier_opcode != 0x85u &&
-                    barrier_opcode != 0x8Fu &&
-                    barrier_opcode != 0xC0u && barrier_opcode != 0xD6u) {
+                const bool audited =
+                    barrier_opcode == 0x12u || barrier_opcode == 0x13u ||
+                    barrier_opcode == 0x18u || barrier_opcode == 0x19u ||
+                    barrier_opcode == 0x1Du || barrier_opcode == 0x40u ||
+                    barrier_opcode == 0x41u || barrier_opcode == 0x8Fu ||
+                    barrier_opcode == 0x9Bu || barrier_opcode == 0xD6u ||
+                    (barrier_opcode >= 0x70u && barrier_opcode <= 0x88u) ||
+                    (barrier_opcode >= 0xC0u && barrier_opcode <= 0xC9u);
+                if (!audited) {
                     per_value_barriers_supported = false;
                     break;
                 }
@@ -7726,8 +7881,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         if (xtensa_nospill_barrier) {
-            if (xtensa_nospill_barrier_index == 0xFFFFu) { ctx.error = true; }
-            else {
+            if (xtensa_nospill_barrier_index == 0xFFFFu) {
+                ctx.error = true;
+            } else if (xtensa_nospill_map->ssa_current_valid &&
+                       xtensa_nospill_map->ssa_insn_phys_maps) {
+                XTENSA_VCACHE_FLUSH();
+                xtensa_ssa_barrier_save_to_vregs(
+                    &ctx, xtensa_nospill_map,
+                    xtensa_nospill_map->ssa_current_index);
+                emit_l32i(&ctx, 11, 1, 8);
+            } else {
                 const uint8_t save_lo = xtensa_nospill_map->barrier_save_lo[xtensa_nospill_barrier_index];
                 const uint8_t save_hi = xtensa_nospill_map->barrier_save_hi[xtensa_nospill_barrier_index];
                 for (uint8_t r = 0; r < 8; ++r) {
@@ -13604,16 +13767,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_barrier && !ctx.error) {
             XTENSA_VCACHE_FLUSH();
             emit_l32i(&ctx, 11, 1, 8);
-            const uint8_t reload_lo = xtensa_nospill_map->barrier_reload_lo[xtensa_nospill_barrier_index];
-            const uint8_t reload_hi = xtensa_nospill_map->barrier_reload_hi[xtensa_nospill_barrier_index];
-            for (uint8_t r = 0; r < 8; ++r) {
-                const uint8_t bit = (uint8_t)(1u << r);
-                if ((reload_lo & bit) &&
-                    xtensa_nospill_map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                    emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                if ((reload_hi & bit) &&
-                    xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                    emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+            if (xtensa_nospill_map->ssa_current_valid &&
+                xtensa_nospill_map->ssa_insn_phys_maps) {
+                xtensa_ssa_barrier_reload_from_vregs(
+                    &ctx, xtensa_nospill_map,
+                    xtensa_nospill_map->ssa_current_index);
+            } else {
+                const uint8_t reload_lo = xtensa_nospill_map->barrier_reload_lo[xtensa_nospill_barrier_index];
+                const uint8_t reload_hi = xtensa_nospill_map->barrier_reload_hi[xtensa_nospill_barrier_index];
+                for (uint8_t r = 0; r < 8; ++r) {
+                    const uint8_t bit = (uint8_t)(1u << r);
+                    if ((reload_lo & bit) &&
+                        xtensa_nospill_map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
+                    if ((reload_hi & bit) &&
+                        xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                }
             }
         }
 #if ESPB_JIT_DEBUG
