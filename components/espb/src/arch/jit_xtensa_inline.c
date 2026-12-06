@@ -11865,8 +11865,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            frame while its outgoing window/Value[] area overlaps the
                            caller's live frame. Keep recursion on the ABI-safe dispatcher
                            until recursive frame ownership is explicitly modelled. */
-                        const bool direct_self_recursive =
-                            local_func_idx + call_module->num_imported_funcs == func_idx;
+                        const bool direct_self_recursive = (direct_callee == body);
                         if (!direct_entry && direct_self_recursive)
                             direct_entry = buffer;
                         direct_candidate = direct_types_supported && direct_callee_nospill &&
