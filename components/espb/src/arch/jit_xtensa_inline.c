@@ -7909,6 +7909,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
 
+        /*
+         * Some legacy "barriers" only mean that the old eight-vreg map could
+         * not represent a high virtual register. With a complete per-value
+         * SSA map and no spills, these opcodes execute directly in their
+         * assigned physical registers and do not touch Value[] or clobber
+         * native registers. Round-tripping them through Value[] would reload
+         * stale words over freshly produced SSA values (notably LDC.I32 r8+).
+         */
+        if (xtensa_nospill_barrier &&
+            xtensa_nospill_map->ssa_current_valid &&
+            !xtensa_nospill_map->ssa_current_spill &&
+            ((op >= 0x10u && op <= 0x13u) ||
+             op == 0x18u || op == 0x19u)) {
+            xtensa_nospill_barrier = false;
+        }
+
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill) {
             /*
              * Spill bridges synchronize through Value[]. The legacy vcache
