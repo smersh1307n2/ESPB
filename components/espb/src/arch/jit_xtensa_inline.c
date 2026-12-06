@@ -7100,7 +7100,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
             const bool audited_barrier =
                 (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u ||
-                 op == 0x1Du || op == 0x40u || op == 0x41u || op == 0xD6u) ||
+                 op == 0x1Du || op == 0x40u || op == 0x41u || op == 0x9Bu ||
+                 op == 0xD6u) ||
                 (op >= 0x70u && op <= 0x88u) || op == 0x8Fu ||
                 (op >= 0xC0u && op <= 0xC9u);
             if (!is_call_site && !audited_barrier) {
