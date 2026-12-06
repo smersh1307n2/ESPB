@@ -6580,8 +6580,22 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         const uint16_t off = insns[ci].offset;
         const uint8_t op = body->code[off];
         if (op == 0x31 || op == 0x50 || op == 0x51 ||
-            op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
+            op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB ||
+            op == 0x1C) {
             out->reserve_a8 = 1u;
+        } else if (op == 0x18 && (uint32_t)off + 5u <= code_size) {
+            int32_t imm32;
+            memcpy(&imm32, &body->code[off + 1u], sizeof(imm32));
+            if (imm32 < -2048 || imm32 > 2047)
+                out->reserve_a8 = 1u;
+        } else if (op == 0x19 && (uint32_t)off + 9u <= code_size) {
+            uint64_t imm64;
+            memcpy(&imm64, &body->code[off + 1u], sizeof(imm64));
+            const int32_t lo = (int32_t)(uint32_t)imm64;
+            const int32_t hi = (int32_t)(uint32_t)(imm64 >> 32);
+            if (lo < -2048 || lo > 2047 || hi < -2048 || hi > 2047)
+                out->reserve_a8 = 1u;
+        }
     }
     if (count > 128u) {
         ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=insn_limit insns=%u max_reg=%u code_bytes=%u",
