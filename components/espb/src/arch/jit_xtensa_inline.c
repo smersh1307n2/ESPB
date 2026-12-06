@@ -8125,7 +8125,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
-                    ((int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047 ||
+                    (((int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) ||
                      xtensa_nospill_map->reserve_a8)) {
                     const uint8_t pd = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, false, rd);
