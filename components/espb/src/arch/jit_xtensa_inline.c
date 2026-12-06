@@ -7607,7 +7607,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u v1=%u/%u v2=%u/%u v3=%u/%u v4=%u/%u v5=%u/%u",
                          (unsigned)func_idx, (unsigned)body->code_size,
                          (unsigned)last_off, (unsigned)b0,
-                         (unsigned)b1, (unsigned)b2, (unsigned)b3,
+                         (unsigned)b0, (unsigned)b1, (unsigned)b2, (unsigned)b3,
                          (unsigned)xtensa_nospill_map->ssa_current_index,
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
                          (unsigned)xtensa_nospill_map->phys_lo[0], (unsigned)xtensa_nospill_map->phys_hi[0],
