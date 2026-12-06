@@ -7624,9 +7624,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             const bool trace_bits = (func_idx == 3u &&
                 body->header.num_virtual_regs <= 16u && body->code_size <= 512u);
             const bool trace_chain_tail = (func_idx == 2u &&
-                body->code_size > 100u &&
+                body->code_size > 256u &&
                 (uint32_t)last_off + 32u >= body->code_size);
-            if (trace_bits || trace_chain_tail) {
+            const bool trace_loop = (func_idx == 2u &&
+                body->header.num_virtual_regs <= 16u && body->code_size <= 256u);
+            if (trace_bits || trace_chain_tail || trace_loop) {
                 const uint8_t *bc = &body->code[last_off];
                 const uint8_t b0 = bc[0];
                 const uint8_t b1 = (last_off + 1u < body->code_size) ? bc[1] : 0xFFu;
