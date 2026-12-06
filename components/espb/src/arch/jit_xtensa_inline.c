@@ -6567,6 +6567,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
             out->reserve_a8 = 1u;
     }
+    if (count > 128u) {
+        ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=insn_limit insns=%u max_reg=%u code_bytes=%u",
+                 (unsigned)func_idx, (unsigned)count, (unsigned)max_reg,
+                 (unsigned)code_size);
+    }
     if (count <= 128u && max_reg <= 63u) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
             heap_caps_free(scratch);
@@ -7588,8 +7593,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
-            if (func_idx == 4u && body->header.max_reg_used <= 5u &&
-                body->code_size <= 64u) {
+            const bool trace_bits = (func_idx == 4u &&
+                body->header.max_reg_used <= 5u && body->code_size <= 64u);
+            const bool trace_chain_tail = (func_idx == 6u &&
+                body->header.max_reg_used <= 40u && body->code_size > 200u &&
+                (uint32_t)last_off + 32u >= body->code_size);
+            if (trace_bits || trace_chain_tail) {
                 const uint8_t *bc = &body->code[last_off];
                 const uint8_t b0 = bc[0];
                 const uint8_t b1 = (last_off + 1u < body->code_size) ? bc[1] : 0xFFu;
