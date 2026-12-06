@@ -106,7 +106,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok = ok_select && ok_pointer && ok_converted &&
                    ok_truncated && ok_extended && ok_signed &&
                    ok_s8_shift && ok_s16_shift && ok_s32_sign;
-    printf("[ESPB_DETAIL] select=%d pointer=%d converted=%d trunc=%d extend=%d sign=%d\\n",
+    printf("[ESPB_SELECT_VALUES] i32=%ld i64=%lld f32=%f f64=%f ptr_match=%d selected=%p expected=%p\\n", (long)i32, (long long)i64, (double)f32, f64, selected_ptr == (void *)text, selected_ptr, (void *)text);\n    printf("[ESPB_DETAIL] select=%d pointer=%d converted=%d trunc=%d extend=%d sign=%d\\n",
            ok_select, ok_pointer, ok_converted, ok_truncated, ok_extended, ok_signed);
     printf("[ESPB_DETAIL] sext_flags=%d,%d,%d\\n",
            ok_s8_shift, ok_s16_shift, ok_s32_sign);
