@@ -6526,6 +6526,22 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 
     xtensa_try_detect_hardware_loop(body, count, insns,
                                     low_live_in, low_live_out, call_hi_live_out, out);
+    bool unsupported_backedge = false;
+    for (uint16_t i = 0; i < count; ++i) {
+        if (!XNS_BIT_TEST(reachable, i)) continue;
+        const XtensaNoSpillInsn *in = &insns[i];
+        if ((in->decoded.branch_kind == 1u || in->decoded.branch_kind == 2u) &&
+            in->target_offset <= in->offset &&
+            (!out->loop.enabled || in->offset != out->loop.backedge_off)) {
+            unsupported_backedge = true;
+            break;
+        }
+    }
+    if (unsupported_backedge) {
+        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa unrecognized loop backedge func=%u",
+                 (unsigned)func_idx);
+        XNS_RETURN_FALSE();
+    }
 
     /* Barriers round-trip only values read by the operation or live across it. */
     for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
