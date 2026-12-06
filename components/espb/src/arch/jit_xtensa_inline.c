@@ -694,7 +694,8 @@ static void espb_jit_xtensa_select(Value* v_regs, uint8_t rd, uint8_t r_cond, ui
     const uintptr_t true_ptr = (uintptr_t)V_PTR(v_regs[r_true]);
     const uintptr_t false_ptr = (uintptr_t)V_PTR(v_regs[r_false]);
     const uintptr_t selected_ptr = condition ? true_ptr : false_ptr;
-    ESP_LOGI(TAG, "[SELECT-PTR-HELPER] rd=%u cond_reg=%u cond=%u true_reg=%u true=%p false_reg=%u false=%p selected=%p",
+    ESP_LOGI(TAG, "[SELECT-PTR-HELPER] vregs=%p v0=%016llx rd=%u cond_reg=%u cond=%u true_reg=%u true=%p false_reg=%u false=%p selected=%p",
+             (void*)v_regs, (unsigned long long)V_U64(v_regs[0]),
              (unsigned)rd, (unsigned)r_cond, (unsigned)condition,
              (unsigned)r_true, (void *)true_ptr,
              (unsigned)r_false, (void *)false_ptr, (void *)selected_ptr);
