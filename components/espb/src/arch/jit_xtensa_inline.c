@@ -5839,18 +5839,31 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
                 break;
             case 0x42: /* MUL.I32.IMM8 */
-            case 0x43: /* DIVS.I32.IMM8 */
-            case 0x44: /* DIVU.I32.IMM8 */
-            case 0x45: /* REMS.I32.IMM8 */
-            case 0x46: /* REMU.I32.IMM8 */
             case 0x49: /* AND.I32.IMM8 */
             case 0x4A: /* OR.I32.IMM8 */
             case 0x4B: /* XOR.I32.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
+                /* These are native ALU operations, not helper barriers. Their
+                   I32 result clears the high word through high_clear_mask.
+                   Keep v_regs synchronization only for non-native vregs. */
+                if (rd >= 8 || r1 >= 8) in->barrier = 1;
+                break;
+            case 0x43: /* DIVS.I32.IMM8 */
+            case 0x44: /* DIVU.I32.IMM8 */
+            case 0x45: /* REMS.I32.IMM8 */
+            case 0x46: /* REMU.I32.IMM8 */
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); in->i32_write |= (uint8_t)(1u << rd); }
-                in->barrier = 1;
+                in->barrier = 1; /* helper ABI clobbers native registers */
                 break;
             case 0xBD: /* INTTOPTR */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
@@ -6637,6 +6650,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             reserve_a2_scratch = true;
         if (op == 0x2E || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
             reserve_a9_scratch = true;
+        if (op == 0x49 || op == 0x4A || op == 0x4B) {
+            /* Immediate bitwise lowering materializes its constant in a9. */
+            reserve_a9_scratch = true;
+        }
         if (op == 0x42 && off + 3u < code_size) {
             const int8_t imm8 = (int8_t)body->code[off + 3u];
             const bool fast_mul = (imm8 == 0 || imm8 == 1 || imm8 == -1 ||
