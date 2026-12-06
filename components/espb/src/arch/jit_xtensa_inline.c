@@ -4172,6 +4172,32 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         heap_caps_free(group_mem);
     }
 
+    /*
+     * Direct arithmetic emitters can keep vregs above the legacy 0..7
+     * Value[] window in physical registers. The spill bridge still stages
+     * only that legacy window, so reject this optional map if such a function
+     * also needs spills; the established emitter remains the safe fallback.
+     */
+    if (spill_count != 0u) {
+        bool has_high_vreg = false;
+        for (uint16_t i = 0; i < instruction_count && !has_high_vreg; ++i) {
+            const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
+            for (uint8_t op = 0; op < decoded->operand_count; ++op) {
+                if (decoded->operand_reg[op] >= 8u) {
+                    has_high_vreg = true;
+                    break;
+                }
+            }
+            for (uint8_t result = 0; result < decoded->result_count && !has_high_vreg; ++result) {
+                if (decoded->result_reg[result] >= 8u) has_high_vreg = true;
+            }
+        }
+        if (has_high_vreg) {
+            if (out_failure_detail) *out_failure_detail = 0x4400u;
+            return false;
+        }
+    }
+
     bool allocation_valid = true;
     if (allocated_with_group_graph) {
         for (uint16_t v = 0; v < ir->value_count; ++v) {
@@ -5593,8 +5619,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
                 if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
-                if (rd >= 8 || r1 >= 8 || r2 >= 8) in->barrier = 1;
-                if (rd < 8 && op >= 0x2B && op <= 0x2D) { in->write_hi |= (uint8_t)(1u << rd); in->barrier = 1; }
+                if (op >= 0xC0 && (rd >= 8 || r1 >= 8 || r2 >= 8)) in->barrier = 1;
+                if (rd < 8 && op >= 0x2B && op <= 0x2D)
+                    in->write_hi |= (uint8_t)(1u << rd);
                 /* Aliasing comparisons use the Value[] lowering. Round-trip
                    mapped operands before the operation and reload live-outs after. */
                 if ((op >= 0xC0 && op <= 0xC9) && (rd == r1 || rd == r2)) in->barrier = 1;
@@ -5637,7 +5664,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                if (rd >= 8 || r1 >= 8 || r2 >= 8) in->barrier = 1;
+                if (op != 0x30 && (rd >= 8 || r1 >= 8 || r2 >= 8)) in->barrier = 1;
                 break;
             case 0x32: /* MUL.I64 */
             case 0x33: /* DIVS.I64 */
@@ -5665,7 +5692,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                if (rd >= 8 || r1 >= 8 || r2 >= 8) in->barrier = 1;
+                /* AND/OR/XOR have direct SSA physical-register emitters. */
                 break;
             case 0x50: /* ADD.I64.IMM8 */
             case 0x51: /* SUB.I64.IMM8 */
