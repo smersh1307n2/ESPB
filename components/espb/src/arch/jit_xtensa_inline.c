@@ -4932,6 +4932,20 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
+    /*
+     * CALL sites and Value[] barriers currently share two independent
+     * synchronization protocols in the emitter. Until their ordering is
+     * unified, selecting both in one SSA map can leave the CALL8 window or
+     * the caller's live Value[] view incoherent. Keep this combination on
+     * the verified compatibility path; call-only and barrier-only functions
+     * remain eligible for native SSA allocation.
+     */
+    if (legacy_map->call_count != 0u && legacy_map->barrier_count != 0u) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa mixed call/barrier path func=%u calls=%u barriers=%u",
+                 (unsigned)func_idx, (unsigned)legacy_map->call_count,
+                 (unsigned)legacy_map->barrier_count);
+        return false;
+    }
     if (instruction_count == 0u || instruction_count > 128u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
