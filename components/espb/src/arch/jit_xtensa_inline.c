@@ -6029,7 +6029,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                /* AND/OR/XOR have direct SSA physical-register emitters. */
+                /* AND/OR/XOR have direct SSA physical-register emitters.
+                   Keep XOR.I64 on the compatibility path for now: the paired
+                   call-pressure test exposed a wrong 64-bit value when this
+                   lowering is used as a JIT callee. */
+                if (op == 0x3A) in->barrier = 1u;
                 break;
             case 0x50: /* ADD.I64.IMM8 */
             case 0x51: /* SUB.I64.IMM8 */
