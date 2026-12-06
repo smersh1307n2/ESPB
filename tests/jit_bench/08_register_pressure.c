@@ -21,13 +21,18 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
     uint32_t a10 = seed + 0xb789u, a11 = seed ^ 0xc9abu;
 
     for (uint32_t i = 0; i < iterations; ++i) {
-        a0 += (a7 ^ i) + 3u;  a1 = (a1 << 3) | (a1 >> 29); a1 += a8;
-        a2 ^= a9 + i;         a3 += (a10 ^ (i * 5u));
-        a4 = (a4 << 5) | (a4 >> 27); a4 ^= a11;
-        a5 += a0 ^ (i + 7u);  a6 ^= a1 + (i * 3u);
-        a7 += a2 ^ (i << 1);  a8 ^= a3 + i;
-        a9 += a4 ^ (i + 11u); a10 = (a10 << 7) | (a10 >> 25); a10 += a5;
-        a11 ^= a6 + (i * 13u);
+        a0 += (a7 ^ i) + 3u;
+        a1 ^= a8 + a0;
+        a2 += a9 ^ (i + 5u);
+        a3 ^= a10 + a2;
+        a4 += a11 ^ (i + 7u);
+        a5 ^= a0 + a4;
+        a6 += a1 ^ (i + 11u);
+        a7 ^= a2 + a6;
+        a8 += a3 ^ (i + 13u);
+        a9 ^= a4 + a8;
+        a10 += a5 ^ (i + 17u);
+        a11 ^= a6 + a10;
     }
 
     uint64_t checksum = (uint64_t)(a0 ^ a3 ^ a6 ^ a9);
