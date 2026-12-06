@@ -834,12 +834,15 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 #if defined(__XTENSA__)
             __asm__ volatile("mov %0, a1" : "=a"(call_sp));
 #endif
-            ESP_LOGI(TAG, "[CALL-ARGS] func=5 caller=%p a0=%016llx a1=%016llx a2=%016llx callee=%p sp=%p",
+            ESP_LOGI(TAG, "[CALL-ARGS] func=5 caller=%p a0=%016llx a1=%016llx a2=%016llx callee=%p sp=%p c0=%016llx c1=%016llx c2=%016llx",
                      (void*)v_regs,
                      (unsigned long long)V_U64(v_regs[0]),
                      (unsigned long long)V_U64(v_regs[1]),
                      (unsigned long long)V_U64(v_regs[2]),
-                     (void*)callee_regs, (void*)call_sp);
+                     (void*)callee_regs, (void*)call_sp,
+                     (unsigned long long)V_U64(callee_regs[0]),
+                     (unsigned long long)V_U64(callee_regs[1]),
+                     (unsigned long long)V_U64(callee_regs[2]));
         }
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
