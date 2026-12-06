@@ -8077,7 +8077,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_ssa_barrier_save_to_vregs(
                     &ctx, xtensa_nospill_map,
                     xtensa_nospill_map->ssa_current_index);
-                emit_l32i(&ctx, 11, 1, 8);
+                emit_mov_n(&ctx, 11, 6);
             } else {
                 const uint8_t save_lo = xtensa_nospill_map->barrier_save_lo[xtensa_nospill_barrier_index];
                 const uint8_t save_hi = xtensa_nospill_map->barrier_save_hi[xtensa_nospill_barrier_index];
@@ -8090,7 +8090,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                 }
-                emit_l32i(&ctx, 11, 1, 8);
+                emit_mov_n(&ctx, 11, 6);
             }
         }
 #if ESPB_JIT_DEBUG
@@ -12306,8 +12306,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * to discard any cached pre-SELECT copy of rd.
                      */
                     XTENSA_VCACHE_FLUSH();
-                    // a10 = v_regs
-                    emit_l32i(&ctx, 10, 1, 8);
+                    // a10 = stable v_regs base (a6), including frameless NO_SPILL leaves.
+                    emit_mov_n(&ctx, 10, 6);
 
                     // a11 = rd
                     if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
@@ -12329,8 +12329,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_select);
                     emit_callx8_a8(&ctx);
 
-                    // Restore a11 back to v_regs and invalidate cached Values.
-                    emit_l32i(&ctx, 11, 1, 8);
+                    // Restore the conventional v_regs alias from the stable base.
+                    emit_mov_n(&ctx, 11, 6);
                     XTENSA_VCACHE_FLUSH();
                     break;
                 }
