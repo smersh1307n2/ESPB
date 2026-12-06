@@ -8111,7 +8111,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                       xtensa_nospill_map->ssa_current_index);
         }
 
-        if (xtensa_nospill_barrier) {
+        /*
+         * A rejected NO_SPILL map can still contain partial phys_lo/phys_hi
+         * assignments. Never run its barrier save bridge on the compatibility
+         * path: it would write those stale physical registers over live
+         * Value[] arguments (notably SELECT.PTR's pointer operands).
+         */
+        if (xtensa_nospill_fastpath && xtensa_nospill_barrier) {
             if (xtensa_nospill_barrier_index == 0xFFFFu) {
                 ctx.error = true;
             } else if (xtensa_nospill_map->ssa_current_valid &&
