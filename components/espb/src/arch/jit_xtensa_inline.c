@@ -4359,31 +4359,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     /*
-     * The per-instruction spill bridge materializes every explicit operand and
-     * result through the 64-entry SSA map, including vregs above the legacy
-     * 0..7 live-mask window. Local CALLs still require the full Value[] window
-     * to be coherent, so retain the conservative fallback for spilled
-     * high-vreg functions that contain calls.
+     * Local CALL/helper boundaries are synchronized by the per-instruction
+     * Value[] bridge below. Its 64-bit masks cover high vregs, and the bridge
+     * materializes spilled SSA values from their assigned spill slots before
+     * the helper reads Value[]. Keep imports excluded at the caller's ABI gate;
+     * do not reject local calls merely because a live high vreg is spilled.
      */
-    if (spill_count != 0u && map->call_count != 0u) {
-        bool has_high_vreg = false;
-        for (uint16_t i = 0; i < instruction_count && !has_high_vreg; ++i) {
-            const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
-            for (uint8_t op = 0; op < decoded->operand_count; ++op) {
-                if (decoded->operand_reg[op] >= 8u) {
-                    has_high_vreg = true;
-                    break;
-                }
-            }
-            for (uint8_t result = 0; result < decoded->result_count && !has_high_vreg; ++result) {
-                if (decoded->result_reg[result] >= 8u) has_high_vreg = true;
-            }
-        }
-        if (has_high_vreg) {
-            if (out_failure_detail) *out_failure_detail = 0x4400u;
-            return false;
-        }
-    }
 
     bool allocation_valid = true;
     if (allocated_with_group_graph) {
