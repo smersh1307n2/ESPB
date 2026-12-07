@@ -3012,6 +3012,24 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i64_mask |= (UINT64_C(1) << rd);
                 break;
+            case 0x8F: /* ALLOCA Rd, size_reg, alignment */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++;
+                r1 = *pc++;
+                pc++; /* alignment immediate */
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                /* The ALLOCA helper reads/writes Value[]; keep this opcode
+                   out of the direct native subset until helper-state
+                   synchronization is implemented. */
+                break;
+
             case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
                 if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
