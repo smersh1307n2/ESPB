@@ -691,9 +691,6 @@ __attribute__((noinline))
 static void espb_jit_xtensa_select(Value* v_regs, uint8_t rd, uint8_t r_cond, uint8_t r_true, uint8_t r_false) {
     if (!v_regs) return;
     bool condition = (V_I32(v_regs[r_cond]) != 0);
-    const uintptr_t true_ptr = (uintptr_t)V_PTR(v_regs[r_true]);
-    const uintptr_t false_ptr = (uintptr_t)V_PTR(v_regs[r_false]);
-    const uintptr_t selected_ptr = condition ? true_ptr : false_ptr;
     v_regs[rd] = condition ? v_regs[r_true] : v_regs[r_false];
 }
 
