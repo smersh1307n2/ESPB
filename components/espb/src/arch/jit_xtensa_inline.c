@@ -4914,6 +4914,28 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             boundary_i64_mask |= (uint64_t)legacy_insn->read_hi |
                                  (uint64_t)legacy_insn->write_hi;
         }
+        /*
+         * CALL helpers read their arguments from Value[] rather than decoded
+         * SSA operands. Materialize every argument, including the high word
+         * of 32-bit Values, because the Value tag/union is an 8-byte object.
+         * The bytecode verifier bounds this ABI to at most 16 arguments.
+         */
+        for (uint8_t cidx = 0; cidx < map->call_count; ++cidx) {
+            const XtensaNoSpillCallSite *call = &map->calls[cidx];
+            if (call->offset != legacy_insn->offset) continue;
+            if (call->arg_count > register_count || call->arg_count > 16u) {
+                if (out_failure_detail)
+                    *out_failure_detail = (uint16_t)(0x7240u | i);
+                valid = false;
+                break;
+            }
+            for (uint8_t a = 0; a < call->arg_count; ++a) {
+                const uint64_t bit = UINT64_C(1) << a;
+                boundary_save_mask |= bit;
+                boundary_i64_mask |= bit;
+            }
+        }
+        if (!valid) break;
 
         const uint16_t boundary_block = scratch->insn_to_block[i];
         if ((has_call_boundary || has_helper_boundary) &&
@@ -6911,17 +6933,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
 
     /*
-     * Local CALL currently crosses both the Xtensa windowed ABI and the
-     * interpreter Value[] boundary. The native no-spill call bridge still
-     * miscompiles recursive/call-heavy functions (including Fibonacci), so
-     * keep every function containing a local CALL on the verified vcache
-     * path until caller-save/live-through handling is unified.
+     * Call-only functions may use the SSA map: call operands and live-through
+     * values are materialized by the per-instruction Value[] bridge below.
+     * Mixed CALL + generic helper-barrier functions remain rejected by the
+     * SSA allocator until their two boundary protocols are unified.
      */
-    if (out->call_count != 0u) {
-        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa local-call path func=%u calls=%u",
-                 (unsigned)func_idx, (unsigned)out->call_count);
-        XNS_RETURN_FALSE();
-    }
 
     /* END returns v0 as a full Value. Keep functions whose high return half
        is not an entry live-in on the general path until all implicit ABI
@@ -7566,8 +7582,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const bool xtensa_nospill_wide_map_safe =
         body->header.max_reg_used < 8u ||
         xtensa_nospill_map->ssa_insn_phys_maps != NULL;
+    const bool xtensa_nospill_call_map_safe =
+        !xtensa_nospill_has_calls ||
+        (xtensa_nospill_map->call_count <= 32u &&
+         xtensa_nospill_map->barrier_count == 0u &&
+         xtensa_nospill_map->ssa_insn_phys_maps != NULL);
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
-        !xtensa_nospill_has_calls &&
+        xtensa_nospill_call_map_safe &&
         !(xtensa_nospill_has_barriers && !xtensa_nospill_call_barriers_safe) &&
         xtensa_nospill_wide_map_safe;
     if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
@@ -7602,7 +7623,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     memset(xtensa_jit_body->jit_vreg_phys_lo, 0, sizeof(xtensa_jit_body->jit_vreg_phys_lo));
     memset(xtensa_jit_body->jit_vreg_phys_hi, 0, sizeof(xtensa_jit_body->jit_vreg_phys_hi));
     const EspbModule *xtensa_module = instance->module;
-    if (xtensa_nospill_fastpath && xtensa_nospill_map->barrier_count == 0 && xtensa_module &&
+    if (xtensa_nospill_fastpath && xtensa_nospill_map->call_count == 0 &&
+        xtensa_nospill_map->barrier_count == 0 && xtensa_module &&
         func_idx >= xtensa_module->num_imported_funcs) {
         const uint32_t local_idx = func_idx - xtensa_module->num_imported_funcs;
         if (local_idx < xtensa_module->num_functions &&
