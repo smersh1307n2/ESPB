@@ -5041,6 +5041,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                              (unsigned)current_value, (unsigned)ambiguous,
                              (unsigned long long)boundary_save_mask,
                              (unsigned long long)boundary_reload_mask);
+                    for (uint16_t cv = 0; cv < ir->value_count; ++cv) {
+                        if (scratch->value_reg[cv] != r) continue;
+                        const EspbJitIRValue *candidate = &ir->values[cv];
+                        ESP_LOGI(TAG, "[SSA-BOUNDARY-CANDIDATE] insn=%u reg=%u value=%u def_block=%u def_insn=%u flags=0x%04x interval=%u..%u phys=%u/%u spill=%u",
+                                 (unsigned)i, (unsigned)r, (unsigned)cv,
+                                 (unsigned)candidate->def_block,
+                                 (unsigned)candidate->def_insn,
+                                 (unsigned)candidate->flags,
+                                 (unsigned)scratch->intervals[cv].first,
+                                 (unsigned)scratch->intervals[cv].last,
+                                 (unsigned)scratch->physical_map[cv],
+                                 (unsigned)scratch->physical_hi[cv],
+                                 (unsigned)scratch->spill_slots[cv]);
+                    }
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7210u | i);
                     valid = false;
