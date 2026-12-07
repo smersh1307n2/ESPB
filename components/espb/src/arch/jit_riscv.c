@@ -3050,6 +3050,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             default:
+                printf("[SSA-REJECT-OP] func=%u offset=%u opcode=0x%02x code_size=%u\\n",
+                       (unsigned)func_idx, (unsigned)in->offset, (unsigned)op,
+                       (unsigned)body->code_size);
                 heap_caps_free(sc);
                 RISCV_SSA_REJECT();
         }
