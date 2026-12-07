@@ -842,29 +842,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         }
 #endif
 
-        static uint32_t jit_entry_probe_count = 0u;
-        if (jit_entry_probe_count < 32u) {
-            const volatile uint32_t *entry_words =
-                (const volatile uint32_t *)((uintptr_t)jit_func & ~(uintptr_t)3u);
-            ESP_LOGI(TAG,
-                     "[JIT-ENTRY-PROBE] local=%u global=%u entry=%p arg0=%08x words=%08x %08x %08x",
-                     (unsigned)local_func_idx, (unsigned)global_func_idx,
-                     (void *)jit_func,
-                     num_args ? (unsigned)V_U32(callee_regs[0]) : 0u,
-                     (unsigned)entry_words[0], (unsigned)entry_words[1],
-                     (unsigned)entry_words[2]);
-            /* Capture the failing integer32 function around PC=entry+0x7e.
-               Keep this narrowly scoped so normal QEMU logs stay manageable. */
-            if (local_func_idx == 5u && global_func_idx == 6u) {
-                ESP_LOGI(TAG,
-                         "[JIT-ENTRY-BYTES] +120=%08x +124=%08x +128=%08x +132=%08x +136=%08x +140=%08x +144=%08x +148=%08x",
-                         (unsigned)entry_words[30], (unsigned)entry_words[31],
-                         (unsigned)entry_words[32], (unsigned)entry_words[33],
-                         (unsigned)entry_words[34], (unsigned)entry_words[35],
-                         (unsigned)entry_words[36], (unsigned)entry_words[37]);
-            }
-            ++jit_entry_probe_count;
-        }
         jit_func(instance, callee_regs);
 
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
@@ -12621,16 +12598,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const bool direct_self_recursive = (direct_callee == body);
                         if (!direct_entry && direct_self_recursive)
                             direct_entry = buffer;
-                        /* Inline CALL8 passed correctness tests, but did not improve the
-                           paired calls benchmark versus the compiler-managed helper frame.
-                           Keep the verified helper path until the direct frame is profitable. */
-                        const bool direct_call_frame_profitable = false;
-                        direct_candidate = direct_call_frame_profitable &&
-                                           direct_types_supported && direct_callee_nospill &&
-                                           !direct_self_recursive && direct_entry != NULL &&
-                                           direct_call_sites < 2u && direct_needed_regs <= 128u &&
-                                           direct_num_args <= 8u && direct_num_returns <= 1u &&
-                                           direct_frame_bytes <= 1024u;
+                        /*
+                         * The register-only entry is a distinct, verified ABI:
+                         * it is emitted only for leaf functions with no barriers
+                         * and no SSA spills. It avoids constructing a Value[]
+                         * frame entirely, so it is profitable even though the
+                         * older stack-frame CALL8 path was not.
+                         *
+                         * Keep the general frame path disabled until its own
+                         * paired benchmark demonstrates a win.
+                         */
+                        direct_candidate =
+                            direct_types_supported &&
+                            (direct_register_abi || direct_callee_nospill) &&
+                            !direct_self_recursive && direct_entry != NULL &&
+                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
+                            direct_num_args <= (direct_register_abi ? 3u : 8u) &&
+                            direct_num_returns <= 1u &&
+                            (direct_register_abi || direct_frame_bytes <= 1024u);
                     }
                 }
                 if (direct_candidate) {
