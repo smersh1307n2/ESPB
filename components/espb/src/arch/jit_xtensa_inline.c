@@ -792,19 +792,24 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         uint16_t needed_regs = declared_regs;
         if (needed_regs == 0 || needed_regs > 256) needed_regs = 256;
         if (max_used > needed_regs) needed_regs = max_used;
-
-        // Size the callee frame from declared and actually referenced virtual registers.
-        // max_reg_used covers translator temporaries even when num_virtual_regs is smaller.
+        /* The callee frame must also hold every declared argument. */
+        if (needed_regs < num_args) needed_regs = num_args;
+        if (needed_regs == 0) needed_regs = 1;
 
         /*
-         * Keep the Value[] passed to generated code outside the native call
-         * stack. Xtensa JIT callees own a 64-byte ENTRY frame, and placing
-         * their virtual-register frame in the caller's stack area lets that
-         * prologue overwrite arguments before the first bytecode executes.
+         * Small local JIT calls are extremely frequent (e.g. nested leaf calls
+         * inside a hot loop). Avoid a heap_caps_calloc/free pair on every call.
+         * A bounded stack frame is naturally re-entrant: nested calls get
+         * independent C frames, while unusually large virtual-register files
+         * retain the heap-backed path. The JIT callee's ENTRY frame grows below
+         * this helper's frame, so this scratch array remains live and stable.
          */
-        bool callee_regs_heap = true;
-        Value *callee_regs = (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value),
-                                                       MALLOC_CAP_8BIT);
+        enum { XTENSA_CALL_STACK_REGS = 32 };
+        Value stack_callee_regs[XTENSA_CALL_STACK_REGS];
+        bool callee_regs_heap = needed_regs > XTENSA_CALL_STACK_REGS;
+        Value *callee_regs = callee_regs_heap
+            ? (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value), MALLOC_CAP_8BIT)
+            : stack_callee_regs;
         if (!callee_regs) goto slow_path;
 
         uint16_t zero_regs = needed_regs;
