@@ -12608,14 +12608,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * Keep the general frame path disabled until its own
                          * paired benchmark demonstrates a win.
                          */
+                        /* Only the register-only ABI has a demonstrated safe
+                           win. The general Value[] CALL8 frame path remains disabled
+                           until its own paired benchmark proves correctness and speed. */
                         direct_candidate =
-                            direct_types_supported &&
-                            (direct_register_abi || direct_callee_nospill) &&
+                            direct_register_abi && direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
-                            direct_num_args <= (direct_register_abi ? 3u : 8u) &&
-                            direct_num_returns <= 1u &&
-                            (direct_register_abi || direct_frame_bytes <= 1024u);
+                            direct_num_args <= 3u && direct_num_returns <= 1u;
                     }
                 }
                 if (direct_candidate) {
