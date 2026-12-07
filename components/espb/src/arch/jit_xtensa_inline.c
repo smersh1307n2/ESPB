@@ -12514,14 +12514,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                     }
-                    if (!no_spill_call) { ctx.error = true; break; }
-                    for (uint8_t r = 0; r < 8; ++r) {
-                        const uint8_t bit = (uint8_t)(1u << r);
-                        if (no_spill_call->save_lo & bit)
-                            emit_s32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                        if (no_spill_call->save_hi & bit)
-                            emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                    if (!no_spill_call || !xtensa_nospill_map->ssa_current_valid ||
+                        !xtensa_nospill_map->ssa_insn_phys_maps) {
+                        ctx.error = true;
+                        break;
                     }
+                    /*
+                     * Materialize the exact SSA locations at the CALL boundary.
+                     * The old bytecode-register phys_lo[] view is not valid for
+                     * per-instruction SSA allocations and was the source of the
+                     * missing CALL argument/live-through values.
+                     */
+                    xtensa_ssa_barrier_save_to_vregs(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
                 }
 
                                 bool direct_candidate = false;
@@ -12685,12 +12691,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_l32i(&ctx, 11, 1, 8);
                 }
                 if (xtensa_nospill_fastpath && no_spill_call) {
-                    for (uint8_t r = 0; r < 8; ++r) {
-                        const uint8_t bit = (uint8_t)(1u << r);
-                        if (no_spill_call->reload_lo & bit)
-                            emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                        if (no_spill_call->reload_hi & bit)
-                            emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                    const uint8_t boundary_index = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t reload_index = (uint8_t)(boundary_index + 1u);
+                    if (!xtensa_nospill_map->ssa_current_valid ||
+                        reload_index >= xtensa_nospill_map->ssa_insn_count) {
+                        ctx.error = true;
+                    } else {
+                        xtensa_ssa_barrier_reload_from_vregs(
+                            &ctx, xtensa_nospill_map,
+                            boundary_index, reload_index);
                     }
                 }
                 xtensa_free_nospill_map(direct_callee_map);
@@ -13180,14 +13189,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                     }
-                    if (!no_spill_call) { ctx.error = true; break; }
-                    for (uint8_t r = 0; r < 8; ++r) {
-                        const uint8_t bit = (uint8_t)(1u << r);
-                        if (no_spill_call->save_lo & bit)
-                            emit_s32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                        if (no_spill_call->save_hi & bit)
-                            emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                    if (!no_spill_call || !xtensa_nospill_map->ssa_current_valid ||
+                        !xtensa_nospill_map->ssa_insn_phys_maps) {
+                        ctx.error = true;
+                        break;
                     }
+                    XTENSA_VCACHE_FLUSH();
+                    xtensa_ssa_barrier_save_to_vregs(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
                 }
 
                 // Prepare args for callx8 mapping (callee a2..a7 <= caller a10..a15)
@@ -13245,14 +13255,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // callee's a4 which may be clobbered by the callee function.
                 emit_l32i(&ctx, 11, 1, 8);  // a11 = [a1+8] = v_regs
                 if (xtensa_nospill_fastpath && no_spill_call) {
-                    for (uint8_t r = 0; r < 8; ++r) {
-                        const uint8_t bit = (uint8_t)(1u << r);
-                        if (no_spill_call->reload_lo & bit)
-                            emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                        if (no_spill_call->reload_hi & bit)
-                            emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
+                    const uint8_t boundary_index = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t reload_index = (uint8_t)(boundary_index + 1u);
+                    if (!xtensa_nospill_map->ssa_current_valid ||
+                        reload_index >= xtensa_nospill_map->ssa_insn_count) {
+                        ctx.error = true;
+                    } else {
+                        xtensa_ssa_barrier_reload_from_vregs(
+                            &ctx, xtensa_nospill_map,
+                            boundary_index, reload_index);
                     }
                 }
+                XTENSA_VCACHE_FLUSH();
                 break;
             }
 
