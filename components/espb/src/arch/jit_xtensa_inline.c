@@ -6303,12 +6303,23 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1;
                 break;
-            case 0x8F: /* ALLOCA */
+            case 0x8F: /* ALLOCA: Rd = helper(Value[] size, align) -> 32-bit pointer */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                rd = *pc++;
+                r1 = *pc++;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_width[0] = 32u;
+                in->decoded.operand_count = 1u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
+                pc++; /* alignment */
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->barrier = 1;
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd); /* Value[] carries the pointer type tag. */
+                }
+                in->barrier = 1; /* helper consumes and produces Value[] state */
                 break;
             case 0x9B: /* ZEXT.I32.I64 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
