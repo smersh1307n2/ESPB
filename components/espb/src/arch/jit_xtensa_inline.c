@@ -3943,7 +3943,7 @@ typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitIRBlock blocks[64];
     uint8_t reachable_insns[24], leaders[24], phi_queued[64], processed[64];
-    uint16_t queue[128], insn_to_block[192], rpo_index[64], idom[64];
+    uint16_t queue[192], insn_to_block[192], rpo_index[64], idom[64];
     uint64_t def_mask[64], phi_mask[64];
     uint16_t phi_worklist[64];
     uint16_t phi_regs[256], current[64];
@@ -5232,7 +5232,7 @@ static bool xtensa_try_ssa_allocate_map(
         .blocks = scratch->blocks, .block_capacity = 64u,
         .instruction_capacity = 192u,
         .reachable_insns_byte_capacity = 24u, .leaders_byte_capacity = 24u,
-        .queue_capacity = 128u,
+        .queue_capacity = 192u,
         .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
         .frontier_offset_capacity = 65u,
         .frontier_edge_capacity = 256u,
@@ -5259,6 +5259,7 @@ static bool xtensa_try_ssa_allocate_map(
 
     uint16_t block_count = 0u, value_count = 0u;
     EspbJitIR ir;
+    memset(&ir, 0, sizeof(ir));
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         if (d->operand_count > 3u || d->result_count > 2u) {
@@ -5291,6 +5292,8 @@ static bool xtensa_try_ssa_allocate_map(
         (uint64_t)legacy_map->livein_lo | (uint64_t)legacy_map->livein_hi;
     bool ready = false;
     for (uint8_t attempt = 0; attempt <= register_count; ++attempt) {
+        scratch->ws.failure_stage = 0u;
+        scratch->ws.failure_detail = 0u;
         ready = espb_jit_ir_build_ssa_strided_ex(
             legacy->insns, sizeof(legacy->insns[0]),
             offsetof(XtensaNoSpillInsn, decoded), instruction_count,
