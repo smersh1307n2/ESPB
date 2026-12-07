@@ -5575,8 +5575,13 @@ static bool xtensa_try_ssa_allocate_map(
                 break;
             }
         }
+        /* The per-instruction SSA bridge stores barrier metadata in fixed
+         * 192-entry arrays (same hard limit enforced by the bytecode decoder).
+         * Keep the call-site limit independent: calls use a separate 32-entry
+         * table, while barrier save/reload masks are indexed by SSA instruction.
+         */
         const bool per_value_barriers_supported =
-            legacy_map->barrier_count <= 32u &&
+            legacy_map->barrier_count <= 192u &&
             (legacy_map->call_count == 0u || local_call_sites_only);
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
