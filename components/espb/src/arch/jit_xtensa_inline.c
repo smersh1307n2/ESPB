@@ -10655,8 +10655,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_slli(&ctx, pd, p1, k);
                         } else {
                             emit_movi(&ctx, 9, (int16_t)imm8);
-                            emit_u8(&ctx, 0x90u);
-                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                            emit_u8(&ctx, (uint8_t)(pd << 4));
+                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 9u));
                             emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
                         }
                         if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
@@ -10675,8 +10675,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
                     emit_movi(&ctx, 9, (int16_t)imm8);
                     // mull vcache_phys, vcache_phys, a9 (full-width RRR encoding).
-                    emit_u8(&ctx, 0x90);
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, (uint8_t)(vcache_inplace_phys << 4));
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | 9u));
                     emit_u8(&ctx, 0x82);
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
                     break;
@@ -10689,8 +10689,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_movi(&ctx, 9, (int16_t)imm8);
 
                 // mull a8, a8, a9
-                emit_u8(&ctx, 0x90);  // (at << 4) | 0, at=a9
-                emit_u8(&ctx, 0x88);  // (as << 4) | ar, as=a8, ar=a8
+                emit_u8(&ctx, 0x80);  // (at << 4) | 0, at=a8
+                emit_u8(&ctx, 0x89);  // (as << 4) | ar, as=a8, ar=a9
                 emit_u8(&ctx, 0x82);  // (op2 << 4) | 2 (mull)
 
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
