@@ -5354,6 +5354,10 @@ static bool xtensa_try_ssa_allocate_map(
         if (argument_mask & bit) break;
         argument_mask |= bit; /* High vreg is read before any local definition. */
     }
+    if (ready) {
+        legacy_map->ssa_block_count = block_count;
+        legacy_map->ssa_phi_count = ir.phi_count;
+    }
     if (!ready && scratch->ws.failure_stage == 2u &&
         (scratch->ws.failure_detail & 0xF000u) == 0x1000u) {
         const uint16_t bad_insn =
