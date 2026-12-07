@@ -5210,19 +5210,10 @@ static bool xtensa_try_ssa_allocate_map(
 {
     if (!legacy || !legacy_map) return false;
     /*
-     * CALL sites and Value[] barriers currently share two independent
-     * synchronization protocols in the emitter. Until their ordering is
-     * unified, selecting both in one SSA map can leave the CALL8 window or
-     * the caller's live Value[] view incoherent. Keep this combination on
-     * the verified compatibility path; call-only and barrier-only functions
-     * remain eligible for native SSA allocation.
+     * CALL sites and helper barriers share the same per-instruction Value[]
+     * bridge. It materializes arguments and live-through SSA values before
+     * the boundary, then reloads the post-boundary physical locations.
      */
-    if (legacy_map->call_count != 0u && legacy_map->barrier_count != 0u) {
-        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa mixed call/barrier path func=%u calls=%u barriers=%u",
-                 (unsigned)func_idx, (unsigned)legacy_map->call_count,
-                 (unsigned)legacy_map->barrier_count);
-        return false;
-    }
     if (instruction_count == 0u || instruction_count > 192u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
@@ -5563,16 +5554,12 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) {
         uint16_t per_value_failure = 0u;
         /*
-         * The per-instruction map now has an explicit Value[] bridge:
-         * save the exact pre-helper SSA locations, execute the helper against
-         * the stable Value[] base, then reload live values into the next
-         * instruction's locations. Keep the first admission bounded to
-         * helper barriers without local CALLs; CALL frame ownership remains
-         * a separate migration step. More than 32 barriers stays on fallback.
+         * The per-instruction map has a unified Value[] bridge for both CALL
+         * sites and helper barriers. Keep mixed admission bounded to 32
+         * helper barriers; larger maps stay on the compatibility path.
          */
         const bool per_value_barriers_supported =
-            (legacy_map->call_count == 0u &&
-             legacy_map->barrier_count <= 32u);
+            (legacy_map->barrier_count <= 32u);
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
@@ -6193,7 +6180,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->i32_write |= (uint8_t)(1u << rd); }
-                if (rd >= 8 || r1 >= 8) in->barrier = 1;
+                /* SHRS/SHRU have direct per-value SSA lowering for all vregs. */
                 break;
             case 0x42: /* MUL.I32.IMM8 */
             case 0x49: /* AND.I32.IMM8 */
@@ -6207,10 +6194,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->write_hi |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
-                /* These are native ALU operations, not helper barriers. Their
-                   I32 result clears the high word through high_clear_mask.
-                   Keep v_regs synchronization only for non-native vregs. */
-                if (rd >= 8 || r1 >= 8) in->barrier = 1;
+                /* Native per-value SSA lowering handles the full vreg range;
+                   high_clear_mask materializes the I32 result's upper word. */
                 break;
             case 0x43: /* DIVS.I32.IMM8 */
             case 0x44: /* DIVU.I32.IMM8 */
@@ -7576,6 +7561,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             const bool audited_barrier =
                 (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u ||
                  op == 0x1Du || op == 0x40u || op == 0x41u || op == 0x9Bu) ||
+                (op >= 0x43u && op <= 0x46u) ||
                 (op >= 0x70u && op <= 0x88u) || op == 0x8Fu ||
                 (op >= 0xC0u && op <= 0xC9u);
             if (!is_call_site && !audited_barrier) {
@@ -7588,10 +7574,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
     }
-    /* The call-aware SSA map currently misses at least one CALL_IMPORT
-       argument spill in the Xtensa Fibonacci module. Keep native-register
-       allocation for leaf functions; route call-containing functions through
-       the proven Value[] path until argument materialization is fully covered. */
+    /* CALL arguments and helper-boundary values are synchronized by the
+       per-instruction SSA bridge; only maps with complete physical locations
+       and the audited barrier set are admitted below. */
     /*
      * The legacy family map only has proven bytecode-register coherence for
      * the first eight vregs. If a wider function has no per-instruction SSA
@@ -7605,7 +7590,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const bool xtensa_nospill_call_map_safe =
         !xtensa_nospill_has_calls ||
         (xtensa_nospill_map->call_count <= 32u &&
-         xtensa_nospill_map->barrier_count == 0u &&
+         xtensa_nospill_map->barrier_count <= 32u &&
          xtensa_nospill_map->ssa_insn_phys_maps != NULL);
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
         xtensa_nospill_call_map_safe &&
