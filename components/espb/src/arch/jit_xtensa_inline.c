@@ -3337,6 +3337,7 @@ typedef struct {
     uint8_t reload_lo, reload_hi;
     uint8_t arg_count;
     uint8_t has_result;
+    uint8_t is_import;
 } XtensaNoSpillCallSite;
 
 typedef struct {
@@ -3395,6 +3396,8 @@ typedef struct {
     uint64_t ssa_entry_i64_mask;
     uint16_t ssa_spill_count;
     uint16_t ssa_frame_size;
+    uint16_t ssa_block_count;
+    uint16_t ssa_phi_count;
     uint16_t ssa_insn_offsets[192];
     uint8_t ssa_insn_count;
     uint8_t ssa_current_index;
@@ -5210,10 +5213,16 @@ static bool xtensa_try_ssa_allocate_map(
 {
     if (!legacy || !legacy_map) return false;
     /*
-     * CALL sites and helper barriers share the same per-instruction Value[]
-     * bridge. It materializes arguments and live-through SSA values before
-     * the boundary, then reloads the post-boundary physical locations.
+     * The first call bridge is intentionally limited to straight-line local
+     * CALLs. CALL_IMPORT and helper-op callsites have distinct result/ABI
+     * semantics; mixed call/helper maps remain on the compatibility path.
      */
+    if (legacy_map->call_count != 0u && legacy_map->barrier_count != 0u) {
+        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa mixed call/barrier path func=%u calls=%u barriers=%u",
+                 (unsigned)func_idx, (unsigned)legacy_map->call_count,
+                 (unsigned)legacy_map->barrier_count);
+        return false;
+    }
     if (instruction_count == 0u || instruction_count > 192u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
@@ -5554,12 +5563,21 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) {
         uint16_t per_value_failure = 0u;
         /*
-         * The per-instruction map has a unified Value[] bridge for both CALL
-         * sites and helper barriers. Keep mixed admission bounded to 32
-         * helper barriers; larger maps stay on the compatibility path.
+         * Helper barriers use the verified per-instruction Value[] bridge.
+         * Local CALLs use the same bridge only in straight-line, call-only
+         * functions. CALL_IMPORT and helper-op callsites remain fallback.
          */
+        bool local_call_sites_only = true;
+        for (uint8_t ci = 0; ci < legacy_map->call_count; ++ci) {
+            if (legacy_map->calls[ci].is_import) {
+                local_call_sites_only = false;
+                break;
+            }
+        }
         const bool per_value_barriers_supported =
-            (legacy_map->barrier_count <= 32u);
+            (legacy_map->call_count == 0u && legacy_map->barrier_count <= 32u) ||
+            (legacy_map->call_count != 0u && legacy_map->barrier_count == 0u &&
+             local_call_sites_only);
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
@@ -6126,7 +6144,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->call_index = out->call_count;
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){
                     .offset = in->offset, .arg_count = args,
-                    .has_result = (uint8_t)(sig->num_returns > 0)
+                    .has_result = (uint8_t)(sig->num_returns > 0),
+                    .is_import = 1u
                 };
                 break;
             }
@@ -7587,10 +7606,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const bool xtensa_nospill_wide_map_safe =
         body->header.max_reg_used < 8u ||
         xtensa_nospill_map->ssa_insn_phys_maps != NULL;
+    bool xtensa_nospill_local_call_sites_only = true;
+    if (xtensa_nospill_has_calls) {
+        for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
+            if (xtensa_nospill_map->calls[ci].is_import) {
+                xtensa_nospill_local_call_sites_only = false;
+                break;
+            }
+        }
+    }
     const bool xtensa_nospill_call_map_safe =
         !xtensa_nospill_has_calls ||
         (xtensa_nospill_map->call_count <= 32u &&
-         xtensa_nospill_map->barrier_count <= 32u &&
+         xtensa_nospill_map->barrier_count == 0u &&
+         xtensa_nospill_map->ssa_block_count == 1u &&
+         xtensa_nospill_map->ssa_phi_count == 0u &&
+         xtensa_nospill_local_call_sites_only &&
          xtensa_nospill_map->ssa_insn_phys_maps != NULL);
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
         xtensa_nospill_call_map_safe &&
