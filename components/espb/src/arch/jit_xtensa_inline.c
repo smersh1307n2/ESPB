@@ -5036,6 +5036,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     }
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
+                    ESP_LOGI(TAG, "[SSA-BOUNDARY-VALUE-REJECT] insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx",
+                             (unsigned)i, (unsigned)r, (unsigned)boundary_block,
+                             (unsigned)current_value, (unsigned)ambiguous,
+                             (unsigned long long)boundary_save_mask,
+                             (unsigned long long)boundary_reload_mask);
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7210u | i);
                     valid = false;
@@ -5050,6 +5055,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
                         (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
                          reg_spills[r] != spill)) {
+                        ESP_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u reg_spill=%u phys=%u/%u",
+                                 (unsigned)i, (unsigned)r, (unsigned)current_value,
+                                 (unsigned)spill, (unsigned)reg_spills[r],
+                                 (unsigned)lo_map[r], (unsigned)hi_map[r]);
                         if (out_failure_detail)
                             *out_failure_detail = (uint16_t)(0x7210u | i);
                         valid = false;
@@ -5066,6 +5075,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      lo_map[r] != lo) ||
                     (hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
                      hi_map[r] != hi)) {
+                    ESP_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u value_phys=%u/%u map_phys=%u/%u spill=%u",
+                             (unsigned)i, (unsigned)r, (unsigned)current_value,
+                             (unsigned)needs_hi, (unsigned)lo, (unsigned)hi,
+                             (unsigned)lo_map[r], (unsigned)hi_map[r],
+                             (unsigned)reg_spills[r]);
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7210u | i);
                     valid = false;
