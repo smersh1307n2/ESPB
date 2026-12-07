@@ -6114,14 +6114,27 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     if (args > 16 || (size_t)(end - pc) < args) XNS_RETURN_FALSE();
                     pc += args;
                 }
-                if (args > 16 || args > num_regs || sig->num_returns > 1) XNS_RETURN_FALSE();
-                for (uint8_t a = 0; a < args && a < 8; ++a) {
+                /*
+                 * The current Xtensa SSA IR carries at most three explicit
+                 * operands. Model the first three Value[] arguments as full
+                 * 64-bit SSA uses; larger/variadic signatures stay on the
+                 * compatibility path rather than silently omitting uses.
+                 */
+                if (args > 3u || args > num_regs || sig->num_returns > 1u)
+                    XNS_RETURN_FALSE();
+                for (uint8_t a = 0; a < args; ++a) {
                     in->read_lo |= (uint8_t)(1u << a);
                     in->read_hi |= (uint8_t)(1u << a);
+                    in->decoded.operand_reg[a] = a;
+                    in->decoded.operand_width[a] = 64u;
                 }
+                in->decoded.operand_count = args;
                 if (sig->num_returns > 0) {
                     in->write_lo |= 0x01u;
                     in->write_hi |= 0x01u;
+                    in->decoded.result_reg[0] = 0u;
+                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_count = 1u;
                 }
                 in->call_index = out->call_count;
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){
@@ -6141,14 +6154,21 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 const uint16_t sig_idx = module->function_signature_indices[local_func_idx];
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
-                if (args > 16 || args > num_regs || sig->num_returns > 1) XNS_RETURN_FALSE();
-                for (uint8_t a = 0; a < args && a < 8; ++a) {
+                if (args > 3u || args > num_regs || sig->num_returns > 1u)
+                    XNS_RETURN_FALSE();
+                for (uint8_t a = 0; a < args; ++a) {
                     in->read_lo |= (uint8_t)(1u << a);
                     in->read_hi |= (uint8_t)(1u << a);
+                    in->decoded.operand_reg[a] = a;
+                    in->decoded.operand_width[a] = 64u;
                 }
+                in->decoded.operand_count = args;
                 if (sig->num_returns > 0) {
                     in->write_lo |= 0x01u;
                     in->write_hi |= 0x01u;
+                    in->decoded.result_reg[0] = 0u;
+                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_count = 1u;
                 }
                 in->call_index = out->call_count;
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){
