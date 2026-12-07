@@ -5356,6 +5356,12 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
+    if (!ready) {
+        ESP_LOGI(TAG, "[SSA-BUILD-REJECT] Xtensa func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x",
+                 (unsigned)func_idx, (unsigned)instruction_count,
+                 (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
+                 (unsigned)scratch->ws.failure_detail);
+    }
     uint8_t reject_stage = ready ? 1u : 0u;
     uint32_t position_count = 0u;
     if (ready) {
