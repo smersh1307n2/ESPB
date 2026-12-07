@@ -3034,8 +3034,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->high_read_mask |= (UINT64_C(1) << r1);
                 in->i64_mask |= (UINT64_C(1) << r1);
                 break;
-            case 0xBE:
-            case 0xD6: /* SELECT.I32 / PTR: rd, rcond, rtrue, rfalse */
+            case 0xBE: case 0xD4: case 0xD6: /* SELECT.I32/F32/PTR */
                 if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
                     pc[1] > max_reg_used || pc[2] > max_reg_used || pc[3] > max_reg_used) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
@@ -3048,6 +3047,21 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_count = 3u;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
+                break;
+            case 0xBF: case 0xD5: /* SELECT.I64/F64: low/high halves share vreg ids */
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used || pc[3] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
+                in->high_read_mask |= ((UINT64_C(1) << r2) | (UINT64_C(1) << r3));
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_reg[2] = r3;
+                in->decoded.operand_count = 3u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
                 break;
             default:
                 printf("[SSA-REJECT-OP] func=%u offset=%u opcode=0x%02x code_size=%u\\n",
@@ -4030,8 +4044,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_commit_lo(ctx, sc, in->result, pd);
                     break;
                 }
-                case 0xBE:
-                case 0xD6: {
+                case 0xBE: case 0xD4: case 0xD6: {
                     const uint8_t pcond = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     const uint8_t pt = ssa_read_lo(ctx, sc, in->operand[1], 6);
                     const uint8_t pf = ssa_read_lo(ctx, sc, in->operand[2], 7);
@@ -4047,6 +4060,33 @@ static bool jit_riscv_try_compile_ssa_native(
                     memcpy(ctx->buffer + beq_off, &beq_ins, sizeof(beq_ins));
                     if (pd != pf) emit_addi_phys(ctx, pd, pf, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
+                    uint32_t jal_ins = encode_jal_instr(0, (int32_t)(ctx->offset - j_done));
+                    memcpy(ctx->buffer + j_done, &jal_ins, sizeof(jal_ins));
+                    break;
+                }
+                case 0xBF: case 0xD5: {
+                    const uint8_t pcond = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    const uint8_t pt_lo = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    const uint8_t pf_lo = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                    const uint8_t pt_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                    const uint8_t pf_hi = ssa_read_hi(ctx, sc, in->operand[2], 7);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 5);
+                    const uint32_t beq_off = (uint32_t)ctx->offset;
+                    emit_beq_phys(ctx, pcond, 0u, 0);
+                    if (pd_lo != pt_lo) emit_addi_phys(ctx, pd_lo, pt_lo, 0);
+                    if (pd_hi != pt_hi) emit_addi_phys(ctx, pd_hi, pt_hi, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    const uint32_t j_done = (uint32_t)ctx->offset;
+                    emit_jal_phys(ctx, 0, 0);
+                    const int32_t false_rel = (int32_t)(ctx->offset - beq_off);
+                    uint32_t beq_ins = encode_branch_instr(0b000u, pcond, 0u, (int16_t)false_rel);
+                    memcpy(ctx->buffer + beq_off, &beq_ins, sizeof(beq_ins));
+                    if (pd_lo != pf_lo) emit_addi_phys(ctx, pd_lo, pf_lo, 0);
+                    if (pd_hi != pf_hi) emit_addi_phys(ctx, pd_hi, pf_hi, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     uint32_t jal_ins = encode_jal_instr(0, (int32_t)(ctx->offset - j_done));
                     memcpy(ctx->buffer + j_done, &jal_ins, sizeof(jal_ins));
                     break;
