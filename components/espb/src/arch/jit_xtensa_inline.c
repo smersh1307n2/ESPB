@@ -4143,27 +4143,35 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     /*
-     * The compatibility view stores up to 64 virtual registers. A 16-bit
-     * mask silently truncated pair requirements above vreg 15, and the old
-     * special-case only covered return/argument register zero. Any decoded
-     * I64 operand or result requires both physical halves for every SSA
-     * version in that bytecode-register family, including values crossing
-     * helper barriers.
+     * Keep ABI/high-clear requirements in the legacy vreg mask, but widen
+     * ordinary I64 values by their exact SSA identity. Widening every SSA
+     * version of a bytecode-register family when any version is I64 corrupts
+     * mixed-width functions: an unrelated I32 definition can be emitted as
+     * an I64 value (notably the caller-side result handling around Fibonacci).
      */
     uint64_t force_pair_mask =
         (uint64_t)map->livein_hi | (uint64_t)map->high_clear_mask;
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        const EspbJitIRInsn *in = &ir->insns[i];
         if (d->opcode == 0x0Fu) force_pair_mask |= UINT64_C(1);
         for (uint8_t op = 0; op < d->operand_count; ++op) {
             const uint8_t reg = d->operand_reg[op];
-            if (reg < 64u && d->operand_width[op] == 64u)
-                force_pair_mask |= UINT64_C(1) << reg;
+            if (reg == 0u && d->operand_width[op] == 64u &&
+                (d->opcode == 0x0Fu || d->opcode == 0x02u ||
+                 d->opcode == 0x03u))
+                force_pair_mask |= UINT64_C(1);
+            if (d->operand_width[op] == 64u &&
+                op < in->operand_count &&
+                in->operand[op] < ir->value_count)
+                scratch->intervals[in->operand[op]].width = 64u;
         }
         for (uint8_t def = 0; def < d->result_count; ++def) {
-            const uint8_t reg = d->result_reg[def];
-            if (reg < 64u && d->result_width[def] == 64u)
-                force_pair_mask |= UINT64_C(1) << reg;
+            const uint16_t value = def == 0u ? in->result :
+                ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                    in->result2 : ESPB_JIT_IR_NO_VALUE);
+            if (d->result_width[def] == 64u && value < ir->value_count)
+                scratch->intervals[value].width = 64u;
         }
     }
 
