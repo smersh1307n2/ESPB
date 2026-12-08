@@ -5756,28 +5756,14 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) {
         uint16_t per_value_failure = 0u;
         /*
-         * Helper barriers and local CALLs both synchronize through the
-         * per-instruction Value[] bridge. Permit them in the same function
-         * when every CALL is local and the barrier table remains bounded.
-         * The per-value allocator independently restricts call/barrier
-         * functions to a single basic block; imports keep the compatibility
-         * path because their ABI/result handling is different.
-         */
-        bool local_call_sites_only = true;
-        for (uint8_t ci = 0; ci < legacy_map->call_count; ++ci) {
-            if (legacy_map->calls[ci].is_import) {
-                local_call_sites_only = false;
-                break;
-            }
-        }
-        /* The per-instruction SSA bridge stores barrier metadata in fixed
-         * 192-entry arrays (same hard limit enforced by the bytecode decoder).
-         * Keep the call-site limit independent: calls use a separate 32-entry
-         * table, while barrier save/reload masks are indexed by SSA instruction.
+         * Local and imported scalar CALLs share the per-instruction Value[]
+         * boundary bridge. The bytecode analyzer validates each signature
+         * (at most three scalar arguments and one scalar result) and records
+         * exact I32/I64 widths. The bridge metadata is bounded to 192
+         * instruction entries; call sites have their own bounded table.
          */
         const bool per_value_barriers_supported =
-            legacy_map->barrier_count <= 192u &&
-            (legacy_map->call_count == 0u || local_call_sites_only);
+            legacy_map->barrier_count <= 192u;
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
