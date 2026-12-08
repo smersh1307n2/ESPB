@@ -4978,8 +4978,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             (uint64_t)boundary_save_lo | (uint64_t)boundary_save_hi;
         uint64_t boundary_reload_mask =
             (uint64_t)boundary_reload_lo | (uint64_t)boundary_reload_hi;
-        uint64_t boundary_i64_mask =
-            (uint64_t)boundary_save_hi | (uint64_t)boundary_reload_hi;
+        /*
+         * Legacy high-word liveness is not a reliable type signal: a 32-bit
+         * Value can still carry metadata in the upper slot at a helper
+         * boundary. Derive pair requirements only from exact SSA widths
+         * below (live-through values, call arguments, and explicit operands
+         * / results), not from the legacy read_hi/write_hi masks.
+         */
+        uint64_t boundary_i64_mask = 0u;
         if (has_call_boundary || has_helper_boundary) {
             boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
                                   (uint64_t)legacy_insn->read_hi;
