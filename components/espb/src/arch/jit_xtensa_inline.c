@@ -3667,7 +3667,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
              */
             bool resident = true;
             uint16_t resident_start = 0u;
-            if (index > 0u && map->ssa_insn_barrier_reload_mask) {
+            if (index > 0u) {
                 for (uint16_t j = index; j > 0u; ) {
                     --j;
                     if (!(map->ssa_insn_barrier_reload_mask[j] & bit))
