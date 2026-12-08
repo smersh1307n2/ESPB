@@ -5222,8 +5222,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint64_t bit = UINT64_C(1) << reg;
                     boundary_save_mask |= bit;
                     boundary_reload_mask |= bit;
-                    if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64)
+                    if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) {
                         boundary_i64_mask |= bit;
+                        if (has_call_boundary && func_idx <= 3u)
+                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u",
+                                     (unsigned)func_idx, (unsigned)i, (unsigned)reg,
+                                     (unsigned)v, (unsigned)ir->values[v].flags,
+                                     (unsigned)scratch->intervals[v].width,
+                                     (unsigned)scratch->intervals[v].first,
+                                     (unsigned)scratch->intervals[v].last);
+                    }
                     if (legacy_insn->decoded.opcode == 0x55u && reg == 2u) {
                         ESP_LOGI(TAG, "[SSA-LIVE-WIDTH] insn=%u reg=%u value=%u flags=0x%02x interval_width=%u range=%u..%u pos=%u",
                                  (unsigned)i, (unsigned)reg, (unsigned)v,
@@ -5299,6 +5307,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         if (!valid) break;
 
+        if (has_call_boundary && func_idx <= 3u) {
+            ESP_LOGI(TAG, "[SSA-CALL-MASK] func=%u insn=%u bc=%u save=0x%llx reload=0x%llx i64=0x%llx",
+                     (unsigned)func_idx, (unsigned)i, (unsigned)legacy_insn->offset,
+                     (unsigned long long)boundary_save_mask,
+                     (unsigned long long)boundary_reload_mask,
+                     (unsigned long long)boundary_i64_mask);
+        }
         if (has_helper_boundary || has_call_boundary) {
             map->ssa_insn_barrier_save_mask[i] = boundary_save_mask;
             map->ssa_insn_barrier_reload_mask[i] = boundary_reload_mask;
@@ -6596,8 +6611,22 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     !module->function_signature_indices || !module->signatures ||
                     out->call_count >= 32) XNS_RETURN_FALSE();
                 const uint16_t sig_idx = module->function_signature_indices[local_func_idx];
+                if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
+                if (func_idx <= 3u) {
+                    const uint8_t ret_type = (sig->num_returns > 0u && sig->return_types)
+                        ? (uint8_t)sig->return_types[0] : 0xFFu;
+                    const uint8_t ret_width = (ret_type == 0xFFu) ? 0u :
+                        xtensa_jit_signature_value_width((EspbValueType)ret_type);
+                    ESP_LOGI(TAG, "[SSA-CALL-SIG] caller=%u callee=%u sig=%u args=%u returns=%u ret_type=%u ret_width=%u arg0_type=%u arg0_width=%u",
+                             (unsigned)func_idx, (unsigned)local_func_idx,
+                             (unsigned)sig_idx, (unsigned)args,
+                             (unsigned)sig->num_returns, (unsigned)ret_type,
+                             (unsigned)ret_width,
+                             (unsigned)((args > 0u && sig->param_types) ? sig->param_types[0] : 0xFFu),
+                             (unsigned)((args > 0u && sig->param_types) ? xtensa_jit_signature_value_width(sig->param_types[0]) : 0u));
+                }
                 if (args > 3u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
