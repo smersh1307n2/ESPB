@@ -3624,10 +3624,6 @@ static void xtensa_ssa_barrier_save_to_vregs(
         &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE];
     const uint8_t *phys = insn_map;
     const uint8_t *operand_map = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
-    const uint8_t *previous_phys = index > 0u
-        ? &map->ssa_insn_phys_maps[
-            (size_t)(index - 1u) * XTENSA_SSA_INSN_MAP_STRIDE]
-        : NULL;
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
@@ -3662,18 +3658,56 @@ static void xtensa_ssa_barrier_save_to_vregs(
              * barrier; otherwise a stale GPR would overwrite the newer
              * Value[] copy (for example DIV.I64 followed by another helper).
              */
-            if (previous_phys) {
-                const uint8_t previous_lo = previous_phys[r];
-                const uint8_t previous_hi = previous_phys[64u + r];
-                if (previous_lo == ESPB_XTENSA_SSA_NO_PHYS &&
-                    previous_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    /* Value[] is authoritative; current map is not resident yet. */
-                    continue;
+            /*
+             * A previous helper may have left this value in Value[] without
+             * reloading it into a physical register. Treat the reload target
+             * map as the residency boundary: if no physical location existed
+             * from that point up to this instruction, do not save a tentative
+             * current mapping over the authoritative Value[] copy.
+             */
+            bool resident = true;
+            uint16_t resident_start = 0u;
+            if (index > 0u && map->ssa_insn_barrier_reload_mask) {
+                for (uint16_t j = index; j > 0u; ) {
+                    --j;
+                    if (!(map->ssa_insn_barrier_reload_mask[j] & bit))
+                        continue;
+                    resident_start = (uint16_t)(j + 1u);
+                    resident = false;
+                    if (resident_start == index) {
+                        resident = (phys_lo != ESPB_XTENSA_SSA_NO_PHYS ||
+                                    phys_hi != ESPB_XTENSA_SSA_NO_PHYS);
+                    } else {
+                        for (uint16_t k = resident_start; k < index; ++k) {
+                            const uint8_t *candidate =
+                                &map->ssa_insn_phys_maps[
+                                    (size_t)k * XTENSA_SSA_INSN_MAP_STRIDE];
+                            if (candidate[r] != ESPB_XTENSA_SSA_NO_PHYS ||
+                                candidate[64u + r] != ESPB_XTENSA_SSA_NO_PHYS) {
+                                resident = true;
+                                break;
+                            }
+                        }
+                    }
+                    break;
                 }
-                if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS)
-                    phys_lo = previous_lo;
-                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS)
-                    phys_hi = previous_hi;
+            }
+            if (!resident) continue;
+            if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS ||
+                phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                for (uint16_t k = index; k > resident_start; ) {
+                    --k;
+                    const uint8_t *candidate =
+                        &map->ssa_insn_phys_maps[
+                            (size_t)k * XTENSA_SSA_INSN_MAP_STRIDE];
+                    if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS)
+                        phys_lo = candidate[r];
+                    if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS)
+                        phys_hi = candidate[64u + r];
+                    if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS &&
+                        phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                        break;
+                }
             }
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
