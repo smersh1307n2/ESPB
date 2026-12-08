@@ -4219,12 +4219,27 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         (uint64_t)map->livein_hi | (uint64_t)map->high_clear_mask;
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
+        const EspbJitIRInsn *in = &ir->insns[i];
         if (d->opcode == 0x0Fu) force_pair_mask |= UINT64_C(1);
         for (uint8_t op = 0; op < d->operand_count; ++op) {
             if (d->operand_reg[op] == 0u && d->operand_width[op] == 64u &&
                 (d->opcode == 0x0Fu || d->opcode == 0x02u ||
                  d->opcode == 0x03u))
                 force_pair_mask |= UINT64_C(1);
+            /* The decoded width is authoritative for this exact SSA use.
+             * Keep it attached to the reaching value, never widen every
+             * definition sharing the same bytecode vreg: mixed I32/I64
+             * versions are common around helper returns and must stay split. */
+            if (d->operand_width[op] == 64u && op < in->operand_count &&
+                in->operand[op] < ir->value_count)
+                scratch->intervals[in->operand[op]].width = 64u;
+        }
+        for (uint8_t def = 0; def < d->result_count; ++def) {
+            const uint16_t value = def == 0u ? in->result :
+                ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                    in->result2 : ESPB_JIT_IR_NO_VALUE);
+            if (d->result_width[def] == 64u && value < ir->value_count)
+                scratch->intervals[value].width = 64u;
         }
     }
 
