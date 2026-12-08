@@ -8713,6 +8713,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, false, 0u);
                     const uint8_t result_hi = xtensa_ssa_vreg_phys(
                         xtensa_nospill_map, true, 0u);
+                    if (func_idx <= 3u) {
+                        ESP_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u global=%u/%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)xtensa_nospill_map->ssa_current_index,
+                                 (unsigned)xtensa_nospill_map->ssa_current_valid,
+                                 (unsigned)xtensa_nospill_map->ssa_current_spill,
+                                 (unsigned)result_lo, (unsigned)result_hi,
+                                 (unsigned)xtensa_nospill_map->phys_lo[0],
+                                 (unsigned)xtensa_nospill_map->phys_hi[0]);
+                    }
                     if (result_lo != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_s32i(&ctx, result_lo, 6, 0);
                     if (result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
@@ -10407,7 +10417,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
                     const uint8_t p2_hi =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
-                    if (func_idx == 1u && xtensa_nospill_map->ssa_current_index < 32u) {
+                    if (func_idx <= 3u && xtensa_nospill_map->ssa_current_index < 32u) {
                         ESP_LOGI(TAG, "[SSA-ADD64-MAP] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)xtensa_nospill_map->ssa_current_index,
@@ -14559,7 +14569,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
                     ctx.error = true;
                 } else {
-                    if (func_idx == 1u && (op == 0x53u || op == 0x55u)) {
+                    if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
                         const uint64_t reload_mask =
                             xtensa_nospill_map->ssa_insn_barrier_reload_mask[barrier_index];
                         const uint64_t i64_mask =
