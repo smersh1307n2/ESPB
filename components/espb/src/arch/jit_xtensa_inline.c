@@ -930,7 +930,15 @@ static uint64_t jit_helper_mulu64(uint64_t a, uint64_t b) {
 
 __attribute__((noinline))
 static uint64_t jit_helper_addu64(uint64_t a, uint64_t b) {
-    return a + b;
+    const uint64_t result = a + b;
+    if ((int64_t)a == 100 || (int64_t)b == -12 ||
+        (int64_t)a == -12 || (int64_t)b == 100) {
+        ESP_LOGI(TAG, "[I64-ADD-PROBE] a=%lld b=%lld result=%lld hex=%08x:%08x",
+                 (long long)(int64_t)a, (long long)(int64_t)b,
+                 (long long)(int64_t)result,
+                 (unsigned)(result >> 32), (unsigned)result);
+    }
+    return result;
 }
 
 // NOTE: SUB.I64 (0x31) is now generated inline in the Xtensa JIT fast-path.
