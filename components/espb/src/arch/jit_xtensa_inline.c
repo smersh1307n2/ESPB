@@ -5173,6 +5173,36 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     }
                 }
             }
+            /*
+             * Helper opcodes update their destination through Value[] and
+             * may not create a normal SSA interval for that side effect.
+             * For live-through registers retained by the legacy barrier
+             * liveness mask, recover the reaching width from the most recent
+             * decoded definition in this block.
+             */
+            for (uint8_t reg = 0; reg < register_count && valid; ++reg) {
+                const uint64_t bit = UINT64_C(1) << reg;
+                if (!(boundary_reload_mask & bit) ||
+                    (boundary_i64_mask & bit))
+                    continue;
+                bool found_definition = false;
+                for (uint16_t j = i; j > bb->first_insn; ) {
+                    --j;
+                    const XtensaNoSpillInsn *prior = &legacy->insns[j];
+                    const XtensaDecodedInsn *prior_decoded = &prior->decoded;
+                    for (uint8_t ri = 0; ri < prior_decoded->result_count; ++ri) {
+                        if (prior_decoded->result_reg[ri] != reg) continue;
+                        found_definition = true;
+                        if (prior_decoded->result_width[ri] == 64u) {
+                            boundary_i64_mask |= bit;
+                            ESP_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
+                                     (unsigned)i, (unsigned)reg, (unsigned)j);
+                        }
+                        break;
+                    }
+                    if (found_definition) break;
+                }
+            }
             for (uint8_t oi = 0; oi < d->operand_count && valid; ++oi) {
                 const uint8_t reg = d->operand_reg[oi];
                 if (reg >= register_count || reg >= 64u) {
