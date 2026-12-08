@@ -7868,10 +7868,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          xtensa_nospill_map->ssa_phi_count == 0u &&
          xtensa_nospill_local_call_sites_only &&
          xtensa_nospill_map->ssa_insn_phys_maps != NULL);
+    /*
+     * A validated per-instruction SSA map is the authoritative proof for
+     * call/helper boundaries, including imported calls and multi-block
+     * functions. Do not re-apply the older family-map restrictions (local
+     * calls only, zero barriers) after that map has already validated every
+     * save/reload location. Keep the conservative legacy gate only when no
+     * full per-value map was produced.
+     */
+    const bool xtensa_nospill_has_full_ssa_map =
+        xtensa_nospill_map->ssa_insn_phys_maps != NULL &&
+        xtensa_nospill_map->ssa_insn_count != 0u;
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
-        xtensa_nospill_call_map_safe &&
-        !(xtensa_nospill_has_barriers && !xtensa_nospill_call_barriers_safe) &&
-        xtensa_nospill_wide_map_safe;
+        xtensa_nospill_wide_map_safe &&
+        (xtensa_nospill_has_full_ssa_map ||
+         (xtensa_nospill_call_map_safe &&
+          !(xtensa_nospill_has_barriers &&
+            !xtensa_nospill_call_barriers_safe)));
     if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
         ESP_LOGI(TAG, "[NO_SPILL-REJECT] wide mixed map func=%u max_reg=%u: no full per-value map",
                  (unsigned)func_idx, (unsigned)body->header.max_reg_used);
