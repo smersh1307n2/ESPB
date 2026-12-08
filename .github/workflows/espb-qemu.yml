@@ -110,7 +110,7 @@ jobs:
               candidates = [get_json(f"{api}/actions/runs/{requested}")]
           else:
               payload = get_json(
-                  f"{api}/actions/runs?branch=ESPB_WORK&per_page=100"
+                  f"{api}/actions/workflows/427914720/runs?branch=ESPB_WORK&per_page=100"
               )
               candidates = payload.get("workflow_runs", [])
 
@@ -180,7 +180,7 @@ jobs:
               import time
               for attempt in range(30):
                   payload = get_json(
-                      f"{api}/actions/runs?branch=ESPB_WORK&per_page=100"
+                      f"{api}/actions/workflows/427914720/runs?branch=ESPB_WORK&per_page=100"
                   )
                   exact = [
                       run for run in payload.get("workflow_runs", [])
