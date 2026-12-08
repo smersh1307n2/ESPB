@@ -6022,6 +6022,29 @@ static bool xtensa_try_ssa_allocate_map(
  * has ended. This allows mixed I32/I64 functions to fit the eight local GPRs
  * a8-a15 without assuming that every virtual register is simultaneously live.
  */
+static inline uint8_t xtensa_jit_signature_value_width(EspbValueType type)
+{
+    switch (type) {
+        case ESPB_TYPE_I64:
+        case ESPB_TYPE_U64:
+        case ESPB_TYPE_F64:
+            return 64u;
+        case ESPB_TYPE_I8:
+        case ESPB_TYPE_U8:
+        case ESPB_TYPE_I16:
+        case ESPB_TYPE_U16:
+        case ESPB_TYPE_I32:
+        case ESPB_TYPE_U32:
+        case ESPB_TYPE_F32:
+        case ESPB_TYPE_PTR:
+        case ESPB_TYPE_BOOL:
+        case ESPB_TYPE_INTERNAL_FUNC_IDX:
+            return 32u;
+        default:
+            return 0u;
+    }
+}
+
 static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                          const EspbFunctionBody* body,
                                          XtensaNoSpillMap* out)
@@ -6326,25 +6349,33 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     pc += args;
                 }
                 /*
-                 * The current Xtensa SSA IR carries at most three explicit
-                 * operands. Model the first three Value[] arguments as full
-                 * 64-bit SSA uses; larger/variadic signatures stay on the
-                 * compatibility path rather than silently omitting uses.
+                 * The per-instruction SSA bridge supports up to three scalar
+                 * arguments and one scalar result. Use the actual signature
+                 * widths: the 8-byte Value slot does not make an I32 argument
+                 * a 64-bit register pair.
                  */
-                if (args > 3u || args > num_regs || sig->num_returns > 1u)
+                if (args > 3u || args > num_regs || sig->num_returns > 1u ||
+                    (args != 0u && !sig->param_types) ||
+                    (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
                 for (uint8_t a = 0; a < args; ++a) {
+                    const uint8_t width =
+                        xtensa_jit_signature_value_width(sig->param_types[a]);
+                    if (width == 0u) XNS_RETURN_FALSE();
                     in->read_lo |= (uint8_t)(1u << a);
-                    in->read_hi |= (uint8_t)(1u << a);
+                    if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
                     in->decoded.operand_reg[a] = a;
-                    in->decoded.operand_width[a] = 64u;
+                    in->decoded.operand_width[a] = width;
                 }
                 in->decoded.operand_count = args;
                 if (sig->num_returns > 0) {
+                    const uint8_t width =
+                        xtensa_jit_signature_value_width(sig->return_types[0]);
+                    if (width == 0u) XNS_RETURN_FALSE();
                     in->write_lo |= 0x01u;
-                    in->write_hi |= 0x01u;
+                    if (width == 64u) in->write_hi |= 0x01u;
                     in->decoded.result_reg[0] = 0u;
-                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_width[0] = width;
                     in->decoded.result_count = 1u;
                 }
                 in->call_index = out->call_count;
@@ -6366,20 +6397,28 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 const uint16_t sig_idx = module->function_signature_indices[local_func_idx];
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
-                if (args > 3u || args > num_regs || sig->num_returns > 1u)
+                if (args > 3u || args > num_regs || sig->num_returns > 1u ||
+                    (args != 0u && !sig->param_types) ||
+                    (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
                 for (uint8_t a = 0; a < args; ++a) {
+                    const uint8_t width =
+                        xtensa_jit_signature_value_width(sig->param_types[a]);
+                    if (width == 0u) XNS_RETURN_FALSE();
                     in->read_lo |= (uint8_t)(1u << a);
-                    in->read_hi |= (uint8_t)(1u << a);
+                    if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
                     in->decoded.operand_reg[a] = a;
-                    in->decoded.operand_width[a] = 64u;
+                    in->decoded.operand_width[a] = width;
                 }
                 in->decoded.operand_count = args;
                 if (sig->num_returns > 0) {
+                    const uint8_t width =
+                        xtensa_jit_signature_value_width(sig->return_types[0]);
+                    if (width == 0u) XNS_RETURN_FALSE();
                     in->write_lo |= 0x01u;
-                    in->write_hi |= 0x01u;
+                    if (width == 64u) in->write_hi |= 0x01u;
                     in->decoded.result_reg[0] = 0u;
-                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_width[0] = width;
                     in->decoded.result_count = 1u;
                 }
                 in->call_index = out->call_count;
