@@ -5360,6 +5360,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * represented by the SSA record rejects this optional fast path.
          */
         const XtensaNoSpillInsn *legacy_check_insn = &legacy->insns[i];
+        uint64_t decoded_i64_mask = 0u;
+        for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+            if (d->operand_width[oi] == 64u)
+                decoded_i64_mask |= UINT64_C(1) << d->operand_reg[oi];
+        }
+        for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+            if (d->result_width[ri] == 64u)
+                decoded_i64_mask |= UINT64_C(1) << d->result_reg[ri];
+        }
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             if (r >= 8u) continue; /* Legacy implicit masks cover vregs 0..7 only. */
             const uint8_t bit = (uint8_t)(1u << r);
@@ -5370,7 +5379,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     *out_failure_detail = (uint16_t)(0x7100u | (i & 0xFFu));
                 valid = false;
             }
+            /*
+             * Legacy high-word masks also describe Value[] bookkeeping for
+             * 32-bit values. Require a native high GPR only when the decoded
+             * SSA semantics say this instruction really consumes or defines
+             * a 64-bit value; otherwise the mask is not a numeric pair use.
+             */
             if (((legacy_check_insn->read_hi | legacy_check_insn->write_hi) & bit) &&
+                (decoded_i64_mask & (UINT64_C(1) << r)) &&
                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
