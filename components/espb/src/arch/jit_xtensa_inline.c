@@ -8627,6 +8627,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
+            const bool trace_call_map = (func_idx == 1u &&
+                xtensa_nospill_map->call_count == 2u);
             const bool trace_bits = (func_idx >= 3u && func_idx <= 7u &&
                 body->header.num_virtual_regs <= 24u && body->code_size <= 512u);
             const bool trace_chain_tail = (func_idx == 2u &&
@@ -8634,7 +8636,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 (uint32_t)last_off + 32u >= body->code_size);
             const bool trace_loop = (func_idx == 2u &&
                 body->header.num_virtual_regs <= 16u && body->code_size <= 256u);
-            if (trace_bits || trace_chain_tail || trace_loop) {
+            if (trace_bits || trace_chain_tail || trace_loop || trace_call_map) {
                 const uint8_t *bc = &body->code[last_off];
                 const uint8_t b0 = bc[0];
                 const uint8_t b1 = (last_off + 1u < body->code_size) ? bc[1] : 0xFFu;
@@ -8645,14 +8647,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_SSA_INSN_MAP_STRIDE;
                 const uint8_t *trace_map =
                     &xtensa_nospill_map->ssa_insn_phys_maps[trace_map_off];
-                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u op0=%u/%u op1=%u/%u res0=%u/%u",
+                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u r1=%u/%u r8=%u/%u r9=%u/%u r11=%u/%u r12=%u/%u op0=%u/%u op1=%u/%u res0=%u/%u",
                          (unsigned)func_idx, (unsigned)body->code_size,
                          (unsigned)last_off, (unsigned)b0,
                          (unsigned)b0, (unsigned)b1, (unsigned)b2, (unsigned)b3,
                          (unsigned)xtensa_nospill_map->ssa_current_index,
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
-                         (unsigned)xtensa_nospill_map->phys_lo[0],
-                         (unsigned)xtensa_nospill_map->phys_hi[0],
+                         (unsigned)trace_map[0], (unsigned)trace_map[64u],
+                         (unsigned)trace_map[1], (unsigned)trace_map[65u],
+                         (unsigned)trace_map[8], (unsigned)trace_map[72u],
+                         (unsigned)trace_map[9], (unsigned)trace_map[73u],
+                         (unsigned)trace_map[11], (unsigned)trace_map[75u],
+                         (unsigned)trace_map[12], (unsigned)trace_map[76u],
                          (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET],
                          (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 1u],
                          (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 2u],
