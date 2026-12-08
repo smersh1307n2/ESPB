@@ -3447,6 +3447,22 @@ static inline uint8_t xtensa_ssa_result_phys(
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
+/* Physical location of a bytecode vreg at the current instruction boundary. */
+static inline uint8_t xtensa_ssa_vreg_phys(
+    const XtensaNoSpillMap *map, bool high, uint8_t vreg)
+{
+    if (!map || vreg >= 64u) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (map->ssa_current_valid && map->ssa_current_spill)
+        return ESPB_XTENSA_SSA_NO_PHYS;
+    if (map->ssa_current_valid && map->ssa_insn_phys_maps &&
+        map->ssa_current_index < map->ssa_insn_count) {
+        const size_t offset = (size_t)map->ssa_current_index *
+            XTENSA_SSA_INSN_MAP_STRIDE + (high ? 64u : 0u) + vreg;
+        return map->ssa_insn_phys_maps[offset];
+    }
+    return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
+}
+
 static inline bool xtensa_nospill_reg_valid(
     const XtensaNoSpillMap *map, uint8_t reg)
 {
@@ -8639,10 +8655,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
             case 0x93: { // TRUNC.I32.I16 Rd(u8), Rs(u8) - truncate to signed 16-bit
                 if (pc + 2 > end) { ctx.error = true; break; }
-                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, pc[0]) && xtensa_nospill_reg_valid(xtensa_nospill_map, pc[1])) {
-                    const uint8_t pd = xtensa_nospill_map->phys_lo[pc[0]];
-                    const uint8_t ps = xtensa_nospill_map->phys_lo[pc[1]];
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, pc[0]) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, pc[1])) {
+                    const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, pc[0]);
+                    const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, pc[1]);
                     pc += 2;
+                    if (pd >= 16u || ps >= 16u) { ctx.error = true; break; }
                     emit_slli(&ctx, pd, ps, 16);
                     emit_srai(&ctx, pd, pd, 16);
                     break;
@@ -8672,10 +8691,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
             case 0x0F: { // END
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, 0u)) {
-                    emit_s32i(&ctx, xtensa_nospill_map->phys_lo[0], 6, 0);
-                    if (xtensa_nospill_map->phys_hi[0] != 0xFF) {
-                        emit_s32i(&ctx, xtensa_nospill_map->phys_hi[0], 6, 4);
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, 0u) &&
+                    !xtensa_nospill_map->ssa_current_spill) {
+                    const uint8_t result_lo = xtensa_ssa_vreg_phys(
+                        xtensa_nospill_map, false, 0u);
+                    const uint8_t result_hi = xtensa_ssa_vreg_phys(
+                        xtensa_nospill_map, true, 0u);
+                    if (result_lo != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_s32i(&ctx, result_lo, 6, 0);
+                    if (result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                        emit_s32i(&ctx, result_hi, 6, 4);
                     } else {
                         const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
                         emit_movi_n(&ctx, zero_reg, 0);
@@ -14519,14 +14544,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     /* Capture the internal result before restoring a12-a15: NO_SPILL may
        allocate v0 in any of those registers. */
     if (xtensa_internal_abi && xtensa_internal_num_returns > 0) {
-        emit_mov_n(&ctx, 2, xtensa_nospill_map->phys_lo[0]);
-        /* A 32-bit SSA return has no high physical register. The internal
-         * ABI still returns a full Value pair, so explicitly zero a3 instead
-         * of encoding the NO_PHYS sentinel as an Xtensa register number. */
-        if (xtensa_nospill_map->phys_hi[0] != ESPB_XTENSA_SSA_NO_PHYS)
-            emit_mov_n(&ctx, 3, xtensa_nospill_map->phys_hi[0]);
-        else
-            emit_movi_n(&ctx, 3, 0);
+        const uint8_t return_lo = xtensa_ssa_vreg_phys(
+            xtensa_nospill_map, false, 0u);
+        const uint8_t return_hi = xtensa_ssa_vreg_phys(
+            xtensa_nospill_map, true, 0u);
+        if (return_lo == ESPB_XTENSA_SSA_NO_PHYS) {
+            ctx.error = true;
+        } else {
+            emit_mov_n(&ctx, 2, return_lo);
+            /* The internal ABI returns a full Value pair; zero a3 for I32. */
+            if (return_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_mov_n(&ctx, 3, return_hi);
+            else
+                emit_movi_n(&ctx, 3, 0);
+        }
     }
     /* Restore exactly the callee-save registers stored by this entry. */
     if (xtensa_callee_save_mask & 0x01u) emit_l32i(&ctx, 12, 1, 16);
