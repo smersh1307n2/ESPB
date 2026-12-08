@@ -3917,6 +3917,31 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
             return;
     }
 
+    /*
+     * The current hardware-LOOP rewrite replaces the explicit compare/branch
+     * and increment with LCOUNT updates. Keep it away from loops carrying
+     * 64-bit values until the Xtensa loop lowering has been validated against
+     * pair-valued live ranges and the scratch-register contract of I64 ops.
+     * Ordinary branch lowering remains available for these loops.
+     */
+    for (uint16_t i = header; i <= back; ++i) {
+        const EspbJitIRDecodedInsn *decoded = &insns[i].decoded;
+        for (uint8_t op = 0; op < decoded->operand_count; ++op) {
+            if (decoded->operand_width[op] == 64u) {
+                ESP_LOGI(TAG, "[XTENSA-HWLOOP-REJECT] I64 operand in loop header=%u insn=%u",
+                         (unsigned)header, (unsigned)i);
+                return;
+            }
+        }
+        for (uint8_t def = 0; def < decoded->result_count; ++def) {
+            if (decoded->result_width[def] == 64u) {
+                ESP_LOGI(TAG, "[XTENSA-HWLOOP-REJECT] I64 result in loop header=%u insn=%u",
+                         (unsigned)header, (unsigned)i);
+                return;
+            }
+        }
+    }
+
     const int32_t count_adjust = 1 - start_value;
     if (count_adjust < -128 || count_adjust > 127) return;
     const uint16_t header_off = insns[header].offset;
