@@ -13264,7 +13264,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t direct_num_args = 0;
                 uint8_t direct_num_returns = 0;
                 const EspbModule* call_module = instance ? instance->module : NULL;
-                if ((!xtensa_nospill_fastpath || no_spill_call != NULL) && call_module &&
+                /*
+                 * The register-only callee ABI is safe only when the caller
+                 * has an SSA CALL-boundary map too. A legacy caller may keep
+                 * dirty values in its vcache; although the generic cache is
+                 * flushed above, its Value[] lifetime and the internal
+                 * register-return contract are not jointly modelled there.
+                 * Keep legacy callers on the dispatcher ABI. SSA callers
+                 * still use the direct physical-register path.
+                 */
+                if (xtensa_nospill_fastpath && no_spill_call != NULL && call_module &&
                     local_func_idx < call_module->num_functions &&
                     call_module->function_bodies &&
                     call_module->function_signature_indices && call_module->signatures) {
