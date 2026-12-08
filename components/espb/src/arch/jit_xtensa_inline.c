@@ -9195,8 +9195,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const bool copy_hi = op == 0x13u ||
                         (index < xtensa_nospill_map->ssa_insn_count &&
                          xtensa_nospill_map->ssa_insn_result_widths[index][0] == 64u);
+                    const bool source_hi =
+                        index < xtensa_nospill_map->ssa_insn_count &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[index][0] == 64u;
                     if (pd_lo >= 16u || ps_lo >= 16u ||
-                        (copy_hi && (pd_hi >= 16u || ps_hi >= 16u))) {
+                        (copy_hi && (pd_hi >= 16u || (source_hi && ps_hi >= 16u)))) {
                         const uint8_t op_width =
                             index < xtensa_nospill_map->ssa_insn_count
                                 ? xtensa_nospill_map->ssa_insn_operand_widths[index][0] : 0u;
@@ -9222,8 +9225,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                     } else {
                         if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
-                        if (copy_hi && pd_hi != ps_hi)
-                            emit_mov_n(&ctx, pd_hi, ps_hi);
+                        if (copy_hi) {
+                            if (source_hi) {
+                                if (pd_hi != ps_hi) emit_mov_n(&ctx, pd_hi, ps_hi);
+                            } else {
+                                emit_movi_n(&ctx, pd_hi, 0);
+                            }
+                        }
                     }
                     break;
                 }
