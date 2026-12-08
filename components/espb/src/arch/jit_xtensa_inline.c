@@ -4114,16 +4114,28 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    uint16_t force_pair_mask =
-        (uint16_t)(map->livein_hi | map->high_clear_mask);
+    /*
+     * The compatibility view stores up to 64 virtual registers. A 16-bit
+     * mask silently truncated pair requirements above vreg 15, and the old
+     * special-case only covered return/argument register zero. Any decoded
+     * I64 operand or result requires both physical halves for every SSA
+     * version in that bytecode-register family, including values crossing
+     * helper barriers.
+     */
+    uint64_t force_pair_mask =
+        (uint64_t)map->livein_hi | (uint64_t)map->high_clear_mask;
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
-        if (d->opcode == 0x0Fu) force_pair_mask |= 1u;
+        if (d->opcode == 0x0Fu) force_pair_mask |= UINT64_C(1);
         for (uint8_t op = 0; op < d->operand_count; ++op) {
-            if (d->operand_reg[op] == 0u && d->operand_width[op] == 64u &&
-                (d->opcode == 0x0Fu || d->opcode == 0x02u ||
-                 d->opcode == 0x03u))
-                force_pair_mask |= 1u;
+            const uint8_t reg = d->operand_reg[op];
+            if (reg < 64u && d->operand_width[op] == 64u)
+                force_pair_mask |= UINT64_C(1) << reg;
+        }
+        for (uint8_t def = 0; def < d->result_count; ++def) {
+            const uint8_t reg = d->result_reg[def];
+            if (reg < 64u && d->result_width[def] == 64u)
+                force_pair_mask |= UINT64_C(1) << reg;
         }
     }
 
@@ -4149,7 +4161,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x3000u | v);
             return false;
         }
-        if (force_pair_mask & (uint16_t)(1u << reg))
+        if (reg < 64u && (force_pair_mask & (UINT64_C(1) << reg)))
             scratch->intervals[v].width = 64u;
     }
 
