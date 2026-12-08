@@ -13120,7 +13120,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint8_t bi = xtensa_nospill_map->ssa_current_index;
                         const uint64_t sm = xtensa_nospill_map->ssa_insn_barrier_save_mask[bi];
                         const uint64_t rm = xtensa_nospill_map->ssa_insn_barrier_reload_mask[bi];
-                        ESP_LOGI(TAG, "[SSA-CALL-BOUNDARY] caller=%u callee=%u bc=%u index=%u next=%u save=0x%llx reload=0x%llx",
+                        ESP_LOGI(TAG, "[SSA-CALL-BOUNDARY-v2] caller=%u callee=%u bc=%u index=%u next=%u save=0x%llx reload=0x%llx",
                                  (unsigned)func_idx, (unsigned)local_func_idx,
                                  (unsigned)last_off, (unsigned)bi, (unsigned)(bi + 1u),
                                  (unsigned long long)sm, (unsigned long long)rm);
