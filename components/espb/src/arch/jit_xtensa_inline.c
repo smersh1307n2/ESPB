@@ -9184,17 +9184,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, false, rs);
                     const uint8_t ps_hi = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 0u, true, rs);
-                    if (pd_lo >= 16u || pd_hi >= 16u ||
-                        ps_lo >= 16u || ps_hi >= 16u) {
-                        ESP_LOGE(TAG, "[SSA-MOV-REJECT] func=%u bc=%u rd=%u rs=%u map=%u/%u <- %u/%u",
+                    const uint8_t index = xtensa_nospill_map->ssa_current_index;
+                    const bool copy_hi =
+                        xtensa_nospill_map->ssa_insn_operand_widths &&
+                        xtensa_nospill_map->ssa_insn_result_widths &&
+                        index < xtensa_nospill_map->ssa_insn_count &&
+                        (xtensa_nospill_map->ssa_insn_operand_widths[index][0] == 64u ||
+                         xtensa_nospill_map->ssa_insn_result_widths[index][0] == 64u);
+                    if (pd_lo >= 16u || ps_lo >= 16u ||
+                        (copy_hi && (pd_hi >= 16u || ps_hi >= 16u))) {
+                        ESP_LOGE(TAG, "[SSA-MOV-REJECT] func=%u bc=%u rd=%u rs=%u width64=%u map=%u/%u <- %u/%u",
                                  (unsigned)func_idx, (unsigned)last_off,
-                                 (unsigned)rd, (unsigned)rs,
+                                 (unsigned)rd, (unsigned)rs, (unsigned)copy_hi,
                                  (unsigned)pd_lo, (unsigned)pd_hi,
                                  (unsigned)ps_lo, (unsigned)ps_hi);
                         ctx.error = true;
-                    } else if (pd_lo != ps_lo || pd_hi != ps_hi) {
-                        emit_mov_n(&ctx, pd_lo, ps_lo);
-                        emit_mov_n(&ctx, pd_hi, ps_hi);
+                    } else {
+                        if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
+                        if (copy_hi && pd_hi != ps_hi)
+                            emit_mov_n(&ctx, pd_hi, ps_hi);
                     }
                     break;
                 }
