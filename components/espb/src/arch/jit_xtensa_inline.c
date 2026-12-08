@@ -3624,6 +3624,10 @@ static void xtensa_ssa_barrier_save_to_vregs(
         &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE];
     const uint8_t *phys = insn_map;
     const uint8_t *operand_map = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
+    const uint8_t *previous_phys = index > 0u
+        ? &map->ssa_insn_phys_maps[
+            (size_t)(index - 1u) * XTENSA_SSA_INSN_MAP_STRIDE]
+        : NULL;
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
@@ -3651,24 +3655,23 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
             }
         } else {
-            if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
-                ESP_LOGE(TAG, "[SSA-BARRIER-SAVE-REJECT] index=%u reg=%u slot=%u mask=0x%016llx",
-                         (unsigned)index, (unsigned)r, (unsigned)slot,
-                         (unsigned long long)mask);
-                ctx->error = true;
-                return;
+            /*
+             * A helper result can already live in Value[] while the current
+             * instruction map tentatively assigns a native location for a
+             * later use. Only save halves that were resident before this
+             * barrier; otherwise a stale GPR would overwrite the newer
+             * Value[] copy (for example DIV.I64 followed by another helper).
+             */
+            if (previous_phys) {
+                phys_lo = previous_phys[r];
+                phys_hi = previous_phys[64u + r];
             }
-            emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            if (i64_mask & bit) {
-                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    ESP_LOGE(TAG, "[SSA-BARRIER-SAVE-REJECT] missing i64 high index=%u reg=%u slot=%u",
-                             (unsigned)index, (unsigned)r, (unsigned)slot);
-                    ctx->error = true;
-                    return;
-                }
+            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
+            if ((i64_mask & bit) &&
+                phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
-            }
         }
     }
 }
