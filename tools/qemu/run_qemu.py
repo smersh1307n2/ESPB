@@ -82,6 +82,10 @@ def run_qemu(
                         got_data = True
                         log_file.write(chunk)
                         log_file.flush()
+                        # Stream QEMU output into the Actions log as it arrives;
+                        # otherwise the job appears idle while the log is buffered.
+                        sys.stdout.buffer.write(chunk)
+                        sys.stdout.buffer.flush()
                         text = chunk.decode("utf-8", errors="replace").replace("\r", "")
                         tail = (tail + text)[-8192:]
                         if not saw_done and done_marker in tail:

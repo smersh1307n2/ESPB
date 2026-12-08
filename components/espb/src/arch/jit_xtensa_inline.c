@@ -28,6 +28,11 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
+/* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
+#ifndef ESPB_JIT_CALL_TRACE
+#define ESPB_JIT_CALL_TRACE 0
+#endif
+
 #if ESPB_JIT_DEBUG
 #define JIT_LOGI ESP_LOGI
 #define JIT_LOGW ESP_LOGW
@@ -851,28 +856,29 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             callee_regs[i] = v_regs[i];
         }
 
-#if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
-        static uint32_t debug_call_logs = 0;
+#if ESPB_JIT_CALL_TRACE
+        static __thread uint32_t debug_call_logs = 0;
         const bool trace_call = (instance != NULL && instance->module != NULL &&
                                  instance->module->num_imported_funcs == 0u &&
-                                 debug_call_logs < 100u);
+                                 instance->module->num_functions == 3u &&
+                                 debug_call_logs < 24u);
         if (trace_call) {
             debug_call_logs++;
-            ESP_LOGI(TAG, "[jit-call-debug] enter local=%u global=%u instance=%p caller_regs=%p jit=%p args=%u needed=%u callee_regs=%p arg0=0x%08x",
-                     (unsigned)local_func_idx, (unsigned)global_func_idx,
-                     (void *)instance, (void *)v_regs, (void *)jit_func,
-                     (unsigned)num_args, (unsigned)needed_regs, (void *)callee_regs,
-                     num_args ? (unsigned)V_U32(callee_regs[0]) : 0u);
+            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
+                     (unsigned)local_func_idx, (unsigned)num_args,
+                     (unsigned long long)(num_args > 0u ? V_U64(callee_regs[0]) : 0u),
+                     (unsigned long long)(num_args > 1u ? V_U64(callee_regs[1]) : 0u),
+                     (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
 #endif
 
         jit_func(instance, callee_regs);
 
-#if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
+#if ESPB_JIT_CALL_TRACE
         if (trace_call) {
-            ESP_LOGI(TAG, "[jit-call-debug] return local=%u result0=0x%08x",
+            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] return local=%u result0=0x%016llx",
                      (unsigned)local_func_idx,
-                     sig->num_returns ? (unsigned)V_U32(callee_regs[0]) : 0u);
+                     (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
         }
 #endif
 
