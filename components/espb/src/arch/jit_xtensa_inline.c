@@ -13116,6 +13116,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * per-instruction SSA allocations and was the source of the
                      * missing CALL argument/live-through values.
                      */
+                    if (func_idx <= 3u) {
+                        const uint8_t bi = xtensa_nospill_map->ssa_current_index;
+                        const uint64_t sm = xtensa_nospill_map->ssa_insn_barrier_save_mask[bi];
+                        const uint64_t rm = xtensa_nospill_map->ssa_insn_barrier_reload_mask[bi];
+                        ESP_LOGI(TAG, "[SSA-CALL-BOUNDARY] caller=%u callee=%u bc=%u index=%u next=%u save=0x%llx reload=0x%llx",
+                                 (unsigned)func_idx, (unsigned)local_func_idx,
+                                 (unsigned)last_off, (unsigned)bi, (unsigned)(bi + 1u),
+                                 (unsigned long long)sm, (unsigned long long)rm);
+                        const size_t co = (size_t)bi * XTENSA_SSA_INSN_MAP_STRIDE;
+                        const size_t no = (size_t)(bi + 1u) * XTENSA_SSA_INSN_MAP_STRIDE;
+                        for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
+                            const uint64_t bit = UINT64_C(1) << r;
+                            if (!((sm | rm) & bit)) continue;
+                            ESP_LOGI(TAG, "[SSA-CALL-REG] r=%u cur=%u/%u cur_slot=%u operand0=%u/%u next=%u/%u next_slot=%u i64=%u",
+                                     (unsigned)r,
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[(size_t)bi * 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + XTENSA_SSA_INSN_OPERAND_OFFSET],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + XTENSA_SSA_INSN_OPERAND_OFFSET + 1u],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[no + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[no + 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[(size_t)(bi + 1u) * 64u + r],
+                                     (unsigned)((xtensa_nospill_map->ssa_insn_barrier_i64_mask[bi] & bit) != 0u));
+                        }
+                    }
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
