@@ -5362,6 +5362,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const XtensaNoSpillInsn *legacy_check_insn = &legacy->insns[i];
         uint64_t decoded_i64_mask = 0u;
         for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+            /*
+             * MOV.I8/I16/I32 copies a narrow Value. The legacy high-word
+             * read mask can include its upper bookkeeping word, not a
+             * numeric I64 operand, so do not force a native pair here.
+             */
+            if (d->opcode >= 0x10u && d->opcode <= 0x12u) continue;
             if (d->operand_width[oi] == 64u)
                 decoded_i64_mask |= UINT64_C(1) << d->operand_reg[oi];
         }
