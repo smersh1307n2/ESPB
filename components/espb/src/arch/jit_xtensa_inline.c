@@ -4124,7 +4124,8 @@ static bool xtensa_ssa_block_dominates(
  * this conservative bridge declines and the family map remains available.
  */
 static bool xtensa_try_ssa_allocate_per_insn_map(
-    const XtensaNoSpillScratch *legacy, uint16_t instruction_count,
+    uint32_t func_idx, const XtensaNoSpillScratch *legacy,
+    uint16_t instruction_count,
     uint8_t register_count, const EspbJitIR *ir,
     XtensaSsaAnalysisScratch *scratch, XtensaNoSpillMap *map,
     uint16_t *out_failure_detail)
@@ -5967,7 +5968,7 @@ static bool xtensa_try_ssa_allocate_map(
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
-                legacy, instruction_count, register_count, &ir,
+                func_idx, legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
             /*
              * The old hardware LOOP rewrite is tied to bytecode-vreg entry
