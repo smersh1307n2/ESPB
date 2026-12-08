@@ -5005,9 +5005,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                             def_block, boundary_block, scratch->idom,
                             ir->block_count))
                         continue;
+                    /*
+                     * A reload-only boundary register is produced by the
+                     * instruction immediately before the helper returns.
+                     * Its SSA definition therefore belongs to this same
+                     * bytecode instruction and must be selected for the
+                     * post-helper Value[] reload. Save/live-through registers
+                     * still require the reaching value from before the
+                     * instruction.
+                     */
+                    const bool reload_only =
+                        (boundary_reload_mask & bit) != 0u &&
+                        (boundary_save_mask & bit) == 0u;
                     if (def_block == boundary_block &&
                         value->def_insn != ESPB_JIT_IR_NO_VALUE &&
-                        value->def_insn >= i)
+                        (value->def_insn > i ||
+                         (value->def_insn == i && !reload_only)))
                         continue;
                     const uint32_t order =
                         value->def_insn == ESPB_JIT_IR_NO_VALUE
