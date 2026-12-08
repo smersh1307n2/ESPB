@@ -6327,7 +6327,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 uint8_t args = sig->num_params;
+                bool has_varargs = false;
                 if (pc < end && *pc == 0xAA) {
+                    has_varargs = true;
                     ++pc;
                     if (pc >= end) XNS_RETURN_FALSE();
                     args = *pc++;
@@ -6340,7 +6342,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                  * widths: the 8-byte Value slot does not make an I32 argument
                  * a 64-bit register pair.
                  */
-                if (args > 3u || args > num_regs || sig->num_returns > 1u ||
+                if (has_varargs || args != sig->num_params ||
+                    args > 3u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
