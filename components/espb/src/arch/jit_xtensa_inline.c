@@ -4898,7 +4898,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             for (uint8_t a = 0; a < call->arg_count; ++a) {
                 const uint64_t bit = UINT64_C(1) << a;
                 boundary_save_mask |= bit;
-                boundary_i64_mask |= bit;
             }
         }
         if (!valid) break;
@@ -4910,7 +4909,78 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const EspbJitIRBlock *bb = &ir->blocks[boundary_block];
             const uint32_t pos = scratch->block_positions[boundary_block] +
                 1u + (uint32_t)(i - bb->first_insn);
-            for (uint16_t v = 0; v < ir->value_count; ++v) {
+            /*
+             * CALL arguments are synchronized through Value[], but the
+             * Value tag occupying its upper word does not make a 32-bit SSA
+             * value a 64-bit register pair. Derive the physical width from
+             * the reaching SSA definition instead of treating every argument
+             * as I64.
+             */
+            for (uint8_t cidx = 0; cidx < map->call_count && valid; ++cidx) {
+                const XtensaNoSpillCallSite *call = &map->calls[cidx];
+                if (call->offset != legacy_insn->offset) continue;
+                for (uint8_t a = 0; a < call->arg_count && valid; ++a) {
+                    uint16_t arg_value = ESPB_JIT_IR_NO_VALUE;
+                    uint16_t arg_best_block = ESPB_JIT_IR_NO_BLOCK;
+                    uint32_t arg_best_order = 0u;
+                    bool arg_ambiguous = false;
+                    for (uint16_t v = 0; v < ir->value_count; ++v) {
+                        if (scratch->value_reg[v] != a) continue;
+                        const EspbJitIRValue *value = &ir->values[v];
+                        const uint16_t def_block = value->def_block;
+                        if (value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) {
+                            if (arg_value == ESPB_JIT_IR_NO_VALUE) {
+                                arg_value = v;
+                                arg_best_block = ESPB_JIT_IR_NO_BLOCK;
+                                arg_best_order = 0u;
+                            }
+                            continue;
+                        }
+                        if (def_block >= ir->block_count ||
+                            !xtensa_ssa_block_dominates(
+                                def_block, boundary_block, scratch->idom,
+                                ir->block_count))
+                            continue;
+                        if (def_block == boundary_block &&
+                            value->def_insn != ESPB_JIT_IR_NO_VALUE &&
+                            value->def_insn >= i)
+                            continue;
+                        const uint32_t order =
+                            value->def_insn == ESPB_JIT_IR_NO_VALUE
+                                ? 0u : (uint32_t)value->def_insn + 1u;
+                        if (arg_value == ESPB_JIT_IR_NO_VALUE ||
+                            arg_best_block == ESPB_JIT_IR_NO_BLOCK) {
+                            arg_value = v;
+                            arg_best_block = def_block;
+                            arg_best_order = order;
+                        } else if (def_block == arg_best_block) {
+                            if (order > arg_best_order) {
+                                arg_value = v;
+                                arg_best_order = order;
+                            }
+                        } else if (xtensa_ssa_block_dominates(
+                                       arg_best_block, def_block, scratch->idom,
+                                       ir->block_count)) {
+                            arg_value = v;
+                            arg_best_block = def_block;
+                            arg_best_order = order;
+                        } else if (!xtensa_ssa_block_dominates(
+                                       def_block, arg_best_block, scratch->idom,
+                                       ir->block_count)) {
+                            arg_ambiguous = true;
+                        }
+                    }
+                    if (arg_value == ESPB_JIT_IR_NO_VALUE || arg_ambiguous) {
+                        if (out_failure_detail)
+                            *out_failure_detail = (uint16_t)(0x7240u | i);
+                        valid = false;
+                        break;
+                    }
+                    if (scratch->intervals[arg_value].width == 64u)
+                        boundary_i64_mask |= UINT64_C(1) << a;
+                }
+            }
+            for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
                 if (scratch->intervals[v].first < pos &&
                     scratch->intervals[v].last > pos) {
                     const uint8_t reg = scratch->value_reg[v];
