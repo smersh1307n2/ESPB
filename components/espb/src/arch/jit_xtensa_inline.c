@@ -9185,9 +9185,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t ps_hi = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 0u, true, rs);
                     const uint8_t index = xtensa_nospill_map->ssa_current_index;
-                    const bool copy_hi =
-                        index < xtensa_nospill_map->ssa_insn_count &&
-                        (xtensa_nospill_map->ssa_insn_operand_widths[index][0] == 64u ||
+                    /*
+                     * The source high-word liveness may include a 32-bit
+                     * Value's type tag. Only the destination's logical width
+                     * determines whether this MOV needs a second native GPR.
+                     * MOV.64 is explicitly pair-valued even if its destination
+                     * vreg is outside the legacy low-register masks.
+                     */
+                    const bool copy_hi = op == 0x13u ||
+                        (index < xtensa_nospill_map->ssa_insn_count &&
                          xtensa_nospill_map->ssa_insn_result_widths[index][0] == 64u);
                     if (pd_lo >= 16u || ps_lo >= 16u ||
                         (copy_hi && (pd_hi >= 16u || ps_hi >= 16u))) {
