@@ -5193,7 +5193,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     for (uint8_t ri = 0; ri < prior_decoded->result_count; ++ri) {
                         if (prior_decoded->result_reg[ri] != reg) continue;
                         found_definition = true;
-                        if (prior_decoded->result_width[ri] == 64u) {
+                        uint8_t prior_width = prior_decoded->result_width[ri];
+                        if (prior_width == 0u && prior_decoded->opcode == 0x13u)
+                            prior_width = 64u;
+                        else if (prior_width == 0u &&
+                                 prior_decoded->opcode >= 0x10u &&
+                                 prior_decoded->opcode <= 0x12u)
+                            prior_width = 32u;
+                        if (prior_width == 64u) {
                             boundary_i64_mask |= bit;
                             ESP_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
                                      (unsigned)i, (unsigned)reg, (unsigned)j);
