@@ -5945,6 +5945,27 @@ static bool xtensa_try_ssa_allocate_map(
      * local CALLs, and at most 32 audited barriers until CFG/call joins are proven.
      */
     if (ready) {
+        /*
+         * A 64-bit CALL result is a pair-valued definition. The current
+         * Xtensa per-instruction allocator still models the CALL result
+         * transition as a scalar destination at the boundary; admitting it
+         * here lets the caller SSA map retain a stale high half. Reject the
+         * whole native map before either per-value or family allocation.
+         * The compatibility Value[] allocator remains the correctness path
+         * until pair-valued CALL result defs and post-call maps are explicit.
+         */
+        for (uint16_t ci = 0; ci < instruction_count; ++ci) {
+            const XtensaNoSpillInsn *call_insn = &legacy->insns[ci];
+            if (call_insn->call_index != 0xFFu &&
+                call_insn->decoded.result_count != 0u &&
+                call_insn->decoded.result_width[0] == 64u) {
+                ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa func=%u reason=i64_call_result insn=%u offset=%u",
+                         (unsigned)func_idx, (unsigned)ci,
+                         (unsigned)call_insn->offset);
+                heap_caps_free(scratch);
+                return false;
+            }
+        }
         uint16_t per_value_failure = 0u;
         /*
          * Local and imported scalar CALLs share the per-instruction Value[]
