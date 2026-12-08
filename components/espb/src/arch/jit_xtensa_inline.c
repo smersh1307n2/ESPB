@@ -5738,6 +5738,12 @@ static bool xtensa_try_ssa_allocate_map(
         }
         ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x",
                  (unsigned)func_idx, (unsigned)per_value_failure);
+        if ((per_value_failure & 0xFF00u) == 0x1400u) {
+            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa loop CFG stays on compatibility allocator func=%u",
+                     (unsigned)func_idx);
+            heap_caps_free(scratch);
+            return false;
+        }
         /*
          * The family map still has no proven synchronization for helper
          * barriers. A single physical location per bytecode register is not
