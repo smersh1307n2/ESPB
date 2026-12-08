@@ -729,6 +729,11 @@ static void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
              (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = result;
+    if (rd == 2u && r1 == 1u && imm8 == -10) {
+        ESP_LOGI(TAG, "[I64-DIV-STORED] v2=%lld hi=0x%08lx",
+                 (long long)V_I64(v_regs[2]),
+                 (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
+    }
 }
 
 __attribute__((noinline))
@@ -746,11 +751,22 @@ static void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t dividend = V_I64(v_regs[r1]);
     int64_t divisor = (int64_t)imm8;
     const int64_t result = (divisor == 0) ? 0 : (dividend % divisor);
+    if (rd == 1u && r1 == 1u && imm8 == 13) {
+        ESP_LOGI(TAG, "[I64-REM-BEFORE] v2=%lld hi=0x%08lx",
+                 (long long)V_I64(v_regs[2]),
+                 (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
+    }
     ESP_LOGI(TAG, "[I64-IMM8] rems r1=%u rd=%u imm=%d dividend=%lld result=%lld",
              (unsigned)r1, (unsigned)rd, (int)imm8,
              (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = result;
+    if (rd == 1u && r1 == 1u && imm8 == 13) {
+        ESP_LOGI(TAG, "[I64-REM-AFTER] v1=%lld v2=%lld hi2=0x%08lx",
+                 (long long)V_I64(v_regs[1]),
+                 (long long)V_I64(v_regs[2]),
+                 (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
+    }
 }
 
 __attribute__((noinline))
@@ -14622,26 +14638,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     ctx.error = true;
                 } else {
                     if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
+                        const uint64_t save_mask =
+                            xtensa_nospill_map->ssa_insn_barrier_save_mask[barrier_index];
                         const uint64_t reload_mask =
                             xtensa_nospill_map->ssa_insn_barrier_reload_mask[barrier_index];
                         const uint64_t i64_mask =
                             xtensa_nospill_map->ssa_insn_barrier_i64_mask[barrier_index];
-                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x reload=0x%llx i64=0x%llx",
+                        const size_t cur_off = (size_t)barrier_index *
+                            XTENSA_SSA_INSN_MAP_STRIDE;
+                        const size_t next_off = (size_t)reload_index *
+                            XTENSA_SSA_INSN_MAP_STRIDE;
+                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)op,
+                                 (unsigned long long)save_mask,
                                  (unsigned long long)reload_mask,
                                  (unsigned long long)i64_mask);
                         for (uint8_t r = 0; r < 4u; ++r) {
-                            if (!(reload_mask & (UINT64_C(1) << r))) continue;
-                            const size_t off = (size_t)reload_index *
-                                XTENSA_SSA_INSN_MAP_STRIDE;
-                            ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u slot=%u next=%u/%u",
+                            if (!(save_mask & (UINT64_C(1) << r)) &&
+                                !(reload_mask & (UINT64_C(1) << r))) continue;
+                            ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
                                      (unsigned)r,
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[cur_off + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[cur_off + 64u + r],
                                      (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[
-                                         (size_t)reload_index * 64u + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[off + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[off + 64u + r]);
+                                         (size_t)barrier_index * 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[next_off + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[next_off + 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[
+                                         (size_t)reload_index * 64u + r]);
                         }
                     }
                     xtensa_ssa_barrier_reload_from_vregs(
