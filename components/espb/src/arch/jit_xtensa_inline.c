@@ -11718,9 +11718,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
                         patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
                     }
-                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd)) &&
-                        xtensa_nospill_map->phys_hi[rd] != 0xFF)
-                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[rd], 0);
+                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                        const uint8_t pd_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                            emit_movi_n(&ctx, pd_hi, 0);
+                    }
                     emit_flush_words(&ctx);
                     break;
                 }
