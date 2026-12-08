@@ -204,7 +204,7 @@ jobs:
             exit 1
           fi
 
-          if grep -Fq -- "--- ESPB dual-mode QEMU tests finished ---" qemu-jit-bench.log &&
+          if grep -Fq -- "[ESPB_BENCH] suite=PASS passed=9 expected=9" qemu-jit-bench.log &&
              grep -Fq -- "Returned from app_main()" qemu-jit-bench.log &&
              grep -Fq -- "terminating on signal 2" qemu-jit-bench.log &&
              grep -Fq -- "Aborted!" qemu-jit-bench.log; then
@@ -215,7 +215,6 @@ jobs:
             exit "$qemu_status"
           fi
 
-          grep -F -- "--- ESPB dual-mode QEMU tests finished ---" qemu-jit-bench.log
           grep -F -- "[ESPB_BENCH] suite=PASS passed=9 expected=9" qemu-jit-bench.log
           if grep -E -m1 '^\[ESPB_BENCH\] (load_failed|compile_failed|mode_mismatch|warmup_mismatch|result_mismatch|missing_pair|native_failed|case=.*result=FAIL|suite=FAIL|module_count_mismatch)( |$)' qemu-jit-bench.log; then
             echo "Paired JIT benchmark failure"
