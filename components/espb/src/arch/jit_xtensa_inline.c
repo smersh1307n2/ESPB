@@ -3406,7 +3406,9 @@ typedef struct {
     uint8_t ssa_insn_write_lo[192], ssa_insn_write_hi[192];
     uint64_t ssa_insn_barrier_save_mask[192];
     uint64_t ssa_insn_barrier_reload_mask[192];
-    uint64_t ssa_insn_barrier_i64_mask[192];
+    uint64_t ssa_insn_barrier_i64_mask[192]; /* union: physical pair allocation */
+    uint64_t ssa_insn_barrier_save_i64_mask[192];
+    uint64_t ssa_insn_barrier_reload_i64_mask[192];
     uint8_t ssa_insn_operand_count[192], ssa_insn_result_count[192];
     uint8_t ssa_insn_operand_regs[192][3], ssa_insn_result_regs[192][2];
     uint8_t ssa_insn_operand_widths[192][3], ssa_insn_result_widths[192][2];
@@ -3617,7 +3619,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         !map->ssa_insn_phys_maps || index >= map->ssa_insn_count) return;
     const uint64_t mask = map->ssa_insn_barrier_save_mask[index];
-    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[index];
+    const uint64_t i64_mask = map->ssa_insn_barrier_save_i64_mask[index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)index * 64u];
     const uint8_t *insn_map =
@@ -3734,7 +3736,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
      * silently restores values into stale registers.
      */
     const uint64_t mask = map->ssa_insn_barrier_reload_mask[barrier_index];
-    const uint64_t i64_mask = map->ssa_insn_barrier_i64_mask[barrier_index];
+    const uint64_t i64_mask = map->ssa_insn_barrier_reload_i64_mask[barrier_index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)reload_index * 64u];
     const uint8_t *phys =
@@ -5098,6 +5100,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * / results), not from the legacy read_hi/write_hi masks.
          */
         uint64_t boundary_i64_mask = 0u;
+        uint64_t boundary_save_i64_mask = 0u;
+        uint64_t boundary_reload_i64_mask = 0u;
         if (has_call_boundary || has_helper_boundary) {
             boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
                                   (uint64_t)legacy_insn->read_hi;
@@ -5206,8 +5210,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         valid = false;
                         break;
                     }
-                    if (ir->values[arg_value].flags & ESPB_JIT_IR_VALUE_WIDTH64)
-                        boundary_i64_mask |= UINT64_C(1) << a;
+                    if (ir->values[arg_value].flags & ESPB_JIT_IR_VALUE_WIDTH64) {
+                        const uint64_t arg_bit = UINT64_C(1) << a;
+                        boundary_i64_mask |= arg_bit;
+                        boundary_save_i64_mask |= arg_bit;
+                    }
                 }
             }
             for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
@@ -5225,6 +5232,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     boundary_reload_mask |= bit;
                     if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) {
                         boundary_i64_mask |= bit;
+                        boundary_save_i64_mask |= bit;
+                        boundary_reload_i64_mask |= bit;
                         if (has_call_boundary && func_idx <= 3u)
                             ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u",
                                      (unsigned)func_idx, (unsigned)i, (unsigned)reg,
@@ -5273,6 +5282,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                             prior_width = 32u;
                         if (prior_width == 64u) {
                             boundary_i64_mask |= bit;
+                            boundary_reload_i64_mask |= bit;
                             ESP_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
                                      (unsigned)i, (unsigned)reg, (unsigned)j);
                         }
@@ -5291,7 +5301,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 const uint64_t bit = UINT64_C(1) << reg;
                 boundary_save_mask |= bit;
-                if (d->operand_width[oi] == 64u) boundary_i64_mask |= bit;
+                if (d->operand_width[oi] == 64u) {
+                    boundary_i64_mask |= bit;
+                    boundary_save_i64_mask |= bit;
+                }
             }
             for (uint8_t ri = 0; ri < d->result_count && valid; ++ri) {
                 const uint8_t reg = d->result_reg[ri];
@@ -5303,22 +5316,28 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 const uint64_t bit = UINT64_C(1) << reg;
                 boundary_reload_mask |= bit;
-                if (d->result_width[ri] == 64u) boundary_i64_mask |= bit;
+                if (d->result_width[ri] == 64u) {
+                    boundary_i64_mask |= bit;
+                    boundary_reload_i64_mask |= bit;
+                }
             }
         }
         if (!valid) break;
 
         if (has_call_boundary && func_idx <= 3u) {
-            ESP_LOGI(TAG, "[SSA-CALL-MASK] func=%u insn=%u bc=%u save=0x%llx reload=0x%llx i64=0x%llx",
+            ESP_LOGI(TAG, "[SSA-CALL-MASK] func=%u insn=%u bc=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llx",
                      (unsigned)func_idx, (unsigned)i, (unsigned)legacy_insn->offset,
                      (unsigned long long)boundary_save_mask,
                      (unsigned long long)boundary_reload_mask,
-                     (unsigned long long)boundary_i64_mask);
+                     (unsigned long long)boundary_save_i64_mask,
+                     (unsigned long long)boundary_reload_i64_mask);
         }
         if (has_helper_boundary || has_call_boundary) {
             map->ssa_insn_barrier_save_mask[i] = boundary_save_mask;
             map->ssa_insn_barrier_reload_mask[i] = boundary_reload_mask;
             map->ssa_insn_barrier_i64_mask[i] = boundary_i64_mask;
+            map->ssa_insn_barrier_save_i64_mask[i] = boundary_save_i64_mask;
+            map->ssa_insn_barrier_reload_i64_mask[i] = boundary_reload_i64_mask;
         }
 
         const uint64_t boundary_mask =
