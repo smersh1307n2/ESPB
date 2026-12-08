@@ -723,8 +723,12 @@ static void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     if (!v_regs) return;
     int64_t dividend = V_I64(v_regs[r1]);
     int64_t divisor = (int64_t)imm8;
+    const int64_t result = (divisor == 0) ? 0 : (dividend / divisor);
+    ESP_LOGI(TAG, "[I64-IMM8] divs r1=%u rd=%u imm=%d dividend=%lld result=%lld",
+             (unsigned)r1, (unsigned)rd, (int)imm8,
+             (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend / divisor);
+    V_I64(v_regs[rd]) = result;
 }
 
 __attribute__((noinline))
@@ -741,8 +745,12 @@ static void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     if (!v_regs) return;
     int64_t dividend = V_I64(v_regs[r1]);
     int64_t divisor = (int64_t)imm8;
+    const int64_t result = (divisor == 0) ? 0 : (dividend % divisor);
+    ESP_LOGI(TAG, "[I64-IMM8] rems r1=%u rd=%u imm=%d dividend=%lld result=%lld",
+             (unsigned)r1, (unsigned)rd, (int)imm8,
+             (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend % divisor);
+    V_I64(v_regs[rd]) = result;
 }
 
 __attribute__((noinline))
