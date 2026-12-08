@@ -10383,6 +10383,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
                     const uint8_t p2_hi =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
+                    if (func_idx == 1u && xtensa_nospill_map->ssa_current_index < 32u) {
+                        ESP_LOGI(TAG, "[SSA-ADD64-MAP] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)xtensa_nospill_map->ssa_current_index,
+                                 (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
+                                 (unsigned)pd_lo, (unsigned)pd_hi,
+                                 (unsigned)p1_lo, (unsigned)p1_hi,
+                                 (unsigned)p2_lo, (unsigned)p2_hi);
+                    }
                     // Keep the original first low word for carry detection.
                     // A scratch copy is needed only when the destination aliases it.
                     uint8_t carry_src = p1_lo;
