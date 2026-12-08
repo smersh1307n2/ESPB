@@ -9186,8 +9186,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, true, rs);
                     const uint8_t index = xtensa_nospill_map->ssa_current_index;
                     const bool copy_hi =
-                        xtensa_nospill_map->ssa_insn_operand_widths &&
-                        xtensa_nospill_map->ssa_insn_result_widths &&
                         index < xtensa_nospill_map->ssa_insn_count &&
                         (xtensa_nospill_map->ssa_insn_operand_widths[index][0] == 64u ||
                          xtensa_nospill_map->ssa_insn_result_widths[index][0] == 64u);
