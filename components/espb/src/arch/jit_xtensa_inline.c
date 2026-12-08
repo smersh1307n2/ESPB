@@ -4042,6 +4042,35 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     (void)position_count;
 
     /*
+     * CFG liveness and PHI-family coloring are not yet sufficient to prove
+     * that the current bytecode emitter preserves loop-carried values on all
+     * backedges (notably when a loop has continue/break exits). Keep loop
+     * bodies on the compatibility allocator until edge-specific PHI lowering
+     * is implemented. Acyclic branches and switches remain eligible for the
+     * native per-value register path.
+     */
+    for (uint16_t b = 0; b < ir->block_count; ++b) {
+        const uint16_t succ[2] = {
+            ir->blocks[b].succ0, ir->blocks[b].succ1
+        };
+        for (uint8_t e = 0; e < 2u; ++e) {
+            const uint16_t target = succ[e];
+            if (target == ESPB_JIT_IR_NO_BLOCK || target >= ir->block_count)
+                continue;
+            if (scratch->rpo_index[target] <= scratch->rpo_index[b] &&
+                xtensa_ssa_block_dominates(target, b, scratch->idom,
+                                           ir->block_count)) {
+                if (out_failure_detail)
+                    *out_failure_detail = (uint16_t)(0x1400u | (b & 0xFFu));
+                ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa loop backedge requires edge-specific PHI lowering func=%u from=%u to=%u",
+                         (unsigned)map->func_idx, (unsigned)b,
+                         (unsigned)target);
+                return false;
+            }
+        }
+    }
+
+    /*
      * The RPO subslot intervals account for ordinary and PHI edge uses.
      * Extend loop-invariant values across every backedge without allocating
      * another liveness bitmap: values defined before the loop header and
