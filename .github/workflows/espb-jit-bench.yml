@@ -173,11 +173,7 @@ jobs:
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           idf.py -C qemu set-target "${{ matrix.target }}"
-          if [ "${{ matrix.target }}" = "esp32" ]; then
-            idf.py -C qemu -D CMAKE_C_FLAGS=-DESPB_JIT_CALL_TRACE=1 build
-          else
-            idf.py -C qemu build
-          fi
+          idf.py -C qemu build
           if [ "${{ matrix.target }}" = "esp32" ]; then
             grep -qx 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240' qemu/sdkconfig
             grep -qx 'CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y' qemu/sdkconfig

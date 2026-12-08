@@ -30,7 +30,7 @@
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
 #ifndef ESPB_JIT_CALL_TRACE
-#define ESPB_JIT_CALL_TRACE 0
+#define ESPB_JIT_CALL_TRACE 1
 #endif
 
 #if ESPB_JIT_DEBUG
