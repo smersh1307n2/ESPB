@@ -14543,6 +14543,29 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
                     ctx.error = true;
                 } else {
+                    if (func_idx == 1u && (op == 0x53u || op == 0x55u)) {
+                        const uint64_t reload_mask =
+                            xtensa_nospill_map->ssa_insn_barrier_reload_mask[barrier_index];
+                        const uint64_t i64_mask =
+                            xtensa_nospill_map->ssa_insn_barrier_i64_mask[barrier_index];
+                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x reload=0x%llx i64=0x%llx",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)barrier_index, (unsigned)reload_index,
+                                 (unsigned)op,
+                                 (unsigned long long)reload_mask,
+                                 (unsigned long long)i64_mask);
+                        for (uint8_t r = 0; r < 4u; ++r) {
+                            if (!(reload_mask & (UINT64_C(1) << r))) continue;
+                            const size_t off = (size_t)reload_index *
+                                XTENSA_SSA_INSN_MAP_STRIDE;
+                            ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u slot=%u next=%u/%u",
+                                     (unsigned)r,
+                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[
+                                         (size_t)reload_index * 64u + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[off + r],
+                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[off + 64u + r]);
+                        }
+                    }
                     xtensa_ssa_barrier_reload_from_vregs(
                         &ctx, xtensa_nospill_map,
                         barrier_index, reload_index);
