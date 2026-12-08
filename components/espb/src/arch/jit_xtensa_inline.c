@@ -5143,7 +5143,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         valid = false;
                         break;
                     }
-                    if (scratch->intervals[arg_value].width == 64u)
+                    if (ir->values[arg_value].flags & ESPB_JIT_IR_VALUE_WIDTH64)
                         boundary_i64_mask |= UINT64_C(1) << a;
                 }
             }
@@ -5160,8 +5160,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint64_t bit = UINT64_C(1) << reg;
                     boundary_save_mask |= bit;
                     boundary_reload_mask |= bit;
-                    if (scratch->intervals[v].width == 64u)
+                    if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64)
                         boundary_i64_mask |= bit;
+                    if (legacy_insn->decoded.opcode == 0x55u && reg == 2u) {
+                        ESP_LOGI(TAG, "[SSA-LIVE-WIDTH] insn=%u reg=%u value=%u flags=0x%02x interval_width=%u range=%u..%u pos=%u",
+                                 (unsigned)i, (unsigned)reg, (unsigned)v,
+                                 (unsigned)ir->values[v].flags,
+                                 (unsigned)scratch->intervals[v].width,
+                                 (unsigned)scratch->intervals[v].first,
+                                 (unsigned)scratch->intervals[v].last,
+                                 (unsigned)pos);
+                    }
                 }
             }
             for (uint8_t oi = 0; oi < d->operand_count && valid; ++oi) {
