@@ -2399,11 +2399,16 @@ static uint32_t emit_bnez_n_a8_placeholder(XtensaJitContext* ctx) {
     return pos;
 }
 
-static void patch_bnez_n_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
-    int32_t imm = delta_bytes - 2;
-    if (imm < 0 || imm > 31) return;
-    uint16_t ins = (uint16_t)(0x08CC | ((imm & 0xF) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
+static void patch_bnez_n_a8_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t delta_bytes) {
+    const int32_t imm = delta_bytes - 2;
+    if (!ctx || !ctx->buffer || imm < 0 || imm > 31) {
+        ESP_LOGE(TAG, "BNEZ.N a8 patch out of range: pos=%u delta=%d imm=%d",
+                 (unsigned)br_pos, (int)delta_bytes, (int)imm);
+        if (ctx) ctx->error = true;
+        return;
+    }
+    const uint16_t ins = (uint16_t)(0x08CC | ((imm & 0x0F) << 12) | (imm & 0x10));
+    store_u16_exec(ctx->buffer, br_pos, ins);
 }
 
 // ADDI aR, aS, imm8s (add immediate -128..127)
@@ -12574,7 +12579,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_flush_words(&ctx);
                     {
                         const int32_t delta = (int32_t)true_pos - (int32_t)(br_true + 2u);
-                        patch_bnez_n_a8_at(ctx.buffer, br_true, delta);
+                        patch_bnez_n_a8_at(&ctx, br_true, delta);
                     }
                     patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
                     break;
