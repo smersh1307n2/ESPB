@@ -7911,7 +7911,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      */
     const bool xtensa_nospill_full_ssa_call_safe =
         xtensa_nospill_has_full_ssa_map &&
-        (!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers ||
+        ((!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers) ||
          (xtensa_nospill_map->ssa_block_count == 1u &&
           xtensa_nospill_map->ssa_phi_count == 0u &&
           xtensa_nospill_map->call_count <= 32u &&
