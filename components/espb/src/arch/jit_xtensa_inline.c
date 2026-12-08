@@ -4991,8 +4991,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                                   (uint64_t)legacy_insn->read_hi;
             boundary_reload_mask |= (uint64_t)legacy_insn->write_lo |
                                     (uint64_t)legacy_insn->write_hi;
-            boundary_i64_mask |= (uint64_t)legacy_insn->read_hi |
-                                 (uint64_t)legacy_insn->write_hi;
         }
         /*
          * CALL helpers read their arguments from Value[] rather than decoded
