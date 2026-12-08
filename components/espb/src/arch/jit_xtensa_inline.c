@@ -8141,6 +8141,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         (xtensa_nospill_has_full_ssa_map
             ? xtensa_nospill_full_ssa_call_safe
             : xtensa_nospill_call_map_safe);
+
+    /*
+     * END must materialize the declared function result width, not merely
+     * whichever halves happen to have physical locations. A 32-bit callee
+     * can still have an allocated high-half location because its incoming
+     * Value[0] carries a stale upper word; copying that half leaks caller
+     * state through a uint32_t return.
+     */
+    uint8_t function_return_width = 64u;
+    if (instance && instance->module &&
+        instance->module->function_signature_indices &&
+        instance->module->signatures &&
+        func_idx < instance->module->num_functions) {
+        const uint16_t return_sig_idx =
+            instance->module->function_signature_indices[func_idx];
+        if (return_sig_idx < instance->module->num_signatures) {
+            const EspbFuncSignature *return_sig =
+                &instance->module->signatures[return_sig_idx];
+            if (return_sig->num_returns > 0u && return_sig->return_types) {
+                const uint8_t width =
+                    xtensa_jit_signature_value_width(return_sig->return_types[0]);
+                if (width != 0u) function_return_width = width;
+            }
+        }
+    }
     if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
         ESP_LOGI(TAG, "[NO_SPILL-REJECT] wide mixed map func=%u max_reg=%u: no full per-value map",
                  (unsigned)func_idx, (unsigned)body->header.max_reg_used);
@@ -8895,7 +8920,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     if (result_lo != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_s32i(&ctx, result_lo, 6, 0);
-                    if (result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                    if (function_return_width == 64u &&
+                        result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
                         emit_s32i(&ctx, result_hi, 6, 4);
                     } else {
                         const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
