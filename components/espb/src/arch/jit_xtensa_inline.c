@@ -4042,31 +4042,73 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     (void)position_count;
 
     /*
-     * CFG liveness and PHI-family coloring are not yet sufficient to prove
-     * that the current bytecode emitter preserves loop-carried values on all
-     * backedges (notably when a loop has continue/break exits). Keep loop
-     * bodies on the compatibility allocator until edge-specific PHI lowering
-     * is implemented. Acyclic branches and switches remain eligible for the
-     * native per-value register path.
+     * Keep only simple natural loops on the native path for now. The current
+     * bytecode emitter can preserve the single compact loop-carried PHI used
+     * by iterative kernels, but complex loop bodies (multiple backedges or
+     * more than three blocks in a natural loop) need edge-specific PHI moves.
+     * Route only those complex CFGs to the compatibility allocator; this keeps
+     * small native-register loops such as Fibonacci eligible.
      */
+    uint8_t backedge_count = 0u;
+    uint16_t first_backedge_from = ESPB_JIT_IR_NO_BLOCK;
+    uint16_t first_backedge_to = ESPB_JIT_IR_NO_BLOCK;
+    uint16_t max_natural_loop_blocks = 0u;
     for (uint16_t b = 0; b < ir->block_count; ++b) {
         const uint16_t succ[2] = {
             ir->blocks[b].succ0, ir->blocks[b].succ1
         };
         for (uint8_t e = 0; e < 2u; ++e) {
-            const uint16_t target = succ[e];
-            if (target == ESPB_JIT_IR_NO_BLOCK || target >= ir->block_count)
+            const uint16_t header = succ[e];
+            if (header == ESPB_JIT_IR_NO_BLOCK || header >= ir->block_count)
                 continue;
-            if (scratch->rpo_index[target] <= scratch->rpo_index[b] &&
-                xtensa_ssa_block_dominates(target, b, scratch->idom,
-                                           ir->block_count)) {
-                if (out_failure_detail)
-                    *out_failure_detail = (uint16_t)(0x1400u | (b & 0xFFu));
-                ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa loop backedge requires edge-specific PHI lowering from=%u to=%u",
-                         (unsigned)b, (unsigned)target);
-                return false;
+            if (scratch->rpo_index[header] > scratch->rpo_index[b] ||
+                !xtensa_ssa_block_dominates(header, b, scratch->idom,
+                                            ir->block_count))
+                continue;
+
+            ++backedge_count;
+            if (first_backedge_from == ESPB_JIT_IR_NO_BLOCK) {
+                first_backedge_from = b;
+                first_backedge_to = header;
             }
+            uint8_t in_loop[64] = {0};
+            uint16_t loop_queue[64];
+            uint16_t head = 0u, tail = 0u, loop_blocks = 1u;
+            in_loop[header] = 1u;
+            if (b != header) {
+                in_loop[b] = 1u;
+                loop_queue[tail++] = b;
+                ++loop_blocks;
+            }
+            while (head < tail) {
+                const uint16_t node = loop_queue[head++];
+                for (uint16_t pred = 0; pred < ir->block_count; ++pred) {
+                    if (in_loop[pred] ||
+                        !xtensa_ssa_block_dominates(
+                            header, pred, scratch->idom, ir->block_count))
+                        continue;
+                    if (ir->blocks[pred].succ0 != node &&
+                        ir->blocks[pred].succ1 != node)
+                        continue;
+                    in_loop[pred] = 1u;
+                    if (loop_blocks < UINT16_MAX) ++loop_blocks;
+                    if (pred != header && tail < ir->block_count)
+                        loop_queue[tail++] = pred;
+                }
+            }
+            if (loop_blocks > max_natural_loop_blocks)
+                max_natural_loop_blocks = loop_blocks;
         }
+    }
+    if (backedge_count > 1u || max_natural_loop_blocks > 3u) {
+        if (out_failure_detail)
+            *out_failure_detail =
+                (uint16_t)(0x1400u | (first_backedge_from & 0xFFu));
+        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa complex loop requires edge-specific PHI lowering from=%u to=%u backedges=%u loop_blocks=%u",
+                 (unsigned)first_backedge_from,
+                 (unsigned)first_backedge_to, (unsigned)backedge_count,
+                 (unsigned)max_natural_loop_blocks);
+        return false;
     }
 
     /*
