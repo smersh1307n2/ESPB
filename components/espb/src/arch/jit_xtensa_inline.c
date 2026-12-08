@@ -6231,6 +6231,30 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     out->reserve_a8 = (max_reg > 7u) ? 1u : 0u;
     const uint16_t num_regs = body->header.num_virtual_regs;
     const uint16_t code_size = body->code_size;
+
+    /*
+     * END returns v0, but the high half is part of the result only for
+     * 64-bit function signatures. Treating every END as a full 64-bit read
+     * incorrectly extended I32 callees' v0 live range and made CALL barriers
+     * preserve/reload stale high halves into the caller's native register map.
+     */
+    uint8_t end_return_width = 64u; /* conservative fallback for absent metadata */
+    if (instance->module->function_signature_indices &&
+        instance->module->signatures &&
+        func_idx < instance->module->num_functions) {
+        const uint16_t end_sig_idx =
+            instance->module->function_signature_indices[func_idx];
+        if (end_sig_idx < instance->module->num_signatures) {
+            const EspbFuncSignature *end_sig =
+                &instance->module->signatures[end_sig_idx];
+            if (end_sig->num_returns > 0u && end_sig->return_types) {
+                const uint8_t signature_width =
+                    xtensa_jit_signature_value_width(end_sig->return_types[0]);
+                if (signature_width != 0u)
+                    end_return_width = signature_width;
+            }
+        }
+    }
     if (num_regs == 0 || max_reg >= num_regs ||
         code_size == 0 || code_size > 2048) {
         if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] header max=%u regs=%u bytes=%u",
@@ -6297,10 +6321,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         switch (op) {
             case 0x00: case 0x01: /* NOP */
                 break;
-            case 0x0F: /* END returns v0 as a full Value */
-                in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
+            case 0x0F: /* END returns v0 using the function's declared width */
+                in->decoded.operand_reg[0] = 0;
+                in->decoded.operand_width[0] = end_return_width;
+                in->decoded.operand_count = 1;
                 in->read_lo |= 0x01;
-                in->read_hi |= 0x01;
+                if (end_return_width == 64u)
+                    in->read_hi |= 0x01;
                 in->decoded.branch_kind = 3;
                 saw_end = true;
                 break;
