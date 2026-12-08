@@ -4062,9 +4062,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                                            ir->block_count)) {
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x1400u | (b & 0xFFu));
-                ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa loop backedge requires edge-specific PHI lowering func=%u from=%u to=%u",
-                         (unsigned)map->func_idx, (unsigned)b,
-                         (unsigned)target);
+                ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa loop backedge requires edge-specific PHI lowering from=%u to=%u",
+                         (unsigned)b, (unsigned)target);
                 return false;
             }
         }
