@@ -137,6 +137,17 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
+    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u shift=%u raw=%llu\n",
+           (unsigned)(signed_result == 88),
+           (unsigned)(unsigned_result != 0),
+           (unsigned)(narrowed == 42),
+           (unsigned)(register_probe == 9119519501662434067ull),
+           (unsigned)(immediate_probe == 28201811865ull),
+           (unsigned)(spill_pressure == 0x5356555C5F5A5928ull),
+           (unsigned)(spill_pressure_call == 0x8DFBEBB395A4E396ull),
+           (unsigned)(spill_phi_pressure == 0x20207801DF72BCC0ull),
+           (unsigned)((unsigned_value >> 4) == 0x10000002ull),
+           (unsigned long long)unsigned_value);
     printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure);
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
