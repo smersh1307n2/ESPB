@@ -9191,11 +9191,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          xtensa_nospill_map->ssa_insn_result_widths[index][0] == 64u);
                     if (pd_lo >= 16u || ps_lo >= 16u ||
                         (copy_hi && (pd_hi >= 16u || ps_hi >= 16u))) {
-                        ESP_LOGE(TAG, "[SSA-MOV-REJECT] func=%u bc=%u rd=%u rs=%u width64=%u map=%u/%u <- %u/%u",
+                        const uint8_t op_width =
+                            index < xtensa_nospill_map->ssa_insn_count
+                                ? xtensa_nospill_map->ssa_insn_operand_widths[index][0] : 0u;
+                        const uint8_t result_width =
+                            index < xtensa_nospill_map->ssa_insn_count
+                                ? xtensa_nospill_map->ssa_insn_result_widths[index][0] : 0u;
+                        const uint16_t spill_slot =
+                            (xtensa_nospill_map->ssa_insn_spill_slots &&
+                             index < xtensa_nospill_map->ssa_insn_count)
+                                ? xtensa_nospill_map->ssa_insn_spill_slots[(size_t)index * 64u + rd]
+                                : ESPB_XTENSA_SSA_NO_SPILL;
+                        ESP_LOGE(TAG, "[SSA-MOV-REJECT] func=%u bc=%u insn=%u rd=%u rs=%u width64=%u widths=%u/%u regs=%u/%u map=%u/%u <- %u/%u spill=%u current_spill=%u",
                                  (unsigned)func_idx, (unsigned)last_off,
-                                 (unsigned)rd, (unsigned)rs, (unsigned)copy_hi,
+                                 (unsigned)index, (unsigned)rd, (unsigned)rs,
+                                 (unsigned)copy_hi, (unsigned)op_width,
+                                 (unsigned)result_width,
+                                 (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[index][0],
+                                 (unsigned)xtensa_nospill_map->ssa_insn_result_regs[index][0],
                                  (unsigned)pd_lo, (unsigned)pd_hi,
-                                 (unsigned)ps_lo, (unsigned)ps_hi);
+                                 (unsigned)ps_lo, (unsigned)ps_hi,
+                                 (unsigned)spill_slot,
+                                 (unsigned)xtensa_nospill_map->ssa_current_spill);
                         ctx.error = true;
                     } else {
                         if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
