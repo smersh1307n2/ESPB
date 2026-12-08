@@ -3663,8 +3663,17 @@ static void xtensa_ssa_barrier_save_to_vregs(
              * Value[] copy (for example DIV.I64 followed by another helper).
              */
             if (previous_phys) {
-                phys_lo = previous_phys[r];
-                phys_hi = previous_phys[64u + r];
+                const uint8_t previous_lo = previous_phys[r];
+                const uint8_t previous_hi = previous_phys[64u + r];
+                if (previous_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                    previous_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    /* Value[] is authoritative; current map is not resident yet. */
+                    continue;
+                }
+                if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS)
+                    phys_lo = previous_lo;
+                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS)
+                    phys_hi = previous_hi;
             }
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
