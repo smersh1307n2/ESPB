@@ -5002,7 +5002,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          */
         for (uint8_t cidx = 0; cidx < map->call_count; ++cidx) {
             const XtensaNoSpillCallSite *call = &map->calls[cidx];
-            if (call->offset != legacy_insn->offset) continue;
+            if (call->offset != legacy_insn->offset ||
+                (legacy_insn->decoded.opcode != 0x09u &&
+                 legacy_insn->decoded.opcode != 0x0Au))
+                continue;
             if (call->arg_count > register_count || call->arg_count > 16u) {
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x7240u | i);
@@ -5032,7 +5035,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              */
             for (uint8_t cidx = 0; cidx < map->call_count && valid; ++cidx) {
                 const XtensaNoSpillCallSite *call = &map->calls[cidx];
-                if (call->offset != legacy_insn->offset) continue;
+                if (call->offset != legacy_insn->offset ||
+                    (legacy_insn->decoded.opcode != 0x09u &&
+                     legacy_insn->decoded.opcode != 0x0Au))
+                    continue;
                 for (uint8_t a = 0; a < call->arg_count && valid; ++a) {
                     uint16_t arg_value = ESPB_JIT_IR_NO_VALUE;
                     uint16_t arg_best_block = ESPB_JIT_IR_NO_BLOCK;
@@ -7881,11 +7887,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const bool xtensa_nospill_has_full_ssa_map =
         xtensa_nospill_map->ssa_insn_phys_maps != NULL &&
         xtensa_nospill_map->ssa_insn_count != 0u;
+    /*
+     * The current per-value call bridge is proven for straight-line call
+     * regions. Multi-block call/PHI joins still need edge-specific boundary
+     * reconciliation; keep those on the compatibility path even when an SSA
+     * map was built successfully. CFG-only functions without calls/barriers
+     * remain eligible for the native loop/branch path.
+     */
+    const bool xtensa_nospill_full_ssa_call_safe =
+        xtensa_nospill_has_full_ssa_map &&
+        (!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers ||
+         (xtensa_nospill_map->ssa_block_count == 1u &&
+          xtensa_nospill_map->ssa_phi_count == 0u &&
+          xtensa_nospill_map->call_count <= 32u &&
+          xtensa_nospill_map->barrier_count <= 192u));
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
         xtensa_nospill_wide_map_safe &&
         !(xtensa_nospill_has_barriers &&
           !xtensa_nospill_call_barriers_safe) &&
-        (xtensa_nospill_has_full_ssa_map ||
+        (xtensa_nospill_full_ssa_call_safe ||
          xtensa_nospill_call_map_safe);
     if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
         ESP_LOGI(TAG, "[NO_SPILL-REJECT] wide mixed map func=%u max_reg=%u: no full per-value map",
