@@ -7905,8 +7905,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_wide_map_safe &&
         !(xtensa_nospill_has_barriers &&
           !xtensa_nospill_call_barriers_safe) &&
-        (xtensa_nospill_full_ssa_call_safe ||
-         xtensa_nospill_call_map_safe);
+        (xtensa_nospill_has_full_ssa_map
+            ? xtensa_nospill_full_ssa_call_safe
+            : xtensa_nospill_call_map_safe);
     if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
         ESP_LOGI(TAG, "[NO_SPILL-REJECT] wide mixed map func=%u max_reg=%u: no full per-value map",
                  (unsigned)func_idx, (unsigned)body->header.max_reg_used);
