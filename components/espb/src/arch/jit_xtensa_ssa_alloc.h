@@ -744,11 +744,20 @@ static inline bool espb_xtensa_ssa_build_pool(
     if (is_preserved) preserved |= UINT32_C(1) << r_; \
 } while (0)
     if (has_calls) {
-        ESPB_XTENSA_POOL_ADD(3, true);
+        /*
+         * Windowed CALLX8 rotates caller a10-a15 into callee a2-a7.
+         * The callee's preserved window registers a12-a15 therefore map
+         * back to caller a4-a7. Caller a2/a3 map to callee a10/a11 and are
+         * caller-clobbered: treating them as preserved silently corrupts
+         * values that the SSA allocator keeps live across helper/local calls.
+         * a6 remains reserved as the Value[] base, leaving a4/a5/a7 as the
+         * genuinely call-preserved native locations.
+         */
         ESPB_XTENSA_POOL_ADD(4, true);
         ESPB_XTENSA_POOL_ADD(5, true);
         ESPB_XTENSA_POOL_ADD(7, true);
-        if (!reserve_a2) ESPB_XTENSA_POOL_ADD(2, true);
+        ESPB_XTENSA_POOL_ADD(3, false);
+        if (!reserve_a2) ESPB_XTENSA_POOL_ADD(2, false);
         if (!reserve_a8) ESPB_XTENSA_POOL_ADD(8, false);
         if (!reserve_a9) ESPB_XTENSA_POOL_ADD(9, false);
         for (uint8_t r = 10; r <= 15; ++r) {
