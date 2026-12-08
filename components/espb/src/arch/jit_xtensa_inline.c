@@ -5189,7 +5189,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 for (uint16_t j = i; j > bb->first_insn; ) {
                     --j;
                     const XtensaNoSpillInsn *prior = &legacy->insns[j];
-                    const XtensaDecodedInsn *prior_decoded = &prior->decoded;
+                    const EspbJitIRDecodedInsn *prior_decoded = &prior->decoded;
                     for (uint8_t ri = 0; ri < prior_decoded->result_count; ++ri) {
                         if (prior_decoded->result_reg[ri] != reg) continue;
                         found_definition = true;
