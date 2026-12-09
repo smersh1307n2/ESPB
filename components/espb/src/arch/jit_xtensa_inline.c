@@ -4421,6 +4421,36 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
         }
+        if (ir->value_count >= 80u) {
+            uint32_t max_pos = 0u;
+            uint16_t width64_values = 0u;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->intervals[v].last > max_pos)
+                    max_pos = scratch->intervals[v].last;
+                if (scratch->intervals[v].width == 64u)
+                    ++width64_values;
+            }
+            uint16_t peak_live = 0u;
+            uint16_t peak_live64 = 0u;
+            for (uint32_t pos = 0; pos <= max_pos; ++pos) {
+                uint16_t live = 0u;
+                uint16_t live64 = 0u;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    const EspbJitIRLiveInterval *interval = &scratch->intervals[v];
+                    if (interval->first <= pos && interval->last >= pos) {
+                        ++live;
+                        if (interval->width == 64u) ++live64;
+                    }
+                }
+                if (live > peak_live) peak_live = live;
+                if (live64 > peak_live64) peak_live64 = live64;
+            }
+            ESP_LOGI(TAG, "[SSA-PRESSURE] func=%u insns=%u values=%u width64=%u peak_live=%u peak_i64=%u spills=%u pool=%u",
+                     (unsigned)func_idx, (unsigned)ir->insn_count,
+                     (unsigned)ir->value_count, (unsigned)width64_values,
+                     (unsigned)peak_live, (unsigned)peak_live64,
+                     (unsigned)spill_count, (unsigned)pool_count);
+        }
     } else {
         /*
          * Allocate PHI-connected values as one live-range group instead of
@@ -5410,7 +5440,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         scratch->physical_map[v] !=
                             scratch->physical_map[explicit_value] ||
                         scratch->physical_hi[v] !=
-                            scratch->physical_hi[explicit_value])
+                            scratch->physical_hi[explicit_value] ||
+                        scratch->spill_slots[v] !=
+                            scratch->spill_slots[explicit_value])
                         instruction_location_bridge = true;
                 }
             }
@@ -5430,7 +5462,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         scratch->physical_map[v] !=
                             scratch->physical_map[explicit_value] ||
                         scratch->physical_hi[v] !=
-                            scratch->physical_hi[explicit_value])
+                            scratch->physical_hi[explicit_value] ||
+                        scratch->spill_slots[v] !=
+                            scratch->spill_slots[explicit_value])
                         instruction_location_bridge = true;
                 }
             }
