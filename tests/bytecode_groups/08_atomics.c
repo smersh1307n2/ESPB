@@ -48,8 +48,12 @@ JIT_PROBE static int64_t atomic_i64(void)
 
 JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 {
+    printf("[ESPB_ATOMIC_DIAG] before_i32\\n");
     int32_t i32_result = atomic_i32();
+    printf("[ESPB_ATOMIC_DIAG] after_i32=%ld\\n", (long)i32_result);
+    printf("[ESPB_ATOMIC_DIAG] before_i64\\n");
     int64_t i64_result = atomic_i64();
+    printf("[ESPB_ATOMIC_DIAG] after_i64=%lld\\n", (long long)i64_result);
     int ok = i32_result == 318 && i64_result == 1977;
     printf("[ESPB_DETAIL] atomics i32=%ld expected_i32=318 i64=%lld expected_i64=1977\n",
            (long)i32_result, (long long)i64_result);
