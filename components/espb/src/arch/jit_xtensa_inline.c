@@ -5775,11 +5775,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      (unsigned long long)boundary_reload_i64_mask);
         }
         if (has_helper_boundary || has_call_boundary) {
-            map->ssa_insn_barrier_save_mask[i] = boundary_save_mask;
-            map->ssa_insn_barrier_reload_mask[i] = boundary_reload_mask;
-            map->ssa_insn_barrier_i64_mask[i] = boundary_i64_mask;
-            map->ssa_insn_barrier_save_i64_mask[i] = boundary_save_i64_mask;
-            map->ssa_insn_barrier_reload_i64_mask[i] = boundary_reload_i64_mask;
+            /*
+             * Helper/call liveness and the spill-bridge scratch set are
+             * independent obligations. Keep their union: replacing these
+             * masks here drops unrelated SSA values resident in a8-a15 when
+             * a spill bridge coincides with a helper boundary.
+             */
+            map->ssa_insn_barrier_save_mask[i] |= boundary_save_mask;
+            map->ssa_insn_barrier_reload_mask[i] |= boundary_reload_mask;
+            map->ssa_insn_barrier_i64_mask[i] |= boundary_i64_mask;
+            map->ssa_insn_barrier_save_i64_mask[i] |= boundary_save_i64_mask;
+            map->ssa_insn_barrier_reload_i64_mask[i] |= boundary_reload_i64_mask;
         }
 
         const uint64_t boundary_mask =
