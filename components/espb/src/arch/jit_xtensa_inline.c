@@ -2510,15 +2510,17 @@ static void emit_addi_large(XtensaJitContext* ctx, uint8_t reg, int32_t delta) {
 }
 
 // ENTRY aS, framesize (windowed call entry)
-// framesize is in units of 8 bytes (0-4095, representing 0-32760 bytes)
+// Xtensa encodes the frame size in 8-byte units across the upper 12 bits
+// of the 24-bit instruction (0-4095 units, 0-32760 bytes).
 static void emit_entry(XtensaJitContext* ctx, uint8_t as, uint16_t framesize_bytes) {
-    // Xtensa ENTRY encodes the stack decrement in 16-byte units:
-    // entry a1,16 => 36 21 00; entry a1,64 => 36 81 00.
-    if (as == 1 && framesize_bytes >= 16 && framesize_bytes <= 2048 &&
-        (framesize_bytes & 0x0Fu) == 0) {
-        emit_u8(ctx, 0x36);
-        emit_u8(ctx, (uint8_t)(0x01u | ((framesize_bytes / 16u) << 5)));
-        emit_u8(ctx, 0x00);
+    // Known encodings: entry a1,16 => 36 21 00; entry a1,64 => 36 81 00.
+    // Keep all frame-size bits: SSA spill frames commonly exceed 112 bytes.
+    if (as == 1u && framesize_bytes >= 16u && framesize_bytes <= 32760u &&
+        (framesize_bytes & 0x0Fu) == 0u) {
+        const uint16_t frame_units = (uint16_t)(framesize_bytes / 8u);
+        emit_u8(ctx, 0x36u);
+        emit_u8(ctx, (uint8_t)(0x01u | ((frame_units & 0x0Fu) << 4)));
+        emit_u8(ctx, (uint8_t)(frame_units >> 4));
         return;
     }
     ctx->error = true;
