@@ -477,7 +477,8 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
                              ESPB_XTENSA_SSA_NO_PHYS};
         uint8_t chosen_count = 0u;
-        for (uint8_t pass = 0u; pass < 2u && chosen_count < needed; ++pass) {
+        const uint8_t pass_count = group_crosses_call[group] ? 1u : 2u;
+        for (uint8_t pass = 0u; pass < pass_count && chosen_count < needed; ++pass) {
             for (uint8_t p = 0; p < pool_count && chosen_count < needed; ++p) {
                 const uint8_t reg = physical_pool[p];
                 const uint32_t bit = UINT32_C(1) << reg;
@@ -678,7 +679,8 @@ static inline bool espb_xtensa_ssa_allocate_families(
         uint8_t chosen[2] = {ESPB_XTENSA_SSA_NO_PHYS,
                              ESPB_XTENSA_SSA_NO_PHYS};
         uint8_t chosen_count = 0u;
-        for (uint8_t pass = 0u; pass < 2u && chosen_count < needed; ++pass) {
+        const uint8_t pass_count = family_crosses_call[family] ? 1u : 2u;
+        for (uint8_t pass = 0u; pass < pass_count && chosen_count < needed; ++pass) {
             for (uint8_t p = 0; p < pool_count && chosen_count < needed; ++p) {
                 const uint8_t reg = physical_pool[p];
                 const uint32_t bit = UINT32_C(1) << reg;
