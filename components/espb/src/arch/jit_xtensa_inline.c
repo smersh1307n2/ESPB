@@ -809,6 +809,21 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     EspbFunctionBody* callee_body = &module->function_bodies[local_func_idx];
     const EspbFuncSignature* sig = &module->signatures[sig_idx];
     uint8_t num_args = sig->num_params;
+    static __thread uint32_t debug_call_entry_logs = 0;
+    const bool trace_call_entry = (module->num_imported_funcs == 0u &&
+                                   module->num_functions == 12u &&
+                                   debug_call_entry_logs < 64u);
+    if (trace_call_entry) {
+        ++debug_call_entry_logs;
+        ESP_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
+                 (unsigned)local_func_idx, (unsigned)num_args,
+                 (unsigned long long)(num_args > 0u ? V_U64(v_regs[0]) : 0u),
+                 (unsigned long long)(num_args > 1u ? V_U64(v_regs[1]) : 0u),
+                 (unsigned)callee_body->is_jit_compiled,
+                 callee_body->jit_code,
+                 (unsigned)callee_body->jit_internal_abi,
+                 callee_body->jit_code_internal);
+    }
     
     // FAST PATH: if HOT function is JIT-compiled, call directly
     if (callee_body->is_jit_compiled && callee_body->jit_code != NULL) {
