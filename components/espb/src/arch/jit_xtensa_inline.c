@@ -3769,23 +3769,22 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
-        uint16_t slot = slots[r];
         /*
-         * An explicit operand may be spilled in its per-operand map while the
-         * compatibility vreg slot remains NO_SPILL. A helper result lives in
-         * Value[] after the barrier; publish it to that exact next-use slot
-         * before the next instruction's spill-stage-in reloads it.
+         * The exact next instruction operand is the authoritative SSA use.
+         * Its spill slot can differ from the compatibility per-vreg slot
+         * when a helper defines a new generation in the same bytecode reg.
+         * Publish the helper result to that exact next-use slot first.
          */
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL) {
-            for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
-                if (map->ssa_insn_operand_regs[reload_index][oi] == r &&
-                    map->ssa_insn_operand_spills[reload_index][oi] !=
-                        ESPB_XTENSA_SSA_NO_SPILL) {
-                    slot = map->ssa_insn_operand_spills[reload_index][oi];
-                    break;
-                }
+        uint16_t slot = ESPB_XTENSA_SSA_NO_SPILL;
+        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
+            if (map->ssa_insn_operand_regs[reload_index][oi] == r &&
+                map->ssa_insn_operand_spills[reload_index][oi] !=
+                    ESPB_XTENSA_SSA_NO_SPILL) {
+                slot = map->ssa_insn_operand_spills[reload_index][oi];
+                break;
             }
         }
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL) slot = slots[r];
         const uint8_t phys_lo = phys[r];
         const uint8_t phys_hi = phys[64u + r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
