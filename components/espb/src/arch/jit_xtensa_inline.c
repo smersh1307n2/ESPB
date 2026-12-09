@@ -5240,16 +5240,23 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * For live-through registers retained by the legacy barrier
              * liveness mask, recover the reaching width from the most recent
              * decoded definition in this block.
+             *
+             * Do this for helper-call barriers too: has_call_boundary also
+             * covers these internal helpers, not only bytecode CALLs. A helper
+             * can leave an unrelated I64 value live across it (for example,
+             * DIVS.I64.IMM8 followed by REMS.I64.IMM8). If its high half is
+             * omitted from reload_i64_mask, the next native operation consumes
+             * a stale physical register even though Value[] is correct.
+             *
+             * Do not apply reaching-definition inference to bytecode CALL or
+             * CALL_IMPORT: their post-call destination width is authoritative
+             * in the decoded callee signature, and an older wider definition
+             * must not widen a new, narrower return value.
              */
-            /*
-             * CALL result widths are already decoded from the callee signature.
-             * Looking backward here is valid only for helper opcodes whose
-             * result is an implicit Value[] side effect. On CALL, the previous
-             * definition of the destination can have a wider type than the
-             * new return value (e.g. I64 in v0 followed by an I32 return).
-             * Reusing that prior width incorrectly widens the post-call reload.
-             */
-            if (!has_call_boundary) {
+            const uint8_t boundary_opcode = legacy_insn->decoded.opcode;
+            const bool signature_typed_call =
+                boundary_opcode == 0x09u || boundary_opcode == 0x0Au;
+            if (!signature_typed_call) {
                 for (uint8_t reg = 0; reg < register_count && valid; ++reg) {
                     const uint64_t bit = UINT64_C(1) << reg;
                     if (!(boundary_reload_mask & bit) ||
