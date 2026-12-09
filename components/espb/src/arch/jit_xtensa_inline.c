@@ -3065,23 +3065,16 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
 }
 
 static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
-    /*
-     * Every C helper is entered with CALL8/CALLX8. Reserve the ABI-mandated
-     * 32-byte outgoing register-window spill area below the JIT frame: using
-     * the frame's current SP would let a deep helper's window spill overwrite
-     * saved instance/Value[] pointers and SSA spill state at [SP, SP+31].
-     */
-    emit_addi_large(ctx, 1, -32);
+    /* The JIT frame reserves [SP, SP+31] exclusively for CALL8 window spills. */
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
     emit_call8_rel(ctx, pc_abs, tgt_abs);
     if (ctx->error) {
-        /* Fallback: indirect callx8, still inside the reserved spill area. */
+        /* Fallback: indirect callx8 uses the same reserved outgoing area. */
         ctx->error = false;
         emit_load_u32_to_a8(ctx, pool, (uint32_t)(uintptr_t)helper_func);
         emit_callx8_a8(ctx);
     }
-    emit_addi_large(ctx, 1, 32);
 }
 
 // ===== Helper: Sync code cache =====
@@ -8845,14 +8838,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_sext_i8_i32);
 
     if (xtensa_nospill_fastpath) {
-        // a6 is the stable Value[] base and is callee-saved across callx8.
-        // Call-aware functions also preserve the incoming instance and Value[]
-        // pointers in their outgoing frame for the existing local-call helper.
+        // [SP,SP+31] is reserved for CALL8 register-window spills.
+        // Keep instance/Value[] and callee-save slots above that ABI area.
         if (xtensa_nospill_needs_frame) {
             emit_mov_n(&ctx, 8, 2);
-            emit_s32i(&ctx, 8, 1, 4);
+            emit_s32i(&ctx, 8, 1, 32);
             emit_mov_n(&ctx, 8, 3);
-            emit_s32i(&ctx, 8, 1, 8);
+            emit_s32i(&ctx, 8, 1, 36);
         }
         emit_mov_n(&ctx, 6, 3);
     } else {
@@ -8872,10 +8864,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        a14 even when the allocator did not assign it to an SSA value. */
     if (xtensa_nospill_fastpath)
         xtensa_callee_save_mask = 0x0Fu;
-    if (xtensa_callee_save_mask & 0x01u) emit_s32i(&ctx, 12, 1, 16);
-    if (xtensa_callee_save_mask & 0x02u) emit_s32i(&ctx, 13, 1, 20);
-    if (xtensa_callee_save_mask & 0x04u) emit_s32i(&ctx, 14, 1, 24);
-    if (xtensa_callee_save_mask & 0x08u) emit_s32i(&ctx, 15, 1, 28);
+    if (xtensa_callee_save_mask & 0x01u) emit_s32i(&ctx, 12, 1, 40);
+    if (xtensa_callee_save_mask & 0x02u) emit_s32i(&ctx, 13, 1, 44);
+    if (xtensa_callee_save_mask & 0x04u) emit_s32i(&ctx, 14, 1, 48);
+    if (xtensa_callee_save_mask & 0x08u) emit_s32i(&ctx, 15, 1, 52);
 
     // Emit initial pool now (jump+pool) so subsequent helper calls can use backward l32r without extra flushes.
     flush_literal_pool(&ctx, &litpool);
@@ -11599,7 +11591,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result (a10:a11) to rd using a6 as v_regs base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
-                emit_l32i(&ctx, 11, 1, 8); // restore v_regs after CALLX8
+                emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
 
                 
                 break;
@@ -14027,7 +14019,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, 11, 1, 32);
                     /* Caller A10 is saved above the original SP. Include the complete
                        outgoing frame and call window when reloading it before CALLX8. */
-                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_stack_bytes + 4u));
+                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_stack_bytes + 32u));
                     emit_movi_n(&ctx, 9, 0);
                     /* Clear only NO_SPILL live-ins not supplied as arguments.
                        All other slots are provably overwritten before use. */
@@ -14063,8 +14055,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_call_direct_entry(&ctx, &litpool, direct_entry);
                     /* The caller's original A10/A11 are above the frame and
                        the 32-byte outgoing window area. */
-                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_frame_bytes + 36u));
-                    emit_l32i(&ctx, 11, 1, (uint16_t)(direct_frame_bytes + 40u));
+                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_frame_bytes + 64u));
+                    emit_l32i(&ctx, 11, 1, (uint16_t)(direct_frame_bytes + 68u));
                     if (direct_num_returns > 0) {
                         emit_l32i(&ctx, 8, 1, 32);
                         emit_l32i(&ctx, 9, 1, 36);
@@ -14074,10 +14066,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi_large(&ctx, 1, (int32_t)direct_frame_bytes + 32);
                     }
                 } else {
-                    emit_l32i(&ctx, 10, 1, 4);
+                    emit_l32i(&ctx, 10, 1, 32);
                     emit_load_u32_to_a8(&ctx, &litpool, local_func_idx);
                     emit_mov_n(&ctx, 11, 8);
-                    emit_l32i(&ctx, 12, 1, 8);
+                    emit_l32i(&ctx, 12, 1, 36);
                     /*
                      * CALL8 requires a 32-byte outgoing register-window spill
                      * area at [SP, SP+31]. The JIT frame stores its instance and
@@ -14091,7 +14083,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * untouched original frame before the SSA barrier reload.
                      */
                     emit_l32i(&ctx, 11, 1, 8);
-                    emit_l32i(&ctx, 6, 1, 8);
+                    emit_l32i(&ctx, 6, 1, 36);
                 }
                 if (xtensa_nospill_fastpath && no_spill_call) {
                     const uint8_t boundary_index = xtensa_nospill_map->ssa_current_index;
@@ -15584,10 +15576,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
     /* Restore exactly the callee-save registers stored by this entry. */
-    if (xtensa_callee_save_mask & 0x01u) emit_l32i(&ctx, 12, 1, 16);
-    if (xtensa_callee_save_mask & 0x02u) emit_l32i(&ctx, 13, 1, 20);
-    if (xtensa_callee_save_mask & 0x04u) emit_l32i(&ctx, 14, 1, 24);
-    if (xtensa_callee_save_mask & 0x08u) emit_l32i(&ctx, 15, 1, 28);
+    if (xtensa_callee_save_mask & 0x01u) emit_l32i(&ctx, 12, 1, 40);
+    if (xtensa_callee_save_mask & 0x02u) emit_l32i(&ctx, 13, 1, 44);
+    if (xtensa_callee_save_mask & 0x04u) emit_l32i(&ctx, 14, 1, 48);
+    if (xtensa_callee_save_mask & 0x08u) emit_l32i(&ctx, 15, 1, 52);
     emit_retw(&ctx);
 
     /* Secondary CALLX8 entry: arguments arrive in callee a2-a7.
