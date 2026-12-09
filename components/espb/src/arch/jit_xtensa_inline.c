@@ -6036,8 +6036,46 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(scratch);
             return true;
         }
-        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x",
-                 (unsigned)func_idx, (unsigned)per_value_failure);
+        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u",
+                 (unsigned)func_idx, (unsigned)per_value_failure,
+                 (unsigned)instruction_count, (unsigned)block_count,
+                 (unsigned)value_count, (unsigned)ir.phi_count,
+                 (unsigned)legacy_map->call_count,
+                 (unsigned)legacy_map->barrier_count);
+        /*
+         * Most per-instruction allocator failures encode the bytecode
+         * instruction in the low six bits. Print the decoded operation and
+         * its SSA result/operand metadata at the common rejection boundary.
+         * This also covers failures originating in nested map validation,
+         * where the local diagnostic may not have enough context.
+         */
+        if ((per_value_failure & 0xFF00u) >= 0x6200u &&
+            (per_value_failure & 0xFF00u) <= 0x7200u) {
+            const uint16_t failed_insn = (uint16_t)(per_value_failure & 0x003Fu);
+            if (failed_insn < instruction_count) {
+                const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
+                const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
+                ESP_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u",
+                         (unsigned)func_idx, (unsigned)per_value_failure,
+                         (unsigned)failed_insn, (unsigned)failed->offset,
+                         (unsigned)failed->decoded.opcode,
+                         (unsigned)failed->decoded.result_count,
+                         (unsigned)(failed->decoded.result_count > 0u ? failed->decoded.result_reg[0] : 0xFFu),
+                         (unsigned)(failed->decoded.result_count > 0u ? failed->decoded.result_width[0] : 0u),
+                         (unsigned)failed_ir->result,
+                         (unsigned)(failed->decoded.result_count > 1u ? failed->decoded.result_reg[1] : 0xFFu),
+                         (unsigned)(failed->decoded.result_count > 1u ? failed->decoded.result_width[1] : 0u),
+                         (unsigned)failed_ir->result2,
+                         (unsigned)failed->decoded.operand_count,
+                         (unsigned)(failed->decoded.operand_count > 0u ? failed->decoded.operand_reg[0] : 0xFFu),
+                         (unsigned)(failed->decoded.operand_count > 1u ? failed->decoded.operand_reg[1] : 0xFFu),
+                         (unsigned)(failed->decoded.operand_count > 2u ? failed->decoded.operand_reg[2] : 0xFFu));
+            } else {
+                ESP_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x decoded_index=%u out_of_range",
+                         (unsigned)func_idx, (unsigned)per_value_failure,
+                         (unsigned)failed_insn);
+            }
+        }
         if ((per_value_failure & 0xFF00u) == 0x1400u) {
             ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa loop CFG stays on compatibility allocator func=%u",
                      (unsigned)func_idx);
