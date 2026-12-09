@@ -5535,7 +5535,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * overwrite an explicit argument or result in the barrier's
              * single per-vreg Value[] slot.
              */
-            if (instruction_location_bridge) {
+            /*
+             * CALL's ABI arguments and result share Value[] vreg slots (the
+             * return is written to v0). Keep the call's original save/reload
+             * masks intact: clearing the explicit result bit can also erase
+             * the same vreg's input argument before dispatch.
+             */
+            if (instruction_location_bridge && !has_call_boundary) {
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
                     const uint64_t bit = UINT64_C(1) << d->operand_reg[oi];
                     boundary_save_mask &= ~bit;
