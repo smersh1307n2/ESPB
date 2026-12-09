@@ -24,5 +24,5 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
     uint64_t a8 = (uint64_t)(seed + 8u) + UINT64_C(0x934500000000);
 
     /* Keep nine independent I64 pairs live until the final reduction. */
-    return a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7 ^ a8;
+    return a0 | a1 | a2 | a3 | a4 | a5 | a6 | a7 | a8;
 }
