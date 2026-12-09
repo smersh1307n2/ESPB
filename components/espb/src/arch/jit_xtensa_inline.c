@@ -8489,8 +8489,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
         xtensa_nospill_wide_map_safe &&
         !(xtensa_nospill_has_barriers &&
-          !xtensa_nospill_call_barriers_safe &&
-          !xtensa_nospill_has_full_ssa_map) &&
+          !xtensa_nospill_call_barriers_safe) &&
         (xtensa_nospill_has_full_ssa_map
             ? xtensa_nospill_full_ssa_call_safe
             : xtensa_nospill_call_map_safe);
