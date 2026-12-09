@@ -134,11 +134,17 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     host_invoke_cb(native_callback_one, (void *)(uintptr_t)0x2468ace0u);
     host_invoke_cb2(native_callback_two, 12, (void *)(uintptr_t)0x100u);
 
-    int ok = direct == 20 && recursive == 15 &&
-             indirect_add == 34 && indirect_mul == 25 &&
-             indirect_sub == 18 && table_ok &&
-             native_callback_result == (0x2468ace0u ^ 0x13579bdfu) &&
-             native_callback2_result == 0x10cu;
+    const int check_direct = direct == 20;
+    const int check_recursive = recursive == 15;
+    const int check_add = indirect_add == 34;
+    const int check_mul = indirect_mul == 25;
+    const int check_sub = indirect_sub == 18;
+    const int check_table = table_ok != 0;
+    const int check_native =
+        native_callback_result == (0x2468ace0u ^ 0x13579bdfu);
+    const int check_native2 = native_callback2_result == 0x10cu;
+    int ok = check_direct && check_recursive && check_add && check_mul &&
+             check_sub && check_table && check_native && check_native2;
 
     if (!ok) {
         printf("[CALLBACK_DETAIL] direct=%ld recursive=%ld add=%ld mul=%ld sub=%ld table=%ld native=%08lx expected_native=%08lx native2=%08lx expected_native2=0000010c\n",
@@ -147,6 +153,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
                (unsigned long)native_callback_result,
                (unsigned long)(0x2468ace0u ^ 0x13579bdfu),
                (unsigned long)native_callback2_result);
+        printf("[CALLBACK_CHECKS] direct=%d recursive=%d add=%d mul=%d sub=%d table=%d native=%d native2=%d ok=%d\n",
+               check_direct, check_recursive, check_add, check_mul,
+               check_sub, check_table, check_native, check_native2, ok);
     }
     printf("[ESPB_GROUP] calls_callbacks=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
