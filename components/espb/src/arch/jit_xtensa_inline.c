@@ -4170,6 +4170,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     (void)position_count;
 
     /*
+     * Every entry argument is simultaneously resident at the native entry
+     * boundary: the prologue materializes the complete argument set before
+     * the first bytecode executes. Subslot intervals normally begin at each
+     * argument's first use, which can incorrectly let two disjoint-use
+     * arguments share one GPR and makes the entry map impossible to encode.
+     * Extend argument live ranges back to entry so allocation reserves
+     * distinct physical locations (or distinct spill slots) for that set.
+     */
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        if (ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)
+            scratch->intervals[v].first = 0u;
+    }
+
+    /*
      * Keep only simple natural loops on the native path for now. The current
      * bytecode emitter can preserve the single compact loop-carried PHI used
      * by iterative kernels, but complex loop bodies (multiple backedges or
