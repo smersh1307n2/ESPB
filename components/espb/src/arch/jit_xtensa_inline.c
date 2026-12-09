@@ -14247,7 +14247,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     /*
                      * Pass the saved context-slot addresses too. If the
                      * execution-boundary TLS context repairs either pointer,
-                     * write it back before emit_call_helper restores a6.
+                     * write it back before emit_call_helper restores a6. This
+                     * keeps the resumed caller and any later local CALL on the
+                     * same instance/Value[] context.
                      * [SP,SP+31] remains the CALL8 register-window spill area.
                      */
                     emit_mov_n(&ctx, 13, 1);
