@@ -14071,7 +14071,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 11, 8);
                     emit_l32i(&ctx, 12, 1, 8);
                     emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
+                    /*
+                     * The C helper is entered through CALLX8, but its compiled
+                     * ABI may use a different register convention. Restore both
+                     * generated-code aliases of Value[] from the stable frame
+                     * slot before the SSA barrier reload reads through a6.
+                     */
                     emit_l32i(&ctx, 11, 1, 8);
+                    emit_l32i(&ctx, 6, 1, 8);
                 }
                 if (xtensa_nospill_fastpath && no_spill_call) {
                     const uint8_t boundary_index = xtensa_nospill_map->ssa_current_index;
