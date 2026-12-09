@@ -79,6 +79,8 @@ static const char* TAG = "espb_jit_xtensa_inline";
 
 /* Execution-boundary context used only to recover a damaged legacy CALL ABI arg. */
 extern EspbInstance *espb_jit_get_active_instance(void);
+extern Value *espb_jit_get_active_vregs(void);
+extern Value *espb_jit_set_active_vregs(Value *v_regs);
 
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
@@ -816,6 +818,13 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             instance_address_valid = true;
         }
     }
+    Value *active_vregs = espb_jit_get_active_vregs();
+    if (active_vregs && active_vregs != v_regs) {
+        ESP_LOGW(TAG, "[XTENSA-CALL-VREGS-RECOVER] supplied=%p active=%p local=%u",
+                 (void *)v_regs, (void *)active_vregs,
+                 (unsigned)local_func_idx);
+        v_regs = active_vregs;
+    }
     if (!instance_address_valid || !v_regs || !instance->module) {
         return;
     }
@@ -910,7 +919,25 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
 
+        static __thread uint32_t debug_local_call_boundary_logs = 0;
+        const bool trace_local_boundary =
+            module->num_functions == 5u && local_func_idx == 1u &&
+            debug_local_call_boundary_logs < 8u;
+        if (trace_local_boundary) {
+            ++debug_local_call_boundary_logs;
+            ESP_LOGI(TAG, "[XTENSA-CALL-DISPATCH] local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
+                     (unsigned)local_func_idx, (unsigned)num_args,
+                     (void *)v_regs, (void *)callee_regs, (void *)jit_func,
+                     (unsigned)callee_body->jit_internal_abi);
+        }
+        Value *previous_active_vregs = espb_jit_set_active_vregs(callee_regs);
         jit_func(instance, callee_regs);
+        (void)espb_jit_set_active_vregs(previous_active_vregs);
+        if (trace_local_boundary) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-RETURN] local=%u result0=0x%016llx",
+                     (unsigned)local_func_idx,
+                     (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
+        }
 
         if (trace_call) {
             ESP_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
