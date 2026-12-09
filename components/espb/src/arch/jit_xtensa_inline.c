@@ -5626,11 +5626,23 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
-                ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-REJECT] insn=%u reg=%u opcode=0x%02x read=0x%02x write=0x%02x operands=%u results=%u",
-                         (unsigned)i, (unsigned)r, (unsigned)d->opcode,
-                         (unsigned)(legacy_check_insn->read_lo | legacy_check_insn->read_hi),
-                         (unsigned)(legacy_check_insn->write_lo | legacy_check_insn->write_hi),
+                ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-REJECT] insn=%u offset=%u reg=%u opcode=0x%02x read_lo=0x%02x read_hi=0x%02x write_lo=0x%02x write_hi=0x%02x operands=%u results=%u",
+                         (unsigned)i, (unsigned)legacy_check_insn->offset,
+                         (unsigned)r, (unsigned)d->opcode,
+                         (unsigned)legacy_check_insn->read_lo,
+                         (unsigned)legacy_check_insn->read_hi,
+                         (unsigned)legacy_check_insn->write_lo,
+                         (unsigned)legacy_check_insn->write_hi,
                          (unsigned)d->operand_count, (unsigned)d->result_count);
+                for (uint8_t oi = 0; oi < d->operand_count; ++oi)
+                    ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-OPERAND] op=%u reg=%u width=%u value=%u",
+                             (unsigned)oi, (unsigned)d->operand_reg[oi],
+                             (unsigned)d->operand_width[oi],
+                             (unsigned)legacy_check_insn->decoded.operand_reg[oi]);
+                for (uint8_t ri = 0; ri < d->result_count; ++ri)
+                    ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-RESULT] def=%u reg=%u width=%u",
+                             (unsigned)ri, (unsigned)d->result_reg[ri],
+                             (unsigned)d->result_width[ri]);
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x7100u | (i & 0xFFu));
                 valid = false;
@@ -6138,7 +6150,12 @@ static bool xtensa_try_ssa_allocate_map(
          */
         if ((per_value_failure & 0xFF00u) >= 0x6200u &&
             (per_value_failure & 0xFF00u) <= 0x7200u) {
-            const uint16_t failed_insn = (uint16_t)(per_value_failure & 0x003Fu);
+            const uint16_t failure_class = (uint16_t)(per_value_failure & 0xFF00u);
+            const uint16_t failed_insn =
+                (failure_class == 0x7100u || failure_class == 0x7200u ||
+                 failure_class == 0x7300u)
+                    ? (uint16_t)(per_value_failure & 0x00FFu)
+                    : (uint16_t)(per_value_failure & 0x003Fu);
             if (failed_insn < instruction_count) {
                 const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
                 const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
