@@ -801,7 +801,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p",
                  (void *)instance, (unsigned)local_func_idx, (void *)v_regs);
     }
-    const bool instance_address_valid = instance &&
+    bool instance_address_valid = instance &&
         (esp_ptr_in_dram(instance) || esp_ptr_external_ram(instance));
     if (!instance_address_valid || !instance->module) {
         EspbInstance *active_instance = espb_jit_get_active_instance();
@@ -813,9 +813,10 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (void *)instance, (void *)active_instance,
                      (unsigned)local_func_idx);
             instance = active_instance;
+            instance_address_valid = true;
         }
     }
-    if (!instance || !v_regs || !instance->module) {
+    if (!instance_address_valid || !v_regs || !instance->module) {
         return;
     }
 
