@@ -3444,15 +3444,20 @@ typedef struct {
 static inline uint8_t xtensa_ssa_operand_phys(
     const XtensaNoSpillMap *map, uint8_t operand, bool high, uint8_t vreg)
 {
-    /* Per-instruction SSA identity is authoritative. NO_PHYS denotes a
-     * spilled value and must not fall back to an older generation of vreg. */
     if (map && map->ssa_current_valid && map->ssa_insn_phys_maps &&
         operand < 3u) {
-        const size_t offset = (size_t)map->ssa_current_index *
-            XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_OPERAND_OFFSET +
-            (size_t)operand * 2u + (high ? 1u : 0u);
-        return map->ssa_insn_phys_maps[offset];
+        const size_t index = map->ssa_current_index;
+        if (operand < map->ssa_insn_operand_count[index]) {
+            const size_t offset = (size_t)index *
+                XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_OPERAND_OFFSET +
+                (size_t)operand * 2u + (high ? 1u : 0u);
+            /* NO_PHYS for a described operand is an intentional spill or an
+             * allocator rejection; never substitute another SSA generation. */
+            return map->ssa_insn_phys_maps[offset];
+        }
     }
+    /* Legacy instructions without explicit operand metadata retain their
+     * compatibility-vreg view. */
     if (!map || vreg >= 64u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
@@ -3460,15 +3465,20 @@ static inline uint8_t xtensa_ssa_operand_phys(
 static inline uint8_t xtensa_ssa_result_phys(
     const XtensaNoSpillMap *map, uint8_t result, bool high, uint8_t vreg)
 {
-    /* The exact definition location is authoritative, including NO_PHYS for
-     * a spill. Never reuse the previous SSA generation's vreg location. */
     if (map && map->ssa_current_valid && map->ssa_insn_phys_maps &&
         result < 2u) {
-        const size_t offset = (size_t)map->ssa_current_index *
-            XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_RESULT_OFFSET +
-            (size_t)result * 2u + (high ? 1u : 0u);
-        return map->ssa_insn_phys_maps[offset];
+        const size_t index = map->ssa_current_index;
+        if (result < map->ssa_insn_result_count[index]) {
+            const size_t offset = (size_t)index *
+                XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_RESULT_OFFSET +
+                (size_t)result * 2u + (high ? 1u : 0u);
+            /* A described spilled definition stays NO_PHYS; it cannot inherit
+             * the previous generation's bytecode-register assignment. */
+            return map->ssa_insn_phys_maps[offset];
+        }
     }
+    /* Missing result metadata uses the legacy vreg view until that opcode's
+     * decoder supplies a complete per-value definition record. */
     if (!map || vreg >= 64u) return ESPB_XTENSA_SSA_NO_PHYS;
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
@@ -6702,7 +6712,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x12: /* MOV.I32 / full Value copy */
             case 0x13: /* MOV.64 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                rd = *pc++; r1 = *pc++;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_width[0] = 64u;
+                in->decoded.operand_count = 1u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
