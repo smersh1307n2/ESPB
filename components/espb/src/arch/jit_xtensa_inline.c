@@ -13902,7 +13902,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         direct_candidate =
                             direct_register_abi && direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
-                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
+                            direct_call_sites < 1u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
                     }
                 }
