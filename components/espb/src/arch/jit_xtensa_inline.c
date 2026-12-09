@@ -68,6 +68,7 @@
 #include "esp_log.h"
 #include "espb_exec_memory.h"
 #include "esp_rom_sys.h"
+#include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
@@ -75,6 +76,9 @@
 #include <math.h>
 
 static const char* TAG = "espb_jit_xtensa_inline";
+
+/* Execution-boundary context used only to recover a damaged legacy CALL ABI arg. */
+extern EspbInstance *espb_jit_get_active_instance(void);
 
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
@@ -797,10 +801,24 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p",
                  (void *)instance, (unsigned)local_func_idx, (void *)v_regs);
     }
-    if (!instance || !v_regs) {
+    const bool instance_address_valid = instance &&
+        (esp_ptr_in_dram(instance) || esp_ptr_external_ram(instance));
+    if (!instance_address_valid || !instance->module) {
+        EspbInstance *active_instance = espb_jit_get_active_instance();
+        if (active_instance &&
+            (esp_ptr_in_dram(active_instance) ||
+             esp_ptr_external_ram(active_instance)) &&
+            active_instance->module) {
+            ESP_LOGW(TAG, "[XTENSA-CALL-CONTEXT-RECOVER] supplied=%p active=%p local=%u",
+                     (void *)instance, (void *)active_instance,
+                     (unsigned)local_func_idx);
+            instance = active_instance;
+        }
+    }
+    if (!instance || !v_regs || !instance->module) {
         return;
     }
-    
+
     // The compiled-JIT fast path does not need an ExecutionContext.
     // Allocate the thread-local context only for interpreter/dispatcher fallback.
     static __thread ExecutionContext* temp_exec_ctx = NULL;
