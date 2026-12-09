@@ -856,31 +856,27 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             callee_regs[i] = v_regs[i];
         }
 
-#if ESPB_JIT_CALL_TRACE
         static __thread uint32_t debug_call_logs = 0;
         const bool trace_call = (instance != NULL && instance->module != NULL &&
                                  instance->module->num_imported_funcs == 0u &&
-                                 instance->module->num_functions == 3u &&
-                                 debug_call_logs < 24u);
+                                 instance->module->num_functions == 12u &&
+                                 debug_call_logs < 48u);
         if (trace_call) {
             debug_call_logs++;
-            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
+            ESP_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
                      (unsigned)local_func_idx, (unsigned)num_args,
                      (unsigned long long)(num_args > 0u ? V_U64(callee_regs[0]) : 0u),
                      (unsigned long long)(num_args > 1u ? V_U64(callee_regs[1]) : 0u),
                      (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
-#endif
 
         jit_func(instance, callee_regs);
 
-#if ESPB_JIT_CALL_TRACE
         if (trace_call) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-TRACE] return local=%u result0=0x%016llx",
+            ESP_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
                      (unsigned)local_func_idx,
                      (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
         }
-#endif
 
         // Copy return value back
         if (sig->num_returns > 0) {
