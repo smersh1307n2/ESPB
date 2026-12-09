@@ -8997,6 +8997,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
         if (!vcacheable && !vcache_branch_consumer) XTENSA_VCACHE_FLUSH();
         bool xtensa_nospill_barrier = false;
+        bool xtensa_ssa_spill_live_bridge = false;
         uint16_t xtensa_nospill_barrier_index = 0xFFFFu;
         if (xtensa_nospill_fastpath) {
             for (uint16_t bi = 0; bi < xtensa_nospill_map->barrier_count; ++bi) {
@@ -9104,7 +9105,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
-            const bool xtensa_ssa_spill_live_bridge =
+            xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
                 xtensa_nospill_map->ssa_insn_barrier_save_mask[
                     xtensa_nospill_map->ssa_current_index] != 0u;
