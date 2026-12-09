@@ -3802,15 +3802,35 @@ static void xtensa_ssa_barrier_reload_from_vregs(
         uint16_t slot = ESPB_XTENSA_SSA_NO_SPILL;
         uint8_t phys_lo = phys[r];
         uint8_t phys_hi = phys[64u + r];
-        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
-            if (map->ssa_insn_operand_regs[reload_index][oi] != r) continue;
-            const size_t operand_off =
-                (size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE +
-                XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
-            phys_lo = map->ssa_insn_phys_maps[operand_off];
-            phys_hi = map->ssa_insn_phys_maps[operand_off + 1u];
-            slot = map->ssa_insn_operand_spills[reload_index][oi];
+
+        /*
+         * A helper/CALL result is a new SSA generation even when it reuses
+         * the same bytecode vreg as an older operand. If that definition was
+         * spilled, publish the returned Value[] payload to the result's own
+         * slot before considering the next instruction's compatibility view.
+         * The next instruction may not consume this vreg immediately, so its
+         * merged per-vreg slot is not necessarily the result's spill slot.
+         */
+        for (uint8_t ri = 0; ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
+            if (map->ssa_insn_result_regs[barrier_index][ri] != r) continue;
+            const uint16_t result_slot =
+                map->ssa_insn_result_spills[barrier_index][ri];
+            if (result_slot != ESPB_XTENSA_SSA_NO_SPILL)
+                slot = result_slot;
             break;
+        }
+
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL) {
+            for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
+                if (map->ssa_insn_operand_regs[reload_index][oi] != r) continue;
+                const size_t operand_off =
+                    (size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                    XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
+                phys_lo = map->ssa_insn_phys_maps[operand_off];
+                phys_hi = map->ssa_insn_phys_maps[operand_off + 1u];
+                slot = map->ssa_insn_operand_spills[reload_index][oi];
+                break;
+            }
         }
         if (slot == ESPB_XTENSA_SSA_NO_SPILL) slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -13902,7 +13922,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         direct_candidate =
                             direct_register_abi && direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
-                            direct_call_sites < 1u && direct_needed_regs <= 128u &&
+                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
                     }
                 }
