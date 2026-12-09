@@ -8805,26 +8805,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         } \
     } while (0)
 #define XTENSA_VCACHE_LOAD(v, dst) do { \
-        int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-        if (_slot >= 0) { emit_mov_n(&ctx, (dst), vcache[_slot].phys); \
-            vcache[_slot].stamp = ++vcache_clock; ++vcache_hits; \
-        } else { emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); } \
+        if (xtensa_nospill_fastpath) { \
+            /* a8-a15 belong to the physical SSA allocator; never cache in them. */ \
+            emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
+        } else { \
+            int _slot; XTENSA_VCACHE_FIND((v), _slot); \
+            if (_slot >= 0) { emit_mov_n(&ctx, (dst), vcache[_slot].phys); \
+                vcache[_slot].stamp = ++vcache_clock; ++vcache_hits; \
+            } else { emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); } \
+        } \
     } while (0)
 #define XTENSA_VCACHE_STORE(v, src) do { \
-        int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-        if (_slot < 0) { \
-            _slot = -1; \
-            for (int _i = 0; _i < 4; ++_i) if (!vcache[_i].valid) { _slot = _i; break; } \
-            if (_slot < 0) { _slot = (vcache[0].stamp <= vcache[1].stamp) ? 0 : 1; \
-                for (int _i = 2; _i < 4; ++_i) if (vcache[_i].stamp < vcache[_slot].stamp) _slot = _i; } \
-            if (vcache[_slot].valid && vcache[_slot].dirty) { \
-                emit_s32i(&ctx, vcache[_slot].phys, 6, (uint16_t)(vcache[_slot].vreg * 8)); \
-                ++vcache_spills; \
-            } \
-            vcache[_slot].vreg = (v); vcache[_slot].valid = true; vcache[_slot].dirty = false; \
-        } else if (vcache[_slot].dirty) { ++vcache_coalesced_writes; } \
-        if (vcache[_slot].phys != (src)) emit_mov_n(&ctx, vcache[_slot].phys, (src)); \
-        vcache[_slot].dirty = true; vcache[_slot].stamp = ++vcache_clock; \
+        if (xtensa_nospill_fastpath) { \
+            /* Publish through Value[]; the SSA spill bridge commits the exact def. */ \
+            emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8)); \
+        } else { \
+            int _slot; XTENSA_VCACHE_FIND((v), _slot); \
+            if (_slot < 0) { \
+                _slot = -1; \
+                for (int _i = 0; _i < 4; ++_i) if (!vcache[_i].valid) { _slot = _i; break; } \
+                if (_slot < 0) { _slot = (vcache[0].stamp <= vcache[1].stamp) ? 0 : 1; \
+                    for (int _i = 2; _i < 4; ++_i) if (vcache[_i].stamp < vcache[_slot].stamp) _slot = _i; } \
+                if (vcache[_slot].valid && vcache[_slot].dirty) { \
+                    emit_s32i(&ctx, vcache[_slot].phys, 6, (uint16_t)(vcache[_slot].vreg * 8)); \
+                    ++vcache_spills; \
+                } \
+                vcache[_slot].vreg = (v); vcache[_slot].valid = true; vcache[_slot].dirty = false; \
+            } else if (vcache[_slot].dirty) { ++vcache_coalesced_writes; } \
+            if (vcache[_slot].phys != (src)) emit_mov_n(&ctx, vcache[_slot].phys, (src)); \
+            vcache[_slot].dirty = true; vcache[_slot].stamp = ++vcache_clock; \
+        } \
     } while (0)
 #define XTENSA_VCACHE_FLUSH() do { \
         for (int _i = 0; _i < 4; ++_i) { \
