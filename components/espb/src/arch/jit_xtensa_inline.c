@@ -6856,6 +6856,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         in->call_index = 0xFFu;
         in->barrier = 0;
         XNS_BIT_SET(boundary, in->offset);
+        const uint8_t* instruction_start = pc;
         const uint8_t op = *pc++;
         in->decoded.opcode = op;
         uint8_t rd = 0, r1 = 0, r2 = 0;
@@ -7736,6 +7737,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                               (unsigned)op, (unsigned)in->offset);
                 XNS_RETURN_FALSE();
         }
+        if (pc <= instruction_start) {
+            ESP_LOGE(TAG, "[NO_SPILL-DECODE-STALLED] off=%u opcode=0x%02x count=%u",
+                     (unsigned)in->offset, (unsigned)op, (unsigned)count);
+            XNS_RETURN_FALSE();
+        }
+        if (code_size > 300u && (count & 31u) == 0u) {
+            ESP_LOGI(TAG, "[NO_SPILL-DECODE-PROGRESS] count=%u off=%u/%u",
+                     (unsigned)count, (unsigned)(pc - body->code),
+                     (unsigned)code_size);
+        }
 
         /*
          * Materialize the ordered semantic operands before any allocator
@@ -7798,6 +7809,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (out->barrier_count >= 192) XNS_RETURN_FALSE();
             out->barrier_offsets[out->barrier_count++] = in->offset;
         }
+    }
+    if (code_size > 300u) {
+        ESP_LOGI(TAG, "[NO_SPILL-DECODE-END] count=%u code=%u saw_end=%u",
+                 (unsigned)count, (unsigned)code_size, (unsigned)saw_end);
     }
     XNS_BIT_SET(boundary, code_size);
     if (!saw_end || count == 0) XNS_RETURN_FALSE();
