@@ -3416,6 +3416,7 @@ typedef struct {
     uint64_t ssa_insn_barrier_save_i64_mask[192];
     uint64_t ssa_insn_barrier_reload_i64_mask[192];
     uint8_t ssa_insn_operand_count[192], ssa_insn_result_count[192];
+    uint8_t ssa_insn_bridge[192]; /* exact Value[] bridge for distinct use/def locations */
     uint8_t ssa_insn_operand_regs[192][3], ssa_insn_result_regs[192][2];
     uint8_t ssa_insn_operand_widths[192][3], ssa_insn_result_widths[192][2];
     /* Explicit SSA spill locations are independent of the legacy vreg view. */
@@ -4812,6 +4813,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         map->ssa_insn_write_hi[i] = legacy->insns[i].write_hi;
         map->ssa_insn_operand_count[i] = d->operand_count;
         map->ssa_insn_result_count[i] = d->result_count;
+        map->ssa_insn_bridge[i] = 0u;
+        bool instruction_location_bridge = false;
         for (uint8_t oi = 0; oi < 3u; ++oi)
             map->ssa_insn_operand_spills[i][oi] = ESPB_XTENSA_SSA_NO_SPILL;
         for (uint8_t ri = 0; ri < 2u; ++ri)
@@ -4964,17 +4967,19 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
-                /* Explicit operand locations are retained separately. The
-                 * common emitter may still use one vreg view for implicit
-                 * operations; those remain guarded by the conflict checks. */
-                if (d->opcode != 0x09u && d->opcode != 0x0Au &&
-                    d->opcode != 0x20u && d->opcode != 0x21u &&
-                    d->opcode != 0x22u && d->opcode != 0x2Au &&
-                    d->opcode != 0x3Au && d->opcode != 0xC0u) {
-                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6120u | i);
-                    valid = false;
-                    break;
+                /* Explicit operand maps are authoritative. If the same
+                 * bytecode register is encountered at another location, the
+                 * exact bridge will stage it through Value[]; duplicate
+                 * operands for one vreg must still denote the same SSA value. */
+                for (uint8_t prior = 0; prior < op; ++prior) {
+                    if (d->operand_reg[prior] == reg && in->operand[prior] != value) {
+                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6120u | i);
+                        valid = false;
+                        break;
+                    }
                 }
+                if (!valid) break;
+                instruction_location_bridge = true;
             } else {
                 lo_map[reg] = lo;
                 hi_map[reg] = hi;
@@ -5017,30 +5022,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  hi_map[reg] != hi)) {
-                /* SUB.I32, XOR.I64 and CMP.EQ.I32 consume explicit
-                 * per-operand/result locations in the direct emitter. */
-                if (d->opcode != 0x09u && d->opcode != 0x0Au &&
-                    d->opcode != 0x20u && d->opcode != 0x21u &&
-                    d->opcode != 0x22u && d->opcode != 0x2Au &&
-                    d->opcode != 0x3Au && d->opcode != 0xC0u) {
-                    ESP_LOGI(TAG, "[SSA-LOC-CONFLICT] stage=result insn=%u opcode=0x%02x def=%u reg=%u value=%u old=%u/%u new=%u/%u operands=%u",
-                             (unsigned)i, (unsigned)d->opcode, (unsigned)def,
-                             (unsigned)reg, (unsigned)value,
-                             (unsigned)lo_map[reg], (unsigned)hi_map[reg],
-                             (unsigned)lo, (unsigned)hi,
-                             (unsigned)d->operand_count);
-                    for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
-                        const uint16_t ov = in->operand[oi];
-                        ESP_LOGI(TAG, "[SSA-LOC-CONFLICT-OPERAND] op=%u reg=%u value=%u phys=%u/%u",
-                                 (unsigned)oi, (unsigned)d->operand_reg[oi],
-                                 (unsigned)ov,
-                                 (unsigned)(ov < ir->value_count ? scratch->physical_map[ov] : ESPB_XTENSA_SSA_NO_PHYS),
-                                 (unsigned)(ov < ir->value_count ? scratch->physical_hi[ov] : ESPB_XTENSA_SSA_NO_PHYS));
-                    }
-                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6220u | i);
-                    valid = false;
-                    break;
-                }
+                /* A use and a new definition can legitimately occupy
+                 * different physical locations. Keep their exact maps and
+                 * force the Value[] bridge for this instruction. */ 
+                instruction_location_bridge = true;
             } else {
                 lo_map[reg] = lo;
                 hi_map[reg] = hi;
@@ -5088,7 +5073,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         if (!valid) break;
-        bool instruction_has_spill = false;
+        bool instruction_has_spill = instruction_location_bridge;
+        map->ssa_insn_bridge[i] = instruction_location_bridge ? 1u : 0u;
         for (uint8_t r = 0; r < register_count; ++r)
             if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL)
                 instruction_has_spill = true;
@@ -5098,7 +5084,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint8_t def = 0; def < d->result_count; ++def)
             if (map->ssa_insn_result_spills[i][def] != ESPB_XTENSA_SSA_NO_SPILL)
                 instruction_has_spill = true;
-        if (instruction_has_spill) {
+        if (instruction_has_spill && !instruction_location_bridge) {
             for (uint8_t op = 0; op < d->operand_count && valid; ++op) {
                 const uint8_t reg = d->operand_reg[op];
                 if (map->ssa_insn_operand_spills[i][op] == ESPB_XTENSA_SSA_NO_SPILL &&
@@ -5597,6 +5583,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
+                ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-REJECT] insn=%u reg=%u opcode=0x%02x read=0x%02x write=0x%02x operands=%u results=%u",
+                         (unsigned)i, (unsigned)r, (unsigned)d->opcode,
+                         (unsigned)(legacy_check_insn->read_lo | legacy_check_insn->read_hi),
+                         (unsigned)(legacy_check_insn->write_lo | legacy_check_insn->write_hi),
+                         (unsigned)d->operand_count, (unsigned)d->result_count);
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x7100u | (i & 0xFFu));
                 valid = false;
@@ -8778,6 +8769,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                 }
+                if (xtensa_nospill_map->ssa_insn_bridge[si])
+                    xtensa_nospill_map->ssa_current_spill = 1u;
                 for (uint8_t ri = 0;
                      ri < xtensa_nospill_map->ssa_insn_result_count[si]; ++ri) {
                     if (xtensa_nospill_map->ssa_insn_result_spills[si][ri] !=
