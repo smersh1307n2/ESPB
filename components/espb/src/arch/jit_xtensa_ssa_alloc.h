@@ -219,12 +219,13 @@ static inline bool espb_xtensa_ssa_allocate_values(
                                 ESPB_XTENSA_SSA_NO_PHYS};
         uint8_t free_count = 0u;
         /*
-         * Prefer ABI-preserved registers for values crossing a helper call,
-         * but keep caller-clobbered registers as a safe fallback: the Xtensa
-         * bridge explicitly synchronizes live values through Value[] around
-         * every call/barrier, and spill lowering is not yet available.
+         * Values live across a helper/call boundary must stay in ABI-preserved
+         * GPRs. The per-vreg Value[] bridge cannot safely preserve a second SSA
+         * generation when the same bytecode register is also an explicit
+         * operand/result at that boundary. If no preserved pair is available,
+         * spill the value instead of silently assigning a caller-clobbered GPR.
          */
-        const uint8_t pass_count = 2u;
+        const uint8_t pass_count = 1u;
         for (uint8_t pass = 0; pass < pass_count && free_count < 2u; ++pass) {
             for (uint8_t p = 0; p < pool_count && free_count < 2u; ++p) {
                 const uint8_t reg = physical_pool[p];
