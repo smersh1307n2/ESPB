@@ -3567,6 +3567,14 @@ static void xtensa_ssa_spill_stage_in(
         const uint16_t slot = map->ssa_insn_operand_spills[index][oi];
         const uint8_t phys_lo = operand_map[(size_t)oi * 2u];
         const uint8_t phys_hi = operand_map[(size_t)oi * 2u + 1u];
+        if (map->ssa_insn_count > 15u && map->ssa_insn_count < 40u &&
+            map->ssa_register_count <= 12u) {
+            ESP_LOGI(TAG, "[SSA-SPILL-IN-MAP] index=%u offset=%u operand=%u reg=%u width=%u slot=%u phys=%u/%u",
+                     (unsigned)index, (unsigned)map->ssa_insn_offsets[index],
+                     (unsigned)oi, (unsigned)r,
+                     (unsigned)map->ssa_insn_operand_widths[index][oi],
+                     (unsigned)slot, (unsigned)phys_lo, (unsigned)phys_hi);
+        }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
@@ -3625,6 +3633,16 @@ static void xtensa_ssa_spill_stage_out(
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
         if (r >= 64u) continue;
         const uint16_t slot = map->ssa_insn_result_spills[index][ri];
+        if (map->ssa_insn_count > 15u && map->ssa_insn_count < 40u &&
+            map->ssa_register_count <= 12u) {
+            ESP_LOGI(TAG, "[SSA-SPILL-OUT-MAP] index=%u offset=%u result=%u reg=%u width=%u slot=%u phys=%u/%u",
+                     (unsigned)index, (unsigned)map->ssa_insn_offsets[index],
+                     (unsigned)ri, (unsigned)r,
+                     (unsigned)map->ssa_insn_result_widths[index][ri],
+                     (unsigned)slot,
+                     (unsigned)result_map[(size_t)ri * 2u],
+                     (unsigned)result_map[(size_t)ri * 2u + 1u]);
+        }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
