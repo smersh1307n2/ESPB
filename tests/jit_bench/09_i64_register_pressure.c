@@ -7,9 +7,9 @@
 #endif
 
 /*
- * Keep nine independent I64 SSA values live in a straight-line block, then
- * redefine their virtual registers. This exceeds the Xtensa/RV32 pair budget
- * and directly exercises I64 pair spill/reload plus old-use/new-def aliasing.
+ * Preserve the first generation of ten I64 values until the final reduction,
+ * while redefining every source variable. The old and new generations must
+ * overlap, creating real I64 pair pressure in a single straight-line block.
  */
 ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
 {
@@ -23,16 +23,17 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
     uint64_t a6 = (uint64_t)(seed + 6u) + UINT64_C(0x7def00000000) + (n << 6);
     uint64_t a7 = (uint64_t)(seed + 7u) + UINT64_C(0x812300000000) + (n << 7);
     uint64_t a8 = (uint64_t)(seed + 8u) + UINT64_C(0x934500000000) + (n << 8);
+    uint64_t a9 = (uint64_t)(seed + 9u) + UINT64_C(0xa56700000000) + (n << 9);
 
-    a0 += a8 ^ a4;
-    a1 ^= a7 + a5;
-    a2 += a6 ^ a3;
-    a3 ^= a5 + a1;
-    a4 += a0 ^ a7;
-    a5 ^= a2 + a8;
-    a6 += a1 ^ a4;
-    a7 ^= a3 + a0;
-    a8 += a6 ^ a2;
+    const uint64_t o0=a0, o1=a1, o2=a2, o3=a3, o4=a4;
+    const uint64_t o5=a5, o6=a6, o7=a7, o8=a8, o9=a9;
 
-    return a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7 ^ a8;
+    a0 += o8 ^ o4; a1 ^= o7 + o5;
+    a2 += o6 ^ o3; a3 ^= o5 + o1;
+    a4 += o0 ^ o7; a5 ^= o2 + o8;
+    a6 += o1 ^ o4; a7 ^= o3 + o0;
+    a8 += o6 ^ o2; a9 ^= o9 + o5;
+
+    return o0 ^ o1 ^ o2 ^ o3 ^ o4 ^ o5 ^ o6 ^ o7 ^ o8 ^ o9 ^
+           a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7 ^ a8 ^ a9;
 }
