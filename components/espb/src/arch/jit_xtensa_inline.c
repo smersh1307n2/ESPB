@@ -5519,6 +5519,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 instruction_location_bridge = true;
             if (instruction_location_bridge)
                 map->ssa_insn_bridge[i] = 1u;
+            if (has_call_boundary)
+                ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-MAP] func=%u insn=%u off=%u call=%u bridge=%u reads=0x%02x writes=0x%02x result=%u/%u",
+                         (unsigned)func_idx, (unsigned)i,
+                         (unsigned)legacy_insn->offset,
+                         (unsigned)legacy_insn->call_index,
+                         (unsigned)map->ssa_insn_bridge[i],
+                         (unsigned)legacy_insn->read_lo,
+                         (unsigned)legacy_insn->write_lo,
+                         (unsigned)in->result,
+                         (unsigned)(d->result_count ? d->result_width[0] : 0u));
             /*
              * Exact operands/results are staged independently. Live-through
              * generations stay in call-preserved physical GPRs and must not
@@ -13770,6 +13780,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
+                    ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-EMIT] func=%u bc=%u index=%u bridge=%u spill=%u call_args=%u result=%u",
+                             (unsigned)func_idx, (unsigned)last_off,
+                             (unsigned)xtensa_nospill_map->ssa_current_index,
+                             (unsigned)xtensa_nospill_map->ssa_insn_bridge[
+                                 xtensa_nospill_map->ssa_current_index],
+                             (unsigned)xtensa_nospill_map->ssa_current_spill,
+                             (unsigned)no_spill_call->arg_count,
+                             (unsigned)no_spill_call->has_result);
                 }
 
                                 bool direct_candidate = false;
