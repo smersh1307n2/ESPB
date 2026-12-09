@@ -3065,15 +3065,23 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
 }
 
 static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
+    /*
+     * Every C helper is entered with CALL8/CALLX8. Reserve the ABI-mandated
+     * 32-byte outgoing register-window spill area below the JIT frame: using
+     * the frame's current SP would let a deep helper's window spill overwrite
+     * saved instance/Value[] pointers and SSA spill state at [SP, SP+31].
+     */
+    emit_addi_large(ctx, 1, -32);
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
     emit_call8_rel(ctx, pc_abs, tgt_abs);
-    if (!ctx->error) return;
-
-    // Fallback: indirect callx8
-    ctx->error = false;
-    emit_load_u32_to_a8(ctx, pool, (uint32_t)(uintptr_t)helper_func);
-    emit_callx8_a8(ctx);
+    if (ctx->error) {
+        /* Fallback: indirect callx8, still inside the reserved spill area. */
+        ctx->error = false;
+        emit_load_u32_to_a8(ctx, pool, (uint32_t)(uintptr_t)helper_func);
+        emit_callx8_a8(ctx);
+    }
+    emit_addi_large(ctx, 1, 32);
 }
 
 // ===== Helper: Sync code cache =====
@@ -14077,9 +14085,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * without moving SP lets its window spill overwrite them.
                      * Reserve the ABI area only after loading all three args.
                      */
-                    emit_addi_large(&ctx, 1, -32);
                     emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
-                    emit_addi_large(&ctx, 1, 32);
                     /*
                      * Restore both generated-code aliases of Value[] from the
                      * untouched original frame before the SSA barrier reload.
