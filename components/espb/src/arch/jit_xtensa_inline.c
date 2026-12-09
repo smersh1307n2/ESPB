@@ -10336,6 +10336,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p2 = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 1u, false, rs2);
                     if (pd < 16u && p1 < 16u && p2 < 16u) {
+                        if (func_idx == 0u &&
+                            xtensa_nospill_map->ssa_insn_count == 23u) {
+                            ESP_LOGI(TAG, "[SSA-OR32-MAP] index=%u offset=%u regs=%u,%u,%u phys=%u,%u,%u spill=%u",
+                                     (unsigned)xtensa_nospill_map->ssa_current_index,
+                                     (unsigned)last_off, (unsigned)rd,
+                                     (unsigned)rs1, (unsigned)rs2,
+                                     (unsigned)pd, (unsigned)p1, (unsigned)p2,
+                                     (unsigned)xtensa_nospill_map->ssa_current_spill);
+                        }
                         const uint8_t op2 = op == 0x28 ? 0x10 : (op == 0x29 ? 0x20 : 0x30);
                         // AND/OR/XOR use the same Xtensa RRR register layout.
                         emit_u8(&ctx, (uint8_t)(p2 << 4));
