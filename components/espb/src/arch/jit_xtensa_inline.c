@@ -5508,6 +5508,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         instruction_location_bridge = true;
                 }
             }
+            /*
+             * CALL helpers consume arguments from Value[] and publish their
+             * result there. Force the exact boundary bridge even when the
+             * operand/result SSA locations happen to match the bytecode map;
+             * otherwise a CALL result can remain only in Value[] while the
+             * following native instruction reads its assigned physical GPR.
+             */
+            if (has_call_boundary)
+                instruction_location_bridge = true;
             if (instruction_location_bridge)
                 map->ssa_insn_bridge[i] = 1u;
             /*
