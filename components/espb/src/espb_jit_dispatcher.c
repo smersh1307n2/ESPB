@@ -56,6 +56,12 @@ Value *espb_jit_get_active_vregs(void) {
     return s_active_jit_vregs;
 }
 
+Value *espb_jit_set_active_vregs(Value *v_regs) {
+    Value *previous = s_active_jit_vregs;
+    s_active_jit_vregs = v_regs;
+    return previous;
+}
+
 static uint8_t espb_get_declared_num_args_for_local(const EspbInstance *instance, uint32_t local_func_idx) {
     if (!instance || !instance->module) return 0;
     const EspbModule *m = instance->module;
