@@ -5638,7 +5638,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-OPERAND] op=%u reg=%u width=%u value=%u",
                              (unsigned)oi, (unsigned)d->operand_reg[oi],
                              (unsigned)d->operand_width[oi],
-                             (unsigned)legacy_check_insn->decoded.operand_reg[oi]);
+                             (unsigned)in->operand[oi]);
                 for (uint8_t ri = 0; ri < d->result_count; ++ri)
                     ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-RESULT] def=%u reg=%u width=%u",
                              (unsigned)ri, (unsigned)d->result_reg[ri],
