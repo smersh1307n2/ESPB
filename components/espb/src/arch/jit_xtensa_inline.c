@@ -5058,6 +5058,32 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
                 (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
                  hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS)) {
+                ESP_LOGI(TAG, "[SSA-SPILL-PHYS-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x reg=%u spill=%u phys=%u/%u operands=%u results=%u",
+                         (unsigned)func_idx, (unsigned)i,
+                         (unsigned)legacy->insns[i].offset,
+                         (unsigned)d->opcode, (unsigned)r,
+                         (unsigned)reg_spills[r], (unsigned)lo_map[r],
+                         (unsigned)hi_map[r], (unsigned)d->operand_count,
+                         (unsigned)d->result_count);
+                for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                    const uint16_t ov = in->operand[oi];
+                    ESP_LOGI(TAG, "[SSA-SPILL-PHYS-OPERAND] op=%u reg=%u value=%u spill=%u phys=%u/%u",
+                             (unsigned)oi, (unsigned)d->operand_reg[oi],
+                             (unsigned)ov,
+                             (unsigned)(ov < ir->value_count ? scratch->spill_slots[ov] : ESPB_XTENSA_SSA_NO_SPILL),
+                             (unsigned)(ov < ir->value_count ? scratch->physical_map[ov] : ESPB_XTENSA_SSA_NO_PHYS),
+                             (unsigned)(ov < ir->value_count ? scratch->physical_hi[ov] : ESPB_XTENSA_SSA_NO_PHYS));
+                }
+                for (uint8_t di = 0; di < d->result_count; ++di) {
+                    const uint16_t rv = di == 0u ? in->result :
+                        ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ? in->result2 : ESPB_JIT_IR_NO_VALUE);
+                    ESP_LOGI(TAG, "[SSA-SPILL-PHYS-RESULT] def=%u reg=%u value=%u spill=%u phys=%u/%u",
+                             (unsigned)di, (unsigned)d->result_reg[di],
+                             (unsigned)rv,
+                             (unsigned)(rv < ir->value_count ? scratch->spill_slots[rv] : ESPB_XTENSA_SSA_NO_SPILL),
+                             (unsigned)(rv < ir->value_count ? scratch->physical_map[rv] : ESPB_XTENSA_SSA_NO_PHYS),
+                             (unsigned)(rv < ir->value_count ? scratch->physical_hi[rv] : ESPB_XTENSA_SSA_NO_PHYS));
+                }
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6240u | (i & 0x3Fu));
                 valid = false;
                 break;
@@ -5082,6 +5108,27 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     valid = false;
             }
             if (!valid) {
+                ESP_LOGI(TAG, "[SSA-SPILL-VIEW-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x",
+                         (unsigned)func_idx, (unsigned)i,
+                         (unsigned)legacy->insns[i].offset, (unsigned)d->opcode);
+                for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                    const uint8_t reg = d->operand_reg[oi];
+                    ESP_LOGI(TAG, "[SSA-SPILL-VIEW-OPERAND] op=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
+                             (unsigned)oi, (unsigned)reg,
+                             (unsigned)lo_map[reg], (unsigned)hi_map[reg],
+                             (unsigned)operand_map[(size_t)oi * 2u],
+                             (unsigned)operand_map[(size_t)oi * 2u + 1u],
+                             (unsigned)reg_spills[reg]);
+                }
+                for (uint8_t di = 0; di < d->result_count; ++di) {
+                    const uint8_t reg = d->result_reg[di];
+                    ESP_LOGI(TAG, "[SSA-SPILL-VIEW-RESULT] def=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
+                             (unsigned)di, (unsigned)reg,
+                             (unsigned)lo_map[reg], (unsigned)hi_map[reg],
+                             (unsigned)result_map[(size_t)di * 2u],
+                             (unsigned)result_map[(size_t)di * 2u + 1u],
+                             (unsigned)reg_spills[reg]);
+                }
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6250u | (i & 0x3Fu));
                 break;
             }
