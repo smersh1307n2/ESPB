@@ -3674,9 +3674,11 @@ static void xtensa_ssa_barrier_save_to_vregs(
          * Save the exact SSA operand location; use the vreg view only for
          * live-through values that are not explicit operands.
          */
+        bool exact_operand = false;
         bool exact_operand_spilled = false;
         for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
             if (map->ssa_insn_operand_regs[index][oi] != r) continue;
+            exact_operand = true;
             phys_lo = operand_map[(size_t)oi * 2u];
             phys_hi = operand_map[(size_t)oi * 2u + 1u];
             exact_operand_spilled =
@@ -3686,11 +3688,25 @@ static void xtensa_ssa_barrier_save_to_vregs(
         }
         /*
          * An exact operand spill was already loaded into Value[] by
-         * xtensa_ssa_spill_stage_in(). The legacy per-vreg slot may refer to a
-         * different SSA generation (especially when CALL's result aliases
-         * argument v0), so never overwrite that exact staged operand.
+         * xtensa_ssa_spill_stage_in(). Never overwrite it from the merged
+         * compatibility slot, which may describe another SSA generation.
          */
         if (exact_operand_spilled) continue;
+        /*
+         * A resident explicit operand must be materialized from its own SSA
+         * physical location. The merged per-vreg spill slot can belong to an
+         * older definition of the same bytecode register (e.g. CALL result
+         * r0 followed by another CALL using r0 as argument zero).
+         */
+        if (exact_operand) {
+            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
+            if ((i64_mask & bit) &&
+                phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, phys_hi, 6u,
+                          (uint16_t)(r * 8u + 4u));
+            continue;
+        }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
