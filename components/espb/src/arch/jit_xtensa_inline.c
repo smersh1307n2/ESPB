@@ -8768,6 +8768,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                 }
+                /* Explicit SSA operands/results can spill independently of
+                 * the legacy per-vreg compatibility slots. */
+                for (uint8_t oi = 0;
+                     oi < xtensa_nospill_map->ssa_insn_operand_count[si]; ++oi) {
+                    if (xtensa_nospill_map->ssa_insn_operand_spills[si][oi] !=
+                        ESPB_XTENSA_SSA_NO_SPILL) {
+                        xtensa_nospill_map->ssa_current_spill = 1u;
+                        break;
+                    }
+                }
+                for (uint8_t ri = 0;
+                     ri < xtensa_nospill_map->ssa_insn_result_count[si]; ++ri) {
+                    if (xtensa_nospill_map->ssa_insn_result_spills[si][ri] !=
+                        ESPB_XTENSA_SSA_NO_SPILL) {
+                        xtensa_nospill_map->ssa_current_spill = 1u;
+                        break;
+                    }
+                }
                 found_ssa_map = true;
                 break;
             }
