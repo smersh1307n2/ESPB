@@ -49,5 +49,6 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
                              o8 ^ o9 ^ o10 ^ o11 ^ o12 ^ o13 ^ o14 ^ o15;
     const uint32_t new_mix = a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7 ^
                              a8 ^ a9 ^ a10 ^ a11 ^ a12 ^ a13 ^ a14 ^ a15;
-    return ((uint64_t)old_mix << 32) | new_mix;
+    /* Keep this probe strictly I32: the I64 pair path has its own test. */
+    return (uint64_t)(old_mix ^ new_mix);
 }
