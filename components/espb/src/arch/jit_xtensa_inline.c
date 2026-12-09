@@ -9104,6 +9104,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
+            const bool xtensa_ssa_spill_live_bridge =
+                xtensa_nospill_map->ssa_current_spill &&
+                xtensa_nospill_map->ssa_insn_barrier_save_mask[
+                    xtensa_nospill_map->ssa_current_index] != 0u;
             const bool trace_call_map = (func_idx == 1u &&
                 xtensa_nospill_map->call_count == 2u);
             const bool trace_bits = (func_idx >= 3u && func_idx <= 7u &&
@@ -9197,17 +9201,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          * path: it would write those stale physical registers over live
          * Value[] arguments (notably SELECT.PTR's pointer operands).
          */
-        if (xtensa_nospill_fastpath && xtensa_nospill_barrier) {
-            if (xtensa_nospill_barrier_index == 0xFFFFu) {
-                ctx.error = true;
-            } else if (xtensa_nospill_map->ssa_current_valid &&
-                       xtensa_nospill_map->ssa_insn_phys_maps) {
+        if (xtensa_nospill_fastpath &&
+            (xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge)) {
+            if (xtensa_nospill_map->ssa_current_valid &&
+                xtensa_nospill_map->ssa_insn_phys_maps) {
                 XTENSA_VCACHE_FLUSH();
                 xtensa_ssa_barrier_save_to_vregs(
                     &ctx, xtensa_nospill_map,
                     xtensa_nospill_map->ssa_current_index);
                 emit_mov_n(&ctx, 11, 6);
-            } else {
+            } else if (xtensa_nospill_barrier &&
+                       xtensa_nospill_barrier_index != 0xFFFFu) {
                 const uint8_t save_lo = xtensa_nospill_map->barrier_save_lo[xtensa_nospill_barrier_index];
                 const uint8_t save_hi = xtensa_nospill_map->barrier_save_hi[xtensa_nospill_barrier_index];
                 for (uint8_t r = 0; r < 8; ++r) {
@@ -9220,6 +9224,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                 }
                 emit_mov_n(&ctx, 11, 6);
+            } else if (xtensa_nospill_barrier) {
+                ctx.error = true;
             }
         }
 #if ESPB_JIT_DEBUG
@@ -15300,7 +15306,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                        xtensa_nospill_map->ssa_current_index);
         }
 
-        if (xtensa_nospill_barrier && !ctx.error) {
+        if ((xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge) &&
+            !ctx.error) {
             XTENSA_VCACHE_FLUSH();
             emit_mov_n(&ctx, 11, 6);
             if (xtensa_nospill_map->ssa_current_valid &&
