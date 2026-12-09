@@ -1333,8 +1333,8 @@ int main(void)
                 ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
         }
         {
-            /* Call-live values prefer preserved GPRs, then safely fall back
-               to caller-clobbered GPRs because the bridge saves/reloads them. */
+            /* Call-live values must use ABI-preserved GPRs; if the pool
+               has too few, the remaining values are spilled, never clobbered. */
             const EspbJitIRLiveInterval ranges[] = {
                 {0, 8, 1, 32, 0, 0}, {1, 8, 1, 32, 0, 0}
             };
@@ -1349,10 +1349,12 @@ int main(void)
                 UINT32_C(1) << 3, 0u, order, 2u, active, 2u,
                 physical_lo, physical_hi, 2u, spills, 2u,
                 &spill_count, &used_preserved));
-            assert(spill_count == 0u);
-            assert(physical_lo[0] == 3u && physical_lo[1] == 10u);
+            assert(spill_count == 1u);
+            assert(physical_lo[0] == 3u &&
+                   physical_lo[1] == ESPB_XTENSA_SSA_NO_PHYS);
             assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
                    physical_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(spills[0] == ESPB_XTENSA_SSA_NO_SPILL && spills[1] == 0u);
             assert(used_preserved == (UINT32_C(1) << 3));
         }
         {
