@@ -6536,6 +6536,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x51: /* SUB.I64.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
@@ -6556,6 +6559,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x58: /* SHRU.I64.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
@@ -6692,10 +6698,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x41: /* SUB.I32.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
-                if (rd < 8) in->i32_write |= (uint8_t)(1u << rd);
                 break;
             case 0x47: /* SHRS.I32.IMM8 */
             case 0x48: /* SHRU.I32.IMM8 */
@@ -6720,6 +6732,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x4B: /* XOR.I32.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
