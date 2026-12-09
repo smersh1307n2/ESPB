@@ -7,10 +7,9 @@
 #endif
 
 /*
- * Straight-line pressure test: keep twelve independent SSA values live at
- * once, then redefine their bytecode registers while other old values remain
- * live. This deliberately exercises exact operand/result spill locations
- * without requiring loop lowering or a Fibonacci-specific optimization.
+ * Keep both generations live: the original values are consumed only after
+ * all redefinitions have completed. This creates a broad straight-line live
+ * range without loops, calls, volatile memory, or target-specific intrinsics.
  */
 ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
 {
@@ -27,20 +26,28 @@ ESPB_BENCH_HOT uint64_t app_main(uint32_t iterations, uint32_t seed)
     uint32_t a9 = seed ^ 0xa567u ^ (n << 9);
     uint32_t a10 = seed + 0xb789u + (n << 10);
     uint32_t a11 = seed ^ 0xc9abu ^ (n << 11);
+    uint32_t a12 = seed + 0xdbcdU + (n << 12);
+    uint32_t a13 = seed ^ 0xed0fU ^ (n << 13);
+    uint32_t a14 = seed + 0xf123U + (n << 14);
+    uint32_t a15 = seed ^ 0x1357U ^ (n << 15);
 
-    a0 += a11 ^ a4;
-    a1 ^= a10 + a5;
-    a2 += a9 ^ a6;
-    a3 ^= a8 + a7;
-    a4 += a0 ^ a9;
-    a5 ^= a1 + a10;
-    a6 += a2 ^ a11;
-    a7 ^= a3 + a8;
-    a8 += a4 ^ a1;
-    a9 ^= a5 + a2;
-    a10 += a6 ^ a3;
-    a11 ^= a7 + a0;
+    const uint32_t o0=a0, o1=a1, o2=a2, o3=a3;
+    const uint32_t o4=a4, o5=a5, o6=a6, o7=a7;
+    const uint32_t o8=a8, o9=a9, o10=a10, o11=a11;
+    const uint32_t o12=a12, o13=a13, o14=a14, o15=a15;
 
-    return (uint64_t)(a0 ^ a3 ^ a6 ^ a9) +
-           (uint64_t)(a1 + a2 + a4 + a5 + a7 + a8 + a10 + a11);
+    a0 += o11 ^ o4; a1 ^= o10 + o5;
+    a2 += o9 ^ o6;  a3 ^= o8 + o7;
+    a4 += o0 ^ o9;  a5 ^= o1 + o10;
+    a6 += o2 ^ o11; a7 ^= o3 + o8;
+    a8 += o4 ^ o1;  a9 ^= o5 + o2;
+    a10 += o6 ^ o3; a11 ^= o7 + o0;
+    a12 += o13 ^ o2; a13 ^= o14 + o3;
+    a14 += o15 ^ o4; a15 ^= o12 + o5;
+
+    const uint32_t old_mix = o0 ^ o1 ^ o2 ^ o3 ^ o4 ^ o5 ^ o6 ^ o7 ^
+                             o8 ^ o9 ^ o10 ^ o11 ^ o12 ^ o13 ^ o14 ^ o15;
+    const uint32_t new_mix = a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7 ^
+                             a8 ^ a9 ^ a10 ^ a11 ^ a12 ^ a13 ^ a14 ^ a15;
+    return ((uint64_t)old_mix << 32) | new_mix;
 }
