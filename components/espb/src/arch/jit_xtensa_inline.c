@@ -5390,12 +5390,57 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
             /*
-             * A distinct use/def location is handled by the exact per-operand
-             * and per-result bridge. Do not also collapse both SSA generations
-             * into the barrier's single per-vreg save/reload map. Values that
-             * remain live across this helper are allocated in call-preserved
-             * GPRs; the explicit input is staged before the helper and its
-             * explicit result is published after it.
+             * A distinct SSA generation can remain live in a physical register
+             * while this instruction consumes/defines another generation of
+             * the same bytecode vreg. The barrier map has only one slot per
+             * vreg, so detect that overlap and route this instruction through
+             * the exact operand/result Value[] bridge.
+             */
+            for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                const uint8_t reg = d->operand_reg[oi];
+                const uint16_t explicit_value = in->operand[oi];
+                if (explicit_value >= ir->value_count) continue;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (v == explicit_value || scratch->value_reg[v] != reg ||
+                        scratch->intervals[v].first >= pos ||
+                        scratch->intervals[v].last <= pos)
+                        continue;
+                    if (scratch->intervals[v].width !=
+                            scratch->intervals[explicit_value].width ||
+                        scratch->physical_map[v] !=
+                            scratch->physical_map[explicit_value] ||
+                        scratch->physical_hi[v] !=
+                            scratch->physical_hi[explicit_value])
+                        instruction_location_bridge = true;
+                }
+            }
+            for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+                const uint8_t reg = d->result_reg[ri];
+                const uint16_t explicit_value = ri == 0u ? in->result :
+                    ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2)
+                        ? in->result2 : ESPB_JIT_IR_NO_VALUE);
+                if (explicit_value >= ir->value_count) continue;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (v == explicit_value || scratch->value_reg[v] != reg ||
+                        scratch->intervals[v].first >= pos ||
+                        scratch->intervals[v].last <= pos)
+                        continue;
+                    if (scratch->intervals[v].width !=
+                            scratch->intervals[explicit_value].width ||
+                        scratch->physical_map[v] !=
+                            scratch->physical_map[explicit_value] ||
+                        scratch->physical_hi[v] !=
+                            scratch->physical_hi[explicit_value])
+                        instruction_location_bridge = true;
+                }
+            }
+            if (instruction_location_bridge)
+                map->ssa_insn_bridge[i] = 1u;
+            /*
+             * Exact operands/results are staged independently. Live-through
+             * generations stay in call-preserved physical GPRs and must not
+             * overwrite an explicit argument or result in the barrier's
+             * single per-vreg Value[] slot.
              */
             if (instruction_location_bridge) {
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
@@ -5439,7 +5484,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             const uint64_t bit = UINT64_C(1) << r;
             if (!(boundary_mask & bit)) continue;
-            const bool needs_hi = (boundary_i64_mask & bit) != 0u;
+            bool needs_hi = (boundary_i64_mask & bit) != 0u;
             if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
                 (needs_hi && hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
                 if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -5574,6 +5619,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     valid = false;
                     break;
                 }
+                needs_hi = scratch->intervals[current_value].width == 64u;
                 const uint8_t lo = scratch->physical_map[current_value];
                 const uint8_t hi = scratch->physical_hi[current_value];
                 const uint16_t spill = scratch->spill_slots[current_value];
