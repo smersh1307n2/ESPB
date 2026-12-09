@@ -791,6 +791,12 @@ extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext
 // Helper for CALL opcode (0x0A) - call local function
 // Signature: void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs)
 static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs) {
+    static __thread uint32_t debug_raw_call_logs = 0;
+    if (debug_raw_call_logs < 32u) {
+        ++debug_raw_call_logs;
+        ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p",
+                 (void *)instance, (unsigned)local_func_idx, (void *)v_regs);
+    }
     if (!instance || !v_regs) {
         return;
     }
