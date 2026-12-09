@@ -5117,12 +5117,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint8_t r = 0; r < register_count; ++r)
             if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL)
                 instruction_has_spill = true;
-        for (uint8_t op = 0; op < d->operand_count; ++op)
-            if (map->ssa_insn_operand_spills[i][op] != ESPB_XTENSA_SSA_NO_SPILL)
+        for (uint8_t op = 0; op < d->operand_count; ++op) {
+            if (map->ssa_insn_operand_spills[i][op] != ESPB_XTENSA_SSA_NO_SPILL) {
                 instruction_has_spill = true;
-        for (uint8_t def = 0; def < d->result_count; ++def)
-            if (map->ssa_insn_result_spills[i][def] != ESPB_XTENSA_SSA_NO_SPILL)
+                instruction_location_bridge = true;
+            }
+        }
+        for (uint8_t def = 0; def < d->result_count; ++def) {
+            if (map->ssa_insn_result_spills[i][def] != ESPB_XTENSA_SSA_NO_SPILL) {
                 instruction_has_spill = true;
+                instruction_location_bridge = true;
+            }
+        }
+        if (instruction_location_bridge)
+            map->ssa_insn_bridge[i] = 1u;
         if (instruction_has_spill && !instruction_location_bridge) {
             for (uint8_t op = 0; op < d->operand_count && valid; ++op) {
                 const uint8_t reg = d->operand_reg[op];
