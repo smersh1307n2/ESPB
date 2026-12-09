@@ -5262,6 +5262,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     if (!(boundary_reload_mask & bit) ||
                         (boundary_i64_mask & bit))
                         continue;
+                    /*
+                     * The current helper's explicit result width is
+                     * authoritative too. Reaching-definition inference is
+                     * only for values that pass through the barrier unchanged;
+                     * otherwise an older I64 in the same bytecode register
+                     * could incorrectly widen a new I32 helper result.
+                     */
+                    bool current_result = false;
+                    for (uint8_t ri = 0;
+                         ri < legacy_insn->decoded.result_count; ++ri) {
+                        if (legacy_insn->decoded.result_reg[ri] == reg) {
+                            current_result = true;
+                            break;
+                        }
+                    }
+                    if (current_result) continue;
                     bool found_definition = false;
                 for (uint16_t j = i; j > bb->first_insn; ) {
                     --j;
