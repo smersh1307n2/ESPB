@@ -6682,16 +6682,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         xtensa_jit_signature_value_width(sig->return_types[0]);
                     if (width == 0u) XNS_RETURN_FALSE();
                     /*
-                     * The current Xtensa native CALL boundary does not yet
-                     * preserve the complete 64-bit return Value across every
-                     * caller physical-map transition (the upper word can be
-                     * taken from a stale allocation). Keep I64/U64-returning
-                     * local calls on the compatibility Value[] allocator
-                     * until pair-valued CALL results are modelled explicitly.
-                     * Leaf arithmetic and other native-register SSA paths
-                     * remain enabled.
+                     * Result width is explicit SSA metadata. The per-value
+                     * allocator assigns the low/high pair and the CALL
+                     * boundary bridge restores both halves after dispatch.
                      */
-                    if (width == 64u) XNS_RETURN_FALSE();
                     in->write_lo |= 0x01u;
                     if (width == 64u) in->write_hi |= 0x01u;
                     in->decoded.result_reg[0] = 0u;
