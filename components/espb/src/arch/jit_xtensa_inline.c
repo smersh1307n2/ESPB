@@ -3805,6 +3805,8 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     const uint64_t i64_mask = map->ssa_insn_barrier_reload_i64_mask[barrier_index];
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)reload_index * 64u];
+    const uint16_t *barrier_slots =
+        &map->ssa_insn_spill_slots[(size_t)barrier_index * 64u];
     const uint8_t *phys =
         &map->ssa_insn_phys_maps[(size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE];
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
@@ -3881,6 +3883,16 @@ static void xtensa_ssa_barrier_reload_from_vregs(
             }
         }
         if (slot == ESPB_XTENSA_SSA_NO_SPILL) slot = slots[r];
+        /*
+         * A live-through SSA value can remain spilled across a barrier even
+         * when the immediately following instruction has no explicit use of
+         * that vreg. Its next-instruction compatibility slot is then empty,
+         * although the pre-barrier map carries the exact spill slot. Reuse
+         * that slot only after checking the next instruction's explicit
+         * operand location above; explicit new generations must win.
+         */
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL)
+            slot = barrier_slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
