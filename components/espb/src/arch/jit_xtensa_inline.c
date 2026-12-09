@@ -810,8 +810,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     const EspbFuncSignature* sig = &module->signatures[sig_idx];
     uint8_t num_args = sig->num_params;
     static __thread uint32_t debug_call_entry_logs = 0;
-    const bool trace_call_entry = (module->num_imported_funcs == 0u &&
-                                   module->num_functions <= 24u &&
+    const bool trace_call_entry = (module->num_functions <= 24u &&
                                    local_func_idx <= 8u &&
                                    debug_call_entry_logs < 64u);
     if (trace_call_entry) {
@@ -874,7 +873,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         static __thread uint32_t debug_call_logs = 0;
         const bool trace_call = (instance != NULL && instance->module != NULL &&
-                                 instance->module->num_imported_funcs == 0u &&
                                  module->num_functions <= 24u &&
                                  local_func_idx <= 8u &&
                                  debug_call_logs < 48u);
