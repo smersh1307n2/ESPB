@@ -8675,8 +8675,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
     const bool xtensa_nospill_has_calls = xtensa_nospill_candidate &&
         (xtensa_nospill_map->call_count != 0);
-    const bool xtensa_nospill_needs_frame = xtensa_nospill_candidate &&
-        (xtensa_nospill_has_calls || xtensa_nospill_map->barrier_count != 0);
     /* Enable call-aware NO_SPILL only for explicitly analyzed CALL/CALL_IMPORT
        sites. Generic Value[] barriers still require post-operation reload
        semantics and remain on the general path. */
@@ -8908,14 +8906,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_sext_i8_i32);
 
     if (xtensa_nospill_fastpath) {
-        // [SP,SP+31] is reserved for CALL8 register-window spills.
-        // Keep instance/Value[] and callee-save slots above that ABI area.
-        if (xtensa_nospill_needs_frame) {
-            emit_mov_n(&ctx, 8, 2);
-            emit_s32i(&ctx, 8, 1, 32);
-            emit_mov_n(&ctx, 8, 3);
-            emit_s32i(&ctx, 8, 1, 36);
-        }
+        /*
+         * [SP,SP+31] is reserved for CALL8 register-window spills.
+         * Always retain the external ABI instance and Value[] arguments above
+         * that area. Even a function classified as leaf by the bytecode
+         * prepass may emit a helper call during lowering (or gain one when a
+         * decoder case is added); every helper boundary and the CALL opcode
+         * path rely on these stable slots. The SSA frame is at least 64 bytes.
+         */
+        emit_mov_n(&ctx, 8, 2);
+        emit_s32i(&ctx, 8, 1, 32);
+        emit_mov_n(&ctx, 8, 3);
+        emit_s32i(&ctx, 8, 1, 36);
         emit_mov_n(&ctx, 6, 3);
     } else {
         // Save incoming args (caller passes in a2/a3 under windowed ABI).
