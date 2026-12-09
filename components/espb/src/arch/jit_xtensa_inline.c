@@ -6701,9 +6701,18 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x48: /* SHRU.I32.IMM8 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->i32_write |= (uint8_t)(1u << rd); }
-                /* SHRS/SHRU have direct per-value SSA lowering for all vregs. */
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
+                /* SSA result metadata is required even for high vregs: the
+                   per-value allocator must create a new definition rather
+                   than retaining the preceding physical value for rd. */
                 break;
             case 0x42: /* MUL.I32.IMM8 */
             case 0x49: /* AND.I32.IMM8 */
