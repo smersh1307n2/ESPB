@@ -8,6 +8,8 @@ on:
       - "projects/llvm_espb/**"
       - "tests/bytecode_groups/*.c"
       - "tools/bytecode_groups/**"
+      - "components/espb/src/**"
+      - "components/espb/include/**"
       - ".github/workflows/translate_llvm_espb.yml"
   workflow_dispatch:
     inputs:
