@@ -3982,6 +3982,17 @@ static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
         insns[stub].target_offset != insns[exit_idx].offset)
         return;
 
+    /*
+     * Hardware LOOP state is not preserved across C helpers/local CALLs.
+     * Keep counted-loop lowering on the normal branch path whenever the loop
+     * body crosses a helper or call boundary; otherwise the LOOP setup can
+     * misidentify a reused LDC.I32 as its counter initialization.
+     */
+    for (uint16_t i = header; i <= back; ++i) {
+        if (insns[i].call_index != 0xFFu || insns[i].barrier)
+            return;
+    }
+
     int16_t exit_branch_idx = -1;
     for (uint16_t i = (uint16_t)(header + 1u); i < back; ++i) {
         if (insns[i].decoded.branch_kind == 2u && insns[i].decoded.target_index == (int16_t)stub) {
