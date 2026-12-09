@@ -5528,6 +5528,76 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
         }
+
+        /*
+         * A spill/alias bridge executes the compatibility opcode lowering,
+         * whose fixed scratch GPRs are a8-a15. Preserve every unrelated SSA
+         * value that remains live across this instruction in those registers;
+         * staging only the explicit operands/results is not sufficient.
+         */
+        bool needs_ssa_spill_bridge = map->ssa_insn_bridge[i] != 0u;
+        for (uint8_t oi = 0; oi < in->operand_count; ++oi) {
+            const uint16_t value = in->operand[oi];
+            if (value < ir->value_count &&
+                scratch->spill_slots[value] != ESPB_XTENSA_SSA_NO_SPILL)
+                needs_ssa_spill_bridge = true;
+        }
+        for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+            const uint16_t value = ri == 0u ? in->result :
+                ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2)
+                    ? in->result2 : ESPB_JIT_IR_NO_VALUE);
+            if (value < ir->value_count &&
+                scratch->spill_slots[value] != ESPB_XTENSA_SSA_NO_SPILL)
+                needs_ssa_spill_bridge = true;
+        }
+        if (needs_ssa_spill_bridge) {
+            const uint16_t bridge_block = scratch->insn_to_block[i];
+            if (bridge_block != ESPB_JIT_IR_NO_BLOCK &&
+                bridge_block < ir->block_count) {
+                const EspbJitIRBlock *bridge_bb = &ir->blocks[bridge_block];
+                const uint32_t bridge_pos =
+                    scratch->block_positions[bridge_block] + 1u +
+                    (uint32_t)(i - bridge_bb->first_insn);
+                uint64_t bridge_mask = 0u;
+                uint64_t bridge_i64_mask = 0u;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->intervals[v].first >= bridge_pos ||
+                        scratch->intervals[v].last <= bridge_pos)
+                        continue;
+                    const uint8_t reg = scratch->value_reg[v];
+                    if (reg >= register_count || reg >= 64u) continue;
+                    bool explicit_result = false;
+                    for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+                        if (d->result_reg[ri] == reg) {
+                            explicit_result = true;
+                            break;
+                        }
+                    }
+                    if (explicit_result) continue;
+                    const uint8_t phys_lo = scratch->physical_map[v];
+                    const uint8_t phys_hi = scratch->physical_hi[v];
+                    const bool scratch_live =
+                        (phys_lo >= 8u && phys_lo <= 15u) ||
+                        (phys_hi >= 8u && phys_hi <= 15u);
+                    if (!scratch_live) continue;
+                    const uint64_t bit = UINT64_C(1) << reg;
+                    bridge_mask |= bit;
+                    if (scratch->intervals[v].width == 64u)
+                        bridge_i64_mask |= bit;
+                }
+                map->ssa_insn_barrier_save_mask[i] |= bridge_mask;
+                map->ssa_insn_barrier_reload_mask[i] |= bridge_mask;
+                map->ssa_insn_barrier_i64_mask[i] |= bridge_i64_mask;
+                map->ssa_insn_barrier_save_i64_mask[i] |= bridge_i64_mask;
+                map->ssa_insn_barrier_reload_i64_mask[i] |= bridge_i64_mask;
+                if (bridge_mask != 0u && func_idx == 0u)
+                    ESP_LOGI(TAG, "[SSA-SPILL-LIVE-BRIDGE] insn=%u block=%u pos=%u mask=0x%016llx i64=0x%016llx",
+                             (unsigned)i, (unsigned)bridge_block,
+                             (unsigned)bridge_pos,
+                             (unsigned long long)bridge_mask,
+                             (unsigned long long)bridge_i64_mask);
+            }
+        }
         if (!valid) break;
 
         if (has_call_boundary && func_idx <= 3u) {
