@@ -77,11 +77,11 @@
       "name": "08_atomics",
       "qemu_group": "atomics",
       "jit": "08_atomics.jit.espb",
-      "jit_git_blob_sha": "6d824b4e0685981b20dd807667883064f62d7b80",
-      "jit_size_bytes": 1922,
+      "jit_git_blob_sha": "f1e5da91b4baf2ca580b7c2062d4d2131063158f",
+      "jit_size_bytes": 2137,
       "interpreter": "08_atomics.interpreter.espb",
-      "interpreter_git_blob_sha": "cb86491c21e3637de03a33c1a7912beaf7845872",
-      "interpreter_size_bytes": 1922
+      "interpreter_git_blob_sha": "76ae73dd781420a25680e0b18e57006b002f0916",
+      "interpreter_size_bytes": 2137
     },
     {
       "name": "09_freertos_task",
