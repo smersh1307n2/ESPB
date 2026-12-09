@@ -67,11 +67,11 @@
       "name": "07_calls_callbacks",
       "qemu_group": "calls_callbacks",
       "jit": "07_calls_callbacks.jit.espb",
-      "jit_git_blob_sha": "24658b9ae5becae00e3b42129acf97c21d4412ac",
-      "jit_size_bytes": 2357,
+      "jit_git_blob_sha": "5a375f66045a8a9638a207b6913394e99311ebaa",
+      "jit_size_bytes": 2536,
       "interpreter": "07_calls_callbacks.interpreter.espb",
-      "interpreter_git_blob_sha": "83b14842bb0a476bb17f82152ba1067b7a8365a4",
-      "interpreter_size_bytes": 2357
+      "interpreter_git_blob_sha": "e1e358d33cbe6917c0b10b4c935d15cd742ce209",
+      "interpreter_size_bytes": 2536
     },
     {
       "name": "08_atomics",
