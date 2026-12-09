@@ -810,9 +810,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     const EspbFuncSignature* sig = &module->signatures[sig_idx];
     uint8_t num_args = sig->num_params;
     static __thread uint32_t debug_call_entry_logs = 0;
-    const bool trace_call_entry = (module->num_functions <= 24u &&
-                                   local_func_idx <= 8u &&
-                                   debug_call_entry_logs < 64u);
+    const bool trace_call_entry = (module->num_functions == 12u &&
+                                   (local_func_idx == 7u || local_func_idx == 8u) &&
+                                   debug_call_entry_logs < 32u);
     if (trace_call_entry) {
         ++debug_call_entry_logs;
         ESP_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
@@ -873,9 +873,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         static __thread uint32_t debug_call_logs = 0;
         const bool trace_call = (instance != NULL && instance->module != NULL &&
-                                 module->num_functions <= 24u &&
-                                 local_func_idx <= 8u &&
-                                 debug_call_logs < 48u);
+                                 module->num_functions == 12u &&
+                                 (local_func_idx == 7u || local_func_idx == 8u) &&
+                                 debug_call_logs < 32u);
         if (trace_call) {
             debug_call_logs++;
             ESP_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
@@ -13868,14 +13868,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
-                    ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-EMIT] func=%u bc=%u index=%u bridge=%u spill=%u call_args=%u result=%u",
+                    ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-EMIT] func=%u bc=%u index=%u bridge=%u spill=%u call_args=%u result=%u operands=%u op0reg=%u op0spill=%u op1reg=%u op1spill=%u result0reg=%u result0phys=%u result0spill=%u",
                              (unsigned)func_idx, (unsigned)last_off,
                              (unsigned)xtensa_nospill_map->ssa_current_index,
                              (unsigned)xtensa_nospill_map->ssa_insn_bridge[
                                  xtensa_nospill_map->ssa_current_index],
                              (unsigned)xtensa_nospill_map->ssa_current_spill,
                              (unsigned)no_spill_call->arg_count,
-                             (unsigned)no_spill_call->has_result);
+                             (unsigned)no_spill_call->has_result,
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_count[
+                                 xtensa_nospill_map->ssa_current_index],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[
+                                 xtensa_nospill_map->ssa_current_index][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[
+                                 xtensa_nospill_map->ssa_current_index][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[
+                                 xtensa_nospill_map->ssa_current_index][1],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[
+                                 xtensa_nospill_map->ssa_current_index][1],
+                             (unsigned)xtensa_nospill_map->ssa_insn_result_regs[
+                                 xtensa_nospill_map->ssa_current_index][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
+                                 (size_t)xtensa_nospill_map->ssa_current_index *
+                                     XTENSA_SSA_INSN_MAP_STRIDE +
+                                 XTENSA_SSA_INSN_RESULT_OFFSET],
+                             (unsigned)xtensa_nospill_map->ssa_insn_result_spills[
+                                 xtensa_nospill_map->ssa_current_index][0]);
                 }
 
                                 bool direct_candidate = false;
