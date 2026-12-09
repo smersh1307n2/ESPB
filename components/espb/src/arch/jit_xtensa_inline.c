@@ -4980,6 +4980,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
                     in->result2 : ESPB_JIT_IR_NO_VALUE);
             if (reg >= register_count || value >= ir->value_count) {
+                ESP_LOGI(TAG, "[SSA-RESULT-VALUE-REJECT] func=%u insn=%u opcode=0x%02x def=%u reg=%u value=%u ir_values=%u result_count=%u result2_flag=%u block=%u",
+                         (unsigned)func_idx, (unsigned)i, (unsigned)d->opcode,
+                         (unsigned)def, (unsigned)reg, (unsigned)value,
+                         (unsigned)ir->value_count, (unsigned)d->result_count,
+                         (unsigned)((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) != 0u),
+                         (unsigned)scratch->insn_to_block[i]);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6200u | i);
                 valid = false;
                 break;
