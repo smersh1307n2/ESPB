@@ -3418,6 +3418,9 @@ typedef struct {
     uint8_t ssa_insn_operand_count[192], ssa_insn_result_count[192];
     uint8_t ssa_insn_operand_regs[192][3], ssa_insn_result_regs[192][2];
     uint8_t ssa_insn_operand_widths[192][3], ssa_insn_result_widths[192][2];
+    /* Explicit SSA spill locations are independent of the legacy vreg view. */
+    uint16_t ssa_insn_operand_spills[192][3];
+    uint16_t ssa_insn_result_spills[192][2];
     uint16_t ssa_entry_spill_slots[64];
     uint64_t ssa_entry_arg_mask;
     uint64_t ssa_entry_i64_mask;
@@ -3511,6 +3514,13 @@ static void xtensa_ssa_spill_stage_in(
     for (uint8_t r = 0; r < 8u; ++r) {
         const uint8_t bit = (uint8_t)(1u << r);
         if (!((reads_lo | reads_hi) & bit)) continue;
+        bool explicit_operand = false;
+        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi)
+            if (map->ssa_insn_operand_regs[index][oi] == r) {
+                explicit_operand = true;
+                break;
+            }
+        if (explicit_operand) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
@@ -3531,7 +3541,7 @@ static void xtensa_ssa_spill_stage_in(
     for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
         const uint8_t r = map->ssa_insn_operand_regs[index][oi];
         if (r >= 64u) continue;
-        const uint16_t slot = slots[r];
+        const uint16_t slot = map->ssa_insn_operand_spills[index][oi];
         const uint8_t phys_lo = operand_map[(size_t)oi * 2u];
         const uint8_t phys_hi = operand_map[(size_t)oi * 2u + 1u];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -3591,7 +3601,7 @@ static void xtensa_ssa_spill_stage_out(
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
         if (r >= 64u) continue;
-        const uint16_t slot = slots[r];
+        const uint16_t slot = map->ssa_insn_result_spills[index][ri];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
@@ -4802,6 +4812,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         map->ssa_insn_write_hi[i] = legacy->insns[i].write_hi;
         map->ssa_insn_operand_count[i] = d->operand_count;
         map->ssa_insn_result_count[i] = d->result_count;
+        for (uint8_t oi = 0; oi < 3u; ++oi)
+            map->ssa_insn_operand_spills[i][oi] = ESPB_XTENSA_SSA_NO_SPILL;
+        for (uint8_t ri = 0; ri < 2u; ++ri)
+            map->ssa_insn_result_spills[i][ri] = ESPB_XTENSA_SSA_NO_SPILL;
         for (uint8_t oi = 0; oi < d->operand_count && oi < 3u; ++oi) {
             map->ssa_insn_operand_regs[i][oi] = d->operand_reg[oi];
             map->ssa_insn_operand_widths[i][oi] = d->operand_width[oi];
@@ -4945,15 +4959,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             operand_map[(size_t)op * 2u] = lo;
             operand_map[(size_t)op * 2u + 1u] = hi;
-            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
-                if (reg_spills[reg] != ESPB_XTENSA_SSA_NO_SPILL &&
-                    reg_spills[reg] != spill) {
-                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6130u | i);
-                    valid = false;
-                    break;
-                }
-                reg_spills[reg] = spill;
-            }
+            map->ssa_insn_operand_spills[i][op] = spill;
             if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
@@ -5006,15 +5012,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             result_map[(size_t)def * 2u] = lo;
             result_map[(size_t)def * 2u + 1u] = hi;
-            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
-                if (reg_spills[reg] != ESPB_XTENSA_SSA_NO_SPILL &&
-                    reg_spills[reg] != spill) {
-                    if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6230u | i);
-                    valid = false;
-                    break;
-                }
-                reg_spills[reg] = spill;
-            }
+            map->ssa_insn_result_spills[i][def] = spill;
             if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
@@ -5094,17 +5092,25 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint8_t r = 0; r < register_count; ++r)
             if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL)
                 instruction_has_spill = true;
+        for (uint8_t op = 0; op < d->operand_count; ++op)
+            if (map->ssa_insn_operand_spills[i][op] != ESPB_XTENSA_SSA_NO_SPILL)
+                instruction_has_spill = true;
+        for (uint8_t def = 0; def < d->result_count; ++def)
+            if (map->ssa_insn_result_spills[i][def] != ESPB_XTENSA_SSA_NO_SPILL)
+                instruction_has_spill = true;
         if (instruction_has_spill) {
             for (uint8_t op = 0; op < d->operand_count && valid; ++op) {
                 const uint8_t reg = d->operand_reg[op];
-                if (lo_map[reg] != operand_map[(size_t)op * 2u] ||
-                    hi_map[reg] != operand_map[(size_t)op * 2u + 1u])
+                if (map->ssa_insn_operand_spills[i][op] == ESPB_XTENSA_SSA_NO_SPILL &&
+                    (lo_map[reg] != operand_map[(size_t)op * 2u] ||
+                     hi_map[reg] != operand_map[(size_t)op * 2u + 1u]))
                     valid = false;
             }
             for (uint8_t def = 0; def < d->result_count && valid; ++def) {
                 const uint8_t reg = d->result_reg[def];
-                if (lo_map[reg] != result_map[(size_t)def * 2u] ||
-                    hi_map[reg] != result_map[(size_t)def * 2u + 1u])
+                if (map->ssa_insn_result_spills[i][def] == ESPB_XTENSA_SSA_NO_SPILL &&
+                    (lo_map[reg] != result_map[(size_t)def * 2u] ||
+                     hi_map[reg] != result_map[(size_t)def * 2u + 1u]))
                     valid = false;
             }
             if (!valid) {
