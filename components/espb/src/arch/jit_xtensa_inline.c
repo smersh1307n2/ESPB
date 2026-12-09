@@ -5666,41 +5666,33 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const uint8_t hi = scratch->physical_hi[current_value];
                 const uint16_t spill = scratch->spill_slots[current_value];
                 if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
-                    if (spill == ESPB_XTENSA_SSA_NO_SPILL ||
-                        lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
-                        hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
-                        (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
-                         reg_spills[r] != spill)) {
-                        ESP_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u reg_spill=%u phys=%u/%u",
+                    if (spill == ESPB_XTENSA_SSA_NO_SPILL) {
+                        ESP_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u",
                                  (unsigned)i, (unsigned)r, (unsigned)current_value,
-                                 (unsigned)spill, (unsigned)reg_spills[r],
-                                 (unsigned)lo_map[r], (unsigned)hi_map[r]);
+                                 (unsigned)spill);
                         if (out_failure_detail)
                             *out_failure_detail = (uint16_t)(0x7210u | i);
                         valid = false;
                         break;
                     }
+                    /* Exact reaching value is spilled; ignore an older vreg view. */
                     reg_spills[r] = spill;
                     lo_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
                     hi_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
                     continue;
                 }
-                if ((needs_hi && hi == ESPB_XTENSA_SSA_NO_PHYS) ||
-                    reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL ||
-                    (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
-                     lo_map[r] != lo) ||
-                    (hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS &&
-                     hi_map[r] != hi)) {
-                    ESP_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u value_phys=%u/%u map_phys=%u/%u spill=%u",
+                if (needs_hi && hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    ESP_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u phys=%u/%u spill=%u",
                              (unsigned)i, (unsigned)r, (unsigned)current_value,
                              (unsigned)needs_hi, (unsigned)lo, (unsigned)hi,
-                             (unsigned)lo_map[r], (unsigned)hi_map[r],
-                             (unsigned)reg_spills[r]);
+                             (unsigned)spill);
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7210u | i);
                     valid = false;
                     break;
                 }
+                /* Publish this instruction's exact reaching SSA location. */
+                reg_spills[r] = ESPB_XTENSA_SSA_NO_SPILL;
                 lo_map[r] = lo;
                 hi_map[r] = hi;
             }
