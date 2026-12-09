@@ -796,7 +796,10 @@ extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext
 
 // Helper for CALL opcode (0x0A) - call local function
 // Signature: void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs)
-static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs) {
+static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx,
+                                                  Value* v_regs,
+                                                  EspbInstance **instance_slot,
+                                                  Value **v_regs_slot) {
     static __thread uint32_t debug_raw_call_logs = 0;
     if (debug_raw_call_logs < 32u) {
         ++debug_raw_call_logs;
@@ -818,12 +821,18 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             instance_address_valid = true;
         }
     }
+    if (instance_address_valid && instance_slot) {
+        *instance_slot = instance;
+    }
     Value *active_vregs = espb_jit_get_active_vregs();
     if (active_vregs && active_vregs != v_regs) {
         ESP_LOGW(TAG, "[XTENSA-CALL-VREGS-RECOVER] supplied=%p active=%p local=%u",
                  (void *)v_regs, (void *)active_vregs,
                  (unsigned)local_func_idx);
         v_regs = active_vregs;
+    }
+    if (v_regs_slot && v_regs) {
+        *v_regs_slot = v_regs;
     }
     if (!instance_address_valid || !v_regs || !instance->module) {
         return;
@@ -14235,12 +14244,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 11, 8);
                     emit_l32i(&ctx, 12, 1, 36);
                     /*
-                     * CALL8 requires a 32-byte outgoing register-window spill
-                     * area at [SP, SP+31]. The JIT frame stores its instance and
-                     * Value[] pointers at +4/+8; calling a deep C dispatcher
-                     * without moving SP lets its window spill overwrite them.
-                     * Reserve the ABI area only after loading all three args.
+                     * Pass the saved context-slot addresses too. If the
+                     * execution-boundary TLS context repairs either pointer,
+                     * write it back before emit_call_helper restores a6.
+                     * [SP,SP+31] remains the CALL8 register-window spill area.
                      */
+                    emit_addi_large(&ctx, 13, 1, 32);
+                    emit_addi_large(&ctx, 14, 1, 36);
                     emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
                      * Restore both generated-code aliases of Value[] from the
