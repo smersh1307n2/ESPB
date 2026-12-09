@@ -9062,11 +9062,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (func_idx == 0u && body->code_size > 500u &&
                     xtensa_nospill_map->ssa_current_spill) {
                     const uint8_t trace_index = xtensa_nospill_map->ssa_current_index;
-                    const XtensaNoSpillInsn *trace_insn =
-                        &xtensa_nospill_map->ssa_insns[trace_index];
                     ESP_LOGI(TAG, "[SSA-SPILL-TRACE] idx=%u off=%u op=0x%02x bridge=%u operands=%u results=%u slots0..7=%u,%u,%u,%u,%u,%u,%u,%u",
                              (unsigned)trace_index, (unsigned)last_off,
-                             (unsigned)trace_insn->decoded.opcode,
+                             (unsigned)body->code[last_off],
                              (unsigned)xtensa_nospill_map->ssa_insn_bridge[trace_index],
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_count[trace_index],
                              (unsigned)xtensa_nospill_map->ssa_insn_result_count[trace_index],
