@@ -3663,10 +3663,14 @@ static void xtensa_ssa_barrier_save_to_vregs(
          * Save the exact SSA operand location; use the vreg view only for
          * live-through values that are not explicit operands.
          */
+        bool exact_operand_spilled = false;
         for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
             if (map->ssa_insn_operand_regs[index][oi] != r) continue;
             phys_lo = operand_map[(size_t)oi * 2u];
             phys_hi = operand_map[(size_t)oi * 2u + 1u];
+            exact_operand_spilled =
+                map->ssa_insn_operand_spills[index][oi] !=
+                    ESPB_XTENSA_SSA_NO_SPILL;
             break;
         }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -3678,6 +3682,9 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
             }
         } else {
+            /* The spill stage already materialized this exact operand. A
+             * fallback to an older vreg generation would overwrite it. */
+            if (exact_operand_spilled) continue;
             /*
              * A helper result can already live in Value[] while the current
              * instruction map tentatively assigns a native location for a
@@ -5574,6 +5581,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         }
                     }
                     if (explicit_result) continue;
+                    bool conflicting_operand = false;
+                    for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                        if (d->operand_reg[oi] == reg && in->operand[oi] != v) {
+                            conflicting_operand = true;
+                            break;
+                        }
+                    }
+                    if (conflicting_operand) continue;
                     const uint8_t phys_lo = scratch->physical_map[v];
                     const uint8_t phys_hi = scratch->physical_hi[v];
                     const bool scratch_live =
