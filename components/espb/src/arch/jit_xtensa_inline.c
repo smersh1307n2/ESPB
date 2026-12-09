@@ -5389,6 +5389,32 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     boundary_reload_i64_mask |= bit;
                 }
             }
+            /*
+             * A distinct use/def location is handled by the exact per-operand
+             * and per-result bridge. Do not also collapse both SSA generations
+             * into the barrier's single per-vreg save/reload map. Values that
+             * remain live across this helper are allocated in call-preserved
+             * GPRs; the explicit input is staged before the helper and its
+             * explicit result is published after it.
+             */
+            if (instruction_location_bridge) {
+                for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                    const uint64_t bit = UINT64_C(1) << d->operand_reg[oi];
+                    boundary_save_mask &= ~bit;
+                    boundary_reload_mask &= ~bit;
+                    boundary_i64_mask &= ~bit;
+                    boundary_save_i64_mask &= ~bit;
+                    boundary_reload_i64_mask &= ~bit;
+                }
+                for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+                    const uint64_t bit = UINT64_C(1) << d->result_reg[ri];
+                    boundary_save_mask &= ~bit;
+                    boundary_reload_mask &= ~bit;
+                    boundary_i64_mask &= ~bit;
+                    boundary_save_i64_mask &= ~bit;
+                    boundary_reload_i64_mask &= ~bit;
+                }
+            }
         }
         if (!valid) break;
 
@@ -5593,7 +5619,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (d->operand_reg[oi] == r) explicit_ssa_reg = true;
             for (uint8_t ri = 0; ri < d->result_count; ++ri)
                 if (d->result_reg[ri] == r) explicit_ssa_reg = true;
-            if (instruction_location_bridge && explicit_ssa_reg) continue;
+            /* Explicit SSA locations/spills are authoritative. The legacy
+             * masks below are checked only for implicit vreg accesses. */
+            if (explicit_ssa_reg) continue;
             const uint8_t bit = (uint8_t)(1u << r);
             if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
