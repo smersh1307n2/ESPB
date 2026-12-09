@@ -3776,17 +3776,19 @@ static void xtensa_ssa_barrier_reload_from_vregs(
          * Publish the helper result to that exact next-use slot first.
          */
         uint16_t slot = ESPB_XTENSA_SSA_NO_SPILL;
+        uint8_t phys_lo = phys[r];
+        uint8_t phys_hi = phys[64u + r];
         for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
-            if (map->ssa_insn_operand_regs[reload_index][oi] == r &&
-                map->ssa_insn_operand_spills[reload_index][oi] !=
-                    ESPB_XTENSA_SSA_NO_SPILL) {
-                slot = map->ssa_insn_operand_spills[reload_index][oi];
-                break;
-            }
+            if (map->ssa_insn_operand_regs[reload_index][oi] != r) continue;
+            const size_t operand_off =
+                (size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
+            phys_lo = map->ssa_insn_phys_maps[operand_off];
+            phys_hi = map->ssa_insn_phys_maps[operand_off + 1u];
+            slot = map->ssa_insn_operand_spills[reload_index][oi];
+            break;
         }
         if (slot == ESPB_XTENSA_SSA_NO_SPILL) slot = slots[r];
-        const uint8_t phys_lo = phys[r];
-        const uint8_t phys_hi = phys[64u + r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
