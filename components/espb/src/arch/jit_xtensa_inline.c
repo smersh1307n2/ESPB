@@ -795,7 +795,7 @@ extern EspbResult espb_execute_function_jit_only(EspbInstance *instance, Executi
 extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
 
 // Helper for CALL opcode (0x0A) - call local function
-// Signature: void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs)
+// Signature: void jit_call_espb_function_xtensa(instance, local_func_idx, v_regs, instance_slot, v_regs_slot)
 static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx,
                                                   Value* v_regs,
                                                   EspbInstance **instance_slot,
@@ -803,8 +803,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     static __thread uint32_t debug_raw_call_logs = 0;
     if (debug_raw_call_logs < 32u) {
         ++debug_raw_call_logs;
-        ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p",
-                 (void *)instance, (unsigned)local_func_idx, (void *)v_regs);
+        ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p instance_slot=%p vregs_slot=%p",
+                 (void *)instance, (unsigned)local_func_idx, (void *)v_regs,
+                 (void *)instance_slot, (void *)v_regs_slot);
     }
     bool instance_address_valid = instance &&
         (esp_ptr_in_dram(instance) || esp_ptr_external_ram(instance));
