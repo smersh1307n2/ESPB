@@ -40,6 +40,17 @@
 static size_t total_jit_size = 0;
 #endif
 
+/*
+ * Keep the active instance at the execution boundary as a compatibility
+ * recovery source for generated Xtensa helper calls. Nested JIT executions
+ * save/restore this TLS value, so recursive calls remain instance-correct.
+ */
+static __thread EspbInstance *s_active_jit_instance;
+
+EspbInstance *espb_jit_get_active_instance(void) {
+    return s_active_jit_instance;
+}
+
 static uint8_t espb_get_declared_num_args_for_local(const EspbInstance *instance, uint32_t local_func_idx) {
     if (!instance || !instance->module) return 0;
     const EspbModule *m = instance->module;
@@ -234,7 +245,10 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     
     // Вызываем JIT-скомпилированный код
     ESP_LOGD("espb_jit", "Calling JIT function at %p with instance=%p, v_regs=%p", jit_func, instance, v_regs);
+    EspbInstance *previous_active_instance = s_active_jit_instance;
+    s_active_jit_instance = instance;
     jit_func(instance, v_regs);
+    s_active_jit_instance = previous_active_instance;
     ESP_LOGD("espb_jit", "JIT function returned");
     
     // Копируем результаты из регистров обратно (R0 содержит возвращаемое значение)
