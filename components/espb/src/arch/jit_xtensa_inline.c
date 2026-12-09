@@ -3440,8 +3440,9 @@ typedef struct {
 static inline uint8_t xtensa_ssa_operand_phys(
     const XtensaNoSpillMap *map, uint8_t operand, bool high, uint8_t vreg)
 {
-    if (map && map->ssa_current_valid && map->ssa_current_spill) 
-        return ESPB_XTENSA_SSA_NO_PHYS;
+    /* Spill state is per SSA value, not per instruction.  A spilled
+     * operand must not hide an unrelated resident operand or a newly
+     * defined result that reuses the same bytecode vreg. */
     if (map && map->ssa_current_valid && map->ssa_insn_phys_maps &&
         operand < 3u) {
         const size_t offset = (size_t)map->ssa_current_index *
@@ -3457,8 +3458,7 @@ static inline uint8_t xtensa_ssa_operand_phys(
 static inline uint8_t xtensa_ssa_result_phys(
     const XtensaNoSpillMap *map, uint8_t result, bool high, uint8_t vreg)
 {
-    if (map && map->ssa_current_valid && map->ssa_current_spill)
-        return ESPB_XTENSA_SSA_NO_PHYS;
+    /* Result locations are independent from operand spill locations. */
     if (map && map->ssa_current_valid && map->ssa_insn_phys_maps &&
         result < 2u) {
         const size_t offset = (size_t)map->ssa_current_index *
