@@ -46,9 +46,14 @@ static size_t total_jit_size = 0;
  * save/restore this TLS value, so recursive calls remain instance-correct.
  */
 static __thread EspbInstance *s_active_jit_instance;
+static __thread Value *s_active_jit_vregs;
 
 EspbInstance *espb_jit_get_active_instance(void) {
     return s_active_jit_instance;
+}
+
+Value *espb_jit_get_active_vregs(void) {
+    return s_active_jit_vregs;
 }
 
 static uint8_t espb_get_declared_num_args_for_local(const EspbInstance *instance, uint32_t local_func_idx) {
@@ -246,9 +251,12 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     // Вызываем JIT-скомпилированный код
     ESP_LOGD("espb_jit", "Calling JIT function at %p with instance=%p, v_regs=%p", jit_func, instance, v_regs);
     EspbInstance *previous_active_instance = s_active_jit_instance;
+    Value *previous_active_vregs = s_active_jit_vregs;
     s_active_jit_instance = instance;
+    s_active_jit_vregs = v_regs;
     jit_func(instance, v_regs);
     s_active_jit_instance = previous_active_instance;
+    s_active_jit_vregs = previous_active_vregs;
     ESP_LOGD("espb_jit", "JIT function returned");
     
     // Копируем результаты из регистров обратно (R0 содержит возвращаемое значение)
