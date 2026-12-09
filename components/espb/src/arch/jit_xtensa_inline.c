@@ -5041,6 +5041,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL &&
                 (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
                  hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS)) {
+                bool explicit_reg = false;
+                for (uint8_t oi = 0; oi < d->operand_count; ++oi)
+                    if (d->operand_reg[oi] == r) explicit_reg = true;
+                for (uint8_t ri = 0; ri < d->result_count; ++ri)
+                    if (d->result_reg[ri] == r) explicit_reg = true;
+                if (explicit_reg) {
+                    instruction_location_bridge = true;
+                    continue;
+                }
                 ESP_LOGI(TAG, "[SSA-SPILL-PHYS-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x reg=%u spill=%u phys=%u/%u operands=%u results=%u",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)legacy->insns[i].offset,
@@ -5579,6 +5588,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             if (r >= 8u) continue; /* Legacy implicit masks cover vregs 0..7 only. */
+            bool explicit_ssa_reg = false;
+            for (uint8_t oi = 0; oi < d->operand_count; ++oi)
+                if (d->operand_reg[oi] == r) explicit_ssa_reg = true;
+            for (uint8_t ri = 0; ri < d->result_count; ++ri)
+                if (d->result_reg[ri] == r) explicit_ssa_reg = true;
+            if (instruction_location_bridge && explicit_ssa_reg) continue;
             const uint8_t bit = (uint8_t)(1u << r);
             if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
