@@ -5462,6 +5462,35 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 uint16_t best_block = ESPB_JIT_IR_NO_BLOCK;
                 uint32_t best_order = 0u;
                 bool ambiguous = false;
+                const bool reload_only =
+                    (boundary_reload_mask & bit) != 0u &&
+                    (boundary_save_mask & bit) == 0u;
+                /*
+                 * For an explicit operand, the SSA IR already identifies the
+                 * exact reaching definition. Prefer it over reconstructing a
+                 * vreg-wide reaching value: mixed I32/I64 generations can
+                 * coexist around a helper and the newest definition may not
+                 * be the value consumed by this instruction.
+                 */
+                if (boundary_save_mask & bit) {
+                    for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
+                        if (d->operand_reg[oi] != r) continue;
+                        const uint16_t operand = in->operand[oi];
+                        if (operand < ir->value_count) current_value = operand;
+                        break;
+                    }
+                }
+                if (current_value == ESPB_JIT_IR_NO_VALUE && reload_only) {
+                    for (uint8_t ri = 0; ri < d->result_count; ++ri) {
+                        if (d->result_reg[ri] != r) continue;
+                        const uint16_t result = ri == 0u ? in->result :
+                            ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2)
+                                ? in->result2 : ESPB_JIT_IR_NO_VALUE);
+                        if (result < ir->value_count) current_value = result;
+                        break;
+                    }
+                }
+                if (current_value == ESPB_JIT_IR_NO_VALUE) {
                 for (uint16_t v = 0; v < ir->value_count; ++v) {
                     if (scratch->value_reg[v] != r) continue;
                     const EspbJitIRValue *value = &ir->values[v];
@@ -5488,9 +5517,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      * still require the reaching value from before the
                      * instruction.
                      */
-                    const bool reload_only =
-                        (boundary_reload_mask & bit) != 0u &&
-                        (boundary_save_mask & bit) == 0u;
                     if (def_block == boundary_block &&
                         value->def_insn != ESPB_JIT_IR_NO_VALUE &&
                         (value->def_insn > i ||
@@ -5521,6 +5547,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         ambiguous = true;
                         break;
                     }
+                }
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
                     ESP_LOGI(TAG, "[SSA-BOUNDARY-VALUE-REJECT] insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx",
