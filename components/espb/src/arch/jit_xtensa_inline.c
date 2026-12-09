@@ -14250,8 +14250,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * write it back before emit_call_helper restores a6.
                      * [SP,SP+31] remains the CALL8 register-window spill area.
                      */
-                    emit_addi_large(&ctx, 13, 1, 32);
-                    emit_addi_large(&ctx, 14, 1, 36);
+                    emit_mov_n(&ctx, 13, 1);
+                    emit_addi_large(&ctx, 13, 32);
+                    emit_mov_n(&ctx, 14, 1);
+                    emit_addi_large(&ctx, 14, 36);
                     emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
                      * Restore both generated-code aliases of Value[] from the
