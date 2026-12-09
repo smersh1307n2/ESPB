@@ -868,6 +868,17 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         const uint16_t declared_regs = callee_body->header.num_virtual_regs;
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
         uint16_t needed_regs = declared_regs;
+        static __thread uint32_t debug_local_call_prep_logs = 0;
+        const bool trace_local_call = local_func_idx == 1u &&
+                                      debug_local_call_prep_logs < 16u;
+        if (trace_local_call) {
+            ++debug_local_call_prep_logs;
+            ESP_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
+                     (unsigned)module->num_functions, (unsigned)local_func_idx,
+                     (unsigned)num_args, (unsigned)declared_regs,
+                     (unsigned)max_used, (unsigned)callee_body->is_jit_compiled,
+                     callee_body->jit_code, (unsigned)callee_body->jit_internal_abi);
+        }
         if (needed_regs == 0 || needed_regs > 256) needed_regs = 256;
         if (max_used > needed_regs) needed_regs = max_used;
         /* The callee frame must also hold every declared argument. */
@@ -889,6 +900,11 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             ? (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value), MALLOC_CAP_8BIT)
             : stack_callee_regs;
         if (!callee_regs) goto slow_path;
+        if (trace_local_call) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-ALLOC] local=%u needed=%u heap=%u regs=%p",
+                     (unsigned)local_func_idx, (unsigned)needed_regs,
+                     (unsigned)callee_regs_heap, (void *)callee_regs);
+        }
 
         uint16_t zero_regs = needed_regs;
         if (zero_regs < num_args) zero_regs = num_args;
@@ -919,16 +935,12 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
 
-        static __thread uint32_t debug_local_call_boundary_logs = 0;
-        const bool trace_local_boundary =
-            module->num_functions == 5u && local_func_idx == 1u &&
-            debug_local_call_boundary_logs < 8u;
+        const bool trace_local_boundary = trace_local_call;
         if (trace_local_boundary) {
-            ++debug_local_call_boundary_logs;
-            ESP_LOGI(TAG, "[XTENSA-CALL-DISPATCH] local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
-                     (unsigned)local_func_idx, (unsigned)num_args,
-                     (void *)v_regs, (void *)callee_regs, (void *)jit_func,
-                     (unsigned)callee_body->jit_internal_abi);
+            ESP_LOGI(TAG, "[XTENSA-CALL-DISPATCH] module_funcs=%u local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
+                     (unsigned)module->num_functions, (unsigned)local_func_idx,
+                     (unsigned)num_args, (void *)v_regs, (void *)callee_regs,
+                     (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
         Value *previous_active_vregs = espb_jit_set_active_vregs(callee_regs);
         jit_func(instance, callee_regs);
