@@ -14070,12 +14070,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_load_u32_to_a8(&ctx, &litpool, local_func_idx);
                     emit_mov_n(&ctx, 11, 8);
                     emit_l32i(&ctx, 12, 1, 8);
-                    emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
-                     * The C helper is entered through CALLX8, but its compiled
-                     * ABI may use a different register convention. Restore both
-                     * generated-code aliases of Value[] from the stable frame
-                     * slot before the SSA barrier reload reads through a6.
+                     * CALL8 requires a 32-byte outgoing register-window spill
+                     * area at [SP, SP+31]. The JIT frame stores its instance and
+                     * Value[] pointers at +4/+8; calling a deep C dispatcher
+                     * without moving SP lets its window spill overwrite them.
+                     * Reserve the ABI area only after loading all three args.
+                     */
+                    emit_addi_large(&ctx, 1, -32);
+                    emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
+                    emit_addi_large(&ctx, 1, 32);
+                    /*
+                     * Restore both generated-code aliases of Value[] from the
+                     * untouched original frame before the SSA barrier reload.
                      */
                     emit_l32i(&ctx, 11, 1, 8);
                     emit_l32i(&ctx, 6, 1, 8);
