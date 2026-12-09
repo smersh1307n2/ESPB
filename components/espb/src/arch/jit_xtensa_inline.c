@@ -3811,14 +3811,45 @@ static void xtensa_ssa_barrier_reload_from_vregs(
          * The next instruction may not consume this vreg immediately, so its
          * merged per-vreg slot is not necessarily the result's spill slot.
          */
+        bool exact_result = false;
         for (uint8_t ri = 0; ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
             if (map->ssa_insn_result_regs[barrier_index][ri] != r) continue;
+            exact_result = true;
             const uint16_t result_slot =
                 map->ssa_insn_result_spills[barrier_index][ri];
-            if (result_slot != ESPB_XTENSA_SSA_NO_SPILL)
-                slot = result_slot;
+            if (result_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                /* The helper returned this exact SSA definition in Value[]. */
+                const uint16_t off = (uint16_t)(64u + result_slot * 8u);
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+                emit_s32i(ctx, 2u, 1u, off);
+                if (map->ssa_insn_result_widths[barrier_index][ri] == 64u) {
+                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+                }
+            } else {
+                /*
+                 * Use the result's SSA location, not the per-vreg map at the
+                 * next bytecode instruction. That compatibility view may name
+                 * an older generation when the result is not used immediately.
+                 */
+                const size_t result_off =
+                    (size_t)barrier_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                    XTENSA_SSA_INSN_RESULT_OFFSET + (size_t)ri * 2u;
+                const uint8_t result_lo = map->ssa_insn_phys_maps[result_off];
+                const uint8_t result_hi = map->ssa_insn_phys_maps[result_off + 1u];
+                if (result_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+                    emit_mov_n(ctx, result_lo, 2u);
+                }
+                if (map->ssa_insn_result_widths[barrier_index][ri] == 64u &&
+                    result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_mov_n(ctx, result_hi, 2u);
+                }
+            }
             break;
         }
+        if (exact_result) continue;
 
         if (slot == ESPB_XTENSA_SSA_NO_SPILL) {
             for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
