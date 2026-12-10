@@ -4088,9 +4088,11 @@ static void xtensa_ssa_barrier_reload_from_vregs(
         }
         if (exact_result) continue;
 
+        bool exact_next_operand = false;
         if (slot == ESPB_XTENSA_SSA_NO_SPILL) {
             for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
                 if (map->ssa_insn_operand_regs[reload_index][oi] != r) continue;
+                exact_next_operand = true;
                 const size_t operand_off =
                     (size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE +
                     XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
@@ -4100,7 +4102,14 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 break;
             }
         }
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL) slot = slots[r];
+        /*
+         * If the next instruction has an explicit SSA operand, its physical
+         * or spill location is authoritative even when its spill slot is
+         * NO_SPILL. Never fall back to the one-location-per-vreg view: that
+         * slot can belong to a different live generation of the same vreg.
+         */
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL && !exact_next_operand)
+            slot = slots[r];
         /*
          * A live-through SSA value can remain spilled across a barrier even
          * when the immediately following instruction has no explicit use of
