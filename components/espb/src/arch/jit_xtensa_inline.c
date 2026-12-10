@@ -12144,6 +12144,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_mov_n(&ctx, result_phys, operand_phys);
                         }
                         emit_addi(&ctx, result_phys, result_phys, imm8);
+                        /* Keep the boundary Value[] mirror coherent for the
+                         * generic spill-stage-out bridge; the authoritative
+                         * live definition remains in result_phys. */
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
                         const uint8_t result_hi = xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, true, rd);
                         if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
