@@ -5936,17 +5936,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const uint64_t bit = UINT64_C(1) << r;
             if (!(boundary_mask & bit)) continue;
             bool needs_hi = (boundary_i64_mask & bit) != 0u;
-            if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS ||
-                (needs_hi && hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS)) {
-                if (reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL) {
-                    if (lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
-                        hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS) {
-                        if (out_failure_detail)
-                            *out_failure_detail = (uint16_t)(0x7210u | i);
-                        valid = false;
-                    }
-                    continue;
-                }
+            /*
+             * Re-resolve every boundary vreg from its exact reaching SSA
+             * definition. lo_map/reg_spills are only the legacy one-location
+             * compatibility view and can still name an older generation
+             * after an instruction read one SSA value and defined another in
+             * the same bytecode vreg. Skipping resolution when that stale
+             * view happens to be resident silently saves the wrong value
+             * across CALL/helper barriers.
+             */
+            {
                 if (boundary_block == ESPB_JIT_IR_NO_BLOCK ||
                     boundary_block >= ir->block_count) {
                     if (out_failure_detail)
