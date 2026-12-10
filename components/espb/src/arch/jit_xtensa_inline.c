@@ -8692,6 +8692,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             if (!fast_mul) reserve_a9_scratch = true;
         }
     }
+    /* Barrier staging/save/reload emits through a2. It must never alias
+       a live SSA value, even when the guest opcode itself does not use a2. */
+    if (out->barrier_count != 0u) reserve_a2_scratch = true;
+
     /* SELECT.I32/I64 uses a8 as an internal branch temporary even in leaf
        functions. Reserve it independently of the call-aware ABI path. */
     if (reserve_a8_scratch) out->reserve_a8 = 1u;
