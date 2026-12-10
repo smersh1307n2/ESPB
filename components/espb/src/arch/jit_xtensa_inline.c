@@ -6196,7 +6196,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_spill_count = spill_count;
     /* CALL8 needs a 16-byte extra window-save area at the top of this frame.
        Keep it beyond all SSA spill slots; the fixed low 64 bytes hold ABI/context slots. */
-    map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 16u + 15u) & ~15u);
+    map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 32u + 15u) & ~15u);
     map->ssa_insn_count = (uint8_t)instruction_count;
     map->ssa_register_count = register_count;
     return true;
@@ -8982,15 +8982,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Prologue: Windowed ABI
     /*
-     * Windowed CALL8 spill layout is split: the 16-byte base save area is
-     * below the current SP, while the caller's a4-a7 extra-save area occupies
-     * the final 16 bytes of this frame. Keep that top area out of the fixed
-     * context/callee-save slots and out of SSA spill slots.
+     * Windowed CALL8 needs a 32-byte window-save area at the top of the
+     * caller frame: 16 bytes for this window's a4-a7 and 16 bytes for the
+     * caller's caller a0-a3. Keep the whole area out of context, callee-save,
+     * and SSA spill slots.
      */
     const uint16_t xtensa_jit_frame_size =
         (xtensa_nospill_fastpath && xtensa_nospill_has_full_ssa_map &&
          xtensa_nospill_map->ssa_frame_size >= 80u)
-            ? xtensa_nospill_map->ssa_frame_size : 80u;
+            ? xtensa_nospill_map->ssa_frame_size : 96u;
     emit_entry(&ctx, 1, xtensa_jit_frame_size);
 
     // Pre-seed literal pool with common helper addresses to avoid frequent flushes
@@ -9013,11 +9013,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     if (xtensa_nospill_fastpath) {
         /*
-         * [SP,SP+31] remains the low CALL8 save/outgoing area; the separate
-         * 16-byte extra-save area is reserved at the top of xtensa_jit_frame_size.
-         * Keep instance/v_regs at +32/+36 and callee-saves at +40..+52.
-         * Even a function classified as leaf may gain a helper call during
-         * lowering, so every generated frame reserves both ABI save areas.
+         * The top 32 bytes of the frame are reserved for the Xtensa window
+         * save area (a4-a7 plus the previous window's a0-a3). Keep the stable
+         * instance/v_regs and callee-save slots below that area. Even a function
+         * classified as leaf may gain a helper call during lowering.
          */
         emit_mov_n(&ctx, 8, 2);
         emit_s32i(&ctx, 8, 1, 32);
