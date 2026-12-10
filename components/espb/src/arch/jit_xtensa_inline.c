@@ -9342,8 +9342,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                           t == ESPB_TYPE_PTR || t == ESPB_TYPE_BOOL)) supported = false;
                 }
                 if (supported) {
+                    /*
+                     * The secondary register-only entry provides just a
+                     * private Value[0] slot for the shared END epilogue.
+                     * Any barrier may materialize operands/results through
+                     * the full Value[] bridge, so such functions must enter
+                     * through the normal (instance, Value[]) ABI. Their body
+                     * still uses the native SSA physical-register map.
+                     */
                     xtensa_internal_abi =
-                        xtensa_nospill_map->ssa_spill_count == 0u;
+                        xtensa_nospill_map->ssa_spill_count == 0u &&
+                        xtensa_nospill_map->barrier_count == 0u;
                     xtensa_internal_num_args = sig->num_params;
                     xtensa_internal_num_returns = sig->num_returns;
                     for (uint8_t r = xtensa_internal_num_args; r < 8; ++r) {
