@@ -2808,6 +2808,12 @@ static void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs,
 // CALLX8 a8
 // Verified by objdump (.text bytes) for callx8 a8: 0008e0 => bytes E0 08 00
 static void emit_callx8_a8(XtensaJitContext* ctx) {
+    /* Preserve the current Value[] base across the call. The shared restore
+       sites reload it from a1+36, which the main prologue only populates on
+       the external (instance, v_regs) entry; internal-ABI invocations keep a
+       scratch base in a6, so the restore must read what this call actually
+       started with, not a stale incoming-argument slot. */
+    emit_s32i(ctx, 6, 1, 36);
     emit_u8(ctx, 0xE0);
     emit_u8(ctx, 0x08);
     emit_u8(ctx, 0x00);
@@ -3350,6 +3356,10 @@ static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, voi
     /* CALL8 window spills use the final 32 bytes of the caller's JIT frame. */
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
+    /* Snapshot the current Value[] base so the post-call restore is valid for
+       both entry ABIs (the main prologue only populates a1+36 on the external
+       entry; internal-ABI frames keep a scratch base in a6). */
+    emit_s32i(ctx, 6, 1, 36);
     emit_call8_rel(ctx, pc_abs, tgt_abs);
     if (ctx->error) {
         /* Fallback: indirect callx8 uses the same reserved outgoing area. */
