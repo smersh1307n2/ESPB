@@ -9038,19 +9038,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map->ssa_insn_phys_maps != NULL &&
         xtensa_nospill_map->ssa_insn_count != 0u;
     /*
-     * The current per-value call bridge is proven for straight-line call
-     * regions. Multi-block call/PHI joins still need edge-specific boundary
-     * reconciliation; keep those on the compatibility path even when an SSA
-     * map was built successfully. CFG-only functions without calls/barriers
-     * remain eligible for the native loop/branch path.
+     * The per-value map allocates every PHI family as one no-copy register
+     * group using CFG interference, then records exact operand/result and
+     * barrier locations for every instruction. Successful construction has
+     * therefore already proved the join locations; requiring a single block
+     * here would throw away that proof and silently route call/PHI functions
+     * back through the vreg allocator. Complex loop CFGs are rejected earlier
+     * by the SSA builder until edge-specific loop lowering is implemented.
      */
     const bool xtensa_nospill_full_ssa_call_safe =
         xtensa_nospill_has_full_ssa_map &&
         ((!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers) ||
-         (xtensa_nospill_map->ssa_block_count == 1u &&
-          xtensa_nospill_map->ssa_phi_count == 0u &&
-          xtensa_nospill_map->call_count <= 32u &&
-          xtensa_nospill_map->barrier_count <= 192u));
+         (xtensa_nospill_map->call_count <= 32u &&
+          xtensa_nospill_map->barrier_count <= 192u &&
+          xtensa_nospill_map->ssa_insn_count == instruction_count));
     /*
      * The legacy family-map barrier audit is only a fallback proof. When a
      * complete per-instruction SSA map exists, it has already validated each
