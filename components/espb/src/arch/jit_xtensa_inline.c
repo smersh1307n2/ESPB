@@ -3604,6 +3604,47 @@ static inline uint8_t xtensa_ssa_operand_phys(
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
+/*
+ * Materialize an explicit SSA operand into emitter scratch registers without
+ * consulting the merged bytecode-vreg compatibility view. Helper opcodes and
+ * atomics consume Value[] at their ABI boundary, but their inputs may be a
+ * newer SSA generation or an independent spill slot.
+ */
+static bool xtensa_ssa_emit_operand_to_reg(
+    XtensaJitContext *ctx, const XtensaNoSpillMap *map,
+    uint8_t index, uint8_t operand, uint8_t dst_lo, uint8_t dst_hi)
+{
+    if (!ctx || !map || !map->ssa_current_valid ||
+        !map->ssa_insn_phys_maps || index >= map->ssa_insn_count ||
+        operand >= map->ssa_insn_operand_count[index] || dst_lo >= 16u)
+        return false;
+
+    const uint8_t width = map->ssa_insn_operand_widths[index][operand];
+    const uint16_t spill = map->ssa_insn_operand_spills[index][operand];
+    const size_t phys_off = (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+        XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)operand * 2u;
+    const uint8_t phys_lo = map->ssa_insn_phys_maps[phys_off];
+    const uint8_t phys_hi = map->ssa_insn_phys_maps[phys_off + 1u];
+
+    if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
+        const uint16_t off = (uint16_t)(64u + spill * 8u);
+        emit_l32i(ctx, dst_lo, 1u, off);
+        if (width == 64u) {
+            if (dst_hi >= 16u) return false;
+            emit_l32i(ctx, dst_hi, 1u, (uint16_t)(off + 4u));
+        }
+        return !ctx->error;
+    }
+
+    if (phys_lo >= 16u) return false;
+    if (phys_lo != dst_lo) emit_mov_n(ctx, dst_lo, phys_lo);
+    if (width == 64u) {
+        if (phys_hi >= 16u || dst_hi >= 16u) return false;
+        if (phys_hi != dst_hi) emit_mov_n(ctx, dst_hi, phys_hi);
+    }
+    return !ctx->error;
+}
+
 static inline uint8_t xtensa_ssa_result_phys(
     const XtensaNoSpillMap *map, uint8_t result, bool high, uint8_t vreg)
 {
@@ -10400,10 +10441,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                // Resolve operands from the block-local vreg cache when possible.
-                XTENSA_VCACHE_LOAD(rs1, 8);
-                if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
-                else XTENSA_VCACHE_LOAD(rs2, 9);
+                /*
+                 * Helper arithmetic is a Value[] boundary, but the explicit
+                 * operands must come from their exact SSA generations. The
+                 * compatibility vreg slot can describe an older definition
+                 * after a spill or same-vreg redefinition.
+                 */
+                bool ssa_helper_operands = false;
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] >= 2u &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][0] == rs1 &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][1] == rs2) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    ssa_helper_operands =
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 0u, 8u, 0xFFu) &&
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 1u, 9u, 0xFFu);
+                }
+                if (!ssa_helper_operands) {
+                    XTENSA_VCACHE_LOAD(rs1, 8);
+                    if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
+                    else XTENSA_VCACHE_LOAD(rs2, 9);
+                }
                 
                 switch (op) {
                     case 0x20: // ADD.I32: a8 = a8 + a9
@@ -15729,12 +15793,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     case 0xF5: helper = (void*)jit_xtensa_atomic_exchange_8; break;
                 }
 
-                // a10 = address (v_regs[ra].ptr)
-                emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
-                // For Xtensa windowed ABI, 64-bit arg after 32-bit ptr must be aligned to even register pair
-                // Since addr is in a10, the 64-bit value goes in a12:a13 (skipping a11)
-                emit_l32i(&ctx, 12, 6, (uint16_t)(rv * 8));
-                emit_l32i(&ctx, 13, 6, (uint16_t)(rv * 8 + 4));
+                /*
+                 * Resolve the pointer and I64 operand from the exact SSA
+                 * inputs. A helper barrier must not accidentally pass the
+                 * previous generation stored in the merged vreg slot.
+                 */
+                bool ssa_atomic_operands = false;
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] >= 2u &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][0] == ra &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][1] == rv) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    ssa_atomic_operands =
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                }
+                if (!ssa_atomic_operands) {
+                    emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
+                    emit_l32i(&ctx, 12, 6, (uint16_t)(rv * 8));
+                    emit_l32i(&ctx, 13, 6, (uint16_t)(rv * 8 + 4));
+                }
 
                 emit_call_helper(&ctx, &litpool, helper);
 
