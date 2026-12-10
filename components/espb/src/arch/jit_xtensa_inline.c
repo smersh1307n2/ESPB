@@ -12352,8 +12352,26 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (!helper) { ctx.error = true; break; }
                 
+                /*
+                 * Register-form I64 helpers consume both operands from Value[].
+                 * The generic barrier save mask contains live-through values,
+                 * not necessarily operands that die at this instruction. Stage
+                 * the exact reaching SSA generations before loading the helper
+                 * ABI arguments, just as the I64 IMM8 boundary does.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 1u);
+                }
+
                 // Save v_regs pointer (a11) to a6 (maps to callee a14, callee-saved)
-                
+
                 // Load rs1 into a10:a11 (64-bit value, lo in a10, hi in a11)
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs1 * 8));      // a10 = v_regs[rs1].lo
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs1 * 8 + 4));  // a11 = v_regs[rs1].hi
@@ -12376,6 +12394,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result (a10:a11) to rd using a6 as v_regs base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
 
                 
