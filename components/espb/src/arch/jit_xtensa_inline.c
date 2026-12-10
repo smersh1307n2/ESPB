@@ -10754,8 +10754,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
                 
-                if (op >= 0x20 && op <= 0x22) XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
-                else emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
+                if (op >= 0x20 && op <= 0x22) {
+                    /*
+                     * The compatibility ADD.N bridge computes in a8/a9.
+                     * When it is selected for an SSA instruction because one
+                     * assigned register is outside ADD.N's a8-a15 range, copy
+                     * the result back to its allocated physical destination
+                     * before updating the legacy vreg view.
+                     */
+                    if (xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid) {
+                        const uint8_t pd = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        if (pd < 16u && pd != 8u)
+                            emit_mov_n(&ctx, pd, 8u);
+                    }
+                    XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                } else {
+                    emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
+                }
                 break;
             }
 
