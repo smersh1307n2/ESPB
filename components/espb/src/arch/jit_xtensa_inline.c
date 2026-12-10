@@ -3884,8 +3884,7 @@ static void xtensa_ssa_fc_arg_log_def(
     const XtensaNoSpillMap* map, uint8_t vreg, uint8_t operand,
     uint32_t bc, uint8_t use_phys, uint16_t use_spill)
 {
-    if (!map || !map->ssa_current_valid || !map->ssa_insn_result_regs ||
-        !map->ssa_insn_phys_maps) return;
+    if (!map || !map->ssa_current_valid || !map->ssa_insn_phys_maps) return;
     const uint8_t si = map->ssa_current_index;
     for (uint16_t di = si; di > 0u; ) {
         --di;
