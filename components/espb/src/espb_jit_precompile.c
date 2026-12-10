@@ -19,6 +19,7 @@
 #include "espb_jit.h"
 #include "espb_interpreter.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include <string.h>
 
 #ifndef ESPB_JIT_DEBUG
@@ -100,6 +101,11 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
                 body->jit_code_size = jit_size;
                 body->is_jit_compiled = true;
                 compiled_count++;
+
+                if (!esp_ptr_in_iram(jit_code)) {
+                    ESP_LOGE(TAG, "[XTENSA-PRECOMPILE-BAD] func=%u jit=%p size=%zu not in IRAM pool",
+                             (unsigned)i, jit_code, jit_size);
+                }
 
                 if (instance->jit_cache) {
                     espb_jit_cache_insert(instance->jit_cache, global_func_idx, jit_code, jit_size);

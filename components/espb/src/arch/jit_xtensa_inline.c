@@ -818,6 +818,7 @@ static void espb_jit_xtensa_remu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
 extern ExecutionContext* init_execution_context(void);
 extern EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
 extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
+extern EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
 
 // Helper for CALL opcode (0x0A) - call local function
 // Signature: void jit_call_espb_function_xtensa(instance, local_func_idx, v_regs, instance_slot, v_regs_slot)
@@ -914,7 +915,49 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         // ESP_LOGI(TAG, "[CALL] FAST PATH: func_idx=%u is JIT-compiled", (unsigned)local_func_idx);
         typedef void (*JitFunc)(EspbInstance*, Value*);
         JitFunc jit_func = (JitFunc)callee_body->jit_code;
-        
+
+        /*
+         * A JIT entry must live in the executable IRAM pool. A corrupted
+         * pointer (observed: an emitter return address landing in
+         * body->jit_code) would point into .flash.text and fault on the
+         * indirect call. Validate the target; prefer the internal entry,
+         * otherwise run the function in the interpreter.
+         */
+        if (!esp_ptr_in_iram(jit_func)) {
+            static __thread uint32_t debug_bad_jit_logs = 0;
+            if (callee_body->jit_code_internal != NULL &&
+                esp_ptr_in_iram(callee_body->jit_code_internal)) {
+                if (debug_bad_jit_logs < 16u) {
+                    ++debug_bad_jit_logs;
+                    ESP_LOGW(TAG, "[XTENSA-CALL-BAD-JIT] local=%u jit=%p size=%u internal_entry=%p -- using internal entry",
+                             (unsigned)local_func_idx, callee_body->jit_code,
+                             (unsigned)callee_body->jit_code_size,
+                             callee_body->jit_code_internal);
+                }
+                jit_func = (JitFunc)callee_body->jit_code_internal;
+            } else {
+                if (debug_bad_jit_logs < 16u) {
+                    ++debug_bad_jit_logs;
+                    ESP_LOGE(TAG, "[XTENSA-CALL-BAD-JIT] local=%u jit=%p size=%u compiled=%u internal=%p abi=%u -- interpreter fallback",
+                             (unsigned)local_func_idx, callee_body->jit_code,
+                             (unsigned)callee_body->jit_code_size,
+                             (unsigned)callee_body->is_jit_compiled,
+                             callee_body->jit_code_internal,
+                             (unsigned)callee_body->jit_internal_abi);
+                    if (debug_bad_jit_logs == 1u) {
+                        for (uint32_t fi = 0; fi < module->num_functions; ++fi) {
+                            const EspbFunctionBody *fb = &module->function_bodies[fi];
+                            ESP_LOGE(TAG, "[XTENSA-CALL-BAD-JIT-MAP] func=%u jit=%p size=%u compiled=%u",
+                                     (unsigned)fi, fb->jit_code,
+                                     (unsigned)fb->jit_code_size,
+                                     (unsigned)fb->is_jit_compiled);
+                        }
+                    }
+                }
+                goto bad_jit_interpreter;
+            }
+        }
+
         const uint16_t declared_regs = callee_body->header.num_virtual_regs;
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
         uint16_t needed_regs = declared_regs;
@@ -1051,7 +1094,34 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         if (callee_regs_heap) heap_caps_free(callee_regs);
         return;
     }
-    
+
+bad_jit_interpreter:
+    // The cached JIT pointer is not executable code in the IRAM pool.
+    // The dispatcher would re-enter the same broken pointer, so run the
+    // interpreter directly.
+    if (!temp_exec_ctx) {
+        temp_exec_ctx = init_execution_context();
+        if (!temp_exec_ctx) {
+            ESP_LOGE(TAG, "Failed to create ExecutionContext for CALL");
+            return;
+        }
+    }
+    {
+        Value bad_args[8];
+        for (uint8_t i = 0; i < num_args && i < 8; i++) {
+            bad_args[i] = v_regs[i];
+        }
+        Value bad_result;
+        EspbResult bad_res = espb_call_function(instance, temp_exec_ctx, global_func_idx, bad_args, &bad_result);
+        if (bad_res != ESPB_OK) {
+            memset(&bad_result, 0, sizeof(bad_result));
+        }
+        if (sig->num_returns > 0) {
+            v_regs[0] = bad_result;
+        }
+    }
+    return;
+
 slow_path:
     // SLOW PATH: function not JIT-compiled, use dispatcher (respects HOT flag)
     ;
