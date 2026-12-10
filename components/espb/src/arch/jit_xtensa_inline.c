@@ -3850,6 +3850,35 @@ static void xtensa_ssa_result_stage_out(
     }
 }
 
+/*
+ * Materialize one exact SSA I32 operand for a branch/compare sequence.
+ * A spilled value comes from its own frame slot; a resident value comes
+ * from the per-instruction physical map, never from the merged vreg map.
+ */
+static bool xtensa_ssa_emit_i32_operand(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map,
+    uint8_t index, uint8_t operand_index, uint8_t scratch)
+{
+    if (!ctx || !map || !map->ssa_insn_phys_maps ||
+        index >= map->ssa_insn_count ||
+        operand_index >= map->ssa_insn_operand_count[index] ||
+        scratch >= 16u) return false;
+
+    const uint16_t slot =
+        map->ssa_insn_operand_spills[index][operand_index];
+    if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+        emit_l32i(ctx, scratch, 1u, (uint16_t)(64u + slot * 8u));
+        return !ctx->error;
+    }
+
+    const size_t off = (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+        XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)operand_index * 2u;
+    const uint8_t phys = map->ssa_insn_phys_maps[off];
+    if (phys >= 16u) return false;
+    if (phys != scratch) emit_mov_n(ctx, scratch, phys);
+    return !ctx->error;
+}
+
 static void xtensa_ssa_spill_stage_out(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
@@ -8594,6 +8623,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             /* Immediate bitwise lowering materializes its constant in a9. */
             reserve_a9_scratch = true;
         }
+        if (op >= 0xC0 && op <= 0xC9) {
+            /* Spilled compare operands are materialized in a2/a8. */
+            reserve_a2_scratch = true;
+            reserve_a8_scratch = true;
+        }
         if (op == 0x42 && off + 3u < code_size) {
             const int8_t imm8 = (int8_t)body->code[off + 3u];
             const bool fast_mul = (imm8 == 0 || imm8 == 1 || imm8 == -1 ||
@@ -13241,11 +13275,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const int32_t target_signed = (int32_t)br_off + (int32_t)br_rel;
                     if (target_signed < 0 || target_signed > (int32_t)code_size) { ctx.error = true; break; }
                     const uint32_t target_bc = (uint32_t)target_signed;
-                    const uint8_t p1 = xtensa_ssa_operand_phys(
-                        xtensa_nospill_map, 0u, false, r1);
-                    const uint8_t p2 = xtensa_ssa_operand_phys(
-                        xtensa_nospill_map, 1u, false, r2);
-                    const uint32_t false_branch = emit_bcc_reg_placeholder(&ctx, 0x9u, p1, p2);
+                    const uint8_t cmp_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    if (!xtensa_ssa_emit_i32_operand(
+                            &ctx, xtensa_nospill_map, cmp_index, 0u, 2u) ||
+                        !xtensa_ssa_emit_i32_operand(
+                            &ctx, xtensa_nospill_map, cmp_index, 1u, 8u)) {
+                        ESP_LOGE(TAG, "[SSA-CMP-BRIDGE-REJECT] func=%u bc=%u index=%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)cmp_index);
+                        ctx.error = true;
+                        break;
+                    }
+                    const uint32_t false_branch =
+                        emit_bcc_reg_placeholder(&ctx, 0x9u, 2u, 8u);
                     bc_to_native[br_off] = false_branch;
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                         const uint32_t target_native = bc_to_native[target_bc];
@@ -13370,11 +13413,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const int32_t target_signed = (int32_t)br_off + (int32_t)br_rel;
                     if (target_signed < 0 || target_signed > (int32_t)code_size) { ctx.error = true; break; }
                     const uint32_t target_bc = (uint32_t)target_signed;
-                    const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
-                    const uint8_t p2 = xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, r2);
-                    const uint8_t lhs = swap ? p2 : p1;
-                    const uint8_t rhs = swap ? p1 : p2;
-                    const uint32_t false_branch = emit_bcc_reg_placeholder(&ctx, false_cond, lhs, rhs);
+                    const uint8_t cmp_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    if (!xtensa_ssa_emit_i32_operand(
+                            &ctx, xtensa_nospill_map, cmp_index, 0u, 2u) ||
+                        !xtensa_ssa_emit_i32_operand(
+                            &ctx, xtensa_nospill_map, cmp_index, 1u, 8u)) {
+                        ESP_LOGE(TAG, "[SSA-CMP-BRIDGE-REJECT] func=%u bc=%u index=%u op=%02x",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)cmp_index, (unsigned)op);
+                        ctx.error = true;
+                        break;
+                    }
+                    const uint8_t lhs = swap ? 8u : 2u;
+                    const uint8_t rhs = swap ? 2u : 8u;
+                    const uint32_t false_branch =
+                        emit_bcc_reg_placeholder(&ctx, false_cond, lhs, rhs);
                     bc_to_native[br_off] = false_branch;
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                         const uint32_t target_native = bc_to_native[target_bc];
