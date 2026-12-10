@@ -979,9 +979,24 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (unsigned)num_args, (void *)v_regs, (void *)callee_regs,
                      (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
         }
+        uint32_t helper_sp_before = 0u;
+        __asm__ volatile("mov %0, a1" : "=a"(helper_sp_before));
+        const uint8_t *callee_code = (const uint8_t *)jit_func;
+        if (trace_local_boundary) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-CALLEE-CODE] jit=%p code=%02x%02x%02x%02x helper_sp=%p",
+                     (void *)jit_func, callee_code[0], callee_code[1],
+                     callee_code[2], callee_code[3], (void *)helper_sp_before);
+        }
         Value *previous_active_vregs = espb_jit_set_active_vregs(callee_regs);
         jit_func(instance, callee_regs);
         (void)espb_jit_set_active_vregs(previous_active_vregs);
+        uint32_t helper_sp_after = 0u;
+        __asm__ volatile("mov %0, a1" : "=a"(helper_sp_after));
+        if (trace_local_boundary) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-HELPER-SP] before=%p after=%p delta=%d",
+                     (void *)helper_sp_before, (void *)helper_sp_after,
+                     (int32_t)(helper_sp_after - helper_sp_before));
+        }
         if (trace_local_boundary) {
             ESP_LOGI(TAG, "[XTENSA-CALL-RETURN] local=%u result0=0x%016llx",
                      (unsigned)local_func_idx,
