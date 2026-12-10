@@ -343,7 +343,13 @@ static void jit_xtensa_atomic_store_4(volatile void* ptr, uint32_t val) {
 // I64 Atomics - use wrappers to ensure correct ABI
 __attribute__((noinline))
 static uint64_t jit_xtensa_atomic_fetch_add_8(volatile void* ptr, uint64_t val) {
-    return __atomic_fetch_add((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    const uint64_t old_value = __atomic_fetch_add(
+        (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    ESP_LOGI(TAG, "[JIT-ATOMIC64-ADD] ptr=%p add=0x%016llx old=0x%016llx new=0x%016llx",
+             (void*)ptr, (unsigned long long)val,
+             (unsigned long long)old_value,
+             (unsigned long long)(old_value + val));
+    return old_value;
 }
 
 __attribute__((noinline))
@@ -1108,8 +1114,11 @@ static uint64_t jit_helper_subu64(uint64_t a, uint64_t b) {
 __attribute__((noinline))
 static uint32_t jit_helper_divs32(uint32_t a, uint32_t b) {
     // Signed division
-    if (b == 0) return 0;  // Match interpreter behavior on div-by-zero
-    return (uint32_t)((int32_t)a / (int32_t)b);
+    const uint32_t result = b == 0 ? 0u :
+        (uint32_t)((int32_t)a / (int32_t)b);
+    ESP_LOGI(TAG, "[JIT-DIVS32] a=0x%08x b=0x%08x result=0x%08x",
+             (unsigned)a, (unsigned)b, (unsigned)result);
+    return result;
 }
 
 __attribute__((noinline))
