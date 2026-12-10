@@ -8904,10 +8904,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
           xtensa_nospill_map->ssa_phi_count == 0u &&
           xtensa_nospill_map->call_count <= 32u &&
           xtensa_nospill_map->barrier_count <= 192u));
+    /*
+     * The legacy family-map barrier audit is only a fallback proof. When a
+     * complete per-instruction SSA map exists, it has already validated each
+     * barrier's exact reaching definitions, spill locations and reload map.
+     * Re-applying the legacy opcode whitelist here incorrectly rejects
+     * otherwise valid SSA call regions (for example I64 CALL-live-through).
+     * Without a full SSA map, retain the conservative legacy barrier gate.
+     */
+    const bool xtensa_nospill_legacy_barriers_safe =
+        xtensa_nospill_has_full_ssa_map || !xtensa_nospill_has_barriers ||
+        xtensa_nospill_call_barriers_safe;
     const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
         xtensa_nospill_wide_map_safe &&
-        !(xtensa_nospill_has_barriers &&
-          !xtensa_nospill_call_barriers_safe) &&
+        xtensa_nospill_legacy_barriers_safe &&
         (xtensa_nospill_has_full_ssa_map
             ? xtensa_nospill_full_ssa_call_safe
             : xtensa_nospill_call_map_safe);
