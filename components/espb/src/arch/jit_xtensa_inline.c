@@ -14490,18 +14490,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 11, 8);
                 }
 
-                // Загружаем адрес helper в a8 (может вызвать flush!)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global_addr);
+                // Загружаем адрес диагностического wrapper в a8.
+                emit_load_u32_to_a8(&ctx, &litpool,
+                    (uint32_t)(uintptr_t)&espb_jit_ld_global_addr_xtensa_trace);
 
-                // После этого НЕ должно быть никаких flush'ей до callx8!
                 // a12 = v_regs (from stack) - не вызывает flush
                 emit_l32i(&ctx, 12, 1, 36);
 
                 // a10 = instance (from stack) - не вызывает flush
                 emit_l32i(&ctx, 10, 1, 32);
 
-                // Вызываем helper напрямую через callx8
+                // 6-й аргумент wrapper: SP вызывающей JIT-функции.
+                // Сохраняем a15, так как он может быть живым physical SSA-регистром.
+                emit_s32i(&ctx, 15, 1, 56);
+                emit_mov_n(&ctx, 15, 1);
+
+                // Вызываем wrapper напрямую через callx8.
                 emit_callx8_a8(&ctx);
+                emit_l32i(&ctx, 15, 1, 56);
                 emit_l32i(&ctx, 6, 1, 36);
 
                 // Restore a11 back to v_regs pointer from stack
