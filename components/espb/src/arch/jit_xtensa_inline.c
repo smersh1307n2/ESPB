@@ -3354,12 +3354,15 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
 
 static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
     /* CALL8 window spills use the final 32 bytes of the caller's JIT frame. */
-    uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
     /* Snapshot the current Value[] base so the post-call restore is valid for
        both entry ABIs (the main prologue only populates a1+36 on the external
        entry; internal-ABI frames keep a scratch base in a6). */
     emit_s32i(ctx, 6, 1, 36);
+    /* pc_abs must be taken AFTER the snapshot store above: CALL8 is encoded
+       relative to the address the instruction is actually emitted at, and the
+       snapshot advances ctx->offset. */
+    uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     emit_call8_rel(ctx, pc_abs, tgt_abs);
     if (ctx->error) {
         /* Fallback: indirect callx8 uses the same reserved outgoing area. */
@@ -17654,6 +17657,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             break;
         }
         patch_call8_at(buffer, ctx.call_fixups[i].pos, (int32_t)delta);
+    }
+
+    if (ctx.error) {
+        ESP_LOGE(TAG, "Inline JIT call8 repatch failed; discarding compiled code");
+#if ESPB_JIT_DEBUG
+        heap_caps_free(opcode_stats);
+#endif
+        heap_caps_free(fixups);
+        heap_caps_free(ctx.call_fixups);
+        heap_caps_free(vcache_block_map);
+        heap_caps_free(bc_to_native);
+        xtensa_free_nospill_map(xtensa_nospill_map);
+        espb_exec_free(buffer);
+        return ESPB_ERR_INVALID_STATE;
     }
 
     /* TEMP DIAGNOSTIC: dump the native code emitted around the crashing
