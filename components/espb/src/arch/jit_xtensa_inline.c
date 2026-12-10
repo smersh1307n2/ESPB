@@ -12110,6 +12110,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -12130,6 +12131,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -12152,6 +12154,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] using a6 as base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12177,6 +12180,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12201,6 +12205,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12224,6 +12229,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12249,6 +12255,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12273,6 +12280,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12298,6 +12306,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_srai(&ctx, 11, 10, 31);
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -12322,6 +12331,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result to rd.lo/rd.hi
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -12346,6 +12356,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_srai(&ctx, 11, 10, 31);
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12369,6 +12380,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12393,6 +12405,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12416,6 +12429,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
                 break;
@@ -12441,6 +12455,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -12465,6 +12480,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -12488,6 +12504,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result to rd.lo/rd.hi
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -12516,6 +12533,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10 (f32 bits)
                 emit_movi(&ctx, 10, 0);                           // a10 = 0
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = 0
+                xtensa_ssa_vcache_wrote_value = true;
                 
                 // Restore v_regs pointer to a11
                 break;
@@ -12547,6 +12565,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Result is 64-bit in a10:a11
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
+                xtensa_ssa_vcache_wrote_value = true;
                 
                 // Restore v_regs pointer to a11
                 break;
@@ -15122,6 +15141,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -15158,6 +15178,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -16301,6 +16322,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result (a10:a11) to rd using a6 as v_regs base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
+                xtensa_ssa_vcache_wrote_value = true;
                 
                 // Restore a11 after CALLX8 (a6 is pinned across the windowed call).
                 emit_mov_n(&ctx, 11, 6);
@@ -16404,6 +16426,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
                 break;
             }
@@ -16698,6 +16721,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
 
@@ -16733,6 +16757,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
 
@@ -16802,6 +16827,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_vcache_wrote_value = true;
                         (void)table_idx;
                         break;
                     }
@@ -16861,6 +16887,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
 
@@ -16908,6 +16935,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // Store result (in a10) to v_regs[rd]
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
 
@@ -16973,6 +17001,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));  // Clear high word
+                xtensa_ssa_vcache_wrote_value = true;
 
                 // Restore v_regs
                 break;
@@ -17027,6 +17056,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
