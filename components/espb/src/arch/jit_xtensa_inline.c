@@ -7889,6 +7889,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc += 2;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                /*
+                 * Loads define their destination like any other opcode. The
+                 * inline lowerings write Value[] directly, so the generic
+                 * tail needs an explicit result record to commit the new
+                 * generation to its SSA spill slot or physical register;
+                 * without it consumers read the previous generation that is
+                 * still resident there (atomics i64 returned a stale alloca
+                 * pointer through exactly this gap).
+                 */
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] =
+                    (op == 0x85u || op == 0x87u) ? 64u : 32u;
+                in->decoded.result_count = 1u;
                 in->barrier = 1;
                 break;
             case 0x8F: /* ALLOCA: Rd = helper(Value[] size, align) -> 32-bit pointer */
@@ -10226,6 +10239,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_PTR (value 5) to v_regs[rd].type
                 emit_movi_n(&ctx, 10, 5);  // ESPB_TYPE_PTR = 5
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14095,6 +14109,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type (high word = 0 for i32)
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14129,6 +14144,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14173,6 +14189,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14214,6 +14231,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14373,6 +14391,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9, 6, (uint16_t)(rd_off + 4));
 
                     // restore v_regs pointer
+                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                     break;
                 }
 
@@ -14398,6 +14417,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14431,6 +14451,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9, 6, rd_off); // store to low32
                     emit_movi_n(&ctx, 9, 0);
                     emit_s32i(&ctx, 9, 6, (uint16_t)(rd_off + 4));
+                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                     break;
                 }
 
@@ -14449,6 +14470,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i32);
 
                 emit_l32i(&ctx, 11, 1, 36);
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14490,6 +14512,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 10, 6, (uint16_t)(rd_off + 4));
 
                     // restore v_regs pointer
+                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                     break;
                 }
 
@@ -14515,6 +14538,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -14549,6 +14573,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint16_t rd_off = (uint16_t)(rd * 8);
                     emit_s32i(&ctx, 9, 6, rd_off);
                     emit_s32i(&ctx, 10, 6, (uint16_t)(rd_off + 4));
+                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                     break;
                 }
 
@@ -14567,6 +14592,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i64);
 
                 emit_l32i(&ctx, 11, 1, 36);
+                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
