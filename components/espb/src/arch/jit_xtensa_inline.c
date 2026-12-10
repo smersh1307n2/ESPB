@@ -4529,12 +4529,12 @@ static bool xtensa_ssa_block_dominates(
 }
 
 /*
- * First per-value emission step: straight-line, helper-free functions have
- * no PHI edges to reconcile. Allocate every SSA value independently, then
- * provide the existing opcode emitter with a per-instruction bytecode-register
- * view. If an instruction reads and writes the same bytecode register, the
- * source and result must already coalesce to the same physical pair; otherwise
- * this conservative bridge declines and the family map remains available.
+ * Per-value emission path: build an exact SSA location map for every
+ * instruction, then provide the opcode emitter with a per-instruction
+ * bytecode-register view. PHI-connected values are allocated as one no-copy
+ * physical-register/spill group using CFG interference; explicit operands,
+ * results and helper boundaries retain their own exact locations. Instructions
+ * that need simultaneous source/result views use the SSA Value[] bridge.
  */
 static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
