@@ -5291,26 +5291,35 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
             /*
-             * END observes the value reaching the return block, not an
-             * arbitrary dominating definition of the same bytecode register.
-             * When control-flow paths assign different values, SSA renaming
-             * materializes their merge as a PHI in this block. Prefer that
-             * PHI explicitly; searching all dominating definitions can see
-             * multiple path-local definitions and incorrectly reject a valid
-             * join (or select a stale pre-branch value).
+             * The SSA builder has already renamed END's explicit return
+             * operand to the exact reaching definition (including a PHI at a
+             * join). Use that identity directly instead of reconstructing it
+             * from bytecode-register definitions and dominators.
+             */
+            const EspbJitIRInsn *end_ir = &ir.insns[i];
+            if (end_ir->operand_count == 1u &&
+                end_ir->operand[0] < ir.value_count) {
+                return_value = end_ir->operand[0];
+            }
+            /*
+             * Some legacy END encodings omit an explicit operand. Resolve
+             * those from the return block's PHI first, then its dominator
+             * chain as a conservative fallback.
              */
             const EspbJitIRBlock *return_bb = &ir->blocks[return_block];
-            for (uint16_t p = 0; p < return_bb->phi_count; ++p) {
+            for (uint16_t p = 0;
+                 p < return_bb->phi_count &&
+                 return_value == ESPB_JIT_IR_NO_VALUE; ++p) {
                 const uint16_t phi_value =
                     ir->phis[return_bb->first_phi + p].result;
-                if (phi_value < ir->value_count &&
+                if (phi_value < ir.value_count &&
                     scratch->value_reg[phi_value] == return_reg) {
                     return_value = phi_value;
                     break;
                 }
             }
             for (uint16_t v = 0;
-                 v < ir->value_count &&
+                 v < ir.value_count &&
                  return_value == ESPB_JIT_IR_NO_VALUE; ++v) {
                 if (scratch->value_reg[v] != return_reg) continue;
                 const uint16_t def_block = ir->values[v].def_block;
