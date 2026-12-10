@@ -12989,7 +12989,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                     const uint8_t ps_lo = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     const uint8_t ps_hi = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, r1);
-                    if (pd_lo < 16u && pd_hi < 16u && ps_lo < 16u && ps_hi < 16u) {
+                    if (pd_lo >= 8u && pd_lo <= 15u &&
+                        pd_hi >= 8u && pd_hi <= 15u &&
+                        ps_lo >= 8u && ps_lo <= 15u &&
+                        ps_hi >= 8u && ps_hi <= 15u) {
                         const uint8_t imm_reg = 8u;
                         const uint8_t sign_reg = 9u;
                         emit_mov_n(&ctx, 2, ps_lo);
@@ -13313,9 +13316,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_addi(&ctx, 8, 8, (int8_t)off16);
                         } else {
                             // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 7, 8);  // a7 = base address
+                            emit_mov_n(&ctx, 7, 8);  // preserve base in a7
                             emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_add_n(&ctx, 8, 7, 8);  // a8 = base + offset
+                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
+                            emit_mov_n(&ctx, 8, 7);     // base -> ADD.N register
+                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
                         }
                     }
 
@@ -13376,9 +13381,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_addi(&ctx, 8, 8, (int8_t)off16);
                         } else {
                             // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 7, 8);  // a7 = base address
+                            emit_mov_n(&ctx, 7, 8);  // preserve base in a7
                             emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_add_n(&ctx, 8, 7, 8);  // a8 = base + offset
+                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
+                            emit_mov_n(&ctx, 8, 7);     // base -> ADD.N register
+                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
                         }
                     }
 
@@ -13428,9 +13435,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_addi(&ctx, 8, 8, (int8_t)off16);
                         } else {
                             // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 7, 8);  // a7 = base address
+                            emit_mov_n(&ctx, 7, 8);  // preserve base in a7
                             emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_add_n(&ctx, 8, 7, 8);  // a8 = base + offset
+                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
+                            emit_mov_n(&ctx, 8, 7);     // base -> ADD.N register
+                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
                         }
                     }
 
@@ -13740,9 +13749,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_addi(&ctx, 8, 8, (int8_t)off16);
                         } else {
                             // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 7, 8);  // a7 = base address
+                            emit_mov_n(&ctx, 7, 8);  // preserve base in a7
                             emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_add_n(&ctx, 8, 7, 8);  // a8 = base + offset
+                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
+                            emit_mov_n(&ctx, 8, 7);     // base -> ADD.N register
+                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
                         }
                     }
 
@@ -15111,7 +15122,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, 8, 6, (int8_t)rs_offset);  // a8 = v_regs + rs*8
                 } else {
                     emit_load_u32_to_a8(&ctx, &litpool, rs_offset);
-                    emit_add_n(&ctx, 8, 6, 8);  // a8 = v_regs + rs*8
+                    emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
+                    emit_mov_n(&ctx, 8, 6);     // v_regs base -> ADD.N register
+                    emit_add_n(&ctx, 8, 8, 10); // a8 = v_regs + rs*8
                 }
                 
                 // Store the address to v_regs[rd].ptr (low 32 bits)
@@ -15534,8 +15547,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (off16 >= -128 && off16 <= 127) {
                         emit_addi(&ctx, 7, 7, (int8_t)off16);
                     } else {
+                        emit_mov_n(&ctx, 10, 7);    // preserve base
                         emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_add_n(&ctx, 7, 7, 8);  // a7 = base + offset
+                        emit_mov_n(&ctx, 11, 8);    // offset -> ADD.N register
+                        emit_mov_n(&ctx, 8, 10);    // base -> ADD.N register
+                        emit_add_n(&ctx, 8, 8, 11); // a8 = base + offset
+                        emit_mov_n(&ctx, 7, 8);     // preserve expected address register
                     }
                 }
 
