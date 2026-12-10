@@ -3676,11 +3676,20 @@ static bool xtensa_ssa_emit_operand_to_reg(
     }
 
     if (phys_lo >= 16u) return false;
+    if (width == 64u && (phys_hi >= 16u || dst_hi >= 16u)) return false;
+    /*
+     * A 64-bit source pair may overlap its destination (the atomic helper
+     * staging maps resident I64 values to a10/a12 while the helper ABI
+     * receives them in a12/a13). Copy the high word before the low word
+     * whenever the high source is about to be overwritten as the low
+     * destination; otherwise the high half would receive the low value.
+     */
+    const bool hi_first = width == 64u && phys_lo != dst_lo &&
+        phys_hi == dst_lo;
+    if (hi_first) emit_mov_n(ctx, dst_hi, phys_hi);
     if (phys_lo != dst_lo) emit_mov_n(ctx, dst_lo, phys_lo);
-    if (width == 64u) {
-        if (phys_hi >= 16u || dst_hi >= 16u) return false;
-        if (phys_hi != dst_hi) emit_mov_n(ctx, dst_hi, phys_hi);
-    }
+    if (width == 64u && !hi_first && phys_hi != dst_hi)
+        emit_mov_n(ctx, dst_hi, phys_hi);
     return !ctx->error;
 }
 
@@ -16677,11 +16686,60 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_insn_operand_regs[
                         xtensa_nospill_map->ssa_current_index][1] == rv) {
                     const uint8_t si = xtensa_nospill_map->ssa_current_index;
-                    ssa_atomic_operands =
-                        xtensa_ssa_emit_operand_to_reg(
-                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
-                        xtensa_ssa_emit_operand_to_reg(
+                    /*
+                     * The staging destinations (a10 for the pointer,
+                     * a12/a13 for the I64 value) may alias the other
+                     * operand's resident source: atomic_i64 lost its I64
+                     * operand exactly this way, when the pointer staging
+                     * overwrote a10 and the value was then copied from the
+                     * clobbered register pair. Park a clobbered pointer
+                     * source in a15 and materialize the I64 value before
+                     * the pointer whenever a10 holds one of its halves.
+                     */
+                    const size_t operand_base =
+                        (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE +
+                        XTENSA_SSA_INSN_OPERAND_OFFSET;
+                    const uint8_t ptr_src =
+                        xtensa_nospill_map->ssa_insn_phys_maps[operand_base];
+                    const uint8_t val_lo =
+                        xtensa_nospill_map->ssa_insn_phys_maps[operand_base + 2u];
+                    const uint8_t val_hi =
+                        xtensa_nospill_map->ssa_insn_phys_maps[operand_base + 3u];
+                    const bool ptr_resident =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
+                            ESPB_XTENSA_SSA_NO_SPILL && ptr_src < 16u;
+                    const bool val_resident =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][1] ==
+                            ESPB_XTENSA_SSA_NO_SPILL && val_lo < 16u;
+                    const bool value_uses_a10 =
+                        val_resident && (val_lo == 10u || val_hi == 10u);
+                    const bool ptr_in_value_dst =
+                        ptr_resident && (ptr_src == 12u || ptr_src == 13u);
+                    bool staged = true;
+                    if (ptr_in_value_dst) {
+                        emit_mov_n(&ctx, 15u, ptr_src);
+                        if (value_uses_a10) {
+                            staged = xtensa_ssa_emit_operand_to_reg(
+                                &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                            if (staged) emit_mov_n(&ctx, 10u, 15u);
+                        } else {
+                            staged = xtensa_ssa_emit_operand_to_reg(
+                                &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
+                                xtensa_ssa_emit_operand_to_reg(
+                                &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                        }
+                    } else if (value_uses_a10) {
+                        staged = xtensa_ssa_emit_operand_to_reg(
                             &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                        if (staged) staged = xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu);
+                    } else {
+                        staged = xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
+                            xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                    }
+                    ssa_atomic_operands = staged;
                 }
                 if (!ssa_atomic_operands) {
                     emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
