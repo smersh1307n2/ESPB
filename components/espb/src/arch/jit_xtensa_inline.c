@@ -987,6 +987,13 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      (unsigned)local_func_idx,
                      (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
         }
+        if (trace_local_boundary) {
+            ESP_LOGI(TAG, "[XTENSA-CALL-POST] local=%u caller_sp=%p instance_slot=%p vregs_slot=%p",
+                     (unsigned)local_func_idx,
+                     instance_slot ? (void *)((uintptr_t)instance_slot - 32u) : NULL,
+                     instance_slot ? (void *)*instance_slot : NULL,
+                     v_regs_slot ? (void *)*v_regs_slot : NULL);
+        }
 
         if (trace_call) {
             ESP_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
