@@ -346,7 +346,13 @@ static void jit_xtensa_atomic_store_4(volatile void* ptr, uint32_t val) {
 __attribute__((noinline))
 static void jit_xtensa_atomic_fetch_add_8_out(volatile void* ptr, uint64_t val,
                                                uint64_t* out) {
-    *out = __atomic_fetch_add((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    const uint64_t old_value = __atomic_fetch_add(
+        (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    ESP_LOGI(TAG, "[JIT-ATOMIC64-ADD] ptr=%p add=0x%016llx old=0x%016llx new=0x%016llx out=%p",
+             (void*)ptr, (unsigned long long)val,
+             (unsigned long long)old_value,
+             (unsigned long long)(old_value + val), (void*)out);
+    *out = old_value;
 }
 
 __attribute__((noinline))
