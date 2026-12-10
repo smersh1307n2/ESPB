@@ -3927,13 +3927,15 @@ static void xtensa_ssa_barrier_save_to_vregs(
             continue;
         }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 2u, 1u, off);
-            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
-            if (i64_mask & bit) {
-                emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-            }
+            /*
+             * A spilled SSA generation already has its own authoritative
+             * frame slot. Do not collapse it into the single Value[] slot
+             * for this bytecode vreg: another generation of the same vreg
+             * can be live across this CALL at the same time. Explicit
+             * operands were staged above; non-operand live-through values
+             * stay in their individual SSA spill slots.
+             */
+            continue;
         } else {
             /*
              * A helper result can already live in Value[] while the current
@@ -4110,13 +4112,14 @@ static void xtensa_ssa_barrier_reload_from_vregs(
         if (slot == ESPB_XTENSA_SSA_NO_SPILL)
             slot = barrier_slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
-            emit_s32i(ctx, 2u, 1u, off);
-            if (i64_mask & bit) {
-                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            }
+            /*
+             * The value is already resident in its exact SSA spill slot.
+             * Copying Value[] back here is lossy: the per-vreg compatibility
+             * slot may describe a different live SSA generation that shares
+             * this bytecode register. Only CALL/helper results are published
+             * from Value[] above; live-through spills remain untouched.
+             */
+            continue;
         } else {
             /*
              * Dead barrier results are present in the opcode result mask but
