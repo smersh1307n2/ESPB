@@ -10607,12 +10607,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
                     const uint8_t p2 =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
-                    if (op == 0x20) {
-                        // ADD.N supports a8-a15 and is the shortest direct form:
+                    /*
+                     * ADD.N encodes only a8-a15. The SSA allocator also uses
+                     * a3-a7; emitting the narrow form for those physical
+                     * registers silently generates a different instruction.
+                     * Route those ADDs through the exact-operand bridge, whose
+                     * fixed a8/a9 lowering is valid for every allocation.
+                     */
+                    if (op == 0x20 &&
+                        pd >= 8u && pd <= 15u &&
+                        p1 >= 8u && p1 <= 15u &&
+                        p2 >= 8u && p2 <= 15u) {
+                        // ADD.N supports a8-a15:
                         // byte0=(src2<<4)|0xA, byte1=(dst<<4)|src1.
                         emit_u8(&ctx, (uint8_t)((p2 << 4) | 0x0Au));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                    } else {
+                    } else if (op != 0x20) {
                         const uint8_t op2 = op == 0x21 ? 0xC0 : 0x82;
                         /*
                          * Xtensa SUB/MULL RRR encoding:
