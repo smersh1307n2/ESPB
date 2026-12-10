@@ -8560,9 +8560,15 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!XNS_BIT_TEST(reachable, ci)) continue;
         const uint16_t off = insns[ci].offset;
         const uint8_t op = body->code[off];
-        if (op == 0x31 || op == 0x50 || op == 0x51 ||
-            op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB ||
-            op == 0x1C) {
+        if (op == 0x18u || (op >= 0x20u && op <= 0x22u) ||
+            (op >= 0x28u && op <= 0x2Eu) ||
+            (op >= 0x40u && op <= 0x42u) ||
+            (op >= 0x47u && op <= 0x4Bu) ||
+            op == 0x50u || op == 0x51u || op == 0x58u ||
+            (op >= 0xBEu && op <= 0xBFu) ||
+            (op >= 0xC0u && op <= 0xCBu) || op == 0xD6u ||
+            op == 0x1Cu) {
+            /* The compatibility bridge uses a8/a9 for Value[] operands. */
             out->reserve_a8 = 1u;
         }
     }
@@ -8668,8 +8674,19 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (!XNS_BIT_TEST(reachable, ci)) continue;
         const uint16_t off = insns[ci].offset;
         const uint8_t op = body->code[off];
-        if (op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF || op == 0xCA || op == 0xCB)
+        if (op == 0x18u || (op >= 0x20u && op <= 0x22u) ||
+            (op >= 0x28u && op <= 0x2Eu) ||
+            (op >= 0x40u && op <= 0x42u) ||
+            (op >= 0x47u && op <= 0x4Bu) ||
+            op == 0x50u || op == 0x51u || op == 0x58u ||
+            (op >= 0xBEu && op <= 0xBFu) ||
+            (op >= 0xC0u && op <= 0xCBu) || op == 0xD6u ||
+            op == 0x1Cu) {
+            /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
+            reserve_a2_scratch = true;
             reserve_a8_scratch = true;
+            reserve_a9_scratch = true;
+        }
         if (op == 0x30 || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF)
             reserve_a2_scratch = true;
         if (op == 0x2E || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
