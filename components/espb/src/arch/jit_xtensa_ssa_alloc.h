@@ -747,7 +747,9 @@ static inline bool espb_xtensa_ssa_build_pool(
     if (is_preserved) preserved |= UINT32_C(1) << r_; \
 } while (0)
     if (has_calls) {
-        ESPB_XTENSA_POOL_ADD(3, true);
+        /* a3 is caller-clobbered by the windowed CALL8/helper path.
+           Only a4, a5 and a7 survive in this physical window. */
+        ESPB_XTENSA_POOL_ADD(3, false);
         ESPB_XTENSA_POOL_ADD(4, true);
         ESPB_XTENSA_POOL_ADD(5, true);
         ESPB_XTENSA_POOL_ADD(7, true);
