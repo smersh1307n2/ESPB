@@ -354,7 +354,13 @@ static uint64_t jit_xtensa_atomic_fetch_add_8(volatile void* ptr, uint64_t val) 
 
 __attribute__((noinline))
 static uint64_t jit_xtensa_atomic_fetch_sub_8(volatile void* ptr, uint64_t val) {
-    return __atomic_fetch_sub((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    const uint64_t old_value = __atomic_fetch_sub(
+        (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+    ESP_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx",
+             (void*)ptr, (unsigned long long)val,
+             (unsigned long long)old_value,
+             (unsigned long long)(old_value - val));
+    return old_value;
 }
 
 __attribute__((noinline))
@@ -12466,9 +12472,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_slli(&ctx, pd, p1, k);
                         } else {
                             emit_movi(&ctx, 9, (int16_t)imm8);
-                            emit_u8(&ctx, (uint8_t)(pd << 4));
-                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 9u));
-                            emit_u8(&ctx, 0x82u); /* mull pd, p1, a9 */
+                            /* mull pd, p1, a9: byte0=(a9<<4), byte1=(p1<<4)|pd. */
+                            emit_u8(&ctx, (uint8_t)(9u << 4));
+                            emit_u8(&ctx, (uint8_t)((p1 << 4) | pd));
+                            emit_u8(&ctx, 0x82u);
                         }
                         if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
