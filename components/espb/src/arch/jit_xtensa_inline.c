@@ -796,6 +796,7 @@ extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext
 
 // Helper for CALL opcode (0x0A) - call local function
 // Signature: void jit_call_espb_function_xtensa(instance, local_func_idx, v_regs, instance_slot, v_regs_slot)
+__attribute__((noinline))
 static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx,
                                                   Value* v_regs,
                                                   EspbInstance **instance_slot,
@@ -904,8 +905,22 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
          * this helper's frame, so this scratch array remains live and stable.
          */
         enum { XTENSA_CALL_STACK_REGS = 32 };
-        Value stack_callee_regs[XTENSA_CALL_STACK_REGS];
-        bool callee_regs_heap = needed_regs > XTENSA_CALL_STACK_REGS;
+        const bool callee_regs_heap = needed_regs > XTENSA_CALL_STACK_REGS;
+        /*
+         * Do not reserve the 32-Value scratch array in every helper frame.
+         * Most larger callees take the heap path, and the unconditional
+         * 256-byte local array needlessly deepens the Xtensa register-window
+         * spill chain exactly while entering another JIT frame. Allocate the
+         * small-call scratch area dynamically only on the small-call path.
+         * Keep Value alignment explicit for targets whose ABI stack alignment
+         * is weaker than Value's natural alignment.
+         */
+        Value *stack_callee_regs = NULL;
+        if (!callee_regs_heap) {
+            const size_t stack_bytes = (size_t)needed_regs * sizeof(Value) + 7u;
+            uintptr_t stack_raw = (uintptr_t)__builtin_alloca(stack_bytes);
+            stack_callee_regs = (Value*)((stack_raw + 7u) & ~(uintptr_t)7u);
+        }
         Value *callee_regs = callee_regs_heap
             ? (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value), MALLOC_CAP_8BIT)
             : stack_callee_regs;
