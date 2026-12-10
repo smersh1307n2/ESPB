@@ -3830,10 +3830,19 @@ static void xtensa_ssa_spill_stage_out(
                 emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
                 emit_mov_n(ctx, phys_lo, 2u);
             }
-            if (map->ssa_insn_result_widths[index][ri] == 64u &&
-                phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_mov_n(ctx, phys_hi, 2u);
+            if (map->ssa_insn_result_widths[index][ri] == 64u) {
+                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_mov_n(ctx, phys_hi, 2u);
+                }
+            } else {
+                /* A resident I32 definition has a zero upper word, just like
+                 * its spilled counterpart. Keep both the physical SSA pair
+                 * and the Value[] boundary mirror coherent. */
+                emit_movi_n(ctx, 2u, 0u);
+                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_mov_n(ctx, phys_hi, 2u);
             }
         }
     }
@@ -10488,6 +10497,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 bool ssa_helper_operands = false;
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] >= 2u &&
                     xtensa_nospill_map->ssa_insn_operand_regs[
@@ -12256,6 +12266,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * live definition remains in result_phys. */
                         emit_s32i(&ctx, result_phys, 6u,
                             (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
                         const uint8_t result_hi = xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, true, rd);
                         if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
