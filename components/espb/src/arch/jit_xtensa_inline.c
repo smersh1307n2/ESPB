@@ -340,47 +340,49 @@ static void jit_xtensa_atomic_store_4(volatile void* ptr, uint32_t val) {
     __atomic_store_n((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
-// I64 Atomics - use wrappers to ensure correct ABI
+// I64 atomic helpers publish their old value through Value[] memory.
+// Avoid relying on the target toolchain's 64-bit C return-register convention
+// across CALL8: the generated caller passes the destination explicitly.
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_fetch_add_8(volatile void* ptr, uint64_t val) {
-    const uint64_t old_value = __atomic_fetch_add(
-        (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
-    ESP_LOGI(TAG, "[JIT-ATOMIC64-ADD] ptr=%p add=0x%016llx old=0x%016llx new=0x%016llx",
-             (void*)ptr, (unsigned long long)val,
-             (unsigned long long)old_value,
-             (unsigned long long)(old_value + val));
-    return old_value;
+static void jit_xtensa_atomic_fetch_add_8_out(volatile void* ptr, uint64_t val,
+                                               uint64_t* out) {
+    *out = __atomic_fetch_add((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_fetch_sub_8(volatile void* ptr, uint64_t val) {
+static void jit_xtensa_atomic_fetch_sub_8_out(volatile void* ptr, uint64_t val,
+                                               uint64_t* out) {
     const uint64_t old_value = __atomic_fetch_sub(
         (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
     ESP_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx",
              (void*)ptr, (unsigned long long)val,
              (unsigned long long)old_value,
              (unsigned long long)(old_value - val));
-    return old_value;
+    *out = old_value;
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_fetch_and_8(volatile void* ptr, uint64_t val) {
-    return __atomic_fetch_and((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+static void jit_xtensa_atomic_fetch_and_8_out(volatile void* ptr, uint64_t val,
+                                               uint64_t* out) {
+    *out = __atomic_fetch_and((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_fetch_or_8(volatile void* ptr, uint64_t val) {
-    return __atomic_fetch_or((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+static void jit_xtensa_atomic_fetch_or_8_out(volatile void* ptr, uint64_t val,
+                                              uint64_t* out) {
+    *out = __atomic_fetch_or((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_fetch_xor_8(volatile void* ptr, uint64_t val) {
-    return __atomic_fetch_xor((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+static void jit_xtensa_atomic_fetch_xor_8_out(volatile void* ptr, uint64_t val,
+                                               uint64_t* out) {
+    *out = __atomic_fetch_xor((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_exchange_8(volatile void* ptr, uint64_t val) {
-    return __atomic_exchange_n((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
+static void jit_xtensa_atomic_exchange_8_out(volatile void* ptr, uint64_t val,
+                                              uint64_t* out) {
+    *out = __atomic_exchange_n((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
@@ -389,8 +391,8 @@ static bool jit_xtensa_atomic_compare_exchange_8(volatile void* ptr, uint64_t* e
 }
 
 __attribute__((noinline))
-static uint64_t jit_xtensa_atomic_load_8(volatile void* ptr) {
-    return __atomic_load_n((volatile uint64_t*)ptr, __ATOMIC_SEQ_CST);
+static void jit_xtensa_atomic_load_8_out(volatile void* ptr, uint64_t* out) {
+    *out = __atomic_load_n((volatile uint64_t*)ptr, __ATOMIC_SEQ_CST);
 }
 
 __attribute__((noinline))
@@ -15924,15 +15926,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t ra = *pc++;
 
-                // a10 = address (v_regs[ra].ptr)
+                // a10 = address; a11 = destination Value[] slot.
                 emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
+                emit_movi(&ctx, 8, (int16_t)(rd * 8));
+                emit_add_n(&ctx, 11, 6, 8);
 
-                // Call wrapper: uint64_t jit_xtensa_atomic_load_8(volatile void* ptr)
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_load_8);
-
-                // Store 64-bit result (a10:a11) to v_regs[rd]
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));      // low 32
-                emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));  // high 32
+                // Publish through memory instead of a 64-bit helper return pair.
+                emit_call_helper(&ctx, &litpool,
+                                 (void*)jit_xtensa_atomic_load_8_out);
                 break;
             }
 
@@ -15972,12 +15973,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Use wrapper functions for correct ABI
                 void* helper = NULL;
                 switch (op) {
-                    case 0xF0: helper = (void*)jit_xtensa_atomic_fetch_add_8; break;
-                    case 0xF1: helper = (void*)jit_xtensa_atomic_fetch_sub_8; break;
-                    case 0xF2: helper = (void*)jit_xtensa_atomic_fetch_and_8; break;
-                    case 0xF3: helper = (void*)jit_xtensa_atomic_fetch_or_8; break;
-                    case 0xF4: helper = (void*)jit_xtensa_atomic_fetch_xor_8; break;
-                    case 0xF5: helper = (void*)jit_xtensa_atomic_exchange_8; break;
+                    case 0xF0: helper = (void*)jit_xtensa_atomic_fetch_add_8_out; break;
+                    case 0xF1: helper = (void*)jit_xtensa_atomic_fetch_sub_8_out; break;
+                    case 0xF2: helper = (void*)jit_xtensa_atomic_fetch_and_8_out; break;
+                    case 0xF3: helper = (void*)jit_xtensa_atomic_fetch_or_8_out; break;
+                    case 0xF4: helper = (void*)jit_xtensa_atomic_fetch_xor_8_out; break;
+                    case 0xF5: helper = (void*)jit_xtensa_atomic_exchange_8_out; break;
                 }
 
                 /*
@@ -16025,11 +16026,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_l32i(&ctx, 13, 6, (uint16_t)(rv * 8 + 4));
                 }
 
+                // Third argument is the destination Value[] slot. This
+                // keeps the 64-bit old value out of CALL8 return registers.
+                emit_movi(&ctx, 8, (int16_t)(rd * 8));
+                emit_add_n(&ctx, 14, 6, 8);
                 emit_call_helper(&ctx, &litpool, helper);
-
-                // Store 64-bit result to v_regs[rd]
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                 break;
             }
 
