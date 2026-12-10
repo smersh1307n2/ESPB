@@ -10265,15 +10265,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_insn_spill_slots) {
                     const uint8_t end_index =
                         xtensa_nospill_map->ssa_current_index;
+                    /*
+                     * END consumes the exact reaching SSA value for v0.
+                     * The per-vreg map at map_off can still describe an older
+                     * generation when v0 was redefined and spilled earlier.
+                     * Use the ordered END operand mapping, not the legacy
+                     * one-location-per-vreg compatibility view.
+                     */
+                    const uint8_t end_operand_count =
+                        xtensa_nospill_map->ssa_insn_operand_count[end_index];
+                    if (end_operand_count == 0u ||
+                        xtensa_nospill_map->ssa_insn_operand_regs[end_index][0] != 0u) {
+                        ESP_LOGE(TAG, "[SSA-END-REJECT] missing exact v0 operand func=%u index=%u count=%u",
+                                 (unsigned)func_idx, (unsigned)end_index,
+                                 (unsigned)end_operand_count);
+                        ctx.error = true;
+                        break;
+                    }
                     const uint16_t result_spill =
-                        xtensa_nospill_map->ssa_insn_spill_slots[
-                            (size_t)end_index * 64u];
+                        xtensa_nospill_map->ssa_insn_operand_spills[end_index][0];
                     const size_t map_off =
-                        (size_t)end_index * XTENSA_SSA_INSN_MAP_STRIDE;
+                        (size_t)end_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                        XTENSA_SSA_INSN_OPERAND_OFFSET;
                     const uint8_t result_lo =
                         xtensa_nospill_map->ssa_insn_phys_maps[map_off];
                     const uint8_t result_hi =
-                        xtensa_nospill_map->ssa_insn_phys_maps[map_off + 64u];
+                        xtensa_nospill_map->ssa_insn_phys_maps[map_off + 1u];
                     if (func_idx <= 3u) {
                         ESP_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u result_slot=%u width=%u",
                                  (unsigned)func_idx, (unsigned)last_off,
