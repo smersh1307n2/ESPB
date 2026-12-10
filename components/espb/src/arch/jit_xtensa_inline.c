@@ -3799,6 +3799,57 @@ static void xtensa_ssa_spill_stage_in(
     }
 }
 
+/*
+ * Helpers that write an opcode result through Value[] do not update the
+ * native SSA destination themselves. Publish only the explicit result
+ * definitions after such a helper call; do not round-trip unrelated live
+ * values through the legacy vreg map.
+ */
+static void xtensa_ssa_result_stage_out(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_phys_maps ||
+        index >= map->ssa_insn_count) return;
+
+    const size_t result_off =
+        (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+        XTENSA_SSA_INSN_RESULT_OFFSET;
+    const uint8_t *result_map = &map->ssa_insn_phys_maps[result_off];
+
+    for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
+        const uint8_t r = map->ssa_insn_result_regs[index][ri];
+        if (r >= 64u) continue;
+
+        const uint8_t width = map->ssa_insn_result_widths[index][ri];
+        const uint8_t phys_lo = result_map[(size_t)ri * 2u];
+        const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
+        const uint16_t slot = map->ssa_insn_result_spills[index][ri];
+
+        emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + slot * 8u);
+            emit_s32i(ctx, 2u, 1u, off);
+            if (width == 64u) {
+                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            } else {
+                emit_movi_n(ctx, 2u, 0u);
+                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+            }
+        } else if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+            emit_mov_n(ctx, phys_lo, 2u);
+            if (width == 64u) {
+                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                    emit_mov_n(ctx, phys_hi, 2u);
+                }
+            } else if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                emit_movi_n(ctx, phys_hi, 0u);
+            }
+        }
+    }
+}
+
 static void xtensa_ssa_spill_stage_out(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
@@ -16178,6 +16229,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (out_off != 0u)
                     emit_addi(&ctx, 14, 14, (int8_t)out_off);
                 emit_call_helper(&ctx, &litpool, helper);
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
                 break;
             }
 
