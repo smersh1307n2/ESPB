@@ -4616,13 +4616,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          */
         const bool call_or_barrier =
             opcode == 0x09u || opcode == 0x0Au || legacy_insn->barrier;
-        if (opcode == 0x09u || opcode == 0x0Au) {
-            ESP_LOGI(TAG, "[SSA-CALL-CLASSIFY] func=%u insn=%u off=%u opcode=%02x call=%u call_index=%u barrier=%u count=%u",
-                     (unsigned)func_idx, (unsigned)i, (unsigned)legacy_insn->offset,
-                     (unsigned)opcode, (unsigned)call_or_barrier,
-                     (unsigned)legacy_insn->call_index, (unsigned)legacy_insn->barrier,
-                     (unsigned)map->call_count);
-        }
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
@@ -4635,15 +4628,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->intervals[v].first <= pos &&
                 scratch->intervals[v].last > pos &&
                 ir->values[v].def_insn != i;
-            if ((opcode == 0x09u || opcode == 0x0Au) && v == 1u) {
-                ESP_LOGI(TAG, "[SSA-CALL-VALUE-CLASSIFY] func=%u insn=%u value=%u reg=%u first=%u last=%u def=%u pos=%u live=%u before=%u",
-                         (unsigned)func_idx, (unsigned)i, (unsigned)v,
-                         (unsigned)scratch->value_reg[v],
-                         (unsigned)scratch->intervals[v].first,
-                         (unsigned)scratch->intervals[v].last,
-                         (unsigned)ir->values[v].def_insn, (unsigned)pos,
-                         (unsigned)live_through, (unsigned)scratch->crosses_call[v]);
-            }
             if (live_through) {
                 if (branch) scratch->crosses_branch[v] = 1u;
                 if (call_or_barrier) scratch->crosses_call[v] = 1u;
@@ -5564,8 +5548,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             boundary_block != ESPB_JIT_IR_NO_BLOCK &&
             boundary_block < ir->block_count) {
             const EspbJitIRBlock *bb = &ir->blocks[boundary_block];
-            const uint32_t pos = scratch->block_positions[boundary_block] +
-                1u + (uint32_t)(i - bb->first_insn);
+            const uint32_t pos =
+                (scratch->block_positions[boundary_block] + 1u +
+                 (uint32_t)(i - bb->first_insn)) * 2u;
             /*
              * CALL argument widths come from the callee signature, already
              * decoded into this CALL's ordered operand metadata. Do not infer
@@ -5623,22 +5608,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
                         if (has_call_boundary && func_idx <= 3u)
-                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u off=%u opcode=%02x call_index=%u barrier=%u calls=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u def=%u pos=%u crosses_call=%u phys=%u/%u spill=%u",
-                                     (unsigned)func_idx, (unsigned)i,
-                                      (unsigned)legacy->insns[i].offset,
-                                      (unsigned)legacy->insns[i].decoded.opcode,
-                                      (unsigned)legacy->insns[i].call_index,
-                                      (unsigned)legacy->insns[i].barrier,
-                                      (unsigned)map->call_count, (unsigned)reg,
+                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u",
+                                     (unsigned)func_idx, (unsigned)i, (unsigned)reg,
                                      (unsigned)v, (unsigned)ir->values[v].flags,
                                      (unsigned)scratch->intervals[v].width,
                                      (unsigned)scratch->intervals[v].first,
-                                     (unsigned)scratch->intervals[v].last,
-                                      (unsigned)ir->values[v].def_insn, (unsigned)pos,
-                                      (unsigned)scratch->crosses_call[v],
-                                      (unsigned)scratch->physical_map[v],
-                                      (unsigned)scratch->physical_hi[v],
-                                      (unsigned)scratch->spill_slots[v]);
+                                     (unsigned)scratch->intervals[v].last);
                     }
                     if (legacy_insn->decoded.opcode == 0x55u && reg == 2u) {
                         ESP_LOGI(TAG, "[SSA-LIVE-WIDTH] insn=%u reg=%u value=%u flags=0x%02x interval_width=%u range=%u..%u pos=%u",
@@ -6503,7 +6478,8 @@ static bool xtensa_try_ssa_allocate_map(
             const EspbJitIRBlock *block = &scratch->blocks[b];
             for (uint16_t n = 0; n < block->insn_count; ++n) {
                 const uint16_t index = (uint16_t)(block->first_insn + n);
-                const uint32_t pos = scratch->block_positions[b] + 1u + n;
+                const uint32_t pos =
+                    (scratch->block_positions[b] + 1u + n) * 2u;
                 const XtensaNoSpillInsn *in = &legacy->insns[index];
                 const bool branch = in->decoded.branch_kind != 0u;
                 for (uint16_t v = 0; v < value_count; ++v) {
