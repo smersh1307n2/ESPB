@@ -10614,6 +10614,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * Route those ADDs through the exact-operand bridge, whose
                      * fixed a8/a9 lowering is valid for every allocation.
                      */
+                    bool direct_emitted = false;
                     if (op == 0x20 &&
                         pd >= 8u && pd <= 15u &&
                         p1 >= 8u && p1 <= 15u &&
@@ -10622,6 +10623,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // byte0=(src2<<4)|0xA, byte1=(dst<<4)|src1.
                         emit_u8(&ctx, (uint8_t)((p2 << 4) | 0x0Au));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        direct_emitted = true;
                     } else if (op != 0x20) {
                         const uint8_t op2 = op == 0x21 ? 0xC0 : 0x82;
                         /*
@@ -10634,14 +10636,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)(p2 << 4));
                         emit_u8(&ctx, (uint8_t)((p1 << 4) | pd));
                         emit_u8(&ctx, op2);
+                        direct_emitted = true;
                     }
-                    if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
-                        const uint8_t pd_hi = xtensa_ssa_result_phys(
-                            xtensa_nospill_map, 0u, true, rd);
-                        if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
-                        else ctx.error = true;
+                    if (direct_emitted) {
+                        if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                            else ctx.error = true;
+                        }
+                        break;
                     }
-                    break;
                 }
 
                 /*
