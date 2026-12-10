@@ -8685,8 +8685,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         if (op == 0x42 && off + 3u < code_size) {
             const int8_t imm8 = (int8_t)body->code[off + 3u];
+            /* The emitter uses a9 for every non-power-of-two constant except 0, 1 and -1.
+               Do not let the SSA allocator assign a9 in those cases. */
             const bool fast_mul = (imm8 == 0 || imm8 == 1 || imm8 == -1 ||
-                                   imm8 == 3 || imm8 == 5 || imm8 == 7 || imm8 == 9 ||
                                    (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)));
             if (!fast_mul) reserve_a9_scratch = true;
         }
