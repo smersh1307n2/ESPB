@@ -3626,6 +3626,14 @@ static bool xtensa_ssa_emit_operand_to_reg(
     const uint8_t phys_lo = map->ssa_insn_phys_maps[phys_off];
     const uint8_t phys_hi = map->ssa_insn_phys_maps[phys_off + 1u];
 
+    if (width == 64u || ctx->current_bc_off == 0u) {
+        ESP_LOGI(TAG, "[SSA-OPERAND-MATERIALIZE] bc=%u index=%u operand=%u width=%u spill=%u phys=%u/%u dst=%u/%u",
+                 (unsigned)ctx->current_bc_off, (unsigned)index,
+                 (unsigned)operand, (unsigned)width, (unsigned)spill,
+                 (unsigned)phys_lo, (unsigned)phys_hi,
+                 (unsigned)dst_lo, (unsigned)dst_hi);
+    }
+
     if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + spill * 8u);
         emit_l32i(ctx, dst_lo, 1u, off);
