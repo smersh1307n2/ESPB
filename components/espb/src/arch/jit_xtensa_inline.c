@@ -5540,6 +5540,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 valid = false;
                 break;
             }
+            /*
+             * The END emitter consumes the ordered operand mapping, not the
+             * per-vreg compatibility view. Publish the resolved return value
+             * into the operand section so the exact reaching SSA definition
+             * is materialized at the ABI boundary.
+             */
+            operand_map[0] = lo;
+            operand_map[1] = hi;
+            map->ssa_insn_operand_spills[i][0] = spill;
             map->ssa_insn_offsets[i] = legacy->insns[i].offset;
             continue;
         }
