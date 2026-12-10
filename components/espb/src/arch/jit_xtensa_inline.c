@@ -8933,12 +8933,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Allocate JIT buffer
     // Native spill/barrier bridges can expand a single bytecode instruction
-    // into many save/reload operations. The 48x estimate still truncated the
-    // dense I64 CALL-live-through function near its final barrier (native
-    // offset 33752). Budget up to 96 bytes per bytecode byte for this worst
-    // case, while retaining the per-function 64KB executable-memory ceiling.
-    // Ordinary functions remain sized proportionally and do not reserve 64KB.
-    size_t max_size = (size_t)code_size * 96u + 8192u;
+    // into many save/reload operations. Dense I64 CALL-live-through functions
+    // can exceed 96 native bytes per bytecode byte because each barrier emits
+    // exact spill/save/reload bridges. Budget up to 224x for those functions;
+    // the 64KB per-function ceiling still bounds executable-memory use.
+    size_t max_size = (size_t)code_size * 224u + 8192u;
     if (max_size < 4096u) max_size = 4096u;
     if (max_size > (64u * 1024u)) max_size = (64u * 1024u);
 
@@ -10787,6 +10786,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                   (uint16_t)(rd * 8u + 4u));
                     }
                 } else {
+                    /*
+                     * Helper-backed I32 operations publish their compatibility
+                     * Value[] result below, but the next native SSA instruction
+                     * consumes the new generation from its assigned physical
+                     * GPR. Bridge the helper return into that exact destination
+                     * before storing the legacy vreg copy. Without this move,
+                     * DIVS/REMS chains continue with the pre-helper SSA value.
+                     */
+                    if (xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid) {
+                        const uint8_t pd = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        if (pd < 16u && pd != 8u)
+                            emit_mov_n(&ctx, pd, 8u);
+                    }
                     emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
                 }
                 break;
