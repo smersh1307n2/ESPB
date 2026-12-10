@@ -3837,6 +3837,61 @@ static inline uint8_t xtensa_ssa_result_phys(
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
+/* Diagnostic materialization of a 0xFC helper argument from its exact SSA
+   location; mirrors the XTENSA_VCACHE_LOAD fast path with logging. */
+static void xtensa_ssa_load_fc_arg(
+    XtensaJitContext* ctx, XtensaNoSpillMap* map,
+    uint64_t* used_mask, uint8_t vreg, uint8_t dst, const char* tag)
+{
+    if (!map || !map->ssa_current_valid) {
+        ESP_LOGI(TAG, "[SSA-FC-ARG] tag=%s bc=%u vreg=%u no-map legacy",
+                 tag, (unsigned)ctx->current_bc_off, (unsigned)vreg);
+        emit_l32i(ctx, dst, 6, (uint16_t)(vreg * 8));
+        return;
+    }
+    const uint8_t si = map->ssa_current_index;
+    const uint8_t count = map->ssa_insn_operand_count[si];
+    uint8_t operand = 0xFFu;
+    for (uint8_t oi = 0; oi < count; ++oi) {
+        if (oi < 64u && (*used_mask & (UINT64_C(1) << oi)) == 0u &&
+            map->ssa_insn_operand_regs[si][oi] == vreg) {
+            operand = oi;
+            break;
+        }
+    }
+    if (operand == 0xFFu) {
+        for (uint8_t oi = 0; oi < count; ++oi) {
+            if (map->ssa_insn_operand_regs[si][oi] == vreg) {
+                operand = oi;
+                break;
+            }
+        }
+    }
+    if (operand == 0xFFu) {
+        ESP_LOGI(TAG, "[SSA-FC-ARG] tag=%s bc=%u vreg=%u operand=NONE legacy",
+                 tag, (unsigned)ctx->current_bc_off, (unsigned)vreg);
+        emit_l32i(ctx, dst, 6, (uint16_t)(vreg * 8));
+        return;
+    }
+    *used_mask |= (UINT64_C(1) << operand);
+    const size_t phys_off = (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE +
+        XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)operand * 2u;
+    ESP_LOGI(TAG, "[SSA-FC-ARG] tag=%s bc=%u vreg=%u operand=%u width=%u spill=%u phys=%u/%u dst=a%u",
+             tag, (unsigned)ctx->current_bc_off, (unsigned)vreg,
+             (unsigned)operand,
+             (unsigned)map->ssa_insn_operand_widths[si][operand],
+             (unsigned)map->ssa_insn_operand_spills[si][operand],
+             (unsigned)map->ssa_insn_phys_maps[phys_off],
+             (unsigned)map->ssa_insn_phys_maps[phys_off + 1u],
+             (unsigned)dst);
+    if (map->ssa_insn_operand_widths[si][operand] == 64u) {
+        if (!xtensa_ssa_emit_operand_to_reg(ctx, map, si, operand, dst, 9u))
+            ctx->error = true;
+    } else if (!xtensa_ssa_emit_operand_to_reg(ctx, map, si, operand, dst, 0xFFu)) {
+        ctx->error = true;
+    }
+}
+
 /* Physical location of a bytecode vreg at the current instruction boundary. */
 static inline uint8_t xtensa_ssa_vreg_phys(
     const XtensaNoSpillMap *map, bool high, uint8_t vreg)
@@ -10256,6 +10311,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                       xtensa_nospill_map->ssa_current_index);
         }
 
+        if (xtensa_nospill_fastpath && op == 0xFCu &&
+            xtensa_nospill_map->ssa_current_valid) {
+            const uint8_t fci = xtensa_nospill_map->ssa_current_index;
+            ESP_LOGI(TAG, "[SSA-FC-BAR] bc=%u idx=%u barrier=%u save=0x%016llx reload=0x%016llx ops=%u",
+                     (unsigned)last_off, (unsigned)fci,
+                     (unsigned)xtensa_nospill_barrier,
+                     (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[fci],
+                     (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_mask[fci],
+                     (unsigned)xtensa_nospill_map->ssa_insn_operand_count[fci]);
+            for (uint8_t foi = 0; foi < xtensa_nospill_map->ssa_insn_operand_count[fci]; ++foi) {
+                const size_t fpo = (size_t)fci * XTENSA_SSA_INSN_MAP_STRIDE +
+                    XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)foi * 2u;
+                ESP_LOGI(TAG, "[SSA-FC-BAR-OP] bc=%u n=%u reg=%u width=%u phys=%u/%u spill=%u",
+                         (unsigned)last_off, (unsigned)foi,
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[fci][foi],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_widths[fci][foi],
+                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[fpo],
+                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[fpo + 1u],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[fci][foi]);
+            }
+        }
+
         /*
          * A rejected NO_SPILL map can still contain partial phys_lo/phys_hi
          * assignments. Never run its barrier save bridge on the compatibility
@@ -16383,9 +16460,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rval = *pc++;
                         uint8_t rn = *pc++;
-                        XTENSA_VCACHE_LOAD(rd, 10);
-                        XTENSA_VCACHE_LOAD(rval, 11);
-                        XTENSA_VCACHE_LOAD(rn, 12);
+                        if (xtensa_nospill_fastpath) {
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rd, 10, "mem.fill.dst");
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rval, 11, "mem.fill.val");
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rn, 12, "mem.fill.size");
+                        } else {
+                            XTENSA_VCACHE_LOAD(rd, 10);
+                            XTENSA_VCACHE_LOAD(rval, 11);
+                            XTENSA_VCACHE_LOAD(rn, 12);
+                        }
 
                         emit_call_helper(&ctx, &litpool, (void*)&memset);
                         break;
@@ -16396,9 +16482,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rs = *pc++;
                         uint8_t rn = *pc++;
-                        XTENSA_VCACHE_LOAD(rd, 10);
-                        XTENSA_VCACHE_LOAD(rs, 11);
-                        XTENSA_VCACHE_LOAD(rn, 12);
+                        if (xtensa_nospill_fastpath) {
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rd, 10, "mem.copy.dst");
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rs, 11, "mem.copy.src");
+                            xtensa_ssa_load_fc_arg(&ctx, xtensa_nospill_map,
+                                &xtensa_ssa_vcache_operand_used, rn, 12, "mem.copy.size");
+                        } else {
+                            XTENSA_VCACHE_LOAD(rd, 10);
+                            XTENSA_VCACHE_LOAD(rs, 11);
+                            XTENSA_VCACHE_LOAD(rn, 12);
+                        }
 
                         emit_call_helper(&ctx, &litpool, (void*)&memmove);
                         break;
