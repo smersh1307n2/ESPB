@@ -923,10 +923,16 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
          * indirect call. Validate the target; prefer the internal entry,
          * otherwise run the function in the interpreter.
          */
-        if (!esp_ptr_in_iram(jit_func)) {
+        const bool jit_target_valid =
+            ((uintptr_t)jit_func >= 0x40080000u) &&
+            ((uintptr_t)jit_func < 0x400A0000u);
+        if (!jit_target_valid) {
             static __thread uint32_t debug_bad_jit_logs = 0;
-            if (callee_body->jit_code_internal != NULL &&
-                esp_ptr_in_iram(callee_body->jit_code_internal)) {
+            const bool internal_valid =
+                callee_body->jit_code_internal != NULL &&
+                (uintptr_t)callee_body->jit_code_internal >= 0x40080000u &&
+                (uintptr_t)callee_body->jit_code_internal < 0x400A0000u;
+            if (internal_valid) {
                 if (debug_bad_jit_logs < 16u) {
                     ++debug_bad_jit_logs;
                     ESP_LOGW(TAG, "[XTENSA-CALL-BAD-JIT] local=%u jit=%p size=%u internal_entry=%p -- using internal entry",
@@ -955,6 +961,17 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                     }
                 }
                 goto bad_jit_interpreter;
+            }
+        }
+        {
+            static __thread uint32_t debug_jit_target_logs = 0;
+            if (module->num_functions == 10u && debug_jit_target_logs < 32u) {
+                ++debug_jit_target_logs;
+                ESP_LOGI(TAG, "[XTENSA-CALL-TARGET] local=%u jit=%p size=%u internal=%p abi=%u",
+                         (unsigned)local_func_idx, (void *)jit_func,
+                         (unsigned)callee_body->jit_code_size,
+                         callee_body->jit_code_internal,
+                         (unsigned)callee_body->jit_internal_abi);
             }
         }
 
