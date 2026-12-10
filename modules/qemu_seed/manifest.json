@@ -1,0 +1,117 @@
+{
+  "schema": "espb-qemu-paired-tests/v1",
+  "branch": "ESPB_WORK",
+  "group_count": 11,
+  "groups": [
+    {
+      "name": "01_integer32",
+      "qemu_group": "integer32",
+      "jit": "01_integer32.jit.espb",
+      "jit_git_blob_sha": "dba391f1355e24ce67e1c2fb1561f32131c6790f",
+      "jit_size_bytes": 3316,
+      "interpreter": "01_integer32.interpreter.espb",
+      "interpreter_git_blob_sha": "6e03da705b2e87eb7669b37b52f86a7691307a3a",
+      "interpreter_size_bytes": 3316
+    },
+    {
+      "name": "02_integer64",
+      "qemu_group": "integer64",
+      "jit": "02_integer64.jit.espb",
+      "jit_git_blob_sha": "d67654ed6bfafd6efde17d033ab8faa632016d95",
+      "jit_size_bytes": 3574,
+      "interpreter": "02_integer64.interpreter.espb",
+      "interpreter_git_blob_sha": "29420977cfc9b2e7fb706ff2c5036c3647023833",
+      "interpreter_size_bytes": 3574
+    },
+    {
+      "name": "03_float",
+      "qemu_group": "float",
+      "jit": "03_float.jit.espb",
+      "jit_git_blob_sha": "494e69b944d4dae9e4dd9a5dbe0f0cb3fe25b09d",
+      "jit_size_bytes": 2920,
+      "interpreter": "03_float.interpreter.espb",
+      "interpreter_git_blob_sha": "a8811c3b3dedaa6c728adddef6640802f17ba76d",
+      "interpreter_size_bytes": 2920
+    },
+    {
+      "name": "04_control_flow",
+      "qemu_group": "control_flow",
+      "jit": "04_control_flow.jit.espb",
+      "jit_git_blob_sha": "8219e18261bafe161aba223b5644120487e0c771",
+      "jit_size_bytes": 1159,
+      "interpreter": "04_control_flow.interpreter.espb",
+      "interpreter_git_blob_sha": "aaa59f800313c4da84e194f69f9d2778e47f4718",
+      "interpreter_size_bytes": 1159
+    },
+    {
+      "name": "05_select_convert",
+      "qemu_group": "select_convert",
+      "jit": "05_select_convert.jit.espb",
+      "jit_git_blob_sha": "dc05fe2e3295115d05f2c3507ed7141d7255587c",
+      "jit_size_bytes": 2314,
+      "interpreter": "05_select_convert.interpreter.espb",
+      "interpreter_git_blob_sha": "c7a3003236cc2435545eaa482c811ee722be8bf5",
+      "interpreter_size_bytes": 2314
+    },
+    {
+      "name": "06_memory",
+      "qemu_group": "memory",
+      "jit": "06_memory.jit.espb",
+      "jit_git_blob_sha": "032418836aa746b2b5f37b66607b4343018da38b",
+      "jit_size_bytes": 2203,
+      "interpreter": "06_memory.interpreter.espb",
+      "interpreter_git_blob_sha": "2e07e8e8081335eb82d06c0a65f7c585e3c246dd",
+      "interpreter_size_bytes": 2203
+    },
+    {
+      "name": "07_calls_callbacks",
+      "qemu_group": "calls_callbacks",
+      "jit": "07_calls_callbacks.jit.espb",
+      "jit_git_blob_sha": "5a375f66045a8a9638a207b6913394e99311ebaa",
+      "jit_size_bytes": 2536,
+      "interpreter": "07_calls_callbacks.interpreter.espb",
+      "interpreter_git_blob_sha": "e1e358d33cbe6917c0b10b4c935d15cd742ce209",
+      "interpreter_size_bytes": 2536
+    },
+    {
+      "name": "08_atomics",
+      "qemu_group": "atomics",
+      "jit": "08_atomics.jit.espb",
+      "jit_git_blob_sha": "f1e5da91b4baf2ca580b7c2062d4d2131063158f",
+      "jit_size_bytes": 2137,
+      "interpreter": "08_atomics.interpreter.espb",
+      "interpreter_git_blob_sha": "76ae73dd781420a25680e0b18e57006b002f0916",
+      "interpreter_size_bytes": 2137
+    },
+    {
+      "name": "09_freertos_task",
+      "qemu_group": "freertos_task",
+      "jit": "09_freertos_task.jit.espb",
+      "jit_git_blob_sha": "749951dc17b7d45feea89bccc16eac86ba54cad7",
+      "jit_size_bytes": 1392,
+      "interpreter": "09_freertos_task.interpreter.espb",
+      "interpreter_git_blob_sha": "bd4e545616b4f1de0063ec0723a83c95f433f64c",
+      "interpreter_size_bytes": 1392
+    },
+    {
+      "name": "10_freertos_timer",
+      "qemu_group": "freertos_timer",
+      "jit": "10_freertos_timer.jit.espb",
+      "jit_git_blob_sha": "a32d99b8533e0f3fea84eacd43e85a9c9db3a942",
+      "jit_size_bytes": 1039,
+      "interpreter": "10_freertos_timer.interpreter.espb",
+      "interpreter_git_blob_sha": "93cae1e057cc133f177fa89567880c0a963d5c65",
+      "interpreter_size_bytes": 1039
+    },
+    {
+      "name": "11_fibonacci",
+      "qemu_group": "fibonacci",
+      "jit": "11_fibonacci.jit.espb",
+      "jit_git_blob_sha": "318b09bf9969752dfebd6e574e7203a680538a3c",
+      "jit_size_bytes": 779,
+      "interpreter": "11_fibonacci.interpreter.espb",
+      "interpreter_git_blob_sha": "0e309815377b5059d8973c750407bfc93a7e7f7a",
+      "interpreter_size_bytes": 779
+    }
+  ]
+}
