@@ -360,10 +360,10 @@ static void jit_xtensa_atomic_fetch_sub_8_out(volatile void* ptr, uint64_t val,
                                                uint64_t* out) {
     const uint64_t old_value = __atomic_fetch_sub(
         (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
-    ESP_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx",
+    ESP_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx out=%p",
              (void*)ptr, (unsigned long long)val,
              (unsigned long long)old_value,
-             (unsigned long long)(old_value - val));
+             (unsigned long long)(old_value - val), (void*)out);
     *out = old_value;
 }
 
@@ -743,8 +743,13 @@ static void espb_jit_xtensa_mul_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     if (!v_regs) return;
     int64_t val = V_I64(v_regs[r1]);
     int64_t multiplier = (int64_t)imm8;
+    const int64_t result = val * multiplier;
+    ESP_LOGI(TAG, "[JIT-I64-IMM8-MUL] vregs=%p rd=%u r1=%u input=0x%016llx imm=%d result=0x%016llx",
+             (void*)v_regs, (unsigned)rd, (unsigned)r1,
+             (unsigned long long)(uint64_t)val, (int)imm8,
+             (unsigned long long)(uint64_t)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = val * multiplier;
+    V_I64(v_regs[rd]) = result;
 }
 
 // Helpers for I64 IMM8 div/rem ops (0x53-0x56)
