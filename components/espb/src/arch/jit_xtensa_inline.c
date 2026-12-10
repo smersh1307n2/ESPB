@@ -11982,7 +11982,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = (op == 0x3E) ? 0u : *pc++;
 
-                if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39 || op == 0x3A) &&
+                /* XOR.I64 is deliberately marked as a barrier in the
+                   allocator until its native physical lowering is proven safe.
+                   Do not bypass that barrier here: use the Value[] bridge below. */
+                if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
