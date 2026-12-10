@@ -8763,7 +8763,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // code generation hit the end of the executable buffer before the final
     // straight-line instructions. Keep allocation proportional to bytecode
     // size, but budget a larger bridge expansion and retain the 64KB ceiling.
-    size_t max_size = (size_t)code_size * 40u + 8192u;
+    size_t max_size = (size_t)code_size * 48u + 8192u;
     if (max_size < 4096u) max_size = 4096u;
     if (max_size > (64u * 1024u)) max_size = (64u * 1024u);
 
