@@ -6216,9 +6216,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_spill_slots = insn_spills;
     map->ssa_spill_count = spill_count;
-    /* CALL8 reserves the full 32-byte window-save area at the top of this frame.
-       Keep it beyond all SSA spill slots; the fixed low 64 bytes hold ABI/context slots. */
-    map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 32u + 15u) & ~15u);
+    /* Layout: fixed ABI/context slots [0..63], SSA spills [64..64+spill_count*8),
+       CALL_IMPORT vararg scratch (32 bytes), then the CALL8 32-byte window-save area. */
+    map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 32u + 32u + 15u) & ~15u);
     map->ssa_insn_count = (uint8_t)instruction_count;
     map->ssa_register_count = register_count;
     return true;
@@ -9009,10 +9009,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * caller's caller a0-a3. Keep the whole area out of context, callee-save,
      * and SSA spill slots.
      */
+    const uint16_t xtensa_jit_vararg_scratch_offset =
+        (xtensa_nospill_fastpath && xtensa_nospill_has_full_ssa_map)
+            ? (uint16_t)(64u + (uint32_t)xtensa_nospill_map->ssa_spill_count * 8u)
+            : 64u;
     const uint16_t xtensa_jit_frame_size =
         (xtensa_nospill_fastpath && xtensa_nospill_has_full_ssa_map &&
-         xtensa_nospill_map->ssa_frame_size >= 96u)
-            ? xtensa_nospill_map->ssa_frame_size : 96u;
+         xtensa_nospill_map->ssa_frame_size >= 128u)
+            ? xtensa_nospill_map->ssa_frame_size : 128u;
     emit_entry(&ctx, 1, xtensa_jit_frame_size);
 
     // Pre-seed literal pool with common helper addresses to avoid frequent flushes
@@ -14869,20 +14873,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // 7th arg (arg_types_ptr) on stack.
                 // Verified by compiler output: 7th arg is placed at a1+0.
                 if (has_var) {
-                    // Write arg_types_u8[] to frame at a1+16+i
-                    // We have verified s8i a8,a1,16 and addi a8,a1,16 patterns.
-                    // We'll use a9 as a running pointer (a9 = a1+16).
-                    emit_addi(&ctx, 8, 1, 32);       // a8 = a1+32 (outside callee-save slots)
-                    emit_mov_n(&ctx, 9, 8);        // a9 = a8
-
+                    /*
+                     * The fixed context slots occupy [SP+32, SP+63], and SSA
+                     * spills start at SP+64. Place the variadic type vector
+                     * immediately after all SSA spill slots, before the
+                     * reserved CALL8 window-save area at the top of the frame.
+                     */
+                    const uint16_t arg_types_offset = xtensa_jit_vararg_scratch_offset;
                     for (uint8_t i = 0; i < num_args && i < 16; i++) {
-                        // a8 = arg_types_u8[i] (0..15 expected)
                         emit_movi_n(&ctx, 8, (int8_t)arg_types_u8[i]);
-                        emit_s8i(&ctx, 8, 1, (uint16_t)(32 + i));
+                        emit_s8i(&ctx, 8, 1, (uint16_t)(arg_types_offset + i));
                     }
 
-                    // arg_types_ptr = a1+16 -> pass as 7th arg via a1+0
-                    emit_addi(&ctx, 8, 1, 32);       // arg_types_ptr = a1+32
+                    // 7th argument is passed in the caller's outgoing stack area.
+                    emit_addi_large(&ctx, 8, 1, arg_types_offset);
                     emit_s32i(&ctx, 8, 1, 0);
                 } else {
                     emit_movi_n(&ctx, 8, 0);
