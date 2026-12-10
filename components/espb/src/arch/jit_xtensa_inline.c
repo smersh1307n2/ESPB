@@ -4108,18 +4108,23 @@ static void xtensa_ssa_barrier_reload_from_vregs(
          * NO_SPILL. Never fall back to the one-location-per-vreg view: that
          * slot can belong to a different live generation of the same vreg.
          */
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL && !exact_next_operand)
-            slot = slots[r];
-        /*
-         * A live-through SSA value can remain spilled across a barrier even
-         * when the immediately following instruction has no explicit use of
-         * that vreg. Its next-instruction compatibility slot is then empty,
-         * although the pre-barrier map carries the exact spill slot. Reuse
-         * that slot only after checking the next instruction's explicit
-         * operand location above; explicit new generations must win.
-         */
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL && !exact_next_operand)
-            slot = barrier_slots[r];
+        if (!exact_next_operand) {
+            /*
+             * The next per-vreg view can contain a spill slot for one
+             * generation while another generation of the same vreg remains
+             * resident in a physical GPR. Restore that resident generation
+             * first; its sibling spill slot is already intact and must not
+             * suppress the physical reload.
+             */
+            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS ||
+                phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                slot = ESPB_XTENSA_SSA_NO_SPILL;
+            } else {
+                slot = slots[r];
+                if (slot == ESPB_XTENSA_SSA_NO_SPILL)
+                    slot = barrier_slots[r];
+            }
+        }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             /*
              * The value is already resident in its exact SSA spill slot.
