@@ -12976,12 +12976,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         } else {
                             emit_movi(&ctx, 9, (int16_t)imm8);
                             /* mull pd, p1, a9: byte0=(a9<<4), byte1=(p1<<4)|pd. */
-                            /* RRR format: byte0=(at<<4)|op0,
-                               byte1=(ar<<4)|as, byte2=0x82.
-                               Encode MULL pd, p1, a9. */
+                            /* MULL RRR: byte2=0x80, byte1=(ar<<4)|as,
+                               byte0=(at<<4)|op0. Encode MULL pd,p1,a9. */
                             emit_u8(&ctx, (uint8_t)(9u << 4));
                             emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                            emit_u8(&ctx, 0x82u);
+                            emit_u8(&ctx, 0x80u);
                         }
                         if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -12998,10 +12997,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (rd == r1 && vcache_inplace_slot >= 0) {
                     const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
                     emit_movi(&ctx, 9, (int16_t)imm8);
-                    // mull vcache_phys, vcache_phys, a9 (full-width RRR encoding).
-                    emit_u8(&ctx, (uint8_t)(vcache_inplace_phys << 4));
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | 9u));
-                    emit_u8(&ctx, 0x82);
+                    // MULL vcache_inplace_phys, vcache_inplace_phys, a9.
+                    emit_u8(&ctx, (uint8_t)(9u << 4));
+                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
+                    emit_u8(&ctx, 0x80u);
                     XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
                     break;
                 }
@@ -13012,10 +13011,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // block-local vreg cache instead of storing/reloading v_regs.
                 emit_movi(&ctx, 9, (int16_t)imm8);
 
-                // mull a8, a8, a9
-                emit_u8(&ctx, 0x80);  // (at << 4) | 0, at=a8
-                emit_u8(&ctx, 0x89);  // (as << 4) | ar, as=a8, ar=a9
-                emit_u8(&ctx, 0x82);  // (op2 << 4) | 2 (mull)
+                // MULL a8, a8, a9 (r=a8, s=a8, t=a9).
+                emit_u8(&ctx, 0x90u);  // (t << 4) | op0
+                emit_u8(&ctx, 0x88u);  // (r << 4) | s
+                emit_u8(&ctx, 0x80u);  // MULL RRR opcode
 
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
                 break;
