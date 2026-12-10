@@ -873,9 +873,11 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     const EspbFuncSignature* sig = &module->signatures[sig_idx];
     uint8_t num_args = sig->num_params;
     static __thread uint32_t debug_call_entry_logs = 0;
-    const bool trace_call_entry = (module->num_functions == 12u &&
-                                   (local_func_idx == 7u || local_func_idx == 8u) &&
-                                   debug_call_entry_logs < 32u);
+    const bool trace_call_entry =
+        ((module->num_functions == 12u &&
+          (local_func_idx == 7u || local_func_idx == 8u)) ||
+         (module->num_functions == 3u && local_func_idx <= 2u)) &&
+        debug_call_entry_logs < 64u;
     if (trace_call_entry) {
         ++debug_call_entry_logs;
         ESP_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
@@ -898,9 +900,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
         uint16_t needed_regs = declared_regs;
         static __thread uint32_t debug_local_call_prep_logs = 0;
-        const bool trace_local_call = module->num_functions == 7u &&
-                                      local_func_idx <= 6u &&
-                                      debug_local_call_prep_logs < 64u;
+        const bool trace_local_call =
+            (module->num_functions == 7u || module->num_functions == 3u) &&
+            local_func_idx <= 6u && debug_local_call_prep_logs < 96u;
         if (trace_local_call) {
             ++debug_local_call_prep_logs;
             ESP_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
