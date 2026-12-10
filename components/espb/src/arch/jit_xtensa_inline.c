@@ -4118,7 +4118,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
          * that slot only after checking the next instruction's explicit
          * operand location above; explicit new generations must win.
          */
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL)
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL && !exact_next_operand)
             slot = barrier_slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             /*
