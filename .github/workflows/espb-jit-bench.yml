@@ -91,7 +91,7 @@ jobs:
 
           root = Path(".work/jit_bench")
           paired = root / "paired"
-          expected = {"01_arithmetic", "02_branches", "03_memory", "04_calls", "05_mul_imm", "06_ssa_leaf", "07_fibonacci", "08_register_pressure", "09_i64_register_pressure"}
+          expected = {"01_arithmetic", "02_branches", "03_memory", "04_calls", "05_mul_imm", "06_ssa_leaf", "07_fibonacci", "08_register_pressure", "09_i64_register_pressure", "10_i64_call_live_through"}
           bitcode = {p.stem for p in root.glob("*.bc")}
           jit = {p.name[:-len(".jit.espb")].removeprefix("bench_jit__") for p in paired.glob("*.jit.espb")}
           interp = {p.name[:-len(".interpreter.espb")].removeprefix("bench_interp__") for p in paired.glob("*.interpreter.espb")}
@@ -215,7 +215,7 @@ jobs:
             echo "Paired JIT benchmark reported a functional mismatch"
             exit 1
           fi
-          grep -F -- "[ESPB_BENCH] suite=PASS passed=9 expected=9" qemu-jit-bench.log
+          grep -F -- "[ESPB_BENCH] suite=PASS passed=10 expected=10" qemu-jit-bench.log
           awk '
             /^\[ESPB_BENCH\] case=/ {
               cases++
@@ -234,8 +234,8 @@ jobs:
               }
             }
             END {
-              if (cases!=9) {
-                printf "Expected 9 benchmark cases, found %d\n", cases > "/dev/stderr"
+              if (cases!=10) {
+                printf "Expected 10 benchmark cases, found %d\n", cases > "/dev/stderr"
                 failed=1
               }
               exit failed
