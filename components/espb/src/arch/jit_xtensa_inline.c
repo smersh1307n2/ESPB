@@ -9914,13 +9914,97 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_native_add64_no_sync = false;
             }
         }
+        /* Other legacy barriers also have native SSA lowerings. If their
+           native path is selected, it writes the new SSA result directly and
+           must not be followed by a reload of the pre-instruction Value[]. */
+        bool xtensa_native_sub64_no_sync = false;
+        bool xtensa_native_sub64_imm_no_sync = false;
+        bool xtensa_native_add64_imm_no_sync = false;
+        bool xtensa_native_shru64_imm_no_sync = false;
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid &&
+            !xtensa_nospill_map->ssa_current_spill) {
+            if (op == 0x31u && last_off + 4u <= body->code_size) {
+                const uint8_t rd = body->code[last_off + 1u];
+                const uint8_t rs1 = body->code[last_off + 2u];
+                const uint8_t rs2 = body->code[last_off + 3u];
+                if (xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
+                    const uint8_t regs[6] = {
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2)
+                    };
+                    xtensa_native_sub64_no_sync = true;
+                    for (uint8_t ri = 0; ri < 6u; ++ri)
+                        if (regs[ri] >= 16u || regs[ri] == 8u || regs[ri] == 9u)
+                            xtensa_native_sub64_no_sync = false;
+                }
+            } else if (op == 0x51u && last_off + 4u <= body->code_size) {
+                const uint8_t rd = body->code[last_off + 1u];
+                const uint8_t rs = body->code[last_off + 2u];
+                if (xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
+                    const uint8_t regs[4] = {
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs)
+                    };
+                    xtensa_native_sub64_imm_no_sync = true;
+                    for (uint8_t ri = 0; ri < 4u; ++ri)
+                        if (regs[ri] >= 16u || regs[ri] == 2u ||
+                            regs[ri] == 8u || regs[ri] == 9u)
+                            xtensa_native_sub64_imm_no_sync = false;
+                }
+            } else if (op == 0x50u && last_off + 4u <= body->code_size) {
+                const uint8_t rd = body->code[last_off + 1u];
+                const uint8_t rs = body->code[last_off + 2u];
+                if (xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
+                    const uint8_t regs[4] = {
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs)
+                    };
+                    xtensa_native_add64_imm_no_sync = true;
+                    for (uint8_t ri = 0; ri < 4u; ++ri)
+                        if (regs[ri] < 8u || regs[ri] > 15u)
+                            xtensa_native_add64_imm_no_sync = false;
+                }
+            } else if (op == 0x58u && last_off + 4u <= body->code_size) {
+                const uint8_t rd = body->code[last_off + 1u];
+                const uint8_t rs = body->code[last_off + 2u];
+                if (xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
+                    const uint8_t regs[4] = {
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs),
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs)
+                    };
+                    xtensa_native_shru64_imm_no_sync = true;
+                    for (uint8_t ri = 0; ri < 4u; ++ri)
+                        if (regs[ri] >= 16u || regs[ri] == 2u)
+                            xtensa_native_shru64_imm_no_sync = false;
+                }
+            }
+        }
         if (xtensa_nospill_barrier &&
             ((xtensa_nospill_map->ssa_current_valid &&
               !xtensa_nospill_map->ssa_current_spill &&
               ((op >= 0x10u && op <= 0x13u) ||
                op == 0x18u || op == 0x19u)) ||
              xtensa_native_select_no_sync ||
-             xtensa_native_add64_no_sync)) {
+             xtensa_native_add64_no_sync ||
+             xtensa_native_sub64_no_sync ||
+             xtensa_native_sub64_imm_no_sync ||
+             xtensa_native_add64_imm_no_sync ||
+             xtensa_native_shru64_imm_no_sync)) {
             xtensa_nospill_barrier = false;
         }
 
