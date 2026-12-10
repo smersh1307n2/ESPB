@@ -9588,8 +9588,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         } \
     } while (0)
 #define XTENSA_VCACHE_LOAD(v, dst) do { \
-        if (xtensa_nospill_fastpath) { \
-            /* a8-a15 belong to the physical SSA allocator; never cache in them. */ \
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) { \
+            /* Resolve the exact reaching SSA operand, not the legacy vreg copy. */ \
+            const uint8_t _si = xtensa_nospill_map->ssa_current_index; \
+            const uint8_t _count = xtensa_nospill_map->ssa_insn_operand_count[_si]; \
+            uint8_t _operand = 0xFFu; \
+            for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
+                if ((xtensa_ssa_vcache_operand_used & (UINT64_C(1) << _oi)) == 0u && \
+                    xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
+                    _operand = _oi; break; \
+                } \
+            } \
+            if (_operand == 0xFFu) { \
+                for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
+                        _operand = _oi; break; \
+                    } \
+                } \
+            } \
+            if (_operand != 0xFFu) { \
+                xtensa_ssa_vcache_operand_used |= (UINT64_C(1) << _operand); \
+                if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
+                                                    _operand, (dst), 0xFFu)) ctx.error = true; \
+            } else { \
+                emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
+            } \
+        } else if (xtensa_nospill_fastpath) { \
             emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
         } else { \
             int _slot; XTENSA_VCACHE_FIND((v), _slot); \
@@ -9600,8 +9624,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     } while (0)
 #define XTENSA_VCACHE_STORE(v, src) do { \
         if (xtensa_nospill_fastpath) { \
-            /* Publish through Value[]; the SSA spill bridge commits the exact def. */ \
+            /* Publish through Value[]; common tail commits the exact SSA def. */ \
             emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8)); \
+            xtensa_ssa_vcache_wrote_value = true; \
         } else { \
             int _slot; XTENSA_VCACHE_FIND((v), _slot); \
             if (_slot < 0) { \
@@ -9639,6 +9664,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             } \
             XTENSA_VCACHE_FLUSH(); \
             emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8)); \
+            if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true; \
         } \
     } while (0)
 
@@ -9646,6 +9672,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         last_op = *pc;
         last_off = (size_t)(pc - start);
         uint8_t op = *pc++;
+        uint64_t xtensa_ssa_vcache_operand_used = 0u;
+        bool xtensa_ssa_vcache_wrote_value = false;
         // TEMP diagnostic: correlate ALLOCA helper return PCs with bytecode offsets.
 
         // Flush before recording native-address mapping: every branch target enters
@@ -16601,6 +16629,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ESP_LOGW(TAG, "Unsupported opcode 0x%02X at offset %zu", op, (size_t)(pc - start - 1));
                 ctx.error = true;
                 break;
+        }
+
+        /*
+         * Legacy VCACHE lowerings publish their result through Value[]. Commit
+         * that definition to its exact SSA physical/spill location before the
+         * next instruction can consume it. This keeps the compatibility map
+         * separate from the reaching-value map even when the same vreg is
+         * redefined in-place.
+         */
+        if (xtensa_nospill_fastpath && xtensa_ssa_vcache_wrote_value &&
+            xtensa_nospill_map->ssa_current_valid) {
+            xtensa_ssa_result_stage_out(
+                &ctx, xtensa_nospill_map,
+                xtensa_nospill_map->ssa_current_index);
         }
 
         /*
