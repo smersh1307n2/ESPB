@@ -9594,7 +9594,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             const uint8_t _count = xtensa_nospill_map->ssa_insn_operand_count[_si]; \
             uint8_t _operand = 0xFFu; \
             for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                if ((xtensa_ssa_vcache_operand_used & (UINT64_C(1) << _oi)) == 0u && \
+                if (_oi < 64u && (xtensa_ssa_vcache_operand_used & (UINT64_C(1) << _oi)) == 0u && \
                     xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
                     _operand = _oi; break; \
                 } \
@@ -9608,8 +9608,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             } \
             if (_operand != 0xFFu) { \
                 xtensa_ssa_vcache_operand_used |= (UINT64_C(1) << _operand); \
-                if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
-                                                    _operand, (dst), 0xFFu)) ctx.error = true; \
+                if (xtensa_nospill_map->ssa_insn_operand_widths[_si][_operand] == 64u) { \
+                    if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
+                                                        _operand, (dst), 9u)) ctx.error = true; \
+                } else if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
+                                                           _operand, (dst), 0xFFu)) ctx.error = true; \
             } else { \
                 emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
             } \
