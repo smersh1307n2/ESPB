@@ -8839,12 +8839,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Allocate JIT buffer
     // Native spill/barrier bridges can expand a single bytecode instruction
-    // into many save/reload operations. The old 24x estimate was insufficient
-    // for dense CALL-live-through functions (e.g. 109 barriers / 28 spills):
-    // code generation hit the end of the executable buffer before the final
-    // straight-line instructions. Keep allocation proportional to bytecode
-    // size, but budget a larger bridge expansion and retain the 64KB ceiling.
-    size_t max_size = (size_t)code_size * 48u + 8192u;
+    // into many save/reload operations. The 48x estimate still truncated the
+    // dense I64 CALL-live-through function near its final barrier (native
+    // offset 33752). Budget up to 96 bytes per bytecode byte for this worst
+    // case, while retaining the per-function 64KB executable-memory ceiling.
+    // Ordinary functions remain sized proportionally and do not reserve 64KB.
+    size_t max_size = (size_t)code_size * 96u + 8192u;
     if (max_size < 4096u) max_size = 4096u;
     if (max_size > (64u * 1024u)) max_size = (64u * 1024u);
 
