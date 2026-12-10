@@ -3926,13 +3926,15 @@ static void xtensa_ssa_barrier_save_to_vregs(
                           (uint16_t)(r * 8u + 4u));
             continue;
         }
-        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL &&
+            phys_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+            phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
             /*
              * A spilled SSA generation already has its own authoritative
              * frame slot. Do not collapse it into the single Value[] slot
              * for this bytecode vreg: another generation of the same vreg
              * can be live across this CALL at the same time. Explicit
-             * operands were staged above; non-operand live-through values
+             * operands were staged above; non-operand live-through spills
              * stay in their individual SSA spill slots.
              */
             continue;
