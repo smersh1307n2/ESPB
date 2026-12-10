@@ -9819,32 +9819,70 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
 
             case 0x0F: { // END
+                /*
+                 * A normal JIT-to-JIT call returns through callee Value[0].
+                 * The final SSA value can be spilled even when other values
+                 * are still resident. Always publish the exact reaching v0
+                 * definition here; the old !ssa_current_spill gate left a
+                 * stale Value[0] for callers whenever any spill was active.
+                 */
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, 0u) &&
-                    !xtensa_nospill_map->ssa_current_spill) {
-                    const uint8_t result_lo = xtensa_ssa_vreg_phys(
-                        xtensa_nospill_map, false, 0u);
-                    const uint8_t result_hi = xtensa_ssa_vreg_phys(
-                        xtensa_nospill_map, true, 0u);
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_phys_maps &&
+                    xtensa_nospill_map->ssa_insn_spill_slots) {
+                    const uint8_t end_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    const uint16_t result_spill =
+                        xtensa_nospill_map->ssa_insn_spill_slots[
+                            (size_t)end_index * 64u];
+                    const size_t map_off =
+                        (size_t)end_index * XTENSA_SSA_INSN_MAP_STRIDE;
+                    const uint8_t result_lo =
+                        xtensa_nospill_map->ssa_insn_phys_maps[map_off];
+                    const uint8_t result_hi =
+                        xtensa_nospill_map->ssa_insn_phys_maps[map_off + 64u];
                     if (func_idx <= 3u) {
-                        ESP_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u global=%u/%u",
+                        ESP_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u result_slot=%u width=%u",
                                  (unsigned)func_idx, (unsigned)last_off,
-                                 (unsigned)xtensa_nospill_map->ssa_current_index,
+                                 (unsigned)end_index,
                                  (unsigned)xtensa_nospill_map->ssa_current_valid,
                                  (unsigned)xtensa_nospill_map->ssa_current_spill,
                                  (unsigned)result_lo, (unsigned)result_hi,
-                                 (unsigned)xtensa_nospill_map->phys_lo[0],
-                                 (unsigned)xtensa_nospill_map->phys_hi[0]);
+                                 (unsigned)result_spill,
+                                 (unsigned)function_return_width);
                     }
-                    if (result_lo != ESPB_XTENSA_SSA_NO_PHYS)
-                        emit_s32i(&ctx, result_lo, 6, 0);
-                    if (function_return_width == 64u &&
-                        result_hi != ESPB_XTENSA_SSA_NO_PHYS) {
-                        emit_s32i(&ctx, result_hi, 6, 4);
+                    if (result_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                        const uint16_t spill_off =
+                            (uint16_t)(64u + result_spill * 8u);
+                        emit_l32i(&ctx, 2u, 1u, spill_off);
+                        emit_s32i(&ctx, 2u, 6u, 0u);
+                        if (function_return_width == 64u) {
+                            emit_l32i(&ctx, 2u, 1u,
+                                      (uint16_t)(spill_off + 4u));
+                            emit_s32i(&ctx, 2u, 6u, 4u);
+                        } else {
+                            emit_movi_n(&ctx, 2u, 0u);
+                            emit_s32i(&ctx, 2u, 6u, 4u);
+                        }
+                    } else if (result_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+                        emit_s32i(&ctx, result_lo, 6u, 0u);
+                        if (function_return_width == 64u) {
+                            if (result_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                                ctx.error = true;
+                            } else {
+                                emit_s32i(&ctx, result_hi, 6u, 4u);
+                            }
+                        } else {
+                            const uint8_t zero_reg =
+                                xtensa_nospill_has_calls ? 8u : 2u;
+                            emit_movi_n(&ctx, zero_reg, 0);
+                            emit_s32i(&ctx, zero_reg, 6u, 4u);
+                        }
                     } else {
-                        const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
-                        emit_movi_n(&ctx, zero_reg, 0);
-                        emit_s32i(&ctx, zero_reg, 6, 4);
+                        ESP_LOGE(TAG, "[SSA-END-REJECT] missing final v0 location func=%u index=%u spill=%u",
+                                 (unsigned)func_idx, (unsigned)end_index,
+                                 (unsigned)result_spill);
+                        ctx.error = true;
                     }
                 }
                 // END is a terminator for the *executed* path. We emit a jump to epilogue.
