@@ -10541,7 +10541,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 bool ssa_helper_operands = false;
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
-                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] >= 2u &&
                     xtensa_nospill_map->ssa_insn_operand_regs[
@@ -15894,6 +15893,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  * previous generation stored in the merged vreg slot.
                  */
                 bool ssa_atomic_operands = false;
+                if (func_idx <= 4u) {
+                    const uint8_t si = xtensa_nospill_map &&
+                        xtensa_nospill_map->ssa_current_valid
+                        ? xtensa_nospill_map->ssa_current_index : 0xFFu;
+                    ESP_LOGI(TAG, "[SSA-ATOMIC-OPERANDS] func=%u bc=%u fast=%u valid=%u index=%u count=%u ra=%u rv=%u op0=%u op1=%u",
+                             (unsigned)func_idx, (unsigned)last_off,
+                             (unsigned)xtensa_nospill_fastpath,
+                             (unsigned)(xtensa_nospill_map &&
+                                 xtensa_nospill_map->ssa_current_valid),
+                             (unsigned)si,
+                             (unsigned)(si != 0xFFu
+                                 ? xtensa_nospill_map->ssa_insn_operand_count[si] : 0u),
+                             (unsigned)ra, (unsigned)rv,
+                             (unsigned)(si != 0xFFu
+                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][0] : 0xFFu),
+                             (unsigned)(si != 0xFFu
+                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][1] : 0xFFu));
+                }
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_operand_count[
