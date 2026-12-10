@@ -4631,9 +4631,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * (notably a CALL result); include pre-existing values with
              * first == pos so they are assigned a call-preserved GPR or spill.
              */
-            if (scratch->intervals[v].first <= pos &&
+            const bool live_through =
+                scratch->intervals[v].first <= pos &&
                 scratch->intervals[v].last > pos &&
-                ir->values[v].def_insn != i) {
+                ir->values[v].def_insn != i;
+            if ((opcode == 0x09u || opcode == 0x0Au) && v == 1u) {
+                ESP_LOGI(TAG, "[SSA-CALL-VALUE-CLASSIFY] func=%u insn=%u value=%u reg=%u first=%u last=%u def=%u pos=%u live=%u before=%u",
+                         (unsigned)func_idx, (unsigned)i, (unsigned)v,
+                         (unsigned)scratch->value_reg[v],
+                         (unsigned)scratch->intervals[v].first,
+                         (unsigned)scratch->intervals[v].last,
+                         (unsigned)ir->values[v].def_insn, (unsigned)pos,
+                         (unsigned)live_through, (unsigned)scratch->crosses_call[v]);
+            }
+            if (live_through) {
                 if (branch) scratch->crosses_branch[v] = 1u;
                 if (call_or_barrier) scratch->crosses_call[v] = 1u;
             }
