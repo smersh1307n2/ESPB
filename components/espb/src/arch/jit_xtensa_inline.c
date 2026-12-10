@@ -898,8 +898,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
         uint16_t needed_regs = declared_regs;
         static __thread uint32_t debug_local_call_prep_logs = 0;
-        const bool trace_local_call = local_func_idx == 1u &&
-                                      debug_local_call_prep_logs < 16u;
+        const bool trace_local_call = module->num_functions == 7u &&
+                                      local_func_idx <= 6u &&
+                                      debug_local_call_prep_logs < 64u;
         if (trace_local_call) {
             ++debug_local_call_prep_logs;
             ESP_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
