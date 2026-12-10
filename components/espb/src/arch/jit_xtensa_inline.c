@@ -14886,7 +14886,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
 
                     // 7th argument is passed in the caller's outgoing stack area.
-                    emit_addi_large(&ctx, 8, 1, arg_types_offset);
+                    emit_mov_n(&ctx, 8, 1);
+                    emit_addi_large(&ctx, 8, (int32_t)arg_types_offset);
                     emit_s32i(&ctx, 8, 1, 0);
                 } else {
                     emit_movi_n(&ctx, 8, 0);
