@@ -3168,7 +3168,7 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
 }
 
 static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
-    /* The JIT frame reserves [SP, SP+31] exclusively for CALL8 window spills. */
+    /* CALL8 window spills use the final 32 bytes of the caller's JIT frame. */
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
     emit_call8_rel(ctx, pc_abs, tgt_abs);
@@ -6194,7 +6194,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_spill_slots = insn_spills;
     map->ssa_spill_count = spill_count;
-    /* CALL8 needs a 16-byte extra window-save area at the top of this frame.
+    /* CALL8 reserves the full 32-byte window-save area at the top of this frame.
        Keep it beyond all SSA spill slots; the fixed low 64 bytes hold ABI/context slots. */
     map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 32u + 15u) & ~15u);
     map->ssa_insn_count = (uint8_t)instruction_count;
@@ -8989,7 +8989,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      */
     const uint16_t xtensa_jit_frame_size =
         (xtensa_nospill_fastpath && xtensa_nospill_has_full_ssa_map &&
-         xtensa_nospill_map->ssa_frame_size >= 80u)
+         xtensa_nospill_map->ssa_frame_size >= 96u)
             ? xtensa_nospill_map->ssa_frame_size : 96u;
     emit_entry(&ctx, 1, xtensa_jit_frame_size);
 
@@ -14284,7 +14284,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * write it back before emit_call_helper restores a6. This
                      * keeps the resumed caller and any later local CALL on the
                      * same instance/Value[] context.
-                     * [SP,SP+31] remains the CALL8 register-window spill area.
+                     * The final 32 bytes of the caller's frame remain reserved for CALL8 spills.
                      */
                     emit_mov_n(&ctx, 13, 1);
                     emit_addi_large(&ctx, 13, 32);
