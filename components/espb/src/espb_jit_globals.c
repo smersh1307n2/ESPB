@@ -16,6 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "espb_jit_globals.h"
+#include "esp_log.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -32,6 +33,20 @@ static inline uint8_t espb_value_size(EspbValueType t) {
         case ESPB_TYPE_I64: case ESPB_TYPE_U64: case ESPB_TYPE_F64: return 8;
         default: return 8;
     }
+}
+
+void espb_jit_ld_global_addr_xtensa_trace(EspbInstance* instance, uint16_t symbol_idx,
+                                               Value* v_regs, uint16_t num_virtual_regs,
+                                               uint8_t rd, uintptr_t caller_sp) {
+    static uint32_t trace_count = 0;
+    if (trace_count < 32u) {
+        ++trace_count;
+        ESP_LOGI("espb_jit_globals",
+                 "[XTENSA-LDGA-CONTEXT] instance=%p caller_sp=%p symbol=%u vregs=%p rd=%u",
+                 (void *)instance, (void *)caller_sp, (unsigned)symbol_idx,
+                 (void *)v_regs, (unsigned)rd);
+    }
+    espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_virtual_regs, rd);
 }
 
 void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd) {
