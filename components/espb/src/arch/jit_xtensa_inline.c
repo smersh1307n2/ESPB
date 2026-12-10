@@ -12976,11 +12976,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         } else {
                             emit_movi(&ctx, 9, (int16_t)imm8);
                             /* mull pd, p1, a9: byte0=(a9<<4), byte1=(p1<<4)|pd. */
-                            /* MULL RRR: byte0 selects destination (at),
-                               byte1 selects multiplicand (as) and multiplier (ar).
-                               Keep the immediate in a9 and write the product to pd. */
-                            emit_u8(&ctx, (uint8_t)(pd << 4));
-                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 9u));
+                            /* RRR format: byte0=(at<<4)|op0,
+                               byte1=(ar<<4)|as, byte2=0x82.
+                               Encode MULL pd, p1, a9. */
+                            emit_u8(&ctx, (uint8_t)(9u << 4));
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                             emit_u8(&ctx, 0x82u);
                         }
                         if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
