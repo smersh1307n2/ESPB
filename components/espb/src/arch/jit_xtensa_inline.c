@@ -4133,6 +4133,19 @@ static void xtensa_ssa_barrier_reload_from_vregs(
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
 {
     if (!map) return;
+    ESP_LOGI(TAG, "[SSA-MAP-FREE] map=%p phys=%p spills=%p insns=%u phys_dram=%u phys_ext=%u spills_dram=%u spills_ext=%u",
+             (void *)map, (void *)map->ssa_insn_phys_maps,
+             (void *)map->ssa_insn_spill_slots, (unsigned)map->ssa_insn_count,
+             (unsigned)(map->ssa_insn_phys_maps &&
+                 (esp_ptr_in_dram(map->ssa_insn_phys_maps) ||
+                  esp_ptr_external_ram(map->ssa_insn_phys_maps))),
+             (unsigned)(map->ssa_insn_phys_maps &&
+                 esp_ptr_external_ram(map->ssa_insn_phys_maps)),
+             (unsigned)(map->ssa_insn_spill_slots &&
+                 (esp_ptr_in_dram(map->ssa_insn_spill_slots) ||
+                  esp_ptr_external_ram(map->ssa_insn_spill_slots))),
+             (unsigned)(map->ssa_insn_spill_slots &&
+                 esp_ptr_external_ram(map->ssa_insn_spill_slots)));
     heap_caps_free(map->ssa_insn_phys_maps);
     heap_caps_free(map->ssa_insn_spill_slots);
     heap_caps_free(map);
