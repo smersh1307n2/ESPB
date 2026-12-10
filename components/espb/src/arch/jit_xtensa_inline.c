@@ -12108,6 +12108,49 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
+                /*
+                 * Mixed SSA location case: the exact input generation may be
+                 * spilled while this instruction's new definition is resident
+                 * in a physical register. Do not route this through Value[] and
+                 * the legacy scratch-register lowering: that path uses a8 and
+                 * can overwrite an unrelated live SSA value. Load the exact
+                 * operand spill directly into the result register instead.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_addi(&ctx, result_phys, result_phys, imm8);
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
+                }
+
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
