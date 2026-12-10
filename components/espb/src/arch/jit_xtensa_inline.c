@@ -16325,12 +16325,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // a11 = data_seg_idx
                         emit_load_u32_to_a8(&ctx, &litpool, data_seg_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        // a12 = dest_addr (v_regs[rd].i32)
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rd * 8));
-                        // a13 = src_offset (v_regs[rs].i32)
-                        emit_l32i(&ctx, 13, 6, (uint16_t)(rs * 8));
-                        // a14 = size (v_regs[rn].i32)
-                        emit_l32i(&ctx, 14, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 12);
+                        XTENSA_VCACHE_LOAD(rs, 13);
+                        XTENSA_VCACHE_LOAD(rn, 14);
 
                         emit_call_helper(&ctx, &litpool, helper);
 
@@ -16373,9 +16370,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_mov_n(&ctx, 11, 8);
                         emit_load_u32_to_a8(&ctx, &litpool, elem_seg_idx);
                         emit_mov_n(&ctx, 12, 8);
-                        emit_l32i(&ctx, 13, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 14, 6, (uint16_t)(rs * 8));
-                        emit_l32i(&ctx, 15, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 13);
+                        XTENSA_VCACHE_LOAD(rs, 14);
+                        XTENSA_VCACHE_LOAD(rn, 15);
 
                         emit_call_helper(&ctx, &litpool, helper);
                         break;
@@ -16386,9 +16383,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rval = *pc++;
                         uint8_t rn = *pc++;
-                        emit_l32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rval * 8));
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 10);
+                        XTENSA_VCACHE_LOAD(rval, 11);
+                        XTENSA_VCACHE_LOAD(rn, 12);
 
                         emit_call_helper(&ctx, &litpool, (void*)&memset);
                         break;
@@ -16399,9 +16396,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rs = *pc++;
                         uint8_t rn = *pc++;
-                        emit_l32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8));
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 10);
+                        XTENSA_VCACHE_LOAD(rs, 11);
+                        XTENSA_VCACHE_LOAD(rn, 12);
 
                         emit_call_helper(&ctx, &litpool, (void*)&memmove);
                         break;
@@ -16413,8 +16410,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rptr = *pc++;
                         uint8_t rsize = *pc++;
                         emit_l32i(&ctx, 10, 1, 32); // instance
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rptr * 8));
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rsize * 8));
+                        XTENSA_VCACHE_LOAD(rptr, 11);
+                        XTENSA_VCACHE_LOAD(rsize, 12);
 
                         emit_call_helper(&ctx, &litpool, (void*)&espb_heap_realloc);
 
@@ -16437,8 +16434,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                             (uint32_t)(uintptr_t)&espb_jit_heap_calloc);
                         emit_mov_n(&ctx, 7, 8); // preserve helper address across literal setup
                         emit_l32i(&ctx, 10, 1, 32); // instance
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rcount * 8));
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rsize * 8));
+                        XTENSA_VCACHE_LOAD(rcount, 11);
+                        XTENSA_VCACHE_LOAD(rsize, 12);
                         emit_mov_n(&ctx, 8, 7);
                         emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
@@ -16460,9 +16457,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_mov_n(&ctx, 11, 8);
                         emit_load_u32_to_a8(&ctx, &litpool, src_table_idx);
                         emit_mov_n(&ctx, 12, 8);
-                        emit_l32i(&ctx, 13, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 14, 6, (uint16_t)(rs * 8));
-                        emit_l32i(&ctx, 15, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 13);
+                        XTENSA_VCACHE_LOAD(rs, 14);
+                        XTENSA_VCACHE_LOAD(rn, 15);
 
                         emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_copy);
                         break;
@@ -16477,9 +16474,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 13, 6, (uint16_t)(rval * 8));
-                        emit_l32i(&ctx, 14, 6, (uint16_t)(rn * 8));
+                        XTENSA_VCACHE_LOAD(rd, 12);
+                        XTENSA_VCACHE_LOAD(rval, 13);
+                        XTENSA_VCACHE_LOAD(rn, 14);
 
                         emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_fill);
                         break;
@@ -16511,8 +16508,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         
                         // Now setup arguments - no flush can happen here
                         emit_l32i(&ctx, 10, 1, 32);           // a10 = instance
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rp * 8)); // a11 = ptr
-                        
+                        XTENSA_VCACHE_LOAD(rp, 11);           // a11 = ptr
+
                         // Call using preserved address
                         emit_mov_n(&ctx, 8, 7);              // a8 = helper address
                         emit_callx8_a8(&ctx);
@@ -16530,7 +16527,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rs * 8));
+                        XTENSA_VCACHE_LOAD(rs, 12);
                         emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_get);
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
@@ -16546,8 +16543,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_l32i(&ctx, 12, 6, (uint16_t)(rd * 8));
-                        emit_l32i(&ctx, 13, 6, (uint16_t)(rval * 8));
+                        XTENSA_VCACHE_LOAD(rd, 12);
+                        XTENSA_VCACHE_LOAD(rval, 13);
                         emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_set);
                         break;
                     }
@@ -16557,7 +16554,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rs = *pc++;
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8));
+                        XTENSA_VCACHE_LOAD(rs, 11);
                         emit_call_helper(&ctx, &litpool, (void*)&espb_heap_malloc);
 
                         // Store result (in a10) to v_regs[rd]
