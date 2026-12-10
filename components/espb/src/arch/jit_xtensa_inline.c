@@ -1695,6 +1695,11 @@ static int32_t jit_helper_cvt_f64_i32_bits(uint64_t a_bits) {
 // Caller-saved: a2-a7 (arguments), a8 (scratch), a11 (scratch)
 
 // ===== JIT Context =====
+typedef struct XtensaCallFixup {
+    uint32_t pos;      // offset of the CALL8 instruction within the buffer
+    uintptr_t target;  // absolute callee address
+} XtensaCallFixup;
+
 typedef struct {
     uint8_t* buffer;
     size_t capacity;   // bytes
@@ -1713,6 +1718,13 @@ typedef struct {
     // Compile-time diagnostics only; these do not affect generated machine code.
     uint32_t emitted_loads;
     uint32_t emitted_stores;
+
+    // Direct CALL8 branches resolved against the buffer address at emission
+    // time. The shrink-to-fit realloc can move the block, so every site is
+    // re-resolved against the final buffer address before the code is used.
+    struct XtensaCallFixup* call_fixups;
+    uint32_t call_fixup_count;
+    uint32_t call_fixup_cap;
 } XtensaJitContext;
 
 // ===== Low-level Xtensa Emitters =====
@@ -3263,12 +3275,36 @@ static void emit_jump_to_target(XtensaJitContext* ctx, XtensaLiteralPool* lp, ui
 // ===== High-level: Call C helper =====
 // CALL8 rel (PC-relative)
 // We will prefer call8 when the offset fits, to avoid callx8 issues.
+static void record_call_fixup(XtensaJitContext* ctx, uint32_t pos, uintptr_t target) {
+    if (ctx->call_fixup_count == ctx->call_fixup_cap) {
+        const uint32_t cap = ctx->call_fixup_cap ? ctx->call_fixup_cap * 2u : 32u;
+        struct XtensaCallFixup *grown = (struct XtensaCallFixup*)
+            heap_caps_realloc(ctx->call_fixups, (size_t)cap * sizeof(struct XtensaCallFixup), MALLOC_CAP_8BIT);
+        if (!grown) { ctx->error = true; return; }
+        ctx->call_fixups = grown;
+        ctx->call_fixup_cap = cap;
+    }
+    ctx->call_fixups[ctx->call_fixup_count].pos = pos;
+    ctx->call_fixups[ctx->call_fixup_count].target = target;
+    ctx->call_fixup_count++;
+}
+
+static void patch_call8_at(uint8_t* buf, uint32_t pos, int32_t delta_bytes) {
+    const uint32_t words = (uint32_t)(delta_bytes / 4) & 0x3FFFFu;
+    const uint32_t instr = 0x000025u | (words << 6);
+    store_u8_exec(buf, pos + 0, (uint8_t)(instr & 0xFFu));
+    store_u8_exec(buf, pos + 1, (uint8_t)((instr >> 8) & 0xFFu));
+    store_u8_exec(buf, pos + 2, (uint8_t)((instr >> 16) & 0xFFu));
+}
+
 static void emit_call8_rel(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t target_abs) {
     /* CALL8 displacement is signed 18-bit words from PC+4. */
     const int64_t delta = (int64_t)target_abs - ((int64_t)pc_abs + 4);
     if ((delta & 3) != 0) { ctx->error = true; return; }
     const int64_t words = delta / 4;
     if (words < -131072LL || words > 131071LL) { ctx->error = true; return; }
+    record_call_fixup(ctx, ctx->offset, target_abs);
+    if (ctx->error) return;
     emit_call8(ctx, (int32_t)delta);
 }
 
@@ -9707,6 +9743,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         3u * 256u, sizeof(uint16_t), MALLOC_CAP_8BIT);
     if (!opcode_stats) {
         heap_caps_free(fixups);
+        heap_caps_free(ctx.call_fixups);
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
@@ -17226,6 +17263,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(opcode_stats);
 #endif
         heap_caps_free(fixups);
+        heap_caps_free(ctx.call_fixups);
         heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
@@ -17260,10 +17298,27 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 
+    // The shrink realloc above may have MOVED the code buffer. Direct CALL8
+    // helper branches were resolved against the emission-time buffer address,
+    // so re-resolve every recorded call against the final address before the
+    // generated code is executed.
+    for (uint32_t i = 0; i < ctx.call_fixup_count && !ctx.error; i++) {
+        const uintptr_t call_pc = (uintptr_t)buffer + ctx.call_fixups[i].pos;
+        const int64_t delta = (int64_t)ctx.call_fixups[i].target - ((int64_t)call_pc + 4);
+        if ((delta & 3) != 0 || delta < -524288LL || delta > 524284LL) {
+            ESP_LOGE(TAG, "call8 repatch: delta out of range (%lld) pos=%u",
+                     (long long)delta, (unsigned)ctx.call_fixups[i].pos);
+            ctx.error = true;
+            break;
+        }
+        patch_call8_at(buffer, ctx.call_fixups[i].pos, (int32_t)delta);
+    }
+
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
 #endif
     heap_caps_free(fixups);
+    heap_caps_free(ctx.call_fixups);
     heap_caps_free(vcache_block_map);
     heap_caps_free(bc_to_native);
     xtensa_free_nospill_map(xtensa_nospill_map);
