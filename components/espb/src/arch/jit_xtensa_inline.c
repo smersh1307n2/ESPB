@@ -15928,8 +15928,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a10 = address; a11 = destination Value[] slot.
                 emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
-                emit_movi(&ctx, 8, (int16_t)(rd * 8));
-                emit_add_n(&ctx, 11, 6, 8);
+                emit_addi(&ctx, 11, 6, 0);
+                uint16_t out_off = (uint16_t)(rd * 8u);
+                while (out_off > 127u) {
+                    emit_addi(&ctx, 11, 11, 127);
+                    out_off = (uint16_t)(out_off - 127u);
+                }
+                if (out_off != 0u)
+                    emit_addi(&ctx, 11, 11, (int8_t)out_off);
 
                 // Publish through memory instead of a 64-bit helper return pair.
                 emit_call_helper(&ctx, &litpool,
@@ -16028,8 +16034,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Third argument is the destination Value[] slot. This
                 // keeps the 64-bit old value out of CALL8 return registers.
-                emit_movi(&ctx, 8, (int16_t)(rd * 8));
-                emit_add_n(&ctx, 14, 6, 8);
+                emit_addi(&ctx, 14, 6, 0);
+                uint16_t out_off = (uint16_t)(rd * 8u);
+                while (out_off > 127u) {
+                    emit_addi(&ctx, 14, 14, 127);
+                    out_off = (uint16_t)(out_off - 127u);
+                }
+                if (out_off != 0u)
+                    emit_addi(&ctx, 14, 14, (int8_t)out_off);
                 emit_call_helper(&ctx, &litpool, helper);
                 break;
             }
