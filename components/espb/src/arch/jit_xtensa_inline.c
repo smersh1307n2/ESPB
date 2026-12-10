@@ -3876,6 +3876,39 @@ static bool xtensa_ssa_fc_arg_loc(
     return map->ssa_insn_operand_widths[si][*operand] != 64u;
 }
 
+/* Diagnostic: locate the reaching definition of a 0xFC helper argument and
+   log its SSA location next to the use location, so a def/use location
+   mismatch (the suspected cause of corrupted helper arguments) is visible
+   directly in CI logs. */
+static void xtensa_ssa_fc_arg_log_def(
+    const XtensaNoSpillMap* map, uint8_t vreg, uint8_t operand,
+    uint32_t bc, uint8_t use_phys, uint16_t use_spill)
+{
+    if (!map || !map->ssa_current_valid || !map->ssa_insn_result_regs ||
+        !map->ssa_insn_phys_maps) return;
+    const uint8_t si = map->ssa_current_index;
+    for (uint16_t di = si; di > 0u; ) {
+        --di;
+        uint8_t rc = map->ssa_insn_result_count[di];
+        if (rc > 2u) rc = 2u;
+        for (uint8_t ri = 0; ri < rc; ++ri) {
+            if (map->ssa_insn_result_regs[di][ri] != vreg) continue;
+            const size_t off = (size_t)di * XTENSA_SSA_INSN_MAP_STRIDE +
+                XTENSA_SSA_INSN_RESULT_OFFSET + (size_t)ri * 2u;
+            ESP_LOGI(TAG, "[SSA-FC-DEF] bc=%u vreg=%u operand=%u use=a%u/%u def_bc=%u def_index=%u def=a%u/%u",
+                     (unsigned)bc, (unsigned)vreg, (unsigned)operand,
+                     (unsigned)use_phys, (unsigned)use_spill,
+                     (unsigned)map->ssa_insn_offsets[di], (unsigned)di,
+                     (unsigned)map->ssa_insn_phys_maps[off],
+                     (unsigned)map->ssa_insn_phys_maps[off + 1u]);
+            return;
+        }
+    }
+    ESP_LOGI(TAG, "[SSA-FC-DEF] bc=%u vreg=%u operand=%u use=a%u/%u def=livein",
+             (unsigned)bc, (unsigned)vreg, (unsigned)operand,
+             (unsigned)use_phys, (unsigned)use_spill);
+}
+
 static void xtensa_ssa_load_fc_args(
     XtensaJitContext* ctx, XtensaNoSpillMap* map,
     uint64_t* used_mask,
@@ -3892,6 +3925,10 @@ static void xtensa_ssa_load_fc_args(
         done[i] = false;
         described[i] = xtensa_ssa_fc_arg_loc(map, used_mask, vregs[i],
                                              &operand[i], &spill[i], &phys[i]);
+        if (described[i])
+            xtensa_ssa_fc_arg_log_def(map, vregs[i], operand[i],
+                                      (uint32_t)ctx->current_bc_off,
+                                      phys[i], spill[i]);
     }
     for (uint8_t placed = 0; placed < count; ) {
         uint8_t chosen = 0xFFu;
@@ -16569,7 +16606,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&memset);
+                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)ctx.current_bc_off);
+                        emit_mov_n(&ctx, 13, 8);
+                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_debug_memfill);
                         break;
                     }
 
@@ -16592,7 +16631,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&memmove);
+                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)ctx.current_bc_off);
+                        emit_mov_n(&ctx, 13, 8);
+                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_debug_memmove);
                         break;
                     }
 

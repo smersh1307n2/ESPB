@@ -38,6 +38,12 @@ void espb_jit_alloca_ex(EspbInstance *instance, Value *v_regs, uint16_t num_regs
 // Matches interpreter overflow handling and avoids calling memset on NULL.
 void* espb_jit_heap_calloc(EspbInstance *instance, uint32_t count, uint32_t size);
 
+// Diagnostics wrappers for the JIT MEMORY.COPY / MEMORY.FILL fast path: log
+// and skip calls whose arguments fall outside any valid ESP32 data address
+// range (bc identifies the emitting bytecode site). bc is passed in a13.
+void espb_jit_debug_memmove(void *dst, const void *src, uint32_t n, uint32_t bc);
+void espb_jit_debug_memfill(void *dst, uint32_t c, uint32_t n, uint32_t bc);
+
 #ifdef __cplusplus
 }
 #endif
