@@ -260,9 +260,11 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     static __thread uint32_t xtensa_entry_trace_count = 0;
     if (xtensa_entry_trace_count < 16u) {
         ++xtensa_entry_trace_count;
-        ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-CHECK] instance=%p v_regs=%p jit=%p argc=%u regs=%u",
+        const uint8_t *entry_bytes = (const uint8_t *)jit_func;
+        ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-CHECK] instance=%p v_regs=%p jit=%p argc=%u regs=%u code=%02x%02x%02x%02x",
                  (void *)instance, (void *)v_regs, (void *)jit_func,
-                 (unsigned)num_args, (unsigned)num_virtual_regs);
+                 (unsigned)num_args, (unsigned)num_virtual_regs,
+                 entry_bytes[0], entry_bytes[1], entry_bytes[2], entry_bytes[3]);
     }
 #endif
     EspbInstance *previous_active_instance = s_active_jit_instance;
