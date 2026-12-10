@@ -9066,8 +9066,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_has_full_ssa_map &&
         ((!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers) ||
          (xtensa_nospill_map->call_count <= 32u &&
-          xtensa_nospill_map->barrier_count <= 192u &&
-          xtensa_nospill_map->ssa_insn_count == instruction_count));
+          xtensa_nospill_map->barrier_count <= 192u));
     /*
      * The legacy family-map barrier audit is only a fallback proof. When a
      * complete per-instruction SSA map exists, it has already validated each
