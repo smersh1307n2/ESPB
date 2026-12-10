@@ -10978,42 +10978,57 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
                 
-                // The allocator reserves a9 as the constant scratch for NOT.
-                // Keep the source and destination in their exact SSA locations.
+                /*
+                 * Native SSA remains authoritative even when either endpoint
+                 * is spilled. Materialize only this operand, compute in a8,
+                 * then publish only this definition; never enter legacy vcache.
+                 */
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
-                    const uint8_t pd =
-                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    xtensa_nospill_map->ssa_current_valid) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
                     const uint8_t ps =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs);
-                    if (pd < 16u && ps < 16u) {
-                        emit_movi_n(&ctx, 9u, -1);
-                        emit_u8(&ctx, (uint8_t)(9u << 4));
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | ps));
-                        emit_u8(&ctx, 0x30u); /* XOR */
-                        if (rd < 8u &&
-                            (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
-                            const uint8_t pd_hi =
-                                xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
-                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
-                        }
+                    const uint8_t pd =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint16_t src_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint16_t dst_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                    if (src_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        emit_l32i(&ctx, 8u, 1u,
+                                  (uint16_t)(64u + src_slot * 8u));
+                    } else if (ps < 16u) {
+                        emit_mov_n(&ctx, 8u, ps);
+                    } else {
+                        ctx.error = true;
                         break;
                     }
+                    emit_movi_n(&ctx, 9u, -1);
+                    emit_u8(&ctx, 0x90u);
+                    emit_u8(&ctx, 0x88u);
+                    emit_u8(&ctx, 0x30u);
+                    if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        const uint16_t dst_off =
+                            (uint16_t)(64u + dst_slot * 8u);
+                        emit_s32i(&ctx, 8u, 1u, dst_off);
+                        emit_movi_n(&ctx, 9u, 0u);
+                        emit_s32i(&ctx, 9u, 1u, (uint16_t)(dst_off + 4u));
+                    } else if (pd < 16u) {
+                        if (pd != 8u) emit_mov_n(&ctx, pd, 8u);
+                        const uint8_t pd_hi =
+                            xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                        if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
+                    } else {
+                        ctx.error = true;
+                    }
+                    break;
                 }
 
-                // Legacy fallback uses the block-local vreg cache.
                 XTENSA_VCACHE_LOAD(rs, 8);
-                
-                // Xtensa doesn't have a native NOT instruction.
-                // Implement NOT as XOR with -1 (all bits set):
-                // movi a9, -1
-                // xor a8, a8, a9
-                emit_movi(&ctx, 9, -1);  // a9 = -1 (0xFFFFFFFF)
-                emit_u8(&ctx, 0x90);     // xor a8, a8, a9 => bytes 90 88 30
+                emit_movi(&ctx, 9, -1);
+                emit_u8(&ctx, 0x90);
                 emit_u8(&ctx, 0x88);
                 emit_u8(&ctx, 0x30);
-                
                 XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
                 break;
             }
@@ -12385,6 +12400,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
+
+                /*
+                 * All 64-bit IMM8 helpers write their result through Value[].
+                 * Publish that exact definition into its SSA physical register
+                 * or spill slot before the next instruction consumes it.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
 
                 break;
             }
