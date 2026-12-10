@@ -5605,8 +5605,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
                         if (has_call_boundary && func_idx <= 3u)
-                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u def=%u pos=%u crosses_call=%u phys=%u/%u spill=%u",
-                                     (unsigned)func_idx, (unsigned)i, (unsigned)reg,
+                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u off=%u opcode=%02x call_index=%u barrier=%u calls=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u def=%u pos=%u crosses_call=%u phys=%u/%u spill=%u",
+                                     (unsigned)func_idx, (unsigned)i,
+                                      (unsigned)legacy->insns[i].offset,
+                                      (unsigned)legacy->insns[i].decoded.opcode,
+                                      (unsigned)legacy->insns[i].call_index,
+                                      (unsigned)legacy->insns[i].barrier,
+                                      (unsigned)map->call_count, (unsigned)reg,
                                      (unsigned)v, (unsigned)ir->values[v].flags,
                                      (unsigned)scratch->intervals[v].width,
                                      (unsigned)scratch->intervals[v].first,
