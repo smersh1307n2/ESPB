@@ -10562,9 +10562,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                     } else {
                         const uint8_t op2 = op == 0x21 ? 0xC0 : 0x82;
-                        // SUB/MULL RRR: byte1 is (destination<<4)|source1.
+                        /*
+                         * Xtensa SUB/MULL RRR encoding:
+                         * byte0 = source2 << 4
+                         * byte1 = (source1 << 4) | destination
+                         * The destination/source1 fields are not interchangeable;
+                         * equal-register examples masked this bug in the old path.
+                         */
                         emit_u8(&ctx, (uint8_t)(p2 << 4));
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                        emit_u8(&ctx, (uint8_t)((p1 << 4) | pd));
                         emit_u8(&ctx, op2);
                     }
                     if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
