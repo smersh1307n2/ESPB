@@ -9887,12 +9887,41 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u]) &&
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 4u]);
+        /* ADD.I64 is classified as a barrier because its fallback uses Value[].
+           When the emitter selects the native ADD.N carry sequence, however,
+           it writes directly to the SSA pair. Reloading the old Value[]
+           destination would discard the newly computed result. */
+        bool xtensa_native_add64_no_sync = false;
+        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid &&
+            !xtensa_nospill_map->ssa_current_spill && op == 0x30u &&
+            last_off + 4u <= body->code_size) {
+            const uint8_t rd = body->code[last_off + 1u];
+            const uint8_t rs1 = body->code[last_off + 2u];
+            const uint8_t rs2 = body->code[last_off + 3u];
+            if (xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
+                const uint8_t regs[6] = {
+                    xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                    xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd),
+                    xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1),
+                    xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1),
+                    xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2),
+                    xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2)
+                };
+                xtensa_native_add64_no_sync = true;
+                for (uint8_t ri = 0; ri < 6u; ++ri)
+                    if (regs[ri] < 8u || regs[ri] > 15u)
+                        xtensa_native_add64_no_sync = false;
+            }
+        }
         if (xtensa_nospill_barrier &&
             ((xtensa_nospill_map->ssa_current_valid &&
               !xtensa_nospill_map->ssa_current_spill &&
               ((op >= 0x10u && op <= 0x13u) ||
                op == 0x18u || op == 0x19u)) ||
-             xtensa_native_select_no_sync)) {
+             xtensa_native_select_no_sync ||
+             xtensa_native_add64_no_sync)) {
             xtensa_nospill_barrier = false;
         }
 
