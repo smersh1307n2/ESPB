@@ -808,21 +808,33 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                  (void *)instance, (unsigned)local_func_idx, (void *)v_regs,
                  (void *)instance_slot, (void *)v_regs_slot);
     }
-    bool instance_address_valid = instance &&
+    /*
+     * A local CALL is still inside the current JIT invocation. Its instance
+     * must match the thread-local active instance; range-only validation is
+     * insufficient because a corrupted, unaligned pointer can still fall
+     * inside DRAM and fault when instance->module is read.
+     */
+    EspbInstance *active_instance = espb_jit_get_active_instance();
+    static __thread uint32_t debug_context_recoveries = 0;
+    const bool instance_aligned =
+        instance && (((uintptr_t)instance & (_Alignof(EspbInstance) - 1u)) == 0u);
+    const bool instance_in_memory = instance_aligned &&
         (esp_ptr_in_dram(instance) || esp_ptr_external_ram(instance));
-    if (!instance_address_valid || !instance->module) {
-        EspbInstance *active_instance = espb_jit_get_active_instance();
-        if (active_instance &&
-            (esp_ptr_in_dram(active_instance) ||
-             esp_ptr_external_ram(active_instance)) &&
-            active_instance->module) {
-            ESP_LOGW(TAG, "[XTENSA-CALL-CONTEXT-RECOVER] supplied=%p active=%p local=%u",
+    if (active_instance && instance != active_instance &&
+        (esp_ptr_in_dram(active_instance) || esp_ptr_external_ram(active_instance)) &&
+        active_instance->module) {
+        if (debug_context_recoveries < 32u) {
+            ++debug_context_recoveries;
+            ESP_LOGW(TAG, "[XTENSA-CALL-CONTEXT-MISMATCH] supplied=%p active=%p aligned=%u in_memory=%u local=%u slot=%p",
                      (void *)instance, (void *)active_instance,
-                     (unsigned)local_func_idx);
-            instance = active_instance;
-            instance_address_valid = true;
+                     (unsigned)instance_aligned, (unsigned)instance_in_memory,
+                     (unsigned)local_func_idx, (void *)instance_slot);
         }
+        instance = active_instance;
     }
+    bool instance_address_valid = instance &&
+        (((uintptr_t)instance & (_Alignof(EspbInstance) - 1u)) == 0u) &&
+        (esp_ptr_in_dram(instance) || esp_ptr_external_ram(instance));
     if (instance_address_valid && instance_slot) {
         *instance_slot = instance;
     }
