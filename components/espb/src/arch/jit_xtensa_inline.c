@@ -4608,8 +4608,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              (uint32_t)(i - bb->first_insn)) * 2u;
         const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
         const bool branch = legacy_insn->decoded.branch_kind != 0u;
-        const bool call_or_barrier =
-            legacy_insn->call_index != 0xFFu || legacy_insn->barrier;
+        bool call_or_barrier = legacy_insn->barrier != 0u;
+        /*
+         * CALL sites are recorded in the per-function map. The legacy
+         * decoder's call_index is not guaranteed to be populated for every
+         * native SSA decode, so use the authoritative offset table here too.
+         */
+        for (uint8_t ci = 0; ci < map->call_count; ++ci) {
+            if (map->calls[ci].offset == legacy_insn->offset) {
+                call_or_barrier = true;
+                break;
+            }
+        }
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
@@ -5599,12 +5609,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
                         if (has_call_boundary && func_idx <= 3u)
-                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u",
+                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u def=%u pos=%u crosses_call=%u phys=%u/%u spill=%u",
                                      (unsigned)func_idx, (unsigned)i, (unsigned)reg,
                                      (unsigned)v, (unsigned)ir->values[v].flags,
                                      (unsigned)scratch->intervals[v].width,
                                      (unsigned)scratch->intervals[v].first,
-                                     (unsigned)scratch->intervals[v].last);
+                                     (unsigned)scratch->intervals[v].last,
+                                      (unsigned)ir->values[v].def_insn, (unsigned)pos,
+                                      (unsigned)scratch->crosses_call[v],
+                                      (unsigned)scratch->physical_map[v],
+                                      (unsigned)scratch->physical_hi[v],
+                                      (unsigned)scratch->spill_slots[v]);
                     }
                     if (legacy_insn->decoded.opcode == 0x55u && reg == 2u) {
                         ESP_LOGI(TAG, "[SSA-LIVE-WIDTH] insn=%u reg=%u value=%u flags=0x%02x interval_width=%u range=%u..%u pos=%u",
