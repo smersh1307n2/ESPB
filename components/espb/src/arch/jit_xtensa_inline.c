@@ -4612,8 +4612,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             legacy_insn->call_index != 0xFFu || legacy_insn->barrier;
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
-            if (scratch->intervals[v].first < pos &&
-                scratch->intervals[v].last > pos) {
+            /*
+             * A value whose first use is at the barrier can still be live
+             * through it. Exclude only a value defined by this instruction
+             * (notably a CALL result); include pre-existing values with
+             * first == pos so they are assigned a call-preserved GPR or spill.
+             */
+            if (scratch->intervals[v].first <= pos &&
+                scratch->intervals[v].last > pos &&
+                ir->values[v].def_insn != i) {
                 if (branch) scratch->crosses_branch[v] = 1u;
                 if (call_or_barrier) scratch->crosses_call[v] = 1u;
             }
@@ -5574,8 +5581,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (!valid) break;
 
             for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
-                if (scratch->intervals[v].first < pos &&
-                    scratch->intervals[v].last > pos) {
+                if (scratch->intervals[v].first <= pos &&
+                    scratch->intervals[v].last > pos &&
+                    ir->values[v].def_insn != i) {
                     const uint8_t reg = scratch->value_reg[v];
                     if (reg >= register_count || reg >= 64u) {
                         if (out_failure_detail)
@@ -6465,8 +6473,9 @@ static bool xtensa_try_ssa_allocate_map(
                 const XtensaNoSpillInsn *in = &legacy->insns[index];
                 const bool branch = in->decoded.branch_kind != 0u;
                 for (uint16_t v = 0; v < value_count; ++v) {
-                    if (scratch->intervals[v].first < pos &&
-                        scratch->intervals[v].last > pos) {
+                    if (scratch->intervals[v].first <= pos &&
+                        scratch->intervals[v].last > pos &&
+                        ir.values[v].def_insn != index) {
                         if (in->call_index != 0xFFu || in->barrier)
                             scratch->crosses_call[v] = 1u;
                         if (branch) scratch->crosses_branch[v] = 1u;
