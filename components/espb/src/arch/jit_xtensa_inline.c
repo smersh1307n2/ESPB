@@ -15925,6 +15925,39 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
         }
 
+        /*
+         * Value is an eight-byte union. Every 32-bit result must have a zero
+         * upper word, including results kept entirely in physical registers.
+         * Do this from explicit SSA result metadata so vregs above the legacy
+         * low-eight mask receive the same invariant as spilled definitions.
+         */
+        if (xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_current_valid && !ctx.error) {
+            const uint8_t result_index =
+                xtensa_nospill_map->ssa_current_index;
+            const size_t result_map_off =
+                (size_t)result_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                XTENSA_SSA_INSN_RESULT_OFFSET;
+            for (uint8_t ri = 0;
+                 ri < xtensa_nospill_map->ssa_insn_result_count[result_index];
+                 ++ri) {
+                if (xtensa_nospill_map->ssa_insn_result_widths[
+                        result_index][ri] != 32u)
+                    continue;
+                const uint8_t rd =
+                    xtensa_nospill_map->ssa_insn_result_regs[result_index][ri];
+                if (rd >= 64u) continue;
+                const uint8_t result_hi =
+                    xtensa_nospill_map->ssa_insn_phys_maps[
+                        result_map_off + (size_t)ri * 2u + 1u];
+                emit_movi_n(&ctx, 2u, 0u);
+                emit_s32i(&ctx, 2u, 6u, (uint16_t)(rd * 8u + 4u));
+                if (result_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                    result_hi != 2u)
+                    emit_movi_n(&ctx, result_hi, 0u);
+            }
+        }
+
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill &&
             !ctx.error) {
             /*
