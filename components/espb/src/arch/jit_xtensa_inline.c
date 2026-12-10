@@ -15476,10 +15476,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (off16 >= -128 && off16 <= 127) {
                         emit_addi(&ctx, 8, 8, (int8_t)off16);
                     } else {
-                        // FIX: save base address before loading offset
+                        // Preserve the base and keep ADD.N operands in a8-a15.
                         emit_mov_n(&ctx, 7, 8);  // a7 = base address
                         emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_add_n(&ctx, 8, 7, 8);  // a8 = base + offset
+                        emit_mov_n(&ctx, 10, 8); // offset -> a10
+                        emit_mov_n(&ctx, 8, 7);  // base -> a8
+                        emit_add_n(&ctx, 8, 8, 10);
                     }
                 }
 
