@@ -5296,9 +5296,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * join). Use that identity directly instead of reconstructing it
              * from bytecode-register definitions and dominators.
              */
-            const EspbJitIRInsn *end_ir = &ir.insns[i];
+            const EspbJitIRInsn *end_ir = &ir->insns[i];
             if (end_ir->operand_count == 1u &&
-                end_ir->operand[0] < ir.value_count) {
+                end_ir->operand[0] < ir->value_count) {
                 return_value = end_ir->operand[0];
             }
             /*
@@ -5312,14 +5312,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  return_value == ESPB_JIT_IR_NO_VALUE; ++p) {
                 const uint16_t phi_value =
                     ir->phis[return_bb->first_phi + p].result;
-                if (phi_value < ir.value_count &&
+                if (phi_value < ir->value_count &&
                     scratch->value_reg[phi_value] == return_reg) {
                     return_value = phi_value;
                     break;
                 }
             }
             for (uint16_t v = 0;
-                 v < ir.value_count &&
+                 v < ir->value_count &&
                  return_value == ESPB_JIT_IR_NO_VALUE; ++v) {
                 if (scratch->value_reg[v] != return_reg) continue;
                 const uint16_t def_block = ir->values[v].def_block;
