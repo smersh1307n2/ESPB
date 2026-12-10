@@ -256,6 +256,15 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     
     // Вызываем JIT-скомпилированный код
     ESP_LOGD("espb_jit", "Calling JIT function at %p with instance=%p, v_regs=%p", jit_func, instance, v_regs);
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    static __thread uint32_t xtensa_entry_trace_count = 0;
+    if (xtensa_entry_trace_count < 16u) {
+        ++xtensa_entry_trace_count;
+        ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-CHECK] func=%u instance=%p v_regs=%p jit=%p argc=%u",
+                 (unsigned)func_idx, (void *)instance, (void *)v_regs,
+                 (void *)jit_func, (unsigned)num_args);
+    }
+#endif
     EspbInstance *previous_active_instance = s_active_jit_instance;
     Value *previous_active_vregs = s_active_jit_vregs;
     s_active_jit_instance = instance;
