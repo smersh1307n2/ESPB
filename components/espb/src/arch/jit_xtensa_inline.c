@@ -10738,9 +10738,30 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // Save v_regs pointer (a11) across windowed call.
                         // With CALLX8 window rotation, caller a6 becomes callee a14 (callee-saved), so it's safe.
                         
-                        // Arguments already in a8, a9; move to a10, a11
-                        emit_mov_n(&ctx, 10, 8);  // a10 = a8 (rs1)
-                        emit_mov_n(&ctx, 11, 9);  // a11 = a9 (rs2)
+                        /*
+                         * Legacy lowering expects its operands in a8/a9.
+                         * Under the per-value SSA allocator the reaching
+                         * definitions may live in any physical GPR, while
+                         * their compatibility vreg copies can be stale.
+                         * Stage the exact SSA operands into the helper scratch
+                         * registers before forming the windowed-call arguments.
+                         * a8 is reserved by the SSA pool at call boundaries,
+                         * so these two moves cannot destroy another live value.
+                         */
+                        if (xtensa_nospill_fastpath &&
+                            xtensa_nospill_map->ssa_current_valid) {
+                            const uint8_t p0 = xtensa_ssa_operand_phys(
+                                xtensa_nospill_map, 0u, false, rs1);
+                            const uint8_t p1 = xtensa_ssa_operand_phys(
+                                xtensa_nospill_map, 1u, false, rs2);
+                            if (p0 < 16u && p0 != 8u)
+                                emit_mov_n(&ctx, 8u, p0);
+                            if (p1 < 16u && p1 != 9u)
+                                emit_mov_n(&ctx, 9u, p1);
+                        }
+                        // Helper ABI arguments are passed in caller a10/a11.
+                        emit_mov_n(&ctx, 10, 8);  // a10 = dividend
+                        emit_mov_n(&ctx, 11, 9);  // a11 = divisor
                         
                         void* helper = NULL;
                         switch (op) {
