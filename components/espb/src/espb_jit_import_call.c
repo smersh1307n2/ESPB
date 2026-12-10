@@ -24,6 +24,8 @@
 #include "espb_runtime_ffi_types.h"
 #include "espb_runtime_ffi_pack.h"
 
+#include "esp_log.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -111,6 +113,15 @@ void espb_jit_call_import(EspbInstance *instance,
     
     if (num_args > 16) return;
 
+    ESP_LOGI("espb_jit_import",
+             "[SSA-IMPORT-PACK] import=%u args=%u fixed=%u variadic=%u"
+             " arg0=0x%016llx arg1=0x%016llx arg2=0x%016llx",
+             (unsigned)import_idx, (unsigned)num_args, (unsigned)nfixedargs,
+             (unsigned)has_variadic_info,
+             (unsigned long long)(num_args > 0 ? V_U64(v_regs[0]) : 0u),
+             (unsigned long long)(num_args > 1 ? V_U64(v_regs[1]) : 0u),
+             (unsigned long long)(num_args > 2 ? V_U64(v_regs[2]) : 0u));
+
     ffi_type *arg_types[16];
     void *arg_values[16];
 
@@ -172,6 +183,11 @@ void espb_jit_call_import(EspbInstance *instance,
                                arg_values,
                                ret_es,
                                v_regs);
+
+    ESP_LOGI("espb_jit_import",
+             "[SSA-IMPORT-RET] import=%u ret_type=%u v_regs0=0x%016llx",
+             (unsigned)import_idx, (unsigned)ret_es,
+             (unsigned long long)V_U64(v_regs[0]));
 
 #if ESPB_JIT_DEBUG
     printf("[jit] CALL_IMPORT: ffi_call returned\n");
