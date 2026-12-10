@@ -11790,45 +11790,59 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
                     const uint8_t p2_hi =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
-                    if (func_idx <= 3u && xtensa_nospill_map->ssa_current_index < 32u) {
-                        ESP_LOGI(TAG, "[SSA-ADD64-MAP] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
-                                 (unsigned)func_idx, (unsigned)last_off,
-                                 (unsigned)xtensa_nospill_map->ssa_current_index,
-                                 (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
-                                 (unsigned)pd_lo, (unsigned)pd_hi,
-                                 (unsigned)p1_lo, (unsigned)p1_hi,
-                                 (unsigned)p2_lo, (unsigned)p2_hi);
-                    }
-                    // Keep the original first low word for carry detection.
-                    // A scratch copy is needed only when the destination aliases it.
-                    uint8_t carry_src = p1_lo;
-                    if (pd_lo == p1_lo) {
-                        emit_or(&ctx, 2, p1_lo, p1_lo); /* or a2,p1_lo,p1_lo */
-                        carry_src = 2;
-                    }
-                    emit_add_n(&ctx, pd_lo, p1_lo, p2_lo);
-                    emit_add_n(&ctx, pd_hi, p1_hi, p2_hi);
-                    const uint32_t before_branch = (uint32_t)ctx.offset;
-                    const bool error_before_branch = ctx.error;
-                    const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, carry_src);
-                    const uint32_t after_branch = (uint32_t)ctx.offset;
-                    const bool error_after_branch = ctx.error;
-                    emit_addi(&ctx, pd_hi, pd_hi, 1);
-                    const uint32_t after_carry = no_carry + 6u;
-                    if (ctx.offset != after_carry) {
-                        ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u before=%u after_branch=%u offset=%u expected=%u err=%u/%u fill=%u cap=%u regs=%u,%u,%u",
-                                 (unsigned)no_carry, (unsigned)before_branch,
-                                 (unsigned)after_branch, (unsigned)ctx.offset,
-                                 (unsigned)after_carry, (unsigned)error_before_branch,
-                                 (unsigned)error_after_branch, (unsigned)ctx.word_fill,
-                                 (unsigned)ctx.capacity, (unsigned)pd_lo,
-                                 (unsigned)pd_hi, (unsigned)carry_src);
-                        ctx.error = true;
+                    /*
+                     * ADD.N is restricted to a8-a15. The allocator also uses
+                     * a3-a7, so only use this inline carry sequence when every
+                     * half-word is encodable by ADD.N. Otherwise the existing
+                     * helper bridge below materializes exact SSA operands in
+                     * Value[] and calls the ABI-safe I64 add helper.
+                     */
+                    if (pd_lo >= 8u && pd_lo <= 15u &&
+                        pd_hi >= 8u && pd_hi <= 15u &&
+                        p1_lo >= 8u && p1_lo <= 15u &&
+                        p1_hi >= 8u && p1_hi <= 15u &&
+                        p2_lo >= 8u && p2_lo <= 15u &&
+                        p2_hi >= 8u && p2_hi <= 15u) {
+                        if (func_idx <= 3u && xtensa_nospill_map->ssa_current_index < 32u) {
+                            ESP_LOGI(TAG, "[SSA-ADD64-MAP] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
+                                     (unsigned)func_idx, (unsigned)last_off,
+                                     (unsigned)xtensa_nospill_map->ssa_current_index,
+                                     (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
+                                     (unsigned)pd_lo, (unsigned)pd_hi,
+                                     (unsigned)p1_lo, (unsigned)p1_hi,
+                                     (unsigned)p2_lo, (unsigned)p2_hi);
+                        }
+                        // Keep the original first low word for carry detection.
+                        // A scratch copy is needed only when the destination aliases it.
+                        uint8_t carry_src = p1_lo;
+                        if (pd_lo == p1_lo) {
+                            emit_or(&ctx, 2, p1_lo, p1_lo); /* or a2,p1_lo,p1_lo */
+                            carry_src = 2;
+                        }
+                        emit_add_n(&ctx, pd_lo, p1_lo, p2_lo);
+                        emit_add_n(&ctx, pd_hi, p1_hi, p2_hi);
+                        const uint32_t before_branch = (uint32_t)ctx.offset;
+                        const bool error_before_branch = ctx.error;
+                        const uint32_t no_carry = emit_bgeu_placeholder(&ctx, pd_lo, carry_src);
+                        const uint32_t after_branch = (uint32_t)ctx.offset;
+                        const bool error_after_branch = ctx.error;
+                        emit_addi(&ctx, pd_hi, pd_hi, 1);
+                        const uint32_t after_carry = no_carry + 6u;
+                        if (ctx.offset != after_carry) {
+                            ESP_LOGE(TAG, "ADD.I64 carry emission mismatch branch=%u before=%u after_branch=%u offset=%u expected=%u err=%u/%u fill=%u cap=%u regs=%u,%u,%u",
+                                     (unsigned)no_carry, (unsigned)before_branch,
+                                     (unsigned)after_branch, (unsigned)ctx.offset,
+                                     (unsigned)after_carry, (unsigned)error_before_branch,
+                                     (unsigned)error_after_branch, (unsigned)ctx.word_fill,
+                                     (unsigned)ctx.capacity, (unsigned)pd_lo,
+                                     (unsigned)pd_hi, (unsigned)carry_src);
+                            ctx.error = true;
+                            break;
+                        }
+                        emit_flush_words(&ctx);
+                        patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
                         break;
                     }
-                    emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
-                    break;
                 }
 
                 // NOT.I64 operates on the SSA pair directly; a9 is the
