@@ -4143,6 +4143,12 @@ static void xtensa_ssa_result_stage_out(
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
         if (r >= 64u) continue;
 
+        ESP_LOGI(TAG, "[SSA-RESULT-STAGE-OUT] idx=%u vreg=%u phys=a%u/%u slot=%u",
+                 (unsigned)index, (unsigned)r,
+                 (unsigned)map->ssa_insn_phys_maps[result_off + (size_t)ri * 2u],
+                 (unsigned)map->ssa_insn_phys_maps[result_off + (size_t)ri * 2u + 1u],
+                 (unsigned)map->ssa_insn_result_spills[index][ri]);
+
         const uint8_t width = map->ssa_insn_result_widths[index][ri];
         const uint8_t phys_lo = result_map[(size_t)ri * 2u];
         const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
@@ -17706,7 +17712,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     /* TEMP DIAGNOSTIC: dump the native code emitted around the crashing
        0xFC mem.fill site (bc 340-400) so the emitted instruction stream can
        be decoded offline against the SSA save/reload logs. */
-    if (ctx.offset > 5000u) {
+    if (ctx.offset > 3000u) {
         for (size_t dbg_bc = 340u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
             if (bc_to_native[dbg_bc] != XTENSA_BC_UNSET)
                 ESP_LOGI(TAG, "[JIT-ASM-MAP] bc=%u native=%u",
