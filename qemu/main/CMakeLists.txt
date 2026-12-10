@@ -144,6 +144,7 @@ set(ESPB_NATIVE_SOURCE_TESTS
     "${ESPB_REPO_ROOT}/tests/jit_bench/07_fibonacci.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/08_register_pressure.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/09_i64_register_pressure.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/10_i64_call_live_through.c"
 )
 
 idf_component_register(
@@ -207,4 +208,9 @@ set_source_files_properties(
 set_source_files_properties(
     "${ESPB_REPO_ROOT}/tests/jit_bench/09_i64_register_pressure.c"
     PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_i64_register_pressure"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/10_i64_call_live_through.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_i64_call_live_through"
 )
