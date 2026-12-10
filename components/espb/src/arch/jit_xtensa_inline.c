@@ -4607,19 +4607,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             (scratch->block_positions[block] + 1u +
              (uint32_t)(i - bb->first_insn)) * 2u;
         const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
+        const uint8_t opcode = legacy_insn->decoded.opcode;
         const bool branch = legacy_insn->decoded.branch_kind != 0u;
-        bool call_or_barrier = legacy_insn->barrier != 0u;
         /*
-         * CALL sites are recorded in the per-function map. The legacy
-         * decoder's call_index is not guaranteed to be populated for every
-         * native SSA decode, so use the authoritative offset table here too.
+         * Determine call clobbers from the decoded opcode itself. The call-site
+         * table is finalized after this interval pass, so consulting it here
+         * can miss CALL/CALL_IMPORT and leave live-through values in a10-a15.
          */
-        for (uint8_t ci = 0; ci < map->call_count; ++ci) {
-            if (map->calls[ci].offset == legacy_insn->offset) {
-                call_or_barrier = true;
-                break;
-            }
-        }
+        const bool call_or_barrier =
+            opcode == 0x09u || opcode == 0x0Au || legacy_insn->barrier;
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
@@ -6491,7 +6487,8 @@ static bool xtensa_try_ssa_allocate_map(
                     if (scratch->intervals[v].first <= pos &&
                         scratch->intervals[v].last > pos &&
                         ir.values[v].def_insn != index) {
-                        if (in->call_index != 0xFFu || in->barrier)
+                        const uint8_t opcode = in->decoded.opcode;
+                        if (opcode == 0x09u || opcode == 0x0Au || in->barrier)
                             scratch->crosses_call[v] = 1u;
                         if (branch) scratch->crosses_branch[v] = 1u;
                     }
