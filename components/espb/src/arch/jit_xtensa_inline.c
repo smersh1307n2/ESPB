@@ -1609,6 +1609,9 @@ static inline void emit_flush_words(XtensaJitContext* ctx);
 static inline void emit_u8(XtensaJitContext* ctx, uint8_t byte) {
     if (ctx->error) return;
     if (ctx->offset >= ctx->capacity) {
+        ESP_LOGE(TAG, "[JIT-CODE-BUFFER-OVERFLOW] bc=%u native=%u capacity=%u",
+                 (unsigned)ctx->current_bc_off, (unsigned)ctx->offset,
+                 (unsigned)ctx->capacity);
         ctx->error = true;
         return;
     }
