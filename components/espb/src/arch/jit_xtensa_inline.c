@@ -4616,6 +4616,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          */
         const bool call_or_barrier =
             opcode == 0x09u || opcode == 0x0Au || legacy_insn->barrier;
+        if (opcode == 0x09u || opcode == 0x0Au) {
+            ESP_LOGI(TAG, "[SSA-CALL-CLASSIFY] func=%u insn=%u off=%u opcode=%02x call=%u call_index=%u barrier=%u count=%u",
+                     (unsigned)func_idx, (unsigned)i, (unsigned)legacy_insn->offset,
+                     (unsigned)opcode, (unsigned)call_or_barrier,
+                     (unsigned)legacy_insn->call_index, (unsigned)legacy_insn->barrier,
+                     (unsigned)map->call_count);
+        }
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
