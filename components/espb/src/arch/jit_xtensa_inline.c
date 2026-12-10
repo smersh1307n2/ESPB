@@ -8976,7 +8976,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * context/callee-save slots and out of SSA spill slots.
      */
     const uint16_t xtensa_jit_frame_size =
-        xtensa_nospill_fastpath ? xtensa_nospill_map->ssa_frame_size : 80u;
+        (xtensa_nospill_fastpath && xtensa_nospill_has_full_ssa_map &&
+         xtensa_nospill_map->ssa_frame_size >= 80u)
+            ? xtensa_nospill_map->ssa_frame_size : 80u;
     emit_entry(&ctx, 1, xtensa_jit_frame_size);
 
     // Pre-seed literal pool with common helper addresses to avoid frequent flushes
