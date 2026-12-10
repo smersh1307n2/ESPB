@@ -3851,6 +3851,61 @@ static void xtensa_ssa_result_stage_out(
 }
 
 /*
+ * A Value[] helper reads its operands from the legacy vreg array. Before
+ * crossing that boundary, publish the exact reaching SSA generation (which
+ * may be in a physical register or an SSA spill slot) into the operand vreg.
+ */
+static void xtensa_ssa_operand_stage_in(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map,
+    uint8_t index, uint8_t operand_index)
+{
+    if (!ctx || !map || !map->ssa_insn_phys_maps ||
+        index >= map->ssa_insn_count ||
+        operand_index >= map->ssa_insn_operand_count[index]) {
+        if (ctx) ctx->error = true;
+        return;
+    }
+
+    const uint8_t reg = map->ssa_insn_operand_regs[index][operand_index];
+    const uint8_t width = map->ssa_insn_operand_widths[index][operand_index];
+    if (reg >= 64u || (width != 32u && width != 64u)) {
+        ctx->error = true;
+        return;
+    }
+
+    const uint16_t slot = map->ssa_insn_operand_spills[index][operand_index];
+    const size_t map_off = (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+        XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)operand_index * 2u;
+    const uint8_t phys_lo = map->ssa_insn_phys_maps[map_off];
+    const uint8_t phys_hi = map->ssa_insn_phys_maps[map_off + 1u];
+
+    if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+        const uint16_t spill_off = (uint16_t)(64u + slot * 8u);
+        emit_l32i(ctx, 2u, 1u, spill_off);
+    } else if (phys_lo < 16u) {
+        if (phys_lo != 2u) emit_mov_n(ctx, 2u, phys_lo);
+    } else {
+        ctx->error = true;
+        return;
+    }
+    emit_s32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
+
+    if (width == 64u) {
+        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            emit_l32i(ctx, 2u, 1u, (uint16_t)(64u + slot * 8u + 4u));
+        } else if (phys_hi < 16u) {
+            if (phys_hi != 2u) emit_mov_n(ctx, 2u, phys_hi);
+        } else {
+            ctx->error = true;
+            return;
+        }
+    } else {
+        emit_movi_n(ctx, 2u, 0u);
+    }
+    emit_s32i(ctx, 2u, 6u, (uint16_t)(reg * 8u + 4u));
+}
+
+/*
  * Materialize one exact SSA I32 operand for a branch/compare sequence.
  * A spilled value comes from its own frame slot; a resident value comes
  * from the per-instruction physical map, never from the merged vreg map.
@@ -12385,6 +12440,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (ctx.error) break;
 
+                /*
+                 * The helper consumes Value[r1], not an SSA register. The
+                 * generic barrier save mask can omit high vregs and must not
+                 * be treated as an operand-materialization guarantee.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
 
                 // a10 = v_regs
                 emit_l32i(&ctx, 10, 1, 36);
