@@ -3747,6 +3747,12 @@ static inline uint8_t xtensa_ssa_operand_phys(
             const size_t offset = (size_t)index *
                 XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_OPERAND_OFFSET +
                 (size_t)operand * 2u + (high ? 1u : 0u);
+            if (map->ssa_insn_operand_regs[index][operand] != vreg) {
+                ESP_LOGE(TAG, "[SSA-PHYS-MISMATCH] kind=operand idx=%u operand=%u asked_vreg=%u map_vreg=%u phys=a%u",
+                         (unsigned)index, (unsigned)operand, (unsigned)vreg,
+                         (unsigned)map->ssa_insn_operand_regs[index][operand],
+                         (unsigned)map->ssa_insn_phys_maps[offset]);
+            }
             /* NO_PHYS for a described operand is an intentional spill or an
              * allocator rejection; never substitute another SSA generation. */
             return map->ssa_insn_phys_maps[offset];
@@ -3826,6 +3832,12 @@ static inline uint8_t xtensa_ssa_result_phys(
             const size_t offset = (size_t)index *
                 XTENSA_SSA_INSN_MAP_STRIDE + XTENSA_SSA_INSN_RESULT_OFFSET +
                 (size_t)result * 2u + (high ? 1u : 0u);
+            if (map->ssa_insn_result_regs[index][result] != vreg) {
+                ESP_LOGE(TAG, "[SSA-PHYS-MISMATCH] kind=result idx=%u result=%u asked_vreg=%u map_vreg=%u phys=a%u",
+                         (unsigned)index, (unsigned)result, (unsigned)vreg,
+                         (unsigned)map->ssa_insn_result_regs[index][result],
+                         (unsigned)map->ssa_insn_phys_maps[offset]);
+            }
             /* A described spilled definition stays NO_PHYS; it cannot inherit
              * the previous generation's bytecode-register assignment. */
             return map->ssa_insn_phys_maps[offset];
@@ -4455,6 +4467,9 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
+            ESP_LOGI(TAG, "[SSA-BAR-SAVE] idx=%u vreg=%u exact=%u phys=a%u/%u slot=%u",
+                     (unsigned)index, (unsigned)r, (unsigned)exact_operand,
+                     (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
         }
     }
 }
@@ -4605,6 +4620,11 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 ctx->error = true;
                 return;
             }
+            ESP_LOGI(TAG, "[SSA-BAR-RELOAD] bar=%u next=%u vreg=%u exact_op=%u exact_res=%u phys=a%u/%u slot=%u",
+                     (unsigned)barrier_index, (unsigned)reload_index,
+                     (unsigned)r, (unsigned)exact_next_operand,
+                     (unsigned)exact_result,
+                     (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
             emit_l32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
                 if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
@@ -9629,11 +9649,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_has_calls)
             ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL call-aware sites=%u barriers=%u",
                      (unsigned)xtensa_nospill_map->call_count, (unsigned)xtensa_nospill_map->barrier_count);
-        if (func_idx <= 6u && xtensa_nospill_map->ssa_insn_count <= 64u &&
-            xtensa_nospill_map->ssa_insn_phys_maps) {
+        if (func_idx <= 6u && xtensa_nospill_map->ssa_insn_phys_maps &&
+            xtensa_nospill_map->ssa_insn_count <= 192u) {
             for (uint16_t di = 0; di < xtensa_nospill_map->ssa_insn_count; ++di) {
+                if (xtensa_nospill_map->ssa_insn_count > 64u &&
+                    !(func_idx == 4u && di >= 70u && di <= 84u))
+                    continue;
                 const size_t doff = (size_t)di * XTENSA_SSA_INSN_MAP_STRIDE;
-                ESP_LOGI(TAG, "[SSA-DUMP] func=%u insn=%u bc=%u op0=%u/%u s0=%u op1=%u/%u s1=%u res0=%u/%u rs0=%u rw0=%u spill=%u save=0x%llx rl64=0x%llx",
+                ESP_LOGI(TAG, "[SSA-DUMP] func=%u insn=%u bc=%u op0=%u/%u s0=%u op1=%u/%u s1=%u res0=%u/%u rh0=%u rs0=%u rw0=%u spill=%u save=0x%llx reload=0x%llx rl64=0x%llx",
                          (unsigned)func_idx, (unsigned)di,
                          (unsigned)xtensa_nospill_map->ssa_insn_offsets[di],
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[di][0],
@@ -9647,10 +9670,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          (unsigned)xtensa_nospill_map->ssa_insn_result_regs[di][0],
                          (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
                              doff + XTENSA_SSA_INSN_RESULT_OFFSET],
+                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
+                             doff + XTENSA_SSA_INSN_RESULT_OFFSET + 1u],
                          (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][0],
                          (unsigned)xtensa_nospill_map->ssa_insn_result_widths[di][0],
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
                          (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[di],
+                         (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_mask[di],
                          (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_i64_mask[di]);
             }
         }
