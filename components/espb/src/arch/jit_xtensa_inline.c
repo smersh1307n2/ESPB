@@ -10770,7 +10770,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_mov_n(&ctx, pd, 8u);
                     }
                     XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
-                    if (rd < 8u &&
+                    if (xtensa_nospill_fastpath &&
+                        xtensa_nospill_map != NULL && rd < 8u &&
                         (xtensa_nospill_map->high_clear_mask &
                          (uint8_t)(1u << rd))) {
                         emit_movi_n(&ctx, 2u, 0);
