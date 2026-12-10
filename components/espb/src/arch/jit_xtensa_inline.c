@@ -16743,20 +16743,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     /* Capture the internal result before restoring a12-a15: NO_SPILL may
        allocate v0 in any of those registers. */
     if (xtensa_internal_abi && xtensa_internal_num_returns > 0) {
-        const uint8_t return_lo = xtensa_ssa_vreg_phys(
-            xtensa_nospill_map, false, 0u);
-        const uint8_t return_hi = xtensa_ssa_vreg_phys(
-            xtensa_nospill_map, true, 0u);
-        if (return_lo == ESPB_XTENSA_SSA_NO_PHYS) {
-            ctx.error = true;
-        } else {
-            emit_mov_n(&ctx, 2, return_lo);
-            /* The internal ABI returns a full Value pair; zero a3 for I32. */
-            if (return_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_mov_n(&ctx, 3, return_hi);
-            else
-                emit_movi_n(&ctx, 3, 0);
-        }
+        /*
+         * Every END has already published its exact reaching v0 SSA operand
+         * into the private Value[0] scratch at a6. Read that stable ABI slot
+         * here instead of using the compatibility per-vreg map, which can
+         * name an older generation after v0 has been redefined.
+         */
+        emit_l32i(&ctx, 2u, 6u, 0u);
+        /* The internal ABI returns a full Value pair; zero a3 for I32. */
+        if (function_return_width == 64u)
+            emit_l32i(&ctx, 3u, 6u, 4u);
+        else
+            emit_movi_n(&ctx, 3u, 0u);
     }
     /* Restore exactly the callee-save registers stored by this entry. */
     if (xtensa_callee_save_mask & 0x01u) emit_l32i(&ctx, 12, 1, 40);
