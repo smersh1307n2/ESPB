@@ -9534,10 +9534,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
+            const uint8_t ssa_barrier_index =
+                xtensa_nospill_map->ssa_current_index;
+            const uint64_t ssa_barrier_save =
+                xtensa_nospill_map->ssa_insn_barrier_save_mask[ssa_barrier_index];
+            const uint64_t ssa_barrier_reload =
+                xtensa_nospill_map->ssa_insn_barrier_reload_mask[ssa_barrier_index];
+            /*
+             * The full per-instruction SSA map is authoritative for helper
+             * boundaries. The legacy opcode-offset list is only a fallback
+             * audit and may not classify every CALL_IMPORT family member.
+             * If SSA has live values crossing this instruction, force both
+             * save and post-call reload even when the legacy list omitted it.
+             */
+            if (ssa_barrier_save != 0u || ssa_barrier_reload != 0u)
+                xtensa_nospill_barrier = true;
             xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
-                xtensa_nospill_map->ssa_insn_barrier_save_mask[
-                    xtensa_nospill_map->ssa_current_index] != 0u;
+                ssa_barrier_save != 0u;
+            if (func_idx == 0u && body->code_size > 500u &&
+                (op == 0x09u || op == 0x0Au)) {
+                ESP_LOGI(TAG, "[SSA-CALL-BARRIER-AUTH] bc=%u op=%02x save=0x%llx reload=0x%llx legacy=%u spill=%u",
+                         (unsigned)last_off, (unsigned)op,
+                         (unsigned long long)ssa_barrier_save,
+                         (unsigned long long)ssa_barrier_reload,
+                         (unsigned)xtensa_nospill_barrier,
+                         (unsigned)xtensa_nospill_map->ssa_current_spill);
+            }
             const bool trace_call_map = (func_idx == 1u &&
                 xtensa_nospill_map->call_count == 2u);
             const bool trace_bits = (func_idx >= 3u && func_idx <= 7u &&
