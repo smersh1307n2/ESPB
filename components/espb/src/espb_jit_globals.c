@@ -42,17 +42,25 @@ void espb_jit_ld_global_addr_xtensa_trace(EspbInstance* instance, uint16_t symbo
                                                uint8_t rd, uintptr_t caller_sp) {
 #ifdef ESP_PLATFORM
     static uint32_t trace_count = 0;
+    EspbInstance *slot_before = *(EspbInstance **)(caller_sp + 32u);
     if (trace_count < 32u) {
         ++trace_count;
         ESP_LOGI("espb_jit_globals",
-                 "[XTENSA-LDGA-CONTEXT] instance=%p caller_sp=%p symbol=%u vregs=%p rd=%u",
-                 (void *)instance, (void *)caller_sp, (unsigned)symbol_idx,
-                 (void *)v_regs, (unsigned)rd);
+                 "[XTENSA-LDGA-CONTEXT] instance=%p caller_sp=%p slot_before=%p symbol=%u vregs=%p rd=%u",
+                 (void *)instance, (void *)caller_sp, (void *)slot_before,
+                 (unsigned)symbol_idx, (void *)v_regs, (unsigned)rd);
+    }
+    espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_virtual_regs, rd);
+    EspbInstance *slot_after = *(EspbInstance **)(caller_sp + 32u);
+    if (trace_count <= 32u) {
+        ESP_LOGI("espb_jit_globals",
+                 "[XTENSA-LDGA-SLOT-AFTER] caller_sp=%p slot_after=%p symbol=%u",
+                 (void *)caller_sp, (void *)slot_after, (unsigned)symbol_idx);
     }
 #else
     (void)caller_sp;
-#endif
     espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_virtual_regs, rd);
+#endif
 }
 
 void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd) {
