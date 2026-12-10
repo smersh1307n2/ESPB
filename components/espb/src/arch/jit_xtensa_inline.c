@@ -7319,9 +7319,23 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x27: /* REMU.I32 */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
+                /*
+                 * These helper-backed opcodes still define a new I32 SSA
+                 * value. Without explicit result metadata the allocator keeps
+                 * the previous generation for rd, so the following native
+                 * instruction reads a stale physical value instead of the
+                 * helper result (notably signed division/remainder chains).
+                 */
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
                 in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
             case 0x30: /* ADD.I64 */
