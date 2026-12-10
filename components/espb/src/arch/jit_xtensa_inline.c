@@ -7360,7 +7360,15 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                if (op != 0x30 && (rd >= 8 || r1 >= 8 || r2 >= 8)) in->barrier = 1;
+                /*
+                 * ADD.I64 uses the inline ADD.N carry sequence only when all
+                 * assigned halves are in a8-a15. If allocation chooses a3-a7,
+                 * the emitter uses the Value[] helper bridge; mark the opcode
+                 * as a barrier so exact SSA operands/live-through values are
+                 * synchronized for that fallback.
+                 */
+                if (op == 0x30 || rd >= 8 || r1 >= 8 || r2 >= 8)
+                    in->barrier = 1u;
                 break;
             case 0x32: /* MUL.I64 */
             case 0x33: /* DIVS.I64 */
