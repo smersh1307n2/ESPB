@@ -7671,11 +7671,20 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
         case 0x80: case 0x81: case 0x82: case 0x83:  /* LOAD.I8/I16 */
         case 0x88: case 0x89:                        /* LOAD.PTR / LOAD.BOOL */
         case 0x92: case 0x93: case 0x94: case 0x95:  /* TRUNC */
+        case 0x97:                                   /* ZEXT.I8.I32: unconditional
+                                                        inline lowering, a8/a9 only
+                                                        (0x96 stays out: I16 type
+                                                        tag keeps it a barrier) */
         case 0x98: case 0x99:                        /* ZEXT */
         case 0x9B: case 0x9C: case 0x9D:             /* ZEXT/SEXT */
         case 0x9E: case 0x9F: case 0xA0: case 0xA1:  /* SEXT */
         case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
         case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9: /* CMP.I32 */
+        case 0xCA: case 0xCB:                        /* CMP.EQ/NE.I64: SSA fastpath
+                                                        plus an unconditional
+                                                        v_regs inline EQ/NE path;
+                                                        the helper bridge is only
+                                                        reachable for 0xCC-0xD3 */
             return true;
         default:
             return false;
