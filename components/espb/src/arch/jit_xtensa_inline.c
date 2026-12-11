@@ -16835,7 +16835,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t rptr = *pc++;
                         uint8_t rsize = *pc++;
-                        emit_l32i(&ctx, 10, 1, 32); // instance
                         if (xtensa_nospill_fastpath) {
                             static const char* const fc_tags[] = {
                                 "heap.realloc.ptr", "heap.realloc.size" };
@@ -16849,6 +16848,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rsize, 12);
                         }
 
+                        /* Load the instance only after the SSA arg loader ran:
+                           it may read a size value homed in a10, and loading
+                           a10 first would copy the instance into the size. */
+                        emit_l32i(&ctx, 10, 1, 32); // instance
                         emit_call_helper(&ctx, &litpool, (void*)&espb_heap_realloc);
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
