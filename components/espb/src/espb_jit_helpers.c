@@ -87,15 +87,3 @@ void espb_jit_alloca(EspbInstance *instance, Value *v_regs, uint8_t rd, uint8_t 
     // Backward-compatible wrapper
     espb_jit_alloca_ex(instance, v_regs, 256, rd, rs_size, align);
 }
-
-__attribute__((noinline))
-void espb_jit_memmove(void *dst, const void *src, uint32_t n)
-{
-    memmove(dst, src, n);
-}
-
-__attribute__((noinline))
-void espb_jit_memfill(void *dst, uint32_t c, uint32_t n)
-{
-    memset(dst, (int)c, n);
-}

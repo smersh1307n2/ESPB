@@ -16743,7 +16743,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_memfill);
+                        emit_call_helper(&ctx, &litpool, (void*)&memset);
                         break;
                     }
 
@@ -16766,7 +16766,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_memmove);
+                        emit_call_helper(&ctx, &litpool, (void*)&memmove);
                         break;
                     }
 
