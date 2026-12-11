@@ -4715,8 +4715,6 @@ static void xtensa_ssa_publish_call_result_spill(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t rd, uint8_t res_reg)
 {
     if (!ctx || ctx->error || !map || !map->ssa_current_valid ||
-        !map->ssa_insn_result_regs || !map->ssa_insn_result_spills ||
-        !map->ssa_insn_result_widths ||
         map->ssa_current_index >= map->ssa_insn_count) return;
     const uint8_t ci = map->ssa_current_index;
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[ci]; ++ri) {
