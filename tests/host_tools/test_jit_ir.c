@@ -99,12 +99,15 @@ int main(void)
         call_insns[2].opcode = 0x40u; /* inline immediate arithmetic */
         EspbJitIR call_ir = ir;
         call_ir.insns = call_insns;
+        /* Subslot positions: the call raised for block 1's first instruction
+           sits at (positions[1] + 1 + 0) * 2 = 6, between its operand reads
+           and its result definition, matching the subslot interval builder. */
         const uint32_t positions[] = {0u, 2u, 5u, 8u};
         const EspbJitIRLiveInterval ranges[] = {
-            {0u, 4u, 0u, 32u, 0u, 0u},
-            {3u, 4u, 0u, 32u, 0u, 0u},
-            {0u, 3u, 0u, 32u, 0u, 0u},
-            {0u, 5u, 0u, 64u, 0u, 0u}
+            {0u, 10u, 0u, 32u, 0u, 0u}, /* strictly spans the call */
+            {3u, 4u, 0u, 32u, 0u, 0u},  /* dies before the call */
+            {0u, 3u, 0u, 32u, 0u, 0u},  /* dead long before the call */
+            {0u, 8u, 0u, 64u, 0u, 0u}   /* spans the call, 64-bit */
         };
         uint8_t crosses[4] = {9u, 9u, 9u, 9u};
         assert(espb_jit_ir_mark_call_crossings(
