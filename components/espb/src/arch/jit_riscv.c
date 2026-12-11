@@ -1895,6 +1895,13 @@ static void emit_call_helper(JitContext* ctx, uintptr_t func_addr) {
     ctx->helper_call_count++;
 #endif
 
+#ifdef HOST_JIT_DEBUG
+    if (getenv("ESPB_JIT_TRACE_HELPERS")) {
+        fprintf(stderr, "[HELPER-CALL] func_off=%zu addr=%p\n",
+                ctx->offset, (void *)func_addr);
+    }
+#endif
+
     // Fast path: PC-relative auipc+jalr (2 instructions) if reachable.
     // Fallback: absolute lui+addi+jalr (3 instructions).
     uintptr_t call_pc = (uintptr_t)(ctx->buffer + ctx->offset);
@@ -2024,6 +2031,24 @@ static void emit_srai_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, uint8_t sha
     // SRAI rd, rs1, shamt: opcode=0010011, funct3=101, imm[11:5]=0100000
     uint32_t imm = (shamt & 0x1F);
     emit_instr(ctx, (0b0100000 << 25) | (imm << 20) | (rs1 << 15) | (0b101 << 12) | (rd << 7) | 0b0010011);
+}
+
+// SLL: Shift Left Logical (register)
+static void emit_sll_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, uint8_t rs2) {
+    // SLL rd, rs1, rs2: opcode=0110011, funct3=001, funct7=0000000
+    emit_instr(ctx, (0b0000000 << 25) | (rs2 << 20) | (rs1 << 15) | (0b001 << 12) | (rd << 7) | 0b0110011);
+}
+
+// SRL: Shift Right Logical (register)
+static void emit_srl_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, uint8_t rs2) {
+    // SRL rd, rs1, rs2: opcode=0110011, funct3=101, funct7=0000000
+    emit_instr(ctx, (0b0000000 << 25) | (rs2 << 20) | (rs1 << 15) | (0b101 << 12) | (rd << 7) | 0b0110011);
+}
+
+// SRA: Shift Right Arithmetic (register)
+static void emit_sra_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, uint8_t rs2) {
+    // SRA rd, rs1, rs2: opcode=0110011, funct3=101, funct7=0100000
+    emit_instr(ctx, (0b0100000 << 25) | (rs2 << 20) | (rs1 << 15) | (0b101 << 12) | (rd << 7) | 0b0110011);
 }
 
 // AND: Bitwise AND
@@ -2808,6 +2833,10 @@ static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
     switch (opcode) {
         case 0x0A: /* CALL: generic jit_call_espb_function helper */
         case 0x8F: /* ALLOCA: espb_jit_alloca_ex_return_regs helper */
+        case 0x33: case 0x34: /* DIVS/REMS.I64: division helpers */
+        case 0x36: case 0x37: /* DIVU/REMU.I64: division helpers */
+        case 0x53: case 0x54: /* DIVS/DIVU.I64.IMM8: division helpers */
+        case 0x55: case 0x56: /* REMS/REMU.I64.IMM8: division helpers */
             return true;
         default:
             return false;
@@ -2970,7 +2999,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
-            case 0x30: case 0x31: case 0x38: case 0x39: case 0x3A:
+            case 0x30: case 0x31: case 0x32: case 0x38: case 0x39: case 0x3A:
+            case 0x3B: case 0x3C: case 0x3D:
+            case 0x33: case 0x34: case 0x36: case 0x37:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
                     pc[1] > max_reg_used || pc[2] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
@@ -2983,6 +3014,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                /* DIV/REM lowerings route through 64-bit division helpers. */
+                if (op == 0x33u || op == 0x34u || op == 0x36u || op == 0x37u)
+                    sc->has_call = 1u;
                 break;
             case 0xCA: case 0xCB:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
@@ -3012,7 +3046,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
-            case 0x50: case 0x51: case 0x58:
+            case 0x50: case 0x51: case 0x52: case 0x58:
+            case 0x53: case 0x54: case 0x55: case 0x56:
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
@@ -3023,6 +3058,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->high_read_mask |= (UINT64_C(1) << r1);
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
+                /* DIV/REM lowerings route through 64-bit division helpers. */
+                if (op == 0x53u || op == 0x54u || op == 0x55u || op == 0x56u)
+                    sc->has_call = 1u;
                 break;
             case 0x80: case 0x81: case 0x82: case 0x83:
             case 0x84: case 0x88: case 0x89:
@@ -3962,6 +4000,206 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_commit_hi(ctx, sc, in->result, 6);
                     break;
                 }
+                case 0x32: { /* MUL.I64: hi = mulhu(lo,lo) + hi0*lo1 + hi1*lo0 */
+                    const bool op0_spill =
+                        (sc->physical_lo[in->operand[0]] == ESPB_RISCV_SSA_NO_PHYS);
+                    const bool op1_spill =
+                        (sc->physical_lo[in->operand[1]] == ESPB_RISCV_SSA_NO_PHYS);
+                    const bool res_spill =
+                        (sc->physical_lo[in->result] == ESPB_RISCV_SSA_NO_PHYS);
+                    /* When op0 is spilled, x5/x6 carry its lo/hi words for the
+                       spill branches below; physical sources skip the loads. */
+                    (void)ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    (void)ssa_read_hi(ctx, sc, in->operand[0], 6);
+                    if (!op0_spill && !op1_spill) {
+                        const uint8_t a_lo = sc->physical_lo[in->operand[0]];
+                        const uint8_t a_hi = sc->physical_hi[in->operand[0]];
+                        const uint8_t b_lo = sc->physical_lo[in->operand[1]];
+                        const uint8_t b_hi = sc->physical_hi[in->operand[1]];
+                        ssa_emit_m_ext(ctx, 3u, 7, a_lo, b_lo);   /* mulhu */
+                        ssa_emit_m_ext(ctx, 0u, 5, a_hi, b_lo);
+                        emit_add_phys(ctx, 7, 7, 5);
+                        ssa_emit_m_ext(ctx, 0u, 5, b_hi, a_lo);
+                        emit_add_phys(ctx, 7, 7, 5);
+                        ssa_emit_m_ext(ctx, 0u, 5, a_lo, b_lo);   /* lo */
+                        ssa_commit_lo(ctx, sc, in->result, 5);
+                        ssa_commit_hi(ctx, sc, in->result, 7);
+                    } else if (op0_spill && !op1_spill) {
+                        const uint8_t b_lo = sc->physical_lo[in->operand[1]];
+                        const uint8_t b_hi = sc->physical_hi[in->operand[1]];
+                        /* x5 = a_lo, x6 = a_hi (spill loads already emitted) */
+                        ssa_emit_m_ext(ctx, 3u, 7, 5, b_lo);      /* acc = mulhu(a_lo,b_lo) */
+                        ssa_emit_m_ext(ctx, 0u, 6, 6, b_lo);      /* a_hi*b_lo */
+                        emit_add_phys(ctx, 7, 7, 6);
+                        ssa_emit_m_ext(ctx, 0u, 6, b_hi, 5);      /* b_hi*a_lo */
+                        emit_add_phys(ctx, 7, 7, 6);
+                        ssa_emit_m_ext(ctx, 0u, 5, 5, b_lo);      /* lo */
+                        ssa_commit_lo(ctx, sc, in->result, 5);
+                        ssa_commit_hi(ctx, sc, in->result, 7);
+                    } else if (!op0_spill && op1_spill) {
+                        const uint8_t a_lo = sc->physical_lo[in->operand[0]];
+                        const uint8_t a_hi = sc->physical_hi[in->operand[0]];
+                        const uint8_t b_lo = ssa_read_lo(ctx, sc, in->operand[1], 7);
+                        ssa_emit_m_ext(ctx, 3u, 5, a_lo, b_lo);   /* acc in x5 */
+                        ssa_emit_m_ext(ctx, 0u, 6, a_hi, b_lo);
+                        emit_add_phys(ctx, 5, 5, 6);
+                        const uint8_t b_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                        ssa_emit_m_ext(ctx, 0u, 6, b_hi, a_lo);
+                        emit_add_phys(ctx, 5, 5, 6);
+                        ssa_emit_m_ext(ctx, 0u, 6, b_lo, a_lo);   /* lo in x6 */
+                        ssa_commit_lo(ctx, sc, in->result, 6);
+                        ssa_commit_hi(ctx, sc, in->result, 5);
+                    } else {
+                        /* Both operands spilled: x5/x6/x7 plus the result's own
+                           spill slot (never read before the final commit) or,
+                           when the result lives in physical registers, the hi
+                           destination register as accumulator. */
+                        const uint8_t b_lo = ssa_read_lo(ctx, sc, in->operand[1], 7);
+                        if (!res_spill) {
+                            const uint8_t acc = sc->physical_hi[in->result];
+                            ssa_emit_m_ext(ctx, 3u, acc, 5, b_lo);    /* acc = mulhu(a_lo,b_lo) */
+                            const uint8_t a_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                            ssa_emit_m_ext(ctx, 0u, 7, a_hi, b_lo);
+                            emit_add_phys(ctx, acc, acc, 7);
+                            const uint8_t b_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                            ssa_emit_m_ext(ctx, 0u, 7, b_hi, 5);
+                            emit_add_phys(ctx, acc, acc, 7);
+                            const uint8_t a_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            const uint8_t b_lo2 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            ssa_emit_m_ext(ctx, 0u, 5, a_lo, b_lo2);  /* lo */
+                            ssa_commit_lo(ctx, sc, in->result, 5);
+                            ssa_commit_hi(ctx, sc, in->result, acc);
+                        } else {
+                            const int16_t slot = (int16_t)(sc->spill_slots[in->result] * 8u);
+                            emit_sw_phys(ctx, b_lo, slot, 2);          /* save b_lo */
+                            ssa_emit_m_ext(ctx, 3u, 7, 5, 7);          /* acc = mulhu(a_lo,b_lo) */
+                            emit_sw_phys(ctx, 7, (int16_t)(slot + 4), 2);
+                            emit_lw_phys(ctx, 7, slot, 2);             /* b_lo */
+                            ssa_emit_m_ext(ctx, 0u, 7, 6, 7);          /* a_hi*b_lo */
+                            emit_lw_phys(ctx, 6, (int16_t)(slot + 4), 2);
+                            emit_add_phys(ctx, 7, 6, 7);               /* acc + term2 */
+                            const uint8_t b_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                            ssa_emit_m_ext(ctx, 0u, 6, b_hi, 5);       /* b_hi*a_lo */
+                            emit_add_phys(ctx, 7, 7, 6);
+                            emit_lw_phys(ctx, 6, slot, 2);             /* b_lo */
+                            ssa_emit_m_ext(ctx, 0u, 5, 5, 6);          /* lo */
+                            ssa_commit_lo(ctx, sc, in->result, 5);
+                            ssa_commit_hi(ctx, sc, in->result, 7);
+                        }
+                    }
+                    break;
+                }
+                case 0x33: case 0x34: case 0x36: case 0x37: { /* DIVS/REMS/DIVU/REMU.I64 via helpers */
+                    const uint8_t p0_lo = ssa_read_lo(ctx, sc, in->operand[0], 10);
+                    if (p0_lo != 10u) emit_addi_phys(ctx, 10, p0_lo, 0);
+                    const uint8_t p0_hi = ssa_read_hi(ctx, sc, in->operand[0], 11);
+                    if (p0_hi != 11u) emit_addi_phys(ctx, 11, p0_hi, 0);
+                    const uint8_t p1_lo = ssa_read_lo(ctx, sc, in->operand[1], 12);
+                    if (p1_lo != 12u) emit_addi_phys(ctx, 12, p1_lo, 0);
+                    const uint8_t p1_hi = ssa_read_hi(ctx, sc, in->operand[1], 13);
+                    if (p1_hi != 13u) emit_addi_phys(ctx, 13, p1_hi, 0);
+                    if (op == 0x33u) emit_call_helper(ctx, (uintptr_t)&jit_helper_divs64);
+                    else if (op == 0x34u) emit_call_helper(ctx, (uintptr_t)&jit_helper_rems64);
+                    else if (op == 0x36u) emit_call_helper(ctx, (uintptr_t)&jit_helper_divu64);
+                    else emit_call_helper(ctx, (uintptr_t)&jit_helper_remu64);
+                    ssa_commit_lo(ctx, sc, in->result, 10);
+                    ssa_commit_hi(ctx, sc, in->result, 11);
+                    break;
+                }
+                case 0x3B: case 0x3C: case 0x3D: { /* SHL/SHR/USHR.I64: shamt = lo(op1) & 63 */
+                    if (sc->physical_lo[in->operand[0]] == ESPB_RISCV_SSA_NO_PHYS) {
+                        const int16_t s0 = (int16_t)(sc->spill_slots[in->operand[0]] * 8u);
+                        emit_lw_phys(ctx, 5, s0, 2);
+                        emit_lw_phys(ctx, 6, (int16_t)(s0 + 4), 2);
+                    } else {
+                        emit_addi_phys(ctx, 5, sc->physical_lo[in->operand[0]], 0);
+                        emit_addi_phys(ctx, 6, sc->physical_hi[in->operand[0]], 0);
+                    }
+                    if (sc->physical_lo[in->operand[1]] == ESPB_RISCV_SSA_NO_PHYS) {
+                        emit_lw_phys(ctx, 7, (int16_t)(sc->spill_slots[in->operand[1]] * 8u), 2);
+                    } else {
+                        emit_addi_phys(ctx, 7, sc->physical_lo[in->operand[1]], 0);
+                    }
+                    ssa_emit_andi(ctx, 7, 7, 63);
+                    emit_addi_phys(ctx, 10, 0, 32);
+
+                    const uint32_t brz_off = (uint32_t)ctx->offset;
+                    emit_beq_phys(ctx, 7, 0, 0);            /* sh == 0 -> END */
+                    const uint32_t brlt_off = (uint32_t)ctx->offset;
+                    emit_bltu_phys(ctx, 7, 10, 0);          /* sh < 32 -> LT32 */
+                    const uint32_t breq_off = (uint32_t)ctx->offset;
+                    emit_beq_phys(ctx, 7, 10, 0);           /* sh == 32 -> EQ32 */
+
+                    /* GT32: sh > 32 */
+                    emit_sub_phys(ctx, 7, 7, 10);
+                    if (op == 0x3Bu) {
+                        emit_sll_phys(ctx, 6, 5, 7);        /* hi = lo << (sh-32) */
+                        emit_addi_phys(ctx, 5, 0, 0);       /* lo = 0 */
+                    } else if (op == 0x3Cu) {
+                        emit_sra_phys(ctx, 5, 6, 7);        /* lo = hi >>a (sh-32) */
+                        emit_srai_phys(ctx, 6, 6, 31u);     /* hi = sign */
+                    } else {
+                        emit_srl_phys(ctx, 5, 6, 7);        /* lo = hi >>l (sh-32) */
+                        emit_addi_phys(ctx, 6, 0, 0);       /* hi = 0 */
+                    }
+                    const uint32_t j1_off = (uint32_t)ctx->offset;
+                    emit_jal_phys(ctx, 0, 0);
+
+                    /* LT32: 0 < sh < 32 */
+                    if (op == 0x3Bu) {
+                        emit_sub_phys(ctx, 11, 10, 7);      /* 32 - sh */
+                        emit_srl_phys(ctx, 11, 5, 11);      /* carry = lo >> (32-sh) */
+                        emit_sll_phys(ctx, 6, 6, 7);        /* hi <<= sh */
+                        emit_or_phys(ctx, 6, 6, 11);
+                        emit_sll_phys(ctx, 5, 5, 7);        /* lo <<= sh */
+                    } else {
+                        emit_sub_phys(ctx, 11, 10, 7);      /* 32 - sh */
+                        emit_sll_phys(ctx, 11, 6, 11);      /* carry = hi << (32-sh) */
+                        emit_srl_phys(ctx, 5, 5, 7);        /* lo >>l sh */
+                        emit_or_phys(ctx, 5, 5, 11);
+                        if (op == 0x3Cu) emit_sra_phys(ctx, 6, 6, 7);
+                        else emit_srl_phys(ctx, 6, 6, 7);
+                    }
+                    const uint32_t j2_off = (uint32_t)ctx->offset;
+                    emit_jal_phys(ctx, 0, 0);
+
+                    /* EQ32: sh == 32 */
+                    if (op == 0x3Bu) {
+                        emit_addi_phys(ctx, 6, 5, 0);       /* hi = lo */
+                        emit_addi_phys(ctx, 5, 0, 0);       /* lo = 0 */
+                    } else if (op == 0x3Cu) {
+                        emit_srai_phys(ctx, 5, 6, 31u);
+                        emit_srai_phys(ctx, 6, 6, 31u);
+                    } else {
+                        emit_addi_phys(ctx, 5, 6, 0);       /* lo = hi */
+                        emit_addi_phys(ctx, 6, 0, 0);       /* hi = 0 */
+                    }
+
+                    const uint32_t lt32_off = j1_off + 4u;      /* LT32 entry */
+                    const uint32_t eq32_off = j2_off + 4u;      /* EQ32 entry */
+                    const uint32_t end_off = (uint32_t)ctx->offset;
+                    const int32_t brz_rel = (int32_t)(end_off - brz_off);
+                    const int32_t brlt_rel = (int32_t)(lt32_off - brlt_off);
+                    const int32_t breq_rel = (int32_t)(eq32_off - breq_off);
+                    if (brz_rel >= 4096 || brlt_rel >= 4096 || breq_rel >= 4096) {
+                        ok = false;
+                        break;
+                    }
+                    uint32_t ins = encode_branch_instr(0b000, 7, 0, (int16_t)brz_rel);
+                    memcpy(ctx->buffer + brz_off, &ins, sizeof(ins));
+                    ins = encode_branch_instr(0b110, 7, 10, (int16_t)brlt_rel);
+                    memcpy(ctx->buffer + brlt_off, &ins, sizeof(ins));
+                    ins = encode_branch_instr(0b000, 7, 10, (int16_t)breq_rel);
+                    memcpy(ctx->buffer + breq_off, &ins, sizeof(ins));
+                    ins = encode_jal_instr(0, (int32_t)(end_off - j1_off));
+                    memcpy(ctx->buffer + j1_off, &ins, sizeof(ins));
+                    ins = encode_jal_instr(0, (int32_t)(end_off - j2_off));
+                    memcpy(ctx->buffer + j2_off, &ins, sizeof(ins));
+
+                    ssa_commit_lo(ctx, sc, in->result, 5);
+                    ssa_commit_hi(ctx, sc, in->result, 6);
+                    break;
+                }
                 case 0x38: case 0x39: case 0x3A: {
                     const uint8_t p1_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     const uint8_t p2_lo = (in->operand[1] == in->operand[0]) ? p1_lo : ssa_read_lo(ctx, sc, in->operand[1], 6);
@@ -4026,6 +4264,60 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                     ssa_commit_lo(ctx, sc, in->result, 7);
                     ssa_commit_hi(ctx, sc, in->result, 6);
+                    break;
+                }
+                case 0x52: { /* MUL.I64.IMM8 */
+                    const int8_t simm = (int8_t)opc_bytes[3];
+                    const bool op0_spill =
+                        (sc->physical_lo[in->operand[0]] == ESPB_RISCV_SSA_NO_PHYS);
+                    if (op0_spill) {
+                        (void)ssa_read_lo(ctx, sc, in->operand[0], 5);  /* x5 = lo */
+                        emit_addi_phys(ctx, 6, 0, (int16_t)simm);       /* x6 = imm (sext) */
+                        ssa_emit_m_ext(ctx, 3u, 7, 5, 6);               /* acc = mulhu(lo, imm) */
+                        if (simm < 0) emit_sub_phys(ctx, 7, 7, 5);      /* acc += (-1)*lo */
+                        (void)ssa_read_hi(ctx, sc, in->operand[0], 5);  /* x5 = hi */
+                        ssa_emit_m_ext(ctx, 0u, 5, 5, 6);               /* hi * imm */
+                        emit_add_phys(ctx, 7, 7, 5);
+                        (void)ssa_read_lo(ctx, sc, in->operand[0], 5);  /* x5 = lo */
+                        ssa_emit_m_ext(ctx, 0u, 5, 5, 6);               /* lo * imm */
+                    } else {
+                        const uint8_t a_lo = sc->physical_lo[in->operand[0]];
+                        const uint8_t a_hi = sc->physical_hi[in->operand[0]];
+                        emit_addi_phys(ctx, 6, 0, (int16_t)simm);       /* x6 = imm (sext) */
+                        ssa_emit_m_ext(ctx, 3u, 7, a_lo, 6);            /* acc = mulhu(lo, imm) */
+                        if (simm < 0) emit_sub_phys(ctx, 7, 7, a_lo);   /* acc += (-1)*lo */
+                        ssa_emit_m_ext(ctx, 0u, 5, a_hi, 6);            /* hi * imm */
+                        emit_add_phys(ctx, 7, 7, 5);
+                        ssa_emit_m_ext(ctx, 0u, 5, a_lo, 6);            /* lo * imm */
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, 5);
+                    ssa_commit_hi(ctx, sc, in->result, 7);
+                    break;
+                }
+                case 0x53: case 0x54: case 0x55: case 0x56: { /* DIVS/DIVU/REMS/REMU.I64.IMM8 via helpers */
+                    const int8_t simm = (int8_t)opc_bytes[3];
+                    if (simm == 0) { /* legacy path raises the divide-by-zero error */
+                        ok = false;
+                        break;
+                    }
+                    const uint8_t p0_lo = ssa_read_lo(ctx, sc, in->operand[0], 10);
+                    if (p0_lo != 10u) emit_addi_phys(ctx, 10, p0_lo, 0);
+                    const uint8_t p0_hi = ssa_read_hi(ctx, sc, in->operand[0], 11);
+                    if (p0_hi != 11u) emit_addi_phys(ctx, 11, p0_hi, 0);
+                    if (op == 0x54u || op == 0x56u) {
+                        ssa_emit_li32(ctx, 12, (int32_t)(uint8_t)opc_bytes[3]); /* zext */
+                        emit_addi_phys(ctx, 13, 0, 0);
+                    } else {
+                        ssa_emit_li32(ctx, 12, (int32_t)simm); /* sext */
+                        if (simm < 0) emit_addi_phys(ctx, 13, 0, -1);
+                        else emit_addi_phys(ctx, 13, 0, 0);
+                    }
+                    if (op == 0x53u) emit_call_helper(ctx, (uintptr_t)&jit_helper_divs64);
+                    else if (op == 0x54u) emit_call_helper(ctx, (uintptr_t)&jit_helper_divu64);
+                    else if (op == 0x55u) emit_call_helper(ctx, (uintptr_t)&jit_helper_rems64);
+                    else emit_call_helper(ctx, (uintptr_t)&jit_helper_remu64);
+                    ssa_commit_lo(ctx, sc, in->result, 10);
+                    ssa_commit_hi(ctx, sc, in->result, 11);
                     break;
                 }
                 case 0x58: { /* SHRU.I64.IMM8 */

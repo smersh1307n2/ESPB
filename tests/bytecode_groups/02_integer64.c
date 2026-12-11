@@ -103,6 +103,15 @@ JIT_HOT static int32_t narrow_i64(int64_t value)
     return (int32_t)value;
 }
 
+/* Variable-shift I64 probe: the shift amount comes from a runtime value, so
+ * the SSA lowering must handle sh == 0, sh < 32, sh == 32, sh > 32 and
+ * sh == 63 paths of the register-form SHL/SHR/USHR emissions. */
+JIT_PROBE static uint64_t reg_shift_probe(int64_t a, uint64_t u, uint32_t s)
+{
+    uint64_t sh = (uint64_t)(s & 63u);
+    return (u << sh) ^ (u >> sh) ^ (uint64_t)(a >> sh);
+}
+
 JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 {
     volatile int64_t signed_value = -1000;
@@ -128,6 +137,12 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1112131415161718ull, 0x2122232425262728ull,
         0x5152535455565758ull, 3u);
 
+    uint64_t shift_sh0 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 0u);
+    uint64_t shift_sh31 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 31u);
+    uint64_t shift_sh32 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 32u);
+    uint64_t shift_sh33 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 33u);
+    uint64_t shift_sh63 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 63u);
+
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
              (register_probe == 9119519501662434067ull) &&
@@ -135,7 +150,12 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (spill_pressure == 0x5356555C5F5A5928ull) &&
              (spill_pressure_call == 0x8DFBEBB395A4E396ull) &&
              (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
-             ((unsigned_value >> 4) == 0x10000002ull);
+             ((unsigned_value >> 4) == 0x10000002ull) &&
+             (shift_sh0 == 0xFFFFFFFFFFFFFC18ull) &&
+             (shift_sh31 == 0x3B2A19087DB97530ull) &&
+             (shift_sh32 == 0x76543210FEDCBA98ull) &&
+             (shift_sh33 == 0xECA86421FF6E5D4Cull) &&
+             (shift_sh63 == 0x7FFFFFFFFFFFFFFFull);
 
     printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u shift=%u raw=%llu\n",
            (unsigned)(signed_result == 88),
@@ -149,6 +169,10 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
            (unsigned long long)unsigned_value);
     printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure);
+    printf("[ESPB_I64_SHIFTS] sh0=%llu sh31=%llu sh32=%llu sh33=%llu sh63=%llu\n",
+           (unsigned long long)shift_sh0, (unsigned long long)shift_sh31,
+           (unsigned long long)shift_sh32, (unsigned long long)shift_sh33,
+           (unsigned long long)shift_sh63);
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;
