@@ -70,11 +70,13 @@ Landed on `ESPB_WORK`:
 - `b6125453` Xtensa prologue/epilogue save only the callee-saved registers the plan can clobber (`call8_free_lowering` whitelist + reduced save mask).
 - `98ac4c27` call8-free whitelist extended with AND/OR/XOR.I64 and NOT.I64 (their only lowerings are unconditional inline paths; ADD/SUB.I64 reg forms stay out because their fallbacks clobber a12/a13 outside the plan).
 - `553bb837` remaining per-insn codegen logs (`SELECT-MAP`, `SSA-FC-BAR*`, `XTENSA-DIRECT/ABI-CALL`, `BC-TRACE`) compiled out.
+- `95f01aea` call8-free whitelist extended with ZEXT.I8.I32 and CMP.EQ/NE.I64 (unconditional inline lowerings; 0x96 stays barrier-marked because of the I16 type tag).
+- `08d1670a` + `16636c72` XOR.I64 barrier re-lift attempt and revert. With host tests, opcode translation and the ESP-IDF build green, the paired QEMU corpus hung instead of reporting a wrong value: a corrupted 64-bit XOR result feeding a loop bound presents as a non-terminating generated loop, not an assert. The barrier stays; re-enabling requires a call-boundary-safe provenance fix verified against the failing corpus module under a debugger.
 
 Open parity gaps, in priority order:
 
-1. Xtensa SSA primary gate is 192 instructions / 63 registers versus RISC-V 256 / 64. Raising it requires shrinking the fixed per-instruction map arrays (`XtensaSsaAnalysisScratch` is asserted to stay within 24 KiB); do not simply enlarge the arrays.
-2. Xtensa barrier coverage: SELECT and high-vreg edge cases still round-trip through `Value[]`; XOR.I64 is deliberately barrier-marked until its physical lowering is proven.
+1. Xtensa SSA primary gate is 192 instructions / 63 registers versus RISC-V 256 / 64. Raising it requires shrinking the fixed per-instruction map arrays (`XtensaSsaAnalysisScratch` is asserted to stay within 24 KiB); do not simply enlarge the arrays. The largest compaction target is `XtensaNoSpillMap`: ~14 KiB of inline per-instruction arrays, of which ~7.5 KiB are five u64 barrier masks stored for every instruction although barriers are rare; storing them per barrier ordinal instead would free the headroom needed for the gate raise.
+2. Xtensa barrier coverage: SELECT and high-vreg edge cases still round-trip through `Value[]`; XOR.I64 stays barrier-marked (see the `08d1670a`/`16636c72` attempt above).
 3. RISC-V CALL support (direct register-ABI calls exist on Xtensa only).
 4. Shared decoder/dataflow across backends (steps 2-4 below).
 
