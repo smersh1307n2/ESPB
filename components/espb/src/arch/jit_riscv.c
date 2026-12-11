@@ -3413,16 +3413,20 @@ static bool jit_riscv_try_compile_ssa_native(
 
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
     /*
-     * Functions with CALL keep two extra frame words: the v_regs base (t6/x31
-     * is caller-saved and clobbered by every helper/callee) and the instance
-     * pointer (the entry a0 is reused by the ABI for the return value).
+     * Functions with CALL keep three extra frame words: the v_regs base (t6/x31
+     * is caller-saved and clobbered by every helper/callee), the instance
+     * pointer (the entry a0 is reused by the ABI for the return value) and the
+     * original ra — the helper stub preserves only the return address into
+     * this function, so without a frame slot the epilogue would return into
+     * the middle of the body instead of the dispatcher.
      */
-    const uint16_t call_save_bytes = sc->has_call ? 8u : 0u;
+    const uint16_t call_save_bytes = sc->has_call ? 12u : 0u;
     const uint16_t raw_frame =
         (uint16_t)(spill_bytes + saved_count * 4u + call_save_bytes);
     const uint16_t total_frame_size = (uint16_t)((raw_frame + 15u) & ~15u);
     const int16_t call_vregs_off = (int16_t)(spill_bytes + saved_count * 4u);
     const int16_t call_inst_off = (int16_t)(call_vregs_off + 4);
+    const int16_t call_ra_off = (int16_t)(call_inst_off + 4);
     if (total_frame_size > 2047u) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
@@ -3462,6 +3466,7 @@ static bool jit_riscv_try_compile_ssa_native(
     }
     if (sc->has_call) {
         emit_sw_phys(ctx, 10, call_inst_off, 2); /* a0 = instance at entry */
+        emit_sw_phys(ctx, 1, call_ra_off, 2);    /* ra = return into dispatcher */
     }
 
     /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls). */
@@ -4293,6 +4298,9 @@ static bool jit_riscv_try_compile_ssa_native(
         const uint8_t idx_s = (uint8_t)(k - 1u);
         emit_lw_phys(ctx, saved_regs[idx_s], (int16_t)(spill_bytes + idx_s * 4u), 2);
     }
+    if (sc->has_call) {
+        emit_lw_phys(ctx, 1, call_ra_off, 2);
+    }
     if (total_frame_size != 0u) emit_addi_phys(ctx, 2, 2, (int16_t)total_frame_size);
     emit_jalr_phys(ctx, 0, 1, 0);
 
@@ -4881,7 +4889,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
             }
         }
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) && !defined(HOST_JIT_DEBUG)
         __asm__ volatile("fence.i" ::: "memory");
 #endif
         *out_code = exec_buffer;
@@ -10600,7 +10608,9 @@ divs_i64_general_case:
     // Это синхронизирует instruction cache с data cache
     // Теперь НЕ нужно делать fence.i при каждом вызове функции!
     #ifdef ESP_PLATFORM
+#if !defined(HOST_JIT_DEBUG)
     __asm__ volatile("fence.i" ::: "memory");
+#endif
     #endif
     
 #ifndef JIT_TRIM_EXEC_BUFFER
