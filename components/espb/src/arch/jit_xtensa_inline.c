@@ -4143,6 +4143,22 @@ static bool xtensa_ssa_native_spill_alu_exec(
     if (map->ssa_insn_result_count[index] < 1u ||
         map->ssa_insn_result_regs[index][0] != body->code[insn_offset + 1u] ||
         map->ssa_insn_result_widths[index][0] != 32u) return false;
+    /* Every read must be an explicit operand: the bridge stages those from
+     * their authoritative locations, and no implicit Value[] read remains
+     * that would need the pre-instruction publish. */
+    const uint16_t reads =
+        (uint16_t)(map->ssa_insn_read_lo[index] | map->ssa_insn_read_hi[index]);
+    for (uint8_t r = 0; r < 8u; ++r) {
+        const uint16_t bit = (uint16_t)(1u << r);
+        if (!(reads & bit)) continue;
+        bool explicit_operand = false;
+        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi)
+            if (map->ssa_insn_operand_regs[index][oi] == r) {
+                explicit_operand = true;
+                break;
+            }
+        if (!explicit_operand) return false;
+    }
     return true;
 }
 
@@ -10649,8 +10665,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              * flush it before importing the current SSA locations.
              */
             XTENSA_VCACHE_FLUSH();
-            xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
-                                      xtensa_nospill_map->ssa_current_index);
+            /*
+             * Instructions the exact-operand bridge executes fully in
+             * registers read every operand from its spill slot or physical
+             * register; no consumer sees the skipped Value[] publish, so
+             * only the vcache flush is needed for them.
+             */
+            if (!xtensa_ssa_native_spill_exec)
+                xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
+                                          xtensa_nospill_map->ssa_current_index);
         }
 
         if (xtensa_nospill_fastpath && op == 0xFCu &&
