@@ -4129,8 +4129,9 @@ static bool xtensa_ssa_native_spill_alu_exec(
         op == 0x28u || op == 0x29u || op == 0x2Au ||
         op == 0x2Bu || op == 0x2Cu || op == 0x2Du;
     const bool unary = op == 0x2Eu;
-    if (!triadic && !unary) return false;
-    const size_t operand_count = unary ? 1u : 2u;
+    const bool imm_add = op == 0x40u;
+    if (!triadic && !unary && !imm_add) return false;
+    const size_t operand_count = (unary || imm_add) ? 1u : 2u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
     if (map->ssa_insn_operand_count[index] < operand_count) return false;
@@ -4150,6 +4151,13 @@ static bool xtensa_ssa_native_spill_alu_exec(
     if (map->ssa_insn_result_count[index] < 1u ||
         map->ssa_insn_result_regs[index][0] != body->code[insn_offset + 1u] ||
         map->ssa_insn_result_widths[index][0] != 32u) return false;
+    if (imm_add) {
+        /* The ADD.I32.IMM8 mixed-location lowering only fires with a
+         * resident result; a spilled result must keep the Value[] path. */
+        if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                    XTENSA_SSA_INSN_RESULT_OFFSET] >= 16u)
+            return false;
+    }
     /* Every read must be an explicit operand: the bridge stages those from
      * their authoritative locations, and no implicit Value[] read remains
      * that would need the pre-instruction publish. */
