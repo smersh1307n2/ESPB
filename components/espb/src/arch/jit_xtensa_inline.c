@@ -17713,14 +17713,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        0xFC mem.fill site (bc 340-400) so the emitted instruction stream can
        be decoded offline against the SSA save/reload logs. */
     if (ctx.offset > 3000u) {
-        for (size_t dbg_bc = 340u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
+        for (size_t dbg_bc = 250u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
             if (bc_to_native[dbg_bc] != XTENSA_BC_UNSET)
                 ESP_LOGI(TAG, "[JIT-ASM-MAP] bc=%u native=%u",
                          (unsigned)dbg_bc, (unsigned)bc_to_native[dbg_bc]);
         }
         size_t dbg_lo = ctx.offset;
         size_t dbg_hi = 0u;
-        for (size_t dbg_bc = 340u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
+        for (size_t dbg_bc = 250u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
             if (bc_to_native[dbg_bc] == XTENSA_BC_UNSET) continue;
             if (bc_to_native[dbg_bc] < dbg_lo) dbg_lo = (size_t)bc_to_native[dbg_bc];
             const size_t dbg_end = (size_t)bc_to_native[dbg_bc] + 64u;
