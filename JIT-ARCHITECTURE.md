@@ -84,6 +84,7 @@ Landed on `ESPB_WORK`:
 
 - `39767e6` shared authoritative opcode operand-size table: `espb_jit_opcode_info.h` consumed by the Xtensa vreg-cache scan and the RISC-V block-map scanner; the RISC-V SSA decode loop cross-checks decoded offsets against it, and `test_opcode_table_parity.py` locks the C table to the Python reference (removed a latent drift where RISC-V treated primary 0x16 as decodable).
 - `ba39985` the Xtensa no-spill decoder got the same offset cross-check (variable-length 0x09/0xFC skipped with re-basing, full-stream consumption required, unknown opcodes rejected); the QEMU corpus shows identical per-function path counts, so the cross-check rejects nothing on real bytecode.
+- `f17e66f` register-resident Xtensa spills, first slice: spilled triadic I32 ALU instructions that the exact-operand bridge executes fully in registers (operands from spill slots or per-instruction physical registers, result published straight to its slot/destination) skip the Value[] result round-trip of the generic spill stage-out; `[XTENSA-SSA-USE]` now also reports `spill=N`. QEMU corpus: identical path assignment, func=2 native code shrank 4318→4198 bytes.
 
 Open parity gaps, in priority order:
 
