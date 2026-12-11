@@ -4875,6 +4875,91 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     }
 }
 
+/*
+ * Native execution at a spill instruction clobbers nothing outside its
+ * explicit operand and result locations, so the Value[] save/reload pair
+ * around it reduces to location bookkeeping: results were published by the
+ * lowering itself, and every other reload-mask register is resident before
+ * the instruction, so each one is moved directly from its pre-instruction
+ * physical location to the location the post-instruction map names. The
+ * bridge-skippable analysis guarantees the move set is hazard-free (no
+ * destination is another move's source) and that no pre-home aliases a
+ * result register, so plain moves in register order are sufficient and no
+ * scratch register is touched.
+ */
+static void xtensa_ssa_barrier_move_direct(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map,
+    uint8_t barrier_index, uint8_t reload_index)
+{
+    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+        !map->ssa_insn_phys_maps || barrier_index >= map->ssa_insn_count ||
+        reload_index >= map->ssa_insn_count) return;
+    const uint64_t mask = xtensa_ssa_barrier_mask_get(
+        map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD);
+    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+        map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+    const uint8_t *pre_map =
+        &map->ssa_insn_phys_maps[(size_t)barrier_index *
+            XTENSA_SSA_INSN_MAP_STRIDE];
+    const uint8_t *post_map =
+        &map->ssa_insn_phys_maps[(size_t)reload_index *
+            XTENSA_SSA_INSN_MAP_STRIDE];
+    const uint16_t *pre_slots =
+        &map->ssa_insn_spill_slots[(size_t)barrier_index * 64u];
+    const uint16_t *post_slots =
+        &map->ssa_insn_spill_slots[(size_t)reload_index * 64u];
+    for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
+        const uint64_t bit = UINT64_C(1) << r;
+        if (!(mask & bit)) continue;
+        bool exact_result = false;
+        for (uint8_t ri = 0;
+             ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
+            if (map->ssa_insn_result_regs[barrier_index][ri] != r) continue;
+            exact_result = true;
+            break;
+        }
+        if (exact_result) continue;
+        const bool wide = (i64_mask & bit) != 0u;
+        const uint8_t pre_lo = pre_map[r];
+        const uint8_t pre_hi = pre_map[64u + r];
+        if (pre_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
+        uint8_t post_lo = post_map[r];
+        uint8_t post_hi = post_map[64u + r];
+        uint16_t post_slot = ESPB_XTENSA_SSA_NO_SPILL;
+        bool exact_next_operand = false;
+        for (uint8_t oi = 0;
+             oi < map->ssa_insn_operand_count[reload_index]; ++oi) {
+            if (map->ssa_insn_operand_regs[reload_index][oi] != r) continue;
+            exact_next_operand = true;
+            const size_t operand_off =
+                (size_t)reload_index * XTENSA_SSA_INSN_MAP_STRIDE +
+                XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
+            post_lo = map->ssa_insn_phys_maps[operand_off];
+            post_hi = map->ssa_insn_phys_maps[operand_off + 1u];
+            post_slot = map->ssa_insn_operand_spills[reload_index][oi];
+            break;
+        }
+        if (!exact_next_operand && post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+            post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+            post_slot = post_slots[r];
+            if (post_slot == ESPB_XTENSA_SSA_NO_SPILL)
+                post_slot = pre_slots[r];
+        }
+        if (post_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint16_t off = (uint16_t)(64u + post_slot * 8u);
+            emit_s32i(ctx, pre_lo, 1u, off);
+            if (wide && pre_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_s32i(ctx, pre_hi, 1u, (uint16_t)(off + 4u));
+            continue;
+        }
+        if (post_lo != ESPB_XTENSA_SSA_NO_PHYS && post_lo != pre_lo)
+            emit_mov_n(ctx, post_lo, pre_lo);
+        if (wide && post_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+            pre_hi != ESPB_XTENSA_SSA_NO_PHYS && post_hi != pre_hi)
+            emit_mov_n(ctx, post_hi, pre_hi);
+    }
+}
+
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
 {
     if (!map) return;
@@ -10699,6 +10784,191 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_ssa_native_spill_alu_exec(
                 xtensa_nospill_map, body, last_off, op);
 
+        /*
+         * Native execution can also replace the Value[] save/reload pair
+         * with direct location moves when the transition is fully
+         * representable: every non-result reload-mask register is resident
+         * before the instruction, its pre-home does not alias a result
+         * register (native execution overwrites those) and the move set is
+         * hazard-free, so plain register-order moves cannot destroy a value
+         * before it is copied.
+         */
+        bool xtensa_ssa_native_bridge = false;
+        if (xtensa_ssa_native_spill_exec &&
+            xtensa_nospill_map->ssa_current_valid &&
+            xtensa_nospill_map->ssa_insn_phys_maps &&
+            xtensa_nospill_map->ssa_insn_spill_slots &&
+            (size_t)xtensa_nospill_map->ssa_current_index + 1u <
+                xtensa_nospill_map->ssa_insn_count) {
+            const uint8_t nb_bar = xtensa_nospill_map->ssa_current_index;
+            const uint8_t nb_next = (uint8_t)(nb_bar + 1u);
+            const uint64_t nb_reload = xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, nb_bar,
+                XTENSA_SSA_BARRIER_MASK_RELOAD);
+            const uint64_t nb_i64 = xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, nb_bar,
+                XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+            const uint8_t *nb_cur =
+                &xtensa_nospill_map->ssa_insn_phys_maps[
+                    (size_t)nb_bar * XTENSA_SSA_INSN_MAP_STRIDE];
+            const uint8_t *nb_post =
+                &xtensa_nospill_map->ssa_insn_phys_maps[
+                    (size_t)nb_next * XTENSA_SSA_INSN_MAP_STRIDE];
+            const uint16_t *nb_cur_slots =
+                &xtensa_nospill_map->ssa_insn_spill_slots[
+                    (size_t)nb_bar * 64u];
+            const uint16_t *nb_post_slots =
+                &xtensa_nospill_map->ssa_insn_spill_slots[
+                    (size_t)nb_next * 64u];
+            xtensa_ssa_native_bridge = true;
+            uint8_t nb_dests[128];
+            uint8_t nb_dest_count = 0;
+            for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count;
+                 ++r) {
+                const uint64_t bit = UINT64_C(1) << r;
+                if (!(nb_reload & bit)) continue;
+                bool nb_result = false;
+                for (uint8_t ri = 0;
+                     ri < xtensa_nospill_map->ssa_insn_result_count[nb_bar];
+                     ++ri) {
+                    if (xtensa_nospill_map->ssa_insn_result_regs[nb_bar][ri] != r)
+                        continue;
+                    nb_result = true;
+                    break;
+                }
+                if (nb_result) continue;
+                const bool nb_wide = (nb_i64 & bit) != 0u;
+                if (nb_cur[r] == ESPB_XTENSA_SSA_NO_PHYS ||
+                    (nb_wide &&
+                     nb_cur[64u + r] == ESPB_XTENSA_SSA_NO_PHYS)) {
+                    xtensa_ssa_native_bridge = false;
+                    break;
+                }
+                bool nb_hits_result = false;
+                for (uint8_t ri = 0;
+                     ri < xtensa_nospill_map->ssa_insn_result_count[nb_bar];
+                     ++ri) {
+                    const size_t result_off =
+                        (size_t)nb_bar * XTENSA_SSA_INSN_MAP_STRIDE +
+                        XTENSA_SSA_INSN_RESULT_OFFSET + (size_t)ri * 2u;
+                    const uint8_t res_lo =
+                        xtensa_nospill_map->ssa_insn_phys_maps[result_off];
+                    const uint8_t res_hi =
+                        xtensa_nospill_map->ssa_insn_phys_maps[result_off + 1u];
+                    if (nb_cur[r] == res_lo ||
+                        nb_cur[r] == res_hi ||
+                        (nb_wide &&
+                         nb_cur[64u + r] == res_lo) ||
+                        (nb_wide && res_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                         nb_cur[64u + r] == res_hi)) {
+                        nb_hits_result = true;
+                        break;
+                    }
+                }
+                if (nb_hits_result) {
+                    xtensa_ssa_native_bridge = false;
+                    break;
+                }
+                uint8_t nb_post_lo = nb_post[r];
+                uint8_t nb_post_hi = nb_post[64u + r];
+                uint16_t nb_post_slot = ESPB_XTENSA_SSA_NO_SPILL;
+                bool nb_exact = false;
+                for (uint8_t oi = 0;
+                     oi < xtensa_nospill_map->ssa_insn_operand_count[nb_next];
+                     ++oi) {
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[nb_next][oi] != r)
+                        continue;
+                    nb_exact = true;
+                    const size_t nb_off =
+                        (size_t)nb_next * XTENSA_SSA_INSN_MAP_STRIDE +
+                        XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
+                    nb_post_lo =
+                        xtensa_nospill_map->ssa_insn_phys_maps[nb_off];
+                    nb_post_hi =
+                        xtensa_nospill_map->ssa_insn_phys_maps[nb_off + 1u];
+                    nb_post_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[nb_next][oi];
+                    break;
+                }
+                if (!nb_exact && nb_post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                    nb_post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    nb_post_slot = nb_post_slots[r];
+                    if (nb_post_slot == ESPB_XTENSA_SSA_NO_SPILL)
+                        nb_post_slot = nb_cur_slots[r];
+                }
+                bool nb_has_post;
+                if (nb_post_slot != ESPB_XTENSA_SSA_NO_SPILL)
+                    nb_has_post = true;
+                else if (nb_wide)
+                    nb_has_post =
+                        nb_post_lo != ESPB_XTENSA_SSA_NO_PHYS &&
+                        nb_post_hi != ESPB_XTENSA_SSA_NO_PHYS;
+                else
+                    nb_has_post =
+                        nb_post_lo != ESPB_XTENSA_SSA_NO_PHYS;
+                if (!nb_has_post) {
+                    xtensa_ssa_native_bridge = false;
+                    break;
+                }
+                if (nb_post_slot == ESPB_XTENSA_SSA_NO_SPILL) {
+                    if (nb_post_lo != nb_cur[r]) {
+                        nb_dests[nb_dest_count++] = nb_post_lo;
+                        if (nb_post_lo == nb_cur[r] ||
+                            (nb_wide &&
+                             nb_post_lo == nb_cur[64u + r])) {
+                            xtensa_ssa_native_bridge = false;
+                            break;
+                        }
+                    }
+                    if (nb_wide && nb_post_hi != nb_cur[64u + r]) {
+                        nb_dests[nb_dest_count++] = nb_post_hi;
+                        if (nb_post_hi == nb_cur[r] ||
+                            nb_post_hi == nb_cur[64u + r]) {
+                            xtensa_ssa_native_bridge = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (xtensa_ssa_native_bridge) {
+                for (uint8_t d = 0; d < nb_dest_count; ++d) {
+                    for (uint8_t e = d + 1; e < nb_dest_count; ++e) {
+                        if (nb_dests[d] == nb_dests[e]) {
+                            xtensa_ssa_native_bridge = false;
+                            break;
+                        }
+                    }
+                    if (!xtensa_ssa_native_bridge) break;
+                }
+            }
+            if (xtensa_ssa_native_bridge) {
+                for (uint8_t d = 0; d < nb_dest_count; ++d) {
+                    for (uint8_t r2 = 0;
+                         r2 < xtensa_nospill_map->ssa_register_count; ++r2) {
+                        const uint64_t bit2 = UINT64_C(1) << r2;
+                        if (!(nb_reload & bit2)) continue;
+                        bool r2_result = false;
+                        for (uint8_t ri = 0;
+                             ri < xtensa_nospill_map->ssa_insn_result_count[nb_bar];
+                             ++ri) {
+                            if (xtensa_nospill_map->ssa_insn_result_regs[nb_bar][ri] != r2)
+                                continue;
+                            r2_result = true;
+                            break;
+                        }
+                        if (r2_result) continue;
+                        if (nb_cur[r2] == nb_dests[d] ||
+                            ((nb_i64 & bit2) &&
+                             nb_cur[64u + r2] == nb_dests[d])) {
+                            xtensa_ssa_native_bridge = false;
+                            break;
+                        }
+                    }
+                    if (!xtensa_ssa_native_bridge) break;
+                }
+            }
+        }
+
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill) {
             /*
              * Spill bridges synchronize through Value[]. The legacy vcache
@@ -10752,9 +11022,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_insn_phys_maps) {
                 XTENSA_VCACHE_FLUSH();
-                xtensa_ssa_barrier_save_to_vregs(
-                    &ctx, xtensa_nospill_map,
-                    xtensa_nospill_map->ssa_current_index);
+                /* Native execution clobbers no live-through home, so the
+                 * save half of the bridge is pure overhead; the reload half
+                 * is replaced by direct location moves after the opcode. */
+                if (!xtensa_ssa_native_bridge)
+                    xtensa_ssa_barrier_save_to_vregs(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
                 emit_mov_n(&ctx, 11, 6);
             } else if (xtensa_nospill_barrier &&
                        xtensa_nospill_barrier_index != 0xFFFFu) {
@@ -18305,9 +18579,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                          (size_t)reload_index * 64u + r]);
                         }
                     }
-                    xtensa_ssa_barrier_reload_from_vregs(
-                        &ctx, xtensa_nospill_map,
-                        barrier_index, reload_index);
+                    if (xtensa_ssa_native_bridge) {
+                        xtensa_ssa_barrier_move_direct(
+                            &ctx, xtensa_nospill_map,
+                            barrier_index, reload_index);
+                    } else {
+                        xtensa_ssa_barrier_reload_from_vregs(
+                            &ctx, xtensa_nospill_map,
+                            barrier_index, reload_index);
+                    }
                 }
             } else {
                 const uint8_t reload_lo = xtensa_nospill_map->barrier_reload_lo[xtensa_nospill_barrier_index];
