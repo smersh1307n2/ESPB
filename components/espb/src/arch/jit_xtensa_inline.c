@@ -13505,6 +13505,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 uint8_t sh = imm & 63;
 
+                const bool ssa_live_shru =
+                    xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u;
+                if (ssa_live_shru) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd_lo = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -13541,6 +13555,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd_lo << 4) | s));
                         emit_u8(&ctx, 0x41);
                         emit_movi_n(&ctx, pd_hi, 0);
+                    }
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
+                    emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
+                    if (ssa_live_shru) {
+                        xtensa_ssa_result_stage_out(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index);
                     }
                     break;
                 }
@@ -13620,6 +13642,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));      // v_regs[rd].lo = a8
                 emit_s32i(&ctx, 9, 6, (uint16_t)(rd * 8 + 4));  // v_regs[rd].hi = a9
+
+                if (ssa_live_shru) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
+
                 break;
             }
 
