@@ -8334,6 +8334,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++; pc += 2;
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                else {
+                    /* vregs >= 8 have no legacy write mask: record the 64-bit
+                     * helper result explicitly so the SSA allocator assigns a
+                     * location and consumers reload the loaded generation. */
+                    in->decoded.result_reg[0] = rd;
+                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_count = 1u;
+                }
                 in->barrier = 1;
                 break;
             case 0x1D: /* LD_GLOBAL_ADDR */
@@ -16241,6 +16249,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
+                // Publish the loaded 64-bit value to the SSA result location
+                // (no-op when the analyzer recorded no result for this insn).
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
+
                 // Restore a11 back to v_regs pointer from stack
                 // NOTE: Cannot use a12 here because CALL8 rotates window and a12 becomes
                 // callee's a4 which may be clobbered by the callee function.
@@ -16258,6 +16275,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Landing-zone (4 bytes): two NOP.N instructions.
                 emit_nop_n(&ctx);
                 emit_nop_n(&ctx);
+
+                /*
+                 * vregs >= 8 have no legacy read mask: publish the reaching
+                 * SSA generation of the stored value into Value[rs] before
+                 * the helper consumes it (no-op for vregs < 8).
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid && rs >= 8u &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
 
                 // Windowed ABI mapping for callx8/call8:
                 // callee a2..a6 correspond to caller a10..a14.
