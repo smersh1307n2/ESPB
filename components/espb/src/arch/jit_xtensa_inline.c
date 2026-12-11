@@ -4110,29 +4110,35 @@ static inline bool xtensa_nospill_reg_valid(
  * or back to their assigned physical registers.
  */
 /*
- * A spilled triadic I32 ALU instruction still executes fully in registers:
- * the exact-operand bridge materializes each operand from its own spill slot
- * or per-instruction physical register, and the result is published straight
- * to its spill slot or destination physical register. Such instructions need
- * no Value[] result round-trip after the opcode case.
+ * A spilled scalar ALU instruction can still execute fully in registers:
+ * triadic I32 ALU (ADD/SUB/MUL/AND/OR/XOR) goes through the exact-operand
+ * bridge, NOT.I32 materializes its single operand natively, and every one
+ * of them publishes the result straight to its spill slot or destination
+ * physical register. Such instructions need no Value[] staging on either
+ * side of the opcode case.
  */
 static bool xtensa_ssa_native_spill_alu_exec(
     const XtensaNoSpillMap *map, const EspbFunctionBody *body,
     size_t insn_offset, uint8_t op)
 {
     if (!map || !body || !body->code ||
-        (op != 0x20u && op != 0x21u && op != 0x22u) ||
-        insn_offset + 4u > body->code_size ||
         !map->ssa_current_valid || !map->ssa_current_spill ||
         !map->ssa_insn_phys_maps ||
         map->ssa_current_index >= map->ssa_insn_count) return false;
+    const bool triadic = op == 0x20u || op == 0x21u || op == 0x22u ||
+        op == 0x28u || op == 0x29u || op == 0x2Au;
+    const bool unary = op == 0x2Eu;
+    if (!triadic && !unary) return false;
+    const size_t operand_count = unary ? 1u : 2u;
+    if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
-    if (map->ssa_insn_operand_count[index] < 2u) return false;
-    const uint8_t rs1 = body->code[insn_offset + 2u];
-    const uint8_t rs2 = body->code[insn_offset + 3u];
-    if (map->ssa_insn_operand_regs[index][0] != rs1 ||
-        map->ssa_insn_operand_regs[index][1] != rs2) return false;
-    for (uint8_t oi = 0; oi < 2u; ++oi) {
+    if (map->ssa_insn_operand_count[index] < operand_count) return false;
+    if (map->ssa_insn_operand_regs[index][0] !=
+        body->code[insn_offset + 2u]) return false;
+    if (triadic &&
+        map->ssa_insn_operand_regs[index][1] !=
+        body->code[insn_offset + 3u]) return false;
+    for (uint8_t oi = 0; oi < operand_count; ++oi) {
         if (map->ssa_insn_operand_widths[index][oi] != 32u) return false;
         if (map->ssa_insn_operand_spills[index][oi] !=
             ESPB_XTENSA_SSA_NO_SPILL) continue;
@@ -11833,6 +11839,59 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         emit_u8(&ctx, op2);
                         if (rd < 8u && (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
+                }
+
+                /*
+                 * Spilled operands and results still execute in registers:
+                 * the exact-operand bridge materializes both operands from
+                 * their spill slots or physical registers into the reserved
+                 * a8/a9 scratch pair and publishes the result straight to
+                 * its spill slot or destination, with no Value[] traffic.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] >= 2u &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][0] == rs1 &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][1] == rs2) {
+                    const uint8_t bridge_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    if (xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, bridge_index,
+                            0u, 8u, 0xFFu) &&
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, bridge_index,
+                            1u, 9u, 0xFFu)) {
+                        const uint8_t bridge_op2 =
+                            op == 0x28u ? 0x10u : (op == 0x29u ? 0x20u : 0x30u);
+                        const uint8_t pd = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        const uint8_t bridge_res = pd < 16u ? pd : 8u;
+                        if (pd < 16u) {
+                            /* Compute straight into the destination. */
+                            emit_u8(&ctx, (uint8_t)(9u << 4));
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | 8u));
+                            emit_u8(&ctx, bridge_op2);
+                        } else {
+                            /* Spilled result: compute in a8, publish slot. */
+                            emit_u8(&ctx, (uint8_t)(9u << 4));
+                            emit_u8(&ctx, (uint8_t)(0x88u));
+                            emit_u8(&ctx, bridge_op2);
+                        }
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, bridge_res);
+                        if (rd < 8u &&
+                            (xtensa_nospill_map->high_clear_mask &
+                             (uint8_t)(1u << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
