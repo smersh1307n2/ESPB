@@ -1184,13 +1184,30 @@ slow_path:
 }
 
 // ===== I64 arithmetic helpers (called from JIT code) =====
+/*
+ * Probe window: the paired-bench harness enables this only around the JIT
+ * warmup of selected modules, so the capture budget is spent on the module
+ * under diagnosis instead of the first benches that happen to call i64
+ * helpers. The counter is thread-local and reset when the window opens.
+ */
+int g_espb_i64_probe_window = 0;
+static __thread uint32_t xtensa_i64_probe_count = 0;
+
+void espb_i64_probe_window_begin(void) {
+    xtensa_i64_probe_count = 0u;
+    g_espb_i64_probe_window = 1;
+}
+
+void espb_i64_probe_window_end(void) {
+    g_espb_i64_probe_window = 0;
+}
+
 static void xtensa_i64_probe(const char *name, uint64_t a, uint64_t b,
                              uint64_t result) {
-    static __thread uint32_t probe_count = 0;
-    if (probe_count >= 24u) return;
-    ++probe_count;
+    if (!g_espb_i64_probe_window || xtensa_i64_probe_count >= 64u) return;
+    ++xtensa_i64_probe_count;
     ESP_LOGI(TAG, "[I64-HELP-PROBE] n=%u op=%s a=0x%016llx b=0x%016llx r=0x%016llx ra=%p",
-             (unsigned)probe_count, name,
+             (unsigned)xtensa_i64_probe_count, name,
              (unsigned long long)a, (unsigned long long)b,
              (unsigned long long)result, __builtin_return_address(1));
 }
