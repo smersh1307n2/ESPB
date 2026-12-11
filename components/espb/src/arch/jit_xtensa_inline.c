@@ -9743,12 +9743,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * state through a uint32_t return.
      */
     uint8_t function_return_width = 64u;
+    /*
+     * function_signature_indices is indexed by LOCAL function index
+     * (body - function_bodies). Callers pass a GLOBAL func index that
+     * includes num_imported_funcs, so use the body-derived local index
+     * here; with the global index every signature after the imports was
+     * read one entry off (an i64 callee could inherit an i32 return
+     * width and publish a zero high word at END).
+     */
+    const uint32_t local_sig_func_idx =
+        (instance && instance->module && instance->module->function_bodies && body)
+            ? (uint32_t)(body - instance->module->function_bodies)
+            : func_idx;
     if (instance && instance->module &&
         instance->module->function_signature_indices &&
         instance->module->signatures &&
-        func_idx < instance->module->num_functions) {
+        local_sig_func_idx < instance->module->num_functions) {
         const uint16_t return_sig_idx =
-            instance->module->function_signature_indices[func_idx];
+            instance->module->function_signature_indices[local_sig_func_idx];
         if (return_sig_idx < instance->module->num_signatures) {
             const EspbFuncSignature *return_sig =
                 &instance->module->signatures[return_sig_idx];
