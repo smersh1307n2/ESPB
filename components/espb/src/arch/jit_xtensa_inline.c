@@ -4630,6 +4630,41 @@ static void xtensa_ssa_barrier_reload_from_vregs(
              */
             if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS &&
                 phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                /*
+                 * A live-through helper value can keep its pre-call physical
+                 * home even when the next instruction's map names no
+                 * location: the helper call clobbers caller a0-a3 and
+                 * a8-a15, and the barrier save already mirrored the resident
+                 * value into Value[]. Restore that home when the next map
+                 * leaves the register unassigned.
+                 */
+                const uint8_t *barrier_map =
+                    &map->ssa_insn_phys_maps[(size_t)barrier_index *
+                        XTENSA_SSA_INSN_MAP_STRIDE];
+                const uint8_t home_lo = barrier_map[r];
+                const uint8_t home_hi = barrier_map[64u + r];
+                if (home_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
+                bool home_taken = false;
+                for (uint8_t v2 = 0; v2 < map->ssa_register_count; ++v2) {
+                    if (v2 == r) continue;
+                    if (phys[v2] == home_lo ||
+                        phys[64u + v2] == home_lo ||
+                        (home_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                         (phys[v2] == home_hi ||
+                          phys[64u + v2] == home_hi))) {
+                        home_taken = true;
+                        break;
+                    }
+                }
+                if (home_taken) continue;
+                ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
+                         (unsigned)barrier_index, (unsigned)reload_index,
+                         (unsigned)r, (unsigned)home_lo, (unsigned)home_hi);
+                emit_l32i(ctx, home_lo, 6u, (uint16_t)(r * 8u));
+                if ((i64_mask & bit) &&
+                    home_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_l32i(ctx, home_hi, 6u,
+                              (uint16_t)(r * 8u + 4u));
                 continue;
             }
             if (phys_lo == ESPB_XTENSA_SSA_NO_PHYS) {
