@@ -7655,6 +7655,14 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
         case 0x20: case 0x21: case 0x22:             /* I32 add/sub/mul */
         case 0x28: case 0x29: case 0x2A:             /* I32 and/or/xor */
         case 0x2B: case 0x2C: case 0x2D: case 0x2E:  /* I32 shifts/not */
+        case 0x38: case 0x39: case 0x3A:             /* I64 and/or/xor: only the
+                                                        unconditional v_regs inline
+                                                        lowering exists, it touches
+                                                        a2/a6/a8-a11 at most (no
+                                                        helper bridge is reachable) */
+        case 0x3E:                                   /* NOT.I64: unconditional
+                                                        inline lowering, a8-a10
+                                                        only */
         case 0x40: case 0x41: case 0x42:             /* I32 imm add/sub/mul */
         case 0x47: case 0x48: case 0x49:             /* I32 imm shifts */
         case 0x4A: case 0x4B:                        /* I32 imm or/xor */
