@@ -8304,7 +8304,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0xA1: /* SEXT.I32.I64 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 32u; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 if (rd >= 8 || r1 >= 8) in->barrier = 1;
@@ -8416,7 +8419,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0x9B: /* ZEXT.I32.I64 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 32u; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1;
@@ -12162,6 +12168,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
+                /*
+                 * SSA contract: the operand's reaching generation may live in
+                 * a physical register or an SSA spill slot, and the result
+                 * must be published to the mapped result location. Stage the
+                 * operand into Value[] first and republish the result after;
+                 * otherwise consumers reading the mapped location (or the
+                 * barrier bridge copying Value[]) observe stale data.
+                 */
+                const bool ssa_live_zext =
+                    xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u;
+                if (ssa_live_zext) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
                     const uint8_t pd_lo = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -12169,21 +12197,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd_lo < 16u && pd_hi < 16u && ps_lo < 16u) {
                         if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
                         emit_movi_n(&ctx, pd_hi, 0);
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
+                        if (ssa_live_zext) {
+                            xtensa_ssa_result_stage_out(
+                                &ctx, xtensa_nospill_map,
+                                xtensa_nospill_map->ssa_current_index);
+                        }
                         break;
                     }
                 }
 
                 // Load low 32 bits from v_regs[rs]
                 emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8));
-                
+
                 // Store to low 32 bits of v_regs[rd]
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
-                
+
                 // Zero out high 32 bits of v_regs[rd]
                 // Use movi.n a8, 0 then s32i
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));
-                
+
+                if (ssa_live_zext) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
+
                 break;
             }
             
@@ -12192,6 +12235,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
+                const bool ssa_live_sext =
+                    xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u;
+                if (ssa_live_sext) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
                     const uint8_t pd_lo = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -12199,31 +12256,46 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd_lo < 16u && pd_hi < 16u && ps_lo < 16u) {
                         emit_srai(&ctx, pd_hi, ps_lo, 31);
                         if (pd_lo != ps_lo) emit_mov_n(&ctx, pd_lo, ps_lo);
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
+                        if (ssa_live_sext) {
+                            xtensa_ssa_result_stage_out(
+                                &ctx, xtensa_nospill_map,
+                                xtensa_nospill_map->ssa_current_index);
+                        }
                         break;
                     }
                 }
 
                 // Load low 32 bits from v_regs[rs]
                 emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8));
-                
+
                 // Store to low 32 bits of v_regs[rd]
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
-                
+
                 // Sign-extend: high 32 bits = (low32 >> 31) ? 0xFFFFFFFF : 0
                 // srai a9, a8, 31 (arithmetic shift right by 31 gives all sign bits)
                 // Verified by objdump: srai a9, a8, 31 => 319f80 (bytes: 80 9F 31 in memory)
                 // Format: byte0 = (as << 4) | 0x00, byte1 = (at << 4) | 0x0F, byte2 = 0x31
                 // For srai a9, a8, 31: as=8, at=9, sa=31
                 //   byte0 = (8 << 4) | 0x00 = 0x80
-                //   byte1 = (9 << 4) | 0x0F = 0x9F  
+                //   byte1 = (9 << 4) | 0x0F = 0x9F
                 //   byte2 = 0x31 (encodes sa=31 and opcode)
                 emit_u8(&ctx, 0x80);  // (as << 4) | 0
                 emit_u8(&ctx, 0x9F);  // (at << 4) | 0xF
                 emit_u8(&ctx, 0x31);  // opcode with sa encoded
-                
+
                 // Store sign-extended value to high 32 bits
                 emit_s32i(&ctx, 9, 6, (uint16_t)(rd * 8 + 4));
-                
+
+                if (ssa_live_sext) {
+                    emit_l32i(&ctx, 6u, 1u, 36u);
+                    xtensa_ssa_result_stage_out(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
+
                 break;
             }
 
