@@ -4162,6 +4162,12 @@ static bool xtensa_ssa_native_spill_alu_exec(
         if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                                     XTENSA_SSA_INSN_RESULT_OFFSET] >= 16u)
             return false;
+        /* SUB.I32.IMM8 lowers the immediate as its negation; -128 does not
+         * fit the ADDI range, so the instruction must keep the staged
+         * Value[] path whose stage-in refreshes the legacy read. */
+        if (op == 0x41u &&
+            (int8_t)body->code[insn_offset + 3u] == (-128))
+            return false;
     }
     if (triadic64) {
         /* The I64 bitwise lowering writes the full resident result pair
