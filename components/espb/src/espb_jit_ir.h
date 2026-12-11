@@ -878,19 +878,23 @@ static inline bool espb_jit_ir_opcode_may_call(uint8_t opcode)
 }
 
 /*
- * Mark SSA values whose live ranges strictly cross a helper/direct call.
- * The instruction position formula matches build_rpo_live_intervals().
+ * Mark SSA values whose live ranges strictly cross a call emitted by the
+ * given backend predicate. The instruction position formula matches
+ * build_rpo_live_intervals(). Backends whose lowering for an opcode differs
+ * from the conservative shared classification pass their own predicate; a
+ * false positive only restricts allocation to call-preserved registers.
  */
-static inline bool espb_jit_ir_mark_call_crossings(
+static inline bool espb_jit_ir_mark_call_crossings_pred(
     const EspbJitIR *ir, const uint32_t *block_positions,
     uint16_t block_position_capacity,
     const EspbJitIRLiveInterval *intervals, uint16_t interval_capacity,
-    uint8_t *crosses_call, uint16_t crosses_call_capacity)
+    uint8_t *crosses_call, uint16_t crosses_call_capacity,
+    bool (*opcode_may_call)(uint8_t opcode))
 {
     if (!espb_jit_ir_validate(ir) || !block_positions || !intervals ||
         !crosses_call || block_position_capacity < ir->block_count ||
         interval_capacity < ir->value_count ||
-        crosses_call_capacity < ir->value_count) return false;
+        crosses_call_capacity < ir->value_count || !opcode_may_call) return false;
     for (uint16_t v = 0; v < ir->value_count; ++v)
         if (intervals[v].first > intervals[v].last) return false;
 
@@ -901,7 +905,7 @@ static inline bool espb_jit_ir_mark_call_crossings(
             return false;
         for (uint16_t n = 0; n < block->insn_count; ++n) {
             const uint16_t index = (uint16_t)(block->first_insn + n);
-            if (!espb_jit_ir_opcode_may_call(ir->insns[index].opcode))
+            if (!opcode_may_call(ir->insns[index].opcode))
                 continue;
             const uint32_t call_position = block_positions[b] + 1u + n;
             for (uint16_t v = 0; v < ir->value_count; ++v)
@@ -911,6 +915,22 @@ static inline bool espb_jit_ir_mark_call_crossings(
         }
     }
     return true;
+}
+
+/*
+ * Mark SSA values whose live ranges strictly cross a helper/direct call.
+ * The instruction position formula matches build_rpo_live_intervals().
+ */
+static inline bool espb_jit_ir_mark_call_crossings(
+    const EspbJitIR *ir, const uint32_t *block_positions,
+    uint16_t block_position_capacity,
+    const EspbJitIRLiveInterval *intervals, uint16_t interval_capacity,
+    uint8_t *crosses_call, uint16_t crosses_call_capacity)
+{
+    return espb_jit_ir_mark_call_crossings_pred(
+        ir, block_positions, block_position_capacity,
+        intervals, interval_capacity, crosses_call, crosses_call_capacity,
+        espb_jit_ir_opcode_may_call);
 }
 
 /*

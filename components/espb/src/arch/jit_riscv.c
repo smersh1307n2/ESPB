@@ -2470,6 +2470,7 @@ typedef struct {
         uint8_t rs2;
     } patches[RISCV_SSA_MAX_PATCHES];
     uint16_t patch_count;
+    uint8_t has_call;
 } RiscvSsaCompileScratch;
 
 typedef struct {
@@ -2796,6 +2797,22 @@ static bool ssa_cmp_branch_params(uint8_t cmp_op, uint8_t p1, uint8_t p2,
 }
 
 #define RISCV_SSA_REJECT() do { RISCV_JIT_LOGD("[SSA-REJECT] func=%u line=%u\n", (unsigned)func_idx, (unsigned)__LINE__); return false; } while (0)
+
+/*
+ * Opcodes whose RV32 SSA lowering emits a real machine call. The shared
+ * conservative classifier also marks inline LOAD/STORE/LDC lowerings as
+ * potential calls; using it here would force every live value into
+ * callee-saved registers. Extend this predicate together with the emitter.
+ */
+static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
+    switch (opcode) {
+        case 0x0A: /* CALL: generic jit_call_espb_function helper */
+            return true;
+        default:
+            return false;
+    }
+}
+
 static bool jit_riscv_try_compile_ssa_native(
     EspbInstance *instance, uint32_t func_idx, const EspbFunctionBody *body,
     JitContext *ctx, uint8_t *exec_buffer, uint8_t num_args, uint8_t num_returns) {
@@ -3098,6 +3115,44 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
                 break;
+            case 0x0A: { /* CALL local_func_idx(u16): args in v_regs[0..n),
+                          * result in v_regs[0] (64-bit Value). */
+                if ((size_t)(end - pc) < 2u) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                uint16_t callee_local;
+                memcpy(&callee_local, pc, sizeof(callee_local));
+                pc += 2u;
+                if (!instance || !instance->module ||
+                    callee_local >= instance->module->num_functions) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                const EspbModule *call_module = instance->module;
+                const uint16_t call_sig_idx =
+                    call_module->function_signature_indices[callee_local];
+                if (call_sig_idx >= call_module->num_signatures) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                const EspbFuncSignature *call_sig =
+                    &call_module->signatures[call_sig_idx];
+                if (call_sig->num_params > 3u || call_sig->num_returns > 1u ||
+                    (call_sig->num_params != 0u &&
+                     call_sig->num_params - 1u > max_reg_used)) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                sc->has_call = 1u;
+                for (uint8_t ai = 0; ai < call_sig->num_params; ++ai) {
+                    in->read_mask |= (UINT64_C(1) << ai);
+                    in->decoded.operand_reg[ai] = ai;
+                }
+                in->decoded.operand_count = call_sig->num_params;
+                if (call_sig->num_returns != 0u) {
+                    rd = 0u;
+                    in->write_mask |= (UINT64_C(1) << rd);
+                    in->i64_mask |= (UINT64_C(1) << rd);
+                }
+                break;
+            }
             default:
                 RISCV_JIT_LOGD("[SSA-REJECT-OP] func=%u offset=%u opcode=0x%02x code_size=%u\n",
                        (unsigned)func_idx, (unsigned)in->offset, (unsigned)op,
@@ -3297,6 +3352,17 @@ static bool jit_riscv_try_compile_ssa_native(
         heap_caps_free(live_buf);
     }
 
+    /* Mark SSA values live across an emitted machine call so the allocator
+       keeps them in callee-saved registers or spill slots. */
+    if (!espb_jit_ir_mark_call_crossings_pred(
+            &ir, sc->block_positions, RISCV_SSA_MAX_BLOCKS,
+            sc->intervals, RISCV_SSA_MAX_VALUES,
+            sc->crosses_call, RISCV_SSA_MAX_VALUES,
+            riscv_ssa_opcode_may_call)) {
+        heap_caps_free(sc);
+        RISCV_SSA_REJECT();
+    }
+
     /* Count SSA uses for CMP+BR_IF single-use fusion. */
     for (uint16_t i = 0; i < insn_count; ++i) {
         if (sc->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
@@ -3346,8 +3412,17 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
-    const uint16_t raw_frame = (uint16_t)(spill_bytes + saved_count * 4u);
+    /*
+     * Functions with CALL keep two extra frame words: the v_regs base (t6/x31
+     * is caller-saved and clobbered by every helper/callee) and the instance
+     * pointer (the entry a0 is reused by the ABI for the return value).
+     */
+    const uint16_t call_save_bytes = sc->has_call ? 8u : 0u;
+    const uint16_t raw_frame =
+        (uint16_t)(spill_bytes + saved_count * 4u + call_save_bytes);
     const uint16_t total_frame_size = (uint16_t)((raw_frame + 15u) & ~15u);
+    const int16_t call_vregs_off = (int16_t)(spill_bytes + saved_count * 4u);
+    const int16_t call_inst_off = (int16_t)(call_vregs_off + 4);
     if (total_frame_size > 2047u) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
@@ -3384,6 +3459,9 @@ static bool jit_riscv_try_compile_ssa_native(
     if (total_frame_size != 0u) emit_addi_phys(ctx, 2, 2, -(int16_t)total_frame_size);
     for (uint8_t k = 0; k < saved_count; ++k) {
         emit_sw_phys(ctx, saved_regs[k], (int16_t)(spill_bytes + k * 4u), 2);
+    }
+    if (sc->has_call) {
+        emit_sw_phys(ctx, 10, call_inst_off, 2); /* a0 = instance at entry */
     }
 
     /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls). */
@@ -3687,6 +3765,43 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_emit_li32(ctx, pd_hi, (int32_t)(uint32_t)(imm64 >> 32));
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x0A: { /* CALL local_func_idx(u16) via the generic helper */
+                    uint16_t callee_local;
+                    memcpy(&callee_local, opc_bytes + 1, sizeof(callee_local));
+                    const uint8_t call_arg_count = in->operand_count;
+                    for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
+                        const uint16_t av = in->operand[ai];
+                        const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
+                        emit_sw_phys(ctx, plo, (int16_t)(ai * 8u), 31);
+                        if (sc->intervals[av].width == 64u) {
+                            const uint8_t arg_hi = ssa_read_hi(ctx, sc, av, 6);
+                            emit_sw_phys(ctx, arg_hi, (int16_t)(ai * 8u + 4u), 31);
+                        } else {
+                            emit_sw_phys(ctx, 0, (int16_t)(ai * 8u + 4u), 31);
+                        }
+                    }
+                    /*
+                     * jit_call_espb_function(instance, local_idx, v_regs)
+                     * reads the arguments from v_regs, writes the result to
+                     * v_regs[0] and clobbers ra plus every caller-saved
+                     * register including t6 (x31, the v_regs base).
+                     */
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 10, call_inst_off, 2);
+                    ssa_emit_li32(ctx, 11, (int32_t)callee_local);
+                    emit_addi_phys(ctx, 12, 31, 0);
+                    emit_call_helper(ctx, (uintptr_t)&jit_call_espb_function);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                        emit_lw_phys(ctx, pd_lo, 0, 31);
+                        emit_lw_phys(ctx, pd_hi, 4, 31);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
                     break;
                 }
                 case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
@@ -4204,6 +4319,7 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     const bool all_i32 = (agg_i64_mask == 0u);
+    const bool fn_has_call = (sc->has_call != 0u);
     for (uint8_t v = 0; v < 16u; ++v) {
         if (v < num_args && entry_vals[v] != ESPB_JIT_IR_NO_VALUE &&
             sc->physical_lo[entry_vals[v]] != ESPB_RISCV_SSA_NO_PHYS) {
@@ -4222,7 +4338,7 @@ static bool jit_riscv_try_compile_ssa_native(
     jit_body->jit_max_reg_used = max_reg_used;
     jit_body->jit_internal_i32_abi = all_i32 ? 1u : 0u;
     jit_body->jit_compact_call_frame = true;
-    jit_body->jit_call_zero_mask = 0u;
+    jit_body->jit_call_zero_mask = fn_has_call ? 0xFFu : 0u;
     jit_body->jit_i32_high_clear_mask = 0u;
 
     RISCV_JIT_LOGI("[SSA-NATIVE] RISC-V SSA selected: func=%u blocks=%u insns=%u values=%u phis=%u spills=%u saved=0x%08" PRIx32 " bytes=%u\n",
