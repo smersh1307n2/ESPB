@@ -3802,10 +3802,81 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     break;
                 }
-                case 0x0A: { /* CALL local_func_idx(u16) via the generic helper */
+                case 0x0A: { /* CALL local_func_idx(u16) */
                     uint16_t callee_local;
                     memcpy(&callee_local, opc_bytes + 1, sizeof(callee_local));
                     const uint8_t call_arg_count = in->operand_count;
+                    bool emitted_direct_ssa_call = false;
+                    const EspbModule *call_module = instance->module;
+                    if (call_module && callee_local < call_module->num_functions) {
+                        EspbFunctionBody *callee =
+                            &((EspbModule *)call_module)->function_bodies[callee_local];
+                        const uint16_t call_sig_idx =
+                            call_module->function_signature_indices[callee_local];
+                        const EspbFuncSignature *call_sig =
+                            &call_module->signatures[call_sig_idx];
+                        /* Direct register-ABI call into an internal-entry SSA or
+                           NO_SPILL leaf: the caller stages arguments into the
+                           callee's entry physical registers and the result comes
+                           back in a0/a1. Values live across the call are already
+                           restricted to callee-saved registers or spill slots by
+                           the call-crossing mark. */
+                        if (callee->is_jit_compiled && callee->jit_internal_abi &&
+                            callee->jit_code_internal &&
+                            call_arg_count == callee->jit_num_args &&
+                            call_arg_count <= 4u && call_sig->num_returns <= 1u) {
+                            emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                            RiscvSsaMove call_moves[8];
+                            uint16_t call_move_count = 0u;
+                            for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
+                                const uint16_t av = in->operand[ai];
+                                call_moves[call_move_count++] = (RiscvSsaMove){
+                                    (RiscvSsaLoc){0u, callee->jit_vreg_phys_lo[ai], 0u},
+                                    ssa_val_loc(sc, av, false)};
+                                if (sc->intervals[av].width == 64u &&
+                                    callee->jit_vreg_phys_hi[ai] != 0u) {
+                                    call_moves[call_move_count++] = (RiscvSsaMove){
+                                        (RiscvSsaLoc){0u, callee->jit_vreg_phys_hi[ai], 0u},
+                                        ssa_val_loc(sc, av, true)};
+                                }
+                            }
+                            ssa_emit_parallel_moves(ctx, call_moves, call_move_count);
+                            const uintptr_t direct_target =
+                                (uintptr_t)callee->jit_code_internal;
+                            const uint32_t direct_call_off = (uint32_t)ctx->offset;
+                            const int64_t direct_delta = (int64_t)direct_target -
+                                (int64_t)((uintptr_t)ctx->buffer + ctx->offset);
+                            if ((direct_delta & 1) == 0 &&
+                                direct_delta >= -1048576 && direct_delta <= 1048574) {
+                                emit_jal_phys(ctx, 1, (int32_t)direct_delta);
+                            } else {
+                                emit_call_helper(ctx, direct_target);
+                            }
+                            emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                                if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                                if (sc->intervals[in->result].width == 64u) {
+                                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                                }
+                            }
+                            emitted_direct_ssa_call = true;
+#ifdef HOST_JIT_DEBUG
+                            if (getenv("ESPB_JIT_TRACE_HELPERS")) {
+                                fprintf(stderr,
+                                        "[SSA-DIRECT-CALL] func_off=%u callee=%u entry=%zu\n",
+                                        direct_call_off, (unsigned)callee_local,
+                                        (size_t)((const uint8_t *)callee->jit_code_internal -
+                                                 (const uint8_t *)callee->jit_code));
+                            }
+#endif
+                        }
+                    }
+                    if (emitted_direct_ssa_call) break;
+
                     for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
                         const uint16_t av = in->operand[ai];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);

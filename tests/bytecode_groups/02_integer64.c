@@ -112,6 +112,30 @@ JIT_PROBE static uint64_t reg_shift_probe(int64_t a, uint64_t u, uint32_t s)
     return (u << sh) ^ (u >> sh) ^ (uint64_t)(a >> sh);
 }
 
+/* Stackless HOT leaves for the direct register-ABI call path: no allocas,
+ * no calls and no spills, so they expose the internal-entry ABI. The caller
+ * below runs after app_main warms them up, so the callee is already
+ * JIT-compiled when the caller is compiled. */
+JIT_HOT static uint64_t direct_add2_u64(uint64_t x, uint64_t y)
+{
+    return x + y;
+}
+
+JIT_HOT static int32_t direct_add1_i32(int32_t x)
+{
+    return x + 1;
+}
+
+JIT_PROBE static uint64_t direct_call_u64_probe(uint64_t a, uint64_t b)
+{
+    return direct_add2_u64(a, b) ^ direct_add2_u64(a ^ b, 5ull);
+}
+
+JIT_PROBE static int64_t direct_call_i32_probe(int64_t v)
+{
+    return (int64_t)direct_add1_i32((int32_t)v) * 3ll;
+}
+
 JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 {
     volatile int64_t signed_value = -1000;
@@ -143,6 +167,11 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     uint64_t shift_sh33 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 33u);
     uint64_t shift_sh63 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 63u);
 
+    uint64_t direct_warm = direct_add2_u64(3ull, 4ull);
+    uint64_t direct_call_u64 =
+        direct_call_u64_probe(0x0102030405060708ull, 0x1122334455667788ull);
+    int64_t direct_call_i32 = direct_call_i32_probe(100ll);
+
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
              (register_probe == 9119519501662434067ull) &&
@@ -155,7 +184,10 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (shift_sh31 == 0x3B2A19087DB97530ull) &&
              (shift_sh32 == 0x76543210FEDCBA98ull) &&
              (shift_sh33 == 0xECA86421FF6E5D4Cull) &&
-             (shift_sh63 == 0x7FFFFFFFFFFFFFFFull);
+             (shift_sh63 == 0x7FFFFFFFFFFFFFFFull) &&
+             (direct_warm == 7ull) &&
+             (direct_call_u64 == 0x020406080A0C0E15ull) &&
+             (direct_call_i32 == 303ll);
 
     printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u shift=%u raw=%llu\n",
            (unsigned)(signed_result == 88),
@@ -173,6 +205,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned long long)shift_sh0, (unsigned long long)shift_sh31,
            (unsigned long long)shift_sh32, (unsigned long long)shift_sh33,
            (unsigned long long)shift_sh63);
+    printf("[ESPB_I64_DIRECTCALL] warm=%llu u64=%llu i32=%lld\n",
+           (unsigned long long)direct_warm, (unsigned long long)direct_call_u64,
+           (long long)direct_call_i32);
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;
