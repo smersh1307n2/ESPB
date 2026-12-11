@@ -3713,6 +3713,19 @@ typedef struct {
     uint8_t barrier_reload_hi[192];
     /* Bytecode-offset bitmap: CMP result is dead after an immediately following BR_IF. */
     uint8_t fused_cmp_bits[256];
+    /*
+     * Barrier masks are stored per barrier ordinal instead of per
+     * instruction: only call/helper/bridge boundaries carry nonzero masks,
+     * so five inline per-instruction u64 arrays would waste ~7.5 KiB of the
+     * map. ssa_insn_barrier_ordinal maps an SSA instruction index to its
+     * compacted ordinal (XTENSA_SSA_BARRIER_NONE when the instruction has
+     * no barrier masks); ssa_barrier_masks holds XTENSA_SSA_BARRIER_MASK_STRIDE
+     * u64 masks per ordinal (save, reload, i64, save_i64, reload_i64).
+     */
+    uint8_t ssa_insn_barrier_ordinal[192];
+    uint64_t *ssa_barrier_masks;
+    uint16_t ssa_barrier_mask_count;
+    uint16_t ssa_barrier_mask_capacity;
     XtensaNoSpillLoop loop;
     /*
      * Per-instruction SSA locations:
@@ -3723,11 +3736,6 @@ typedef struct {
     uint16_t *ssa_insn_spill_slots; /* [ssa_insn_count][64], NO_SPILL if resident */
     uint8_t ssa_insn_read_lo[192], ssa_insn_read_hi[192];
     uint8_t ssa_insn_write_lo[192], ssa_insn_write_hi[192];
-    uint64_t ssa_insn_barrier_save_mask[192];
-    uint64_t ssa_insn_barrier_reload_mask[192];
-    uint64_t ssa_insn_barrier_i64_mask[192]; /* union: physical pair allocation */
-    uint64_t ssa_insn_barrier_save_i64_mask[192];
-    uint64_t ssa_insn_barrier_reload_i64_mask[192];
     uint8_t ssa_insn_operand_count[192], ssa_insn_result_count[192];
     uint8_t ssa_insn_bridge[192]; /* exact Value[] bridge for distinct use/def locations */
     uint8_t ssa_insn_operand_regs[192][3], ssa_insn_result_regs[192][2];
@@ -3753,6 +3761,62 @@ typedef struct {
 #define XTENSA_SSA_INSN_MAP_STRIDE 138u
 #define XTENSA_SSA_INSN_OPERAND_OFFSET 128u
 #define XTENSA_SSA_INSN_RESULT_OFFSET 134u
+
+#define XTENSA_SSA_BARRIER_NONE 0xFFu
+#define XTENSA_SSA_BARRIER_MASK_SAVE 0u
+#define XTENSA_SSA_BARRIER_MASK_RELOAD 1u
+#define XTENSA_SSA_BARRIER_MASK_I64 2u
+#define XTENSA_SSA_BARRIER_MASK_SAVE_I64 3u
+#define XTENSA_SSA_BARRIER_MASK_RELOAD_I64 4u
+#define XTENSA_SSA_BARRIER_MASK_STRIDE 5u
+
+static inline uint64_t xtensa_ssa_barrier_mask_get(
+    const XtensaNoSpillMap *map, uint8_t index, uint8_t which)
+{
+    if (!map || !map->ssa_barrier_masks ||
+        which >= XTENSA_SSA_BARRIER_MASK_STRIDE ||
+        index >= map->ssa_insn_count) return 0u;
+    const uint8_t ordinal = map->ssa_insn_barrier_ordinal[index];
+    if (ordinal == XTENSA_SSA_BARRIER_NONE) return 0u;
+    return map->ssa_barrier_masks[
+        (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE + which];
+}
+
+/*
+ * Return the five-slot mask block for an instruction, creating its barrier
+ * ordinal on first touch. Returns false only on allocation failure; callers
+ * inside the allocator treat that like any other analysis failure.
+ */
+static bool xtensa_ssa_barrier_mask_ensure(
+    XtensaNoSpillMap *map, uint8_t index, uint64_t **out)
+{
+    if (!map || !out || index >= (uint8_t)(sizeof(map->ssa_insn_barrier_ordinal)))
+        return false;
+    uint8_t ordinal = map->ssa_insn_barrier_ordinal[index];
+    if (ordinal == XTENSA_SSA_BARRIER_NONE) {
+        if (map->ssa_barrier_mask_count >= map->ssa_barrier_mask_capacity) {
+            const uint16_t new_cap = (uint16_t)(
+                map->ssa_barrier_mask_capacity != 0u ?
+                map->ssa_barrier_mask_capacity * 2u : 8u);
+            uint64_t *grown = (uint64_t *)heap_caps_realloc(
+                map->ssa_barrier_masks,
+                (size_t)new_cap * XTENSA_SSA_BARRIER_MASK_STRIDE *
+                    sizeof(uint64_t),
+                MALLOC_CAP_8BIT);
+            if (!grown) return false;
+            map->ssa_barrier_masks = grown;
+            map->ssa_barrier_mask_capacity = new_cap;
+        }
+        ordinal = (uint8_t)map->ssa_barrier_mask_count++;
+        map->ssa_insn_barrier_ordinal[index] = ordinal;
+        memset(&map->ssa_barrier_masks[
+                   (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE],
+               0, XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t));
+    }
+    *out = &map->ssa_barrier_masks[
+        (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE];
+    return true;
+}
 
 static inline uint8_t xtensa_ssa_operand_phys(
     const XtensaNoSpillMap *map, uint8_t operand, bool high, uint8_t vreg)
@@ -4354,8 +4418,10 @@ static void xtensa_ssa_barrier_save_to_vregs(
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         !map->ssa_insn_phys_maps || index >= map->ssa_insn_count) return;
-    const uint64_t mask = map->ssa_insn_barrier_save_mask[index];
-    const uint64_t i64_mask = map->ssa_insn_barrier_save_i64_mask[index];
+    const uint64_t mask =
+        xtensa_ssa_barrier_mask_get(map, index, XTENSA_SSA_BARRIER_MASK_SAVE);
+    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+        map, index, XTENSA_SSA_BARRIER_MASK_SAVE_I64);
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)index * 64u];
     const uint8_t *insn_map =
@@ -4439,7 +4505,14 @@ static void xtensa_ssa_barrier_save_to_vregs(
             if (index > 0u) {
                 for (uint16_t j = index; j > 0u; ) {
                     --j;
-                    if (!(map->ssa_insn_barrier_reload_mask[j] & bit))
+                    const uint8_t j_ordinal =
+                        map->ssa_insn_barrier_ordinal[j];
+                    if (j_ordinal == XTENSA_SSA_BARRIER_NONE)
+                        continue;
+                    if (!(map->ssa_barrier_masks[
+                              (size_t)j_ordinal *
+                              XTENSA_SSA_BARRIER_MASK_STRIDE +
+                              XTENSA_SSA_BARRIER_MASK_RELOAD] & bit))
                         continue;
                     resident_start = (uint16_t)(j + 1u);
                     resident = false;
@@ -4505,8 +4578,10 @@ static void xtensa_ssa_barrier_reload_from_vregs(
      * between adjacent instructions, so using barrier_index for both sides
      * silently restores values into stale registers.
      */
-    const uint64_t mask = map->ssa_insn_barrier_reload_mask[barrier_index];
-    const uint64_t i64_mask = map->ssa_insn_barrier_reload_i64_mask[barrier_index];
+    const uint64_t mask = xtensa_ssa_barrier_mask_get(
+        map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD);
+    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+        map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
     const uint16_t *slots =
         &map->ssa_insn_spill_slots[(size_t)reload_index * 64u];
     const uint16_t *barrier_slots =
@@ -4740,6 +4815,7 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
                  esp_ptr_external_ram(map->ssa_insn_spill_slots)));
     heap_caps_free(map->ssa_insn_phys_maps);
     heap_caps_free(map->ssa_insn_spill_slots);
+    heap_caps_free(map->ssa_barrier_masks);
     heap_caps_free(map);
 }
 
@@ -5136,6 +5212,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
     }
+    memset(map->ssa_insn_barrier_ordinal, XTENSA_SSA_BARRIER_NONE,
+           sizeof(map->ssa_insn_barrier_ordinal));
+    map->ssa_barrier_mask_count = 0u;
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
@@ -6603,11 +6682,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     if (scratch->intervals[v].width == 64u)
                         bridge_i64_mask |= bit;
                 }
-                map->ssa_insn_barrier_save_mask[i] |= bridge_mask;
-                map->ssa_insn_barrier_reload_mask[i] |= bridge_mask;
-                map->ssa_insn_barrier_i64_mask[i] |= bridge_i64_mask;
-                map->ssa_insn_barrier_save_i64_mask[i] |= bridge_i64_mask;
-                map->ssa_insn_barrier_reload_i64_mask[i] |= bridge_i64_mask;
+                uint64_t *barrier_masks = NULL;
+                if (!xtensa_ssa_barrier_mask_ensure(map, (uint8_t)i,
+                                                    &barrier_masks)) {
+                    valid = false;
+                } else {
+                    barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE] |= bridge_mask;
+                    barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] |= bridge_mask;
+                    barrier_masks[XTENSA_SSA_BARRIER_MASK_I64] |= bridge_i64_mask;
+                    barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |= bridge_i64_mask;
+                    barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |= bridge_i64_mask;
+                }
             }
         }
         if (!valid) break;
@@ -6619,11 +6704,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * masks here drops unrelated SSA values resident in a8-a15 when
              * a spill bridge coincides with a helper boundary.
              */
-            map->ssa_insn_barrier_save_mask[i] |= boundary_save_mask;
-            map->ssa_insn_barrier_reload_mask[i] |= boundary_reload_mask;
-            map->ssa_insn_barrier_i64_mask[i] |= boundary_i64_mask;
-            map->ssa_insn_barrier_save_i64_mask[i] |= boundary_save_i64_mask;
-            map->ssa_insn_barrier_reload_i64_mask[i] |= boundary_reload_i64_mask;
+            uint64_t *barrier_masks = NULL;
+            if (!xtensa_ssa_barrier_mask_ensure(map, (uint8_t)i,
+                                                &barrier_masks)) {
+                valid = false;
+            } else {
+                barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE] |= boundary_save_mask;
+                barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] |= boundary_reload_mask;
+                barrier_masks[XTENSA_SSA_BARRIER_MASK_I64] |= boundary_i64_mask;
+                barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |= boundary_save_i64_mask;
+                barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |= boundary_reload_i64_mask;
+            }
         }
 
         const uint64_t boundary_mask =
@@ -10326,10 +10417,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
             const uint8_t ssa_barrier_index =
                 xtensa_nospill_map->ssa_current_index;
-            const uint64_t ssa_barrier_save =
-                xtensa_nospill_map->ssa_insn_barrier_save_mask[ssa_barrier_index];
-            const uint64_t ssa_barrier_reload =
-                xtensa_nospill_map->ssa_insn_barrier_reload_mask[ssa_barrier_index];
+            const uint64_t ssa_barrier_save = xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, ssa_barrier_index,
+                XTENSA_SSA_BARRIER_MASK_SAVE);
+            const uint64_t ssa_barrier_reload = xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, ssa_barrier_index,
+                XTENSA_SSA_BARRIER_MASK_RELOAD);
             /*
              * The full per-instruction SSA map is authoritative for helper
              * boundaries. The legacy opcode-offset list is only a fallback
@@ -10509,8 +10602,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             JIT_LOGD(TAG, "[SSA-FC-BAR] bc=%u idx=%u barrier=%u save=0x%016llx reload=0x%016llx ops=%u",
                      (unsigned)last_off, (unsigned)fci,
                      (unsigned)xtensa_nospill_barrier,
-                     (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[fci],
-                     (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_mask[fci],
+                     (unsigned long long)xtensa_ssa_barrier_mask_get(
+                         xtensa_nospill_map, fci, XTENSA_SSA_BARRIER_MASK_SAVE),
+                     (unsigned long long)xtensa_ssa_barrier_mask_get(
+                         xtensa_nospill_map, fci, XTENSA_SSA_BARRIER_MASK_RELOAD),
                      (unsigned)xtensa_nospill_map->ssa_insn_operand_count[fci]);
             for (uint8_t foi = 0; foi < xtensa_nospill_map->ssa_insn_operand_count[fci]; ++foi) {
                 const size_t fpo = (size_t)fci * XTENSA_SSA_INSN_MAP_STRIDE +
@@ -16294,10 +16389,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const size_t co = (size_t)bi * XTENSA_SSA_INSN_MAP_STRIDE;
                         ESP_LOGI(TAG, "[SSA-IMPORT-CALL] func=%u bc=%u index=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llu op0=%u/%u op0slot=%u op1=%u/%u op1slot=%u res0=%u/%u res0slot=%u res0w=%u",
                                  (unsigned)func_idx, (unsigned)last_off, (unsigned)bi,
-                                 (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[bi],
-                                 (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_mask[bi],
-                                 (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_i64_mask[bi],
-                                 (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_i64_mask[bi],
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE),
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD),
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE_I64),
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD_I64),
                                  (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[bi][0],
                                  (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
                                      co + XTENSA_SSA_INSN_OPERAND_OFFSET],
@@ -17511,12 +17610,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     ctx.error = true;
                 } else {
                     if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
-                        const uint64_t save_mask =
-                            xtensa_nospill_map->ssa_insn_barrier_save_mask[barrier_index];
-                        const uint64_t reload_mask =
-                            xtensa_nospill_map->ssa_insn_barrier_reload_mask[barrier_index];
-                        const uint64_t i64_mask =
-                            xtensa_nospill_map->ssa_insn_barrier_i64_mask[barrier_index];
+                        const uint64_t save_mask = xtensa_ssa_barrier_mask_get(
+                            xtensa_nospill_map, barrier_index,
+                            XTENSA_SSA_BARRIER_MASK_SAVE);
+                        const uint64_t reload_mask = xtensa_ssa_barrier_mask_get(
+                            xtensa_nospill_map, barrier_index,
+                            XTENSA_SSA_BARRIER_MASK_RELOAD);
+                        const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+                            xtensa_nospill_map, barrier_index,
+                            XTENSA_SSA_BARRIER_MASK_I64);
                         const size_t cur_off = (size_t)barrier_index *
                             XTENSA_SSA_INSN_MAP_STRIDE;
                         const size_t next_off = (size_t)reload_index *
