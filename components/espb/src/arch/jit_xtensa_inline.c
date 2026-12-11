@@ -993,6 +993,11 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         }
         if (needed_regs == 0 || needed_regs > 256) needed_regs = 256;
         if (max_used > needed_regs) needed_regs = max_used;
+        /* The compiled SSA body may address Value[] slots beyond the
+           declared register file; undersizing the alloca lets the callee
+           clobber this helper's frame. */
+        if (callee_body->jit_ssa_frame_regs > needed_regs)
+            needed_regs = callee_body->jit_ssa_frame_regs;
         /* The callee frame must also hold every declared argument. */
         if (needed_regs < num_args) needed_regs = num_args;
         if (needed_regs == 0) needed_regs = 1;
@@ -9850,6 +9855,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     xtensa_jit_body->jit_internal_abi = 0;
     xtensa_jit_body->jit_num_args = 0;
     xtensa_jit_body->jit_max_reg_used = 0;
+    xtensa_jit_body->jit_ssa_frame_regs = 0;
     memset(xtensa_jit_body->jit_vreg_phys_lo, 0, sizeof(xtensa_jit_body->jit_vreg_phys_lo));
     memset(xtensa_jit_body->jit_vreg_phys_hi, 0, sizeof(xtensa_jit_body->jit_vreg_phys_hi));
     const EspbModule *xtensa_module = instance->module;
@@ -15719,6 +15725,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint16_t max_used = (uint16_t)direct_callee->header.max_reg_used + 1u;
                         if (direct_needed_regs == 0 || direct_needed_regs > 256u) direct_needed_regs = 256u;
                         if (max_used > direct_needed_regs) direct_needed_regs = max_used;
+                        if (direct_callee->jit_ssa_frame_regs > direct_needed_regs)
+                            direct_needed_regs = direct_callee->jit_ssa_frame_regs;
                         if (direct_needed_regs < direct_num_args) direct_needed_regs = direct_num_args;
                         if (direct_needed_regs == 0) direct_needed_regs = 1;
                         direct_frame_bytes = (uint16_t)((direct_needed_regs * sizeof(Value) + 15u) & ~15u);
@@ -18088,5 +18096,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 #endif
+    /*
+     * The SSA lowering addresses Value[] slots by per-generation register
+     * index, which exceeds header.num_virtual_regs. Every caller-side
+     * Value[] frame (dispatcher alloca, direct-call outgoing frame, host
+     * entry buffer) must be sized from this count, not from the header.
+     */
+    if (xtensa_nospill_fastpath && xtensa_nospill_map &&
+        xtensa_nospill_map->ssa_register_count > 0u) {
+        xtensa_jit_body->jit_ssa_frame_regs =
+            xtensa_nospill_map->ssa_register_count;
+    }
     return ESPB_OK;
 }

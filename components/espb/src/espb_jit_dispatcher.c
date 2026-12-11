@@ -77,6 +77,9 @@ static inline uint16_t espb_jit_frame_regs(const EspbFunctionBody *body) {
     if (regs == 0 || regs > 256) regs = 256;
     uint16_t max_used = (uint16_t)body->header.max_reg_used + 1u;
     if (max_used > regs) regs = max_used;
+    /* The compiled SSA body addresses Value[] slots by per-generation
+       index, which can exceed the declared register file. */
+    if (body->jit_ssa_frame_regs > regs) regs = body->jit_ssa_frame_regs;
     if (regs < 24u) regs = 24u;
     return regs;
 }
