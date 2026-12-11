@@ -10497,7 +10497,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_fastpath && op == 0xFCu &&
             xtensa_nospill_map->ssa_current_valid) {
             const uint8_t fci = xtensa_nospill_map->ssa_current_index;
-            ESP_LOGI(TAG, "[SSA-FC-BAR] bc=%u idx=%u barrier=%u save=0x%016llx reload=0x%016llx ops=%u",
+            JIT_LOGD(TAG, "[SSA-FC-BAR] bc=%u idx=%u barrier=%u save=0x%016llx reload=0x%016llx ops=%u",
                      (unsigned)last_off, (unsigned)fci,
                      (unsigned)xtensa_nospill_barrier,
                      (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[fci],
@@ -10506,7 +10506,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             for (uint8_t foi = 0; foi < xtensa_nospill_map->ssa_insn_operand_count[fci]; ++foi) {
                 const size_t fpo = (size_t)fci * XTENSA_SSA_INSN_MAP_STRIDE +
                     XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)foi * 2u;
-                ESP_LOGI(TAG, "[SSA-FC-BAR-OP] bc=%u n=%u reg=%u width=%u phys=%u/%u spill=%u",
+                JIT_LOGD(TAG, "[SSA-FC-BAR-OP] bc=%u n=%u reg=%u width=%u phys=%u/%u spill=%u",
                          (unsigned)last_off, (unsigned)foi,
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[fci][foi],
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_widths[fci][foi],
@@ -10569,6 +10569,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         /* TEMP DIAGNOSTIC: dump the raw bytecode stream for the crashing
            0xFC mem.fill region so the SSA operand map can be compared
            against the actual bytecode register assignments. */
+#if ESPB_JIT_DEBUG
         if (ctx.offset > 3000u && last_off >= 330u && last_off <= 402u) {
             ESP_LOGI(TAG, "[BC-TRACE] bc=%u op=0x%02X b=%02x %02x %02x %02x %02x %02x %02x %02x",
                      (unsigned)last_off, (unsigned)op,
@@ -10581,6 +10582,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      (last_off + 6u < body->code_size) ? body->code[last_off + 6u] : 0u,
                      (last_off + 7u < body->code_size) ? body->code[last_off + 7u] : 0u);
         }
+#endif /* ESPB_JIT_DEBUG */
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
             last_off == xtensa_nospill_map->loop.header_off) {
@@ -15413,7 +15415,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
-                    ESP_LOGI(TAG, "[SELECT-MAP] func=%u bc=%u op=0x%02x rd=%u cond=%u true=%u false=%u phys=%u,%u,%u,%u hi=%u,%u,%u idx=%u alias=%u/%u",
+                    JIT_LOGD(TAG, "[SELECT-MAP] func=%u bc=%u op=0x%02x rd=%u cond=%u true=%u false=%u phys=%u,%u,%u,%u hi=%u,%u,%u idx=%u alias=%u/%u",
                              (unsigned)func_idx, (unsigned)last_off,
                              (unsigned)op, (unsigned)rd, (unsigned)r_cond,
                              (unsigned)r_true, (unsigned)r_false,
@@ -15636,13 +15638,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (direct_candidate) {
                     ++direct_call_sites;
-                    ESP_LOGI(TAG, "[XTENSA-DIRECT] caller=%u callee=%u regs=%u frame=%u args=%u returns=%u nospill=%u entry=%p",
+                    JIT_LOGD(TAG, "[XTENSA-DIRECT] caller=%u callee=%u regs=%u frame=%u args=%u returns=%u nospill=%u entry=%p",
                              (unsigned)func_idx, (unsigned)local_func_idx,
                              (unsigned)direct_needed_regs, (unsigned)direct_frame_bytes,
                              (unsigned)direct_num_args, (unsigned)direct_num_returns,
                              (unsigned)(xtensa_nospill_fastpath ? 1u : 0u), direct_entry);
                     if (direct_register_abi) {
-                        ESP_LOGI(TAG, "[XTENSA-ABI-CALL] caller=%u callee=%u args=%u returns=%u",
+                        JIT_LOGD(TAG, "[XTENSA-ABI-CALL] caller=%u callee=%u args=%u returns=%u",
                                  (unsigned)func_idx, (unsigned)local_func_idx,
                                  (unsigned)direct_num_args, (unsigned)direct_num_returns);
                         /* CALLX8 rotates caller a10-a15 into callee a2-a7.
