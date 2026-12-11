@@ -4132,18 +4132,21 @@ static bool xtensa_ssa_native_spill_alu_exec(
     const bool imm_single = op == 0x40u || op == 0x41u || op == 0x42u ||
         op == 0x47u || op == 0x48u || op == 0x49u || op == 0x4Au ||
         op == 0x4Bu;
-    if (!triadic && !unary && !imm_single) return false;
-    const size_t operand_count = (unary || imm_single) ? 1u : 2u;
+    const bool triadic64 = op == 0x38u || op == 0x39u || op == 0x3Au;
+    if (!triadic && !unary && !imm_single && !triadic64) return false;
+    const size_t operand_count = triadic64 ? 2u
+        : ((unary || imm_single) ? 1u : 2u);
+    const uint8_t need_width = triadic64 ? 64u : 32u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
     if (map->ssa_insn_operand_count[index] < operand_count) return false;
     if (map->ssa_insn_operand_regs[index][0] !=
         body->code[insn_offset + 2u]) return false;
-    if (triadic &&
+    if ((triadic || triadic64) &&
         map->ssa_insn_operand_regs[index][1] !=
         body->code[insn_offset + 3u]) return false;
     for (uint8_t oi = 0; oi < operand_count; ++oi) {
-        if (map->ssa_insn_operand_widths[index][oi] != 32u) return false;
+        if (map->ssa_insn_operand_widths[index][oi] != need_width) return false;
         if (map->ssa_insn_operand_spills[index][oi] !=
             ESPB_XTENSA_SSA_NO_SPILL) continue;
         if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
@@ -4152,13 +4155,28 @@ static bool xtensa_ssa_native_spill_alu_exec(
     }
     if (map->ssa_insn_result_count[index] < 1u ||
         map->ssa_insn_result_regs[index][0] != body->code[insn_offset + 1u] ||
-        map->ssa_insn_result_widths[index][0] != 32u) return false;
+        map->ssa_insn_result_widths[index][0] != need_width) return false;
     if (imm_single) {
         /* The I32.IMM8 mixed-location lowerings only fire with a resident
          * result; a spilled result must keep the Value[] path. */
         if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                                     XTENSA_SSA_INSN_RESULT_OFFSET] >= 16u)
             return false;
+    }
+    if (triadic64) {
+        /* The I64 bitwise lowering writes the full resident result pair
+         * directly; a spilled half must keep the Value[] path. It reads
+         * the operand pairs from their physical registers, so spilled
+         * operands have no register-only lowering either. */
+        const uint8_t *result_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_RESULT_OFFSET];
+        if (result_map[0] >= 16u || result_map[1] >= 16u) return false;
+        if (map->ssa_insn_result_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        for (uint8_t oi = 0; oi < operand_count; ++oi)
+            if (map->ssa_insn_operand_spills[index][oi] !=
+                ESPB_XTENSA_SSA_NO_SPILL) return false;
     }
     /* Every read must be an explicit operand: the bridge stages those from
      * their authoritative locations, and no implicit Value[] read remains
@@ -13017,6 +13035,62 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = (op == 0x3E) ? 0u : *pc++;
+
+                /*
+                 * Native execution at a spill instruction: when both operand
+                 * pairs and the result pair are resident physical registers,
+                 * the two RRR triplets run in place and both Value[] staging
+                 * sides are skipped. No scratch register is needed: RRR is
+                 * three-address, and no helper call is involved.
+                 */
+                if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39 || op == 0x3A) &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 1u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t result_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint8_t p1_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi =
+                        xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, true, rs2);
+                    if (result_lo < 16u && result_hi < 16u &&
+                        p1_lo < 16u && p1_hi < 16u &&
+                        p2_lo < 16u && p2_hi < 16u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u) {
+                        if (op == 0x39) {
+                            emit_or(&ctx, result_lo, p1_lo, p2_lo);
+                            emit_or(&ctx, result_hi, p1_hi, p2_hi);
+                        } else {
+                            const uint8_t op2 = (op == 0x38) ? 0x10u : 0x30u;
+                            emit_u8(&ctx, (uint8_t)((p2_lo << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)((result_lo << 4) | p1_lo));
+                            emit_u8(&ctx, op2);
+                            emit_u8(&ctx, (uint8_t)((p2_hi << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)((result_hi << 4) | p1_hi));
+                            emit_u8(&ctx, op2);
+                        }
+                        emit_s32i(&ctx, result_lo, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, result_hi, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        break;
+                    }
+                }
 
                 /* XOR.I64 uses the same direct SSA lowering as AND/OR: the
                    per-half XOR triplets read both sources and write the
