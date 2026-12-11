@@ -10535,9 +10535,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             bc_to_native[last_off] = (uint32_t)ctx.offset;
             // Debug: log bc offset mapping (only around problem area)
             if (last_off >= 320 && last_off <= 350) {
-                JIT_LOGI(TAG, "[bc_map_debug] bc=%u -> native=%u (op=0x%02X)", 
+                JIT_LOGI(TAG, "[bc_map_debug] bc=%u -> native=%u (op=0x%02X)",
                          (unsigned)last_off, (unsigned)ctx.offset, (unsigned)op);
             }
+        }
+        /* TEMP DIAGNOSTIC: dump the raw bytecode stream for the crashing
+           0xFC mem.fill region so the SSA operand map can be compared
+           against the actual bytecode register assignments. */
+        if (ctx.offset > 3000u && last_off >= 330u && last_off <= 402u) {
+            ESP_LOGI(TAG, "[BC-TRACE] bc=%u op=0x%02X b=%02x %02x %02x %02x %02x %02x %02x %02x",
+                     (unsigned)last_off, (unsigned)op,
+                     (last_off + 0u < body->code_size) ? body->code[last_off + 0u] : 0u,
+                     (last_off + 1u < body->code_size) ? body->code[last_off + 1u] : 0u,
+                     (last_off + 2u < body->code_size) ? body->code[last_off + 2u] : 0u,
+                     (last_off + 3u < body->code_size) ? body->code[last_off + 3u] : 0u,
+                     (last_off + 4u < body->code_size) ? body->code[last_off + 4u] : 0u,
+                     (last_off + 5u < body->code_size) ? body->code[last_off + 5u] : 0u,
+                     (last_off + 6u < body->code_size) ? body->code[last_off + 6u] : 0u,
+                     (last_off + 7u < body->code_size) ? body->code[last_off + 7u] : 0u);
         }
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
