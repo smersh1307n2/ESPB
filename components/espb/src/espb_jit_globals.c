@@ -24,7 +24,7 @@
 #include <stdint.h>
 
 #ifdef ESP_PLATFORM
-extern int g_espb_i64_probe_window;
+int g_espb_i64_probe_window = 0;
 #define ESPB_GLOBAL_PROBE(...) \
     do { if (g_espb_i64_probe_window) { ESP_LOGI("espb_globals", __VA_ARGS__); } } while (0)
 #else

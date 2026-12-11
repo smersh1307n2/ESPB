@@ -1190,7 +1190,7 @@ slow_path:
  * under diagnosis instead of the first benches that happen to call i64
  * helpers. The counter is thread-local and reset when the window opens.
  */
-int g_espb_i64_probe_window = 0;
+extern int g_espb_i64_probe_window;
 static __thread uint32_t xtensa_i64_probe_count = 0;
 
 void espb_i64_probe_window_begin(void) {
