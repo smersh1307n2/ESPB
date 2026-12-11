@@ -2496,6 +2496,7 @@ typedef struct {
     } patches[RISCV_SSA_MAX_PATCHES];
     uint16_t patch_count;
     uint8_t has_call;
+    uint16_t direct_call_sites;
 } RiscvSsaCompileScratch;
 
 typedef struct {
@@ -3864,6 +3865,7 @@ static bool jit_riscv_try_compile_ssa_native(
                                 }
                             }
                             emitted_direct_ssa_call = true;
+                            ++sc->direct_call_sites;
 #ifdef HOST_JIT_DEBUG
                             if (getenv("ESPB_JIT_TRACE_HELPERS")) {
                                 fprintf(stderr,
@@ -4750,9 +4752,9 @@ static bool jit_riscv_try_compile_ssa_native(
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its
      * PHI, spill and CALL coverage. */
-    printf("[RISCV-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u bytes=%u\n",
+    printf("[RISCV-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u direct=%u bytes=%u\n",
            (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
-           (unsigned)sc->has_call, (unsigned)ctx->offset);
+           (unsigned)sc->has_call, (unsigned)sc->direct_call_sites, (unsigned)ctx->offset);
     heap_caps_free(sc);
     return true;
 }
