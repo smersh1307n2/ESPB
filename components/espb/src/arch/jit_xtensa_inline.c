@@ -12960,6 +12960,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Fast path: inline ADD.I64 (critical for Fibonacci hot loop)
                 // OPTIMIZED: use a11 directly as v_regs base (no mov a6,a11 / mov a11,a6)
                 if (op == 0x30) {
+                    /*
+                     * The SSA map describes operand and result locations per
+                     * instruction. Materialize the exact operand locations in
+                     * Value[] before the inline math and republish the result
+                     * into its mapped physical pair afterwards; otherwise the
+                     * next mapped read of rd consumes stale registers.
+                     */
+                    const bool ssa_live_add =
+                        xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid;
+                    if (ssa_live_add) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 0u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 1u);
+                    }
                     // Load operands directly from a11 (v_regs base):
                     // rs1 -> a8(lo), a9(hi)
                     // rs2 -> a10(lo), a12(hi)
@@ -13006,12 +13025,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_flush_words(&ctx);
                     patch_bgeu_at(ctx.buffer, bgeu_pos, (int32_t)no_carry_target);
 
+                    if (ssa_live_add) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_result_stage_out(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index);
+                    }
+
                     break;
                 }
 
                 // Fast path: inline SUB.I64 (used in math test)
                 // OPTIMIZED: use a11 directly as v_regs base (no mov a6,a11 / mov a11,a6)
                 if (op == 0x31) {
+                    const bool ssa_live_sub =
+                        xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid;
+                    if (ssa_live_sub) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 0u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 1u);
+                    }
                     // Load operands directly from a11 (v_regs base):
                     // rs1 -> a8(lo), a9(hi)
                     // rs2 -> a10(lo), a12(hi)
@@ -13057,12 +13095,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_flush_words(&ctx);
                     patch_bgeu_at(ctx.buffer, bgeu_pos, (int32_t)no_borrow_target);
 
+                    if (ssa_live_sub) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_result_stage_out(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index);
+                    }
+
                     break;
                 }
 
                 // Fast path: inline AND/OR/XOR.I64 (common in bitwise tests)
                 // OPTIMIZED: use a11 directly as v_regs base
                 if (op == 0x38 || op == 0x39 || op == 0x3A) {
+                    const bool ssa_live_bitwise =
+                        xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid;
+                    if (ssa_live_bitwise) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 0u);
+                        xtensa_ssa_operand_stage_in(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index, 1u);
+                    }
                     // lo
                     emit_l32i(&ctx, 8, 6, (uint16_t)(rs1 * 8));      // a8 = rs1.lo
                     emit_l32i(&ctx, 9, 6, (uint16_t)(rs2 * 8));      // a9 = rs2.lo
@@ -13102,10 +13159,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));
 
+                    if (ssa_live_bitwise) {
+                        emit_l32i(&ctx, 6u, 1u, 36u);
+                        xtensa_ssa_result_stage_out(
+                            &ctx, xtensa_nospill_map,
+                            xtensa_nospill_map->ssa_current_index);
+                    }
+
                     break;
                 }
 
-                // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD) 
+                // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD)
                 // The real ADD.I64 fast path is above (lines 3088-3125)
 
 
