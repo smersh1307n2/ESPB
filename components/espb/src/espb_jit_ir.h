@@ -880,9 +880,11 @@ static inline bool espb_jit_ir_opcode_may_call(uint8_t opcode)
 /*
  * Mark SSA values whose live ranges strictly cross a call emitted by the
  * given backend predicate. The instruction position formula matches
- * build_rpo_live_intervals(). Backends whose lowering for an opcode differs
- * from the conservative shared classification pass their own predicate; a
- * false positive only restricts allocation to call-preserved registers.
+ * espb_jit_ir_build_rpo_subslot_intervals(): every IR instruction occupies a
+ * use subslot at (block_positions[b] + 1 + n) * 2 and a def subslot one
+ * position later, so the machine call raised for IR instruction n happens
+ * between its operand reads and its result definition. A false positive only
+ * restricts allocation to call-preserved registers.
  */
 static inline bool espb_jit_ir_mark_call_crossings_pred(
     const EspbJitIR *ir, const uint32_t *block_positions,
@@ -907,7 +909,8 @@ static inline bool espb_jit_ir_mark_call_crossings_pred(
             const uint16_t index = (uint16_t)(block->first_insn + n);
             if (!opcode_may_call(ir->insns[index].opcode))
                 continue;
-            const uint32_t call_position = block_positions[b] + 1u + n;
+            const uint32_t call_position =
+                (block_positions[b] + 1u + n) * 2u;
             for (uint16_t v = 0; v < ir->value_count; ++v)
                 if (intervals[v].first < call_position &&
                     intervals[v].last > call_position)

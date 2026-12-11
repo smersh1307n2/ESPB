@@ -1614,7 +1614,7 @@ static inline void emit_c_lw(JitContext* ctx, uint8_t rd_prime, uint8_t rs1_prim
     uint16_t off5_3 = (offset >> 3) & 0x7;
     uint16_t off2 = (offset >> 2) & 0x1;
     uint16_t off6 = (offset >> 6) & 0x1;
-    uint16_t instr = (0b010 << 13) | (off5_3 << 10) | (rs1_prime << 7) | (off6 << 6) | (off2 << 5) | (rd_prime << 2) | 0b00;
+    uint16_t instr = (0b010 << 13) | (off5_3 << 10) | (rs1_prime << 7) | (off2 << 6) | (off6 << 5) | (rd_prime << 2) | 0b00;
     emit_instr16(ctx, instr);
 }
 
@@ -1625,7 +1625,7 @@ static inline void emit_c_sw(JitContext* ctx, uint8_t rs2_prime, uint8_t rs1_pri
     uint16_t off5_3 = (offset >> 3) & 0x7;
     uint16_t off2 = (offset >> 2) & 0x1;
     uint16_t off6 = (offset >> 6) & 0x1;
-    uint16_t instr = (0b110 << 13) | (off5_3 << 10) | (rs1_prime << 7) | (off6 << 6) | (off2 << 5) | (rs2_prime << 2) | 0b00;
+    uint16_t instr = (0b110 << 13) | (off5_3 << 10) | (rs1_prime << 7) | (off2 << 6) | (off6 << 5) | (rs2_prime << 2) | 0b00;
     emit_instr16(ctx, instr);
 }
 
@@ -2807,6 +2807,7 @@ static bool ssa_cmp_branch_params(uint8_t cmp_op, uint8_t p1, uint8_t p2,
 static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
     switch (opcode) {
         case 0x0A: /* CALL: generic jit_call_espb_function helper */
+        case 0x8F: /* ALLOCA: espb_jit_alloca_ex_return_regs helper */
             return true;
         default:
             return false;
@@ -3059,9 +3060,10 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_count = 1u;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
-                /* The ALLOCA helper reads/writes Value[]; keep this opcode
-                   out of the direct native subset until helper-state
-                   synchronization is implemented. */
+                /* The ALLOCA lowering routes through the Value[] helper, so
+                   the call-barrier frame words (t6/a0/ra) are required and
+                   every value live across it must be callee-saved or spilled. */
+                sc->has_call = 1u;
                 break;
 
             case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
@@ -3399,16 +3401,6 @@ static bool jit_riscv_try_compile_ssa_native(
     uint8_t saved_count = 0u;
     for (uint8_t r = 19u; r <= 26u; ++r) {
         if (used_callee_saved & (UINT32_C(1) << r)) saved_regs[saved_count++] = r;
-    }
-    /*
-     * The current RV32 spill bridge has not yet been proven for mixed I32/I64
-     * pressure: the paired i64-pressure probe exposed a wrong high/low result
-     * when this allocator emitted spill slots. Keep that case on the verified
-     * compatibility path until 64-bit spill/reload pairs are validated.
-     */
-    if (agg_i64_mask != 0u && spill_count != 0u) {
-        heap_caps_free(sc);
-        RISCV_SSA_REJECT();
     }
 
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
@@ -3806,6 +3798,45 @@ static bool jit_riscv_try_compile_ssa_native(
                         emit_lw_phys(ctx, pd_hi, 4, 31);
                         ssa_commit_lo(ctx, sc, in->result, pd_lo);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x8F: { /* ALLOCA Rd, size_reg, align via the Value[] helper */
+                    const uint8_t rd_byte = an->decoded.result_reg[0];
+                    const uint8_t rs_byte = an->decoded.operand_reg[0];
+                    const uint8_t align_byte = body->code[an->offset + 3u];
+                    /* The helper reads the byte size from v_regs[rs]; publish
+                       the current SSA value there first. */
+                    const uint16_t size_val = in->operand[0];
+                    const uint8_t size_lo = ssa_read_lo(ctx, sc, size_val, 5);
+                    emit_sw_phys(ctx, size_lo, (int16_t)(rs_byte * 8u), 31);
+                    if (sc->intervals[size_val].width == 64u) {
+                        const uint8_t size_hi = ssa_read_hi(ctx, sc, size_val, 6);
+                        emit_sw_phys(ctx, size_hi, (int16_t)(rs_byte * 8u + 4u), 31);
+                    } else {
+                        emit_sw_phys(ctx, 0, (int16_t)(rs_byte * 8u + 4u), 31);
+                    }
+                    uint16_t num_regs_allocated = body->header.num_virtual_regs;
+                    if (num_regs_allocated == 0u || num_regs_allocated > 256u) {
+                        num_regs_allocated = 256u;
+                    }
+                    if ((uint16_t)(max_reg_used + 1u) > num_regs_allocated) {
+                        num_regs_allocated = (uint16_t)(max_reg_used + 1u);
+                    }
+                    if (num_regs_allocated < 24u) num_regs_allocated = 24u;
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 10, call_inst_off, 2);
+                    ssa_emit_li32(ctx, 12, (int32_t)num_regs_allocated);
+                    ssa_emit_li32(ctx, 13, (int32_t)rd_byte);
+                    ssa_emit_li32(ctx, 14, (int32_t)rs_byte);
+                    ssa_emit_li32(ctx, 15, (int32_t)align_byte);
+                    emit_addi_phys(ctx, 11, 31, 0);
+                    emit_call_helper(ctx, (uintptr_t)&espb_jit_alloca_ex_return_regs);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                        emit_lw_phys(ctx, pd, (int16_t)(rd_byte * 8u), 31);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
                     }
                     break;
                 }
@@ -4737,7 +4768,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     const uint8_t* end = bytecode + body->code_size;
     
     // Reduce to 20x and cap at 32KB to avoid heap exhaustion on large functions
-    size_t jit_buffer_size = body->code_size * 20;
+    size_t jit_buffer_size = body->code_size * 20u;
     // Tiny functions still need room for the fixed ABI prologue/epilogue and helper stubs.
     if (jit_buffer_size < 256) jit_buffer_size = 256;
     const size_t MAX_JIT_BUFFER = 32 * 1024;
