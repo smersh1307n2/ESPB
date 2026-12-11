@@ -4657,6 +4657,35 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                     }
                 }
                 if (home_taken) continue;
+                /*
+                 * A non-result live-through vreg whose home register is the
+                 * barrier instruction's result register must not be restored:
+                 * the barrier save holds the pre-instruction value, while the
+                 * result register now carries the instruction's fresh output.
+                 */
+                const uint8_t *barrier_result_map =
+                    &map->ssa_insn_phys_maps[(size_t)barrier_index *
+                        XTENSA_SSA_INSN_MAP_STRIDE +
+                        XTENSA_SSA_INSN_RESULT_OFFSET];
+                for (uint8_t ri = 0;
+                     ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
+                    const uint8_t res_lo =
+                        barrier_result_map[(size_t)ri * 2u];
+                    const uint8_t res_hi =
+                        barrier_result_map[(size_t)ri * 2u + 1u];
+                    if (res_lo == home_lo ||
+                        (home_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                         res_hi == home_hi)) {
+                        ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME-SKIP] bar=%u next=%u vreg=%u home=a%u/%u result_reg=a%u/%u",
+                                 (unsigned)barrier_index, (unsigned)reload_index,
+                                 (unsigned)r, (unsigned)home_lo,
+                                 (unsigned)home_hi, (unsigned)res_lo,
+                                 (unsigned)res_hi);
+                        home_taken = true;
+                        break;
+                    }
+                }
+                if (home_taken) continue;
                 ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
                          (unsigned)barrier_index, (unsigned)reload_index,
                          (unsigned)r, (unsigned)home_lo, (unsigned)home_hi);
