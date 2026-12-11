@@ -2352,23 +2352,23 @@ static void emit_sub_a8_a8_a9(XtensaJitContext* ctx) {
     emit_u8(ctx, 0xC0);
 }
 
-// ADD.N aR, aS, aT (2-byte): aT = aS + aR (aT is the destination).
-// Verified against QEMU execution and the narrow RRRN format:
-//   destination lives in byte0 bits [7:4] (the t field), same position as
-//   emit_mov_n / emit_addi / emit_movi destinations.
-//   add.n a8, a8, a9 => bytes 8A 98 (halfword 0x988A)
-//   add.n a10, a8, a9 => bytes AA 98
+// ADD.N aR, aS, aT (2-byte): aR = aS + aT (aR is the destination).
+// Narrow RRRN layout: op0 = byte0 bits [3:0], t = byte0 bits [7:4],
+// s = byte1 bits [3:0], r = byte1 bits [7:4]. ADD.N puts the destination
+// in the r field (unlike MOV.N / ADDI, whose destination is the t field):
+//   add.n a8, a8, a9  => bytes 9A 88 (t=9, s=8, r=8)
+//   add.n a10, a8, a9 => bytes 9A A8 (t=9, s=8, r=10)
 // Callers pass (destination, source1, source2):
-//   byte0 = (aR << 4) | 0xA   (aR = destination in bits [7:4])
-//   byte1 = (aT << 4) | aS    (aS = source1 bits [3:0], aT = source2 bits [7:4])
+//   byte0 = (aT << 4) | 0xA
+//   byte1 = (aR << 4) | aS
 static void emit_add_n(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
     if ((ar | as | at) & 0xF0) {
         ESP_LOGE(TAG, "emit_add_n: regs out of range ar=%u as=%u at=%u", (unsigned)ar, (unsigned)as, (unsigned)at);
         ctx->error = true;
         return;
     }
-    uint8_t b0 = (uint8_t)(((ar & 0xF) << 4) | 0xAu);
-    uint8_t b1 = (uint8_t)(((at & 0xF) << 4) | (as & 0xF));
+    uint8_t b0 = (uint8_t)(((at & 0xF) << 4) | 0xAu);
+    uint8_t b1 = (uint8_t)(((ar & 0xF) << 4) | (as & 0xF));
     emit_u8(ctx, b0);
     emit_u8(ctx, b1);
 }
@@ -11500,10 +11500,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         pd >= 8u && pd <= 15u &&
                         p1 >= 8u && p1 <= 15u &&
                         p2 >= 8u && p2 <= 15u) {
-                        // ADD.N supports a8-a15; destination in byte0 bits [7:4]:
-                        // byte0 = (dst << 4) | 0xA, byte1 = (src2 << 4) | src1.
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | 0x0Au));
-                        emit_u8(&ctx, (uint8_t)((p2 << 4) | p1));
+                        // ADD.N supports a8-a15; destination in byte1 bits [7:4]
+                        // (the r field): byte0 = (src2 << 4) | 0xA,
+                        // byte1 = (dst << 4) | src1.
+                        emit_u8(&ctx, (uint8_t)((p2 << 4) | 0x0Au));
+                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         direct_emitted = true;
                     } else if (op != 0x20) {
                         const uint8_t op2 = op == 0x21 ? 0xC0 : 0x82;
@@ -11559,10 +11560,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 
                 switch (op) {
                     case 0x20: // ADD.I32: a8 = a8 + a9
-                        // add.n a8, a8, a9: destination in byte0 bits [7:4].
-                        // byte0 = (8 << 4) | 0xA = 0x8A, byte1 = (9 << 4) | 8 = 0x98
-                        // => halfword 0x988A (bytes 8A 98 in memory).
-                        emit_u16(&ctx, 0x988A);  // add.n a8, a8, a9
+                        // add.n a8, a8, a9: destination in byte1 bits [7:4] (r).
+                        // t = 9, s = 8, r = 8 => bytes 9A 88 => halfword 0x889A.
+                        emit_u16(&ctx, 0x889A);  // add.n a8, a8, a9
                         break;
                         
                     case 0x21: // SUB.I32: a8 = a8 - a9
