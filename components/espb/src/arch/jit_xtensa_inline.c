@@ -1184,6 +1184,17 @@ slow_path:
 }
 
 // ===== I64 arithmetic helpers (called from JIT code) =====
+static void xtensa_i64_probe(const char *name, uint64_t a, uint64_t b,
+                             uint64_t result) {
+    static __thread uint32_t probe_count = 0;
+    if (probe_count >= 24u) return;
+    ++probe_count;
+    ESP_LOGI(TAG, "[I64-HELP-PROBE] n=%u op=%s a=0x%016llx b=0x%016llx r=0x%016llx ra=%p",
+             (unsigned)probe_count, name,
+             (unsigned long long)a, (unsigned long long)b,
+             (unsigned long long)result, __builtin_return_address(1));
+}
+
 __attribute__((noinline))
 static uint64_t jit_helper_divu64(uint64_t a, uint64_t b) {
     if (b == 0) return 0;  // Division by zero returns 0
@@ -1212,7 +1223,9 @@ static int64_t jit_helper_rems64(int64_t a, int64_t b) {
 
 __attribute__((noinline))
 static uint64_t jit_helper_mulu64(uint64_t a, uint64_t b) {
-    return a * b;
+    const uint64_t xtensa_probe_result = a * b;
+    xtensa_i64_probe("mul", a, b, xtensa_probe_result);
+    return xtensa_probe_result;
 }
 
 __attribute__((noinline))
@@ -1275,22 +1288,25 @@ static uint32_t jit_helper_remu32(uint32_t a, uint32_t b) {
 // but only the low 6 bits are used for the shift amount.
 __attribute__((noinline))
 static int64_t jit_helper_shr64(int64_t a, uint64_t shift) {
-    // Arithmetic shift right (sign-extending)
-    return a >> (shift & 63);
+    const int64_t xtensa_probe_result = a >> (shift & 63);
+    xtensa_i64_probe("shr", (uint64_t)a, shift, (uint64_t)xtensa_probe_result);
+    return xtensa_probe_result;
 }
 
 __attribute__((noinline))
 static uint64_t jit_helper_ushr64(uint64_t a, uint64_t shift) {
-    // Logical shift right (zero-extending)
-    return a >> (shift & 63);
+    const uint64_t xtensa_probe_result = a >> (shift & 63);
+    xtensa_i64_probe("ushr", a, shift, xtensa_probe_result);
+    return xtensa_probe_result;
 }
 
 __attribute__((noinline))
 static int64_t jit_helper_shl64(int64_t a, uint64_t shift) {
-    // Shift left. Do it via uint64_t to avoid UB on signed left shift.
     uint64_t u = (uint64_t)a;
     u <<= (shift & 63);
-    return (int64_t)u;
+    const int64_t xtensa_probe_result = (int64_t)u;
+    xtensa_i64_probe("shl", (uint64_t)a, shift, (uint64_t)xtensa_probe_result);
+    return xtensa_probe_result;
 }
 
 // ===== F32<->F64 helpers (bits-preserving ABI) =====
