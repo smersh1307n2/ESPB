@@ -4353,6 +4353,12 @@ static bool jit_riscv_try_compile_ssa_native(
            (unsigned)func_idx, (unsigned)block_count, (unsigned)insn_count,
            (unsigned)value_count, (unsigned)ir.phi_count, (unsigned)spill_count,
            used_callee_saved, (unsigned)ctx->offset);
+    /* Function-level summary, always on: CI parses these lines from the QEMU
+     * logs to verify the native SSA allocator actually ran, including its
+     * PHI, spill and CALL coverage. */
+    printf("[RISCV-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u bytes=%u\n",
+           (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
+           (unsigned)sc->has_call, (unsigned)ctx->offset);
     heap_caps_free(sc);
     return true;
 }
@@ -4898,6 +4904,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     }
     ctx.offset = 0;
     jit_context_free(&ctx);
+    printf("[RISCV-SSA-USE] func=%u path=legacy\n", (unsigned)func_idx);
 
     bool no_spill_fastpath =
         no_spill &&

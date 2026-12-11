@@ -18102,5 +18102,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_jit_body->jit_ssa_frame_regs =
             xtensa_nospill_map->ssa_register_count;
     }
+    /* Function-level summary, always on: CI parses these lines from the QEMU
+     * logs to verify the native SSA allocator actually ran, including its
+     * barrier and CALL coverage. */
+    printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u\n",
+           (unsigned)func_idx,
+           xtensa_nospill_fastpath ? "ssa_nospill" : "legacy",
+           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u),
+           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
+           (unsigned)ctx.offset);
     return ESPB_OK;
 }

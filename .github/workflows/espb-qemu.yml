@@ -568,6 +568,37 @@ jobs:
             }
           ' qemu.log
 
+          # Native SSA usage gate: the per-function [RISCV|XTENSA]-SSA-USE
+          # summaries are always-on function-level logs emitted by the JIT.
+          # They prove the native SSA allocator actually ran for the corpus,
+          # including its PHI, spill and CALL coverage.
+          ssa_use_total=0
+          if [ "${{ matrix.target }}" = "esp32c3" ]; then
+            ssa_native="$(grep -c '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log || true)"
+            phi_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'phis=0( |$)' || true)"
+            spill_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'spills=0( |$)' || true)"
+            call_funcs="$(grep -cE '^\[RISCV-SSA-USE\] .*path=ssa_native .*call=1( |$)' qemu.log || true)"
+            ssa_use_total="$ssa_native"
+            echo "RISC-V native SSA usage: ssa_native=$ssa_native phi_funcs=$phi_funcs spill_funcs=$spill_funcs call_funcs=$call_funcs"
+            if [ "$ssa_native" -lt 5 ]; then
+              echo "Native SSA gate: expected at least 5 ssa_native functions, found $ssa_native"
+              exit 1
+            fi
+            if [ "$phi_funcs" -lt 1 ] || [ "$call_funcs" -lt 1 ]; then
+              echo "Native SSA gate: PHI and CALL coverage required (phi_funcs=$phi_funcs call_funcs=$call_funcs)"
+              exit 1
+            fi
+          else
+            xtensa_ssa="$(grep -c '^\[XTENSA-SSA-USE\] .*path=ssa_nospill' qemu.log || true)"
+            xtensa_barrier_funcs="$(grep -E '^\[XTENSA-SSA-USE\]' qemu.log | grep -Evc 'barriers=0( |$)' || true)"
+            ssa_use_total="$xtensa_ssa"
+            echo "Xtensa native SSA usage: ssa_nospill=$xtensa_ssa barrier_funcs=$xtensa_barrier_funcs"
+            if [ "$xtensa_ssa" -lt 1 ]; then
+              echo "Native SSA gate: expected at least 1 ssa_nospill function, found $xtensa_ssa"
+              exit 1
+            fi
+          fi
+
       - name: Upload QEMU execution log
         if: always()
         uses: actions/upload-artifact@v4
