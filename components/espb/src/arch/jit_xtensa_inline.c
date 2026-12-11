@@ -1049,8 +1049,8 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         static __thread uint32_t debug_call_logs = 0;
         const bool trace_call = (instance != NULL && instance->module != NULL &&
-                                 module->num_functions == 12u &&
-                                 (local_func_idx == 7u || local_func_idx == 8u) &&
+                                 module->num_functions <= 12u &&
+                                 local_func_idx <= 8u &&
                                  debug_call_logs < 32u);
         if (trace_call) {
             debug_call_logs++;
@@ -1213,12 +1213,15 @@ static uint64_t jit_helper_mulu64(uint64_t a, uint64_t b) {
 __attribute__((noinline))
 static uint64_t jit_helper_addu64(uint64_t a, uint64_t b) {
     const uint64_t result = a + b;
-    if ((int64_t)a == 100 || (int64_t)b == -12 ||
-        (int64_t)a == -12 || (int64_t)b == 100) {
-        ESP_LOGI(TAG, "[I64-ADD-PROBE] a=%lld b=%lld result=%lld hex=%08x:%08x",
+    static __thread uint32_t add_probe_logs = 0;
+    if (add_probe_logs < 32u) {
+        add_probe_logs++;
+        ESP_LOGI(TAG, "[I64-ADD-PROBE] n=%u a=%lld b=%lld result=%lld hex=%08x:%08x ra=%p",
+                 (unsigned)add_probe_logs,
                  (long long)(int64_t)a, (long long)(int64_t)b,
                  (long long)(int64_t)result,
-                 (unsigned)(result >> 32), (unsigned)result);
+                 (unsigned)(result >> 32), (unsigned)result,
+                 __builtin_return_address(0));
     }
     return result;
 }
