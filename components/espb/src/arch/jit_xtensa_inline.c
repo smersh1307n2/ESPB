@@ -4129,9 +4129,10 @@ static bool xtensa_ssa_native_spill_alu_exec(
         op == 0x28u || op == 0x29u || op == 0x2Au ||
         op == 0x2Bu || op == 0x2Cu || op == 0x2Du;
     const bool unary = op == 0x2Eu;
-    const bool imm_add = op == 0x40u || op == 0x41u;
-    if (!triadic && !unary && !imm_add) return false;
-    const size_t operand_count = (unary || imm_add) ? 1u : 2u;
+    const bool imm_single = op == 0x40u || op == 0x41u || op == 0x47u ||
+        op == 0x48u || op == 0x49u || op == 0x4Au || op == 0x4Bu;
+    if (!triadic && !unary && !imm_single) return false;
+    const size_t operand_count = (unary || imm_single) ? 1u : 2u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
     if (map->ssa_insn_operand_count[index] < operand_count) return false;
@@ -4151,9 +4152,9 @@ static bool xtensa_ssa_native_spill_alu_exec(
     if (map->ssa_insn_result_count[index] < 1u ||
         map->ssa_insn_result_regs[index][0] != body->code[insn_offset + 1u] ||
         map->ssa_insn_result_widths[index][0] != 32u) return false;
-    if (imm_add) {
-        /* The ADD.I32.IMM8 mixed-location lowering only fires with a
-         * resident result; a spilled result must keep the Value[] path. */
+    if (imm_single) {
+        /* The I32.IMM8 mixed-location lowerings only fire with a resident
+         * result; a spilled result must keep the Value[] path. */
         if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                                     XTENSA_SSA_INSN_RESULT_OFFSET] >= 16u)
             return false;
@@ -14193,6 +14194,53 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x47 SHRS.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                /*
+                 * Mixed SSA location case, mirroring ADD.I32.IMM8: the exact
+                 * operand generation may be spilled while the new definition
+                 * is resident. Load the exact operand location into the
+                 * result register and shift in place.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_srai(&ctx, result_phys, result_phys,
+                                  (uint8_t)(imm8 & 0x1F));
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
+                }
+
                 // In-place shifts can update a cached value directly.
                 int vcache_inplace_slot;
                 XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
@@ -14233,6 +14281,53 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x48 SHRU.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                /*
+                 * Mixed SSA location case, mirroring ADD.I32.IMM8: the exact
+                 * operand generation may be spilled while the new definition
+                 * is resident. Load the exact operand location into the
+                 * result register and shift in place.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_srli(&ctx, result_phys, result_phys,
+                                  (uint8_t)(imm8 & 0x1F));
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
+                }
+
                 // In-place shifts can update a cached value directly.
                 int vcache_inplace_slot;
                 XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
@@ -14258,6 +14353,56 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x49 AND.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                }
+
+                /*
+                 * Mixed SSA location case, mirroring ADD.I32.IMM8: the exact
+                 * operand generation may be spilled while the new definition
+                 * is resident. Load the exact operand location into the
+                 * result register, materialize the immediate in the scratch
+                 * register a9 and apply the bitwise operation in place.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_movi(&ctx, 9, (int16_t)imm8);
+                        emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                        emit_u8(&ctx, (uint8_t)((result_phys << 4) | result_phys));
+                        emit_u8(&ctx, 0x10);
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
                 }
 
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
@@ -14308,6 +14453,56 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x4A OR.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
+                /*
+                 * Mixed SSA location case, mirroring ADD.I32.IMM8: the exact
+                 * operand generation may be spilled while the new definition
+                 * is resident. Load the exact operand location into the
+                 * result register, materialize the immediate in the scratch
+                 * register a9 and apply the bitwise operation in place.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_movi(&ctx, 9, (int16_t)imm8);
+                        emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                        emit_u8(&ctx, (uint8_t)((result_phys << 4) | result_phys));
+                        emit_u8(&ctx, 0x20);
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
+                }
+
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
@@ -14354,6 +14549,56 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x4B XOR.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                }
+
+                /*
+                 * Mixed SSA location case, mirroring ADD.I32.IMM8: the exact
+                 * operand generation may be spilled while the new definition
+                 * is resident. Load the exact operand location into the
+                 * result register, materialize the immediate in the scratch
+                 * register a9 and apply the bitwise operation in place.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_phys = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t operand_phys = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint16_t operand_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint8_t operand_width =
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0];
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        operand_width == 32u && result_phys < 16u &&
+                        (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
+                         operand_phys < 16u)) {
+                        if (operand_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_phys, 1u,
+                                (uint16_t)(64u + operand_spill * 8u));
+                        } else if (operand_phys != result_phys) {
+                            emit_mov_n(&ctx, result_phys, operand_phys);
+                        }
+                        emit_movi(&ctx, 9, (int16_t)imm8);
+                        emit_u8(&ctx, 0x90); /* immediate scratch a9 */
+                        emit_u8(&ctx, (uint8_t)((result_phys << 4) | result_phys));
+                        emit_u8(&ctx, 0x30);
+                        emit_s32i(&ctx, result_phys, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                        const uint8_t result_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        if (result_hi < 16u) emit_movi_n(&ctx, result_hi, 0);
+                        break;
+                    }
                 }
 
                 if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
