@@ -980,8 +980,9 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         uint16_t needed_regs = declared_regs;
         static __thread uint32_t debug_local_call_prep_logs = 0;
         const bool trace_local_call =
-            (module->num_functions == 7u || module->num_functions == 3u) &&
-            local_func_idx <= 6u && debug_local_call_prep_logs < 96u;
+            (module->num_functions == 7u || module->num_functions == 3u ||
+             module->num_functions == 2u) &&
+            local_func_idx <= 6u && debug_local_call_prep_logs < 256u;
         if (trace_local_call) {
             ++debug_local_call_prep_logs;
             ESP_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
@@ -1107,6 +1108,16 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         // Copy return value back
         if (sig->num_returns > 0) {
             v_regs[0] = callee_regs[0];
+            {
+                static __thread uint32_t debug_call_wb_logs = 0;
+                if (module->num_functions <= 3u && debug_call_wb_logs < 128u) {
+                    ++debug_call_wb_logs;
+                    ESP_LOGI(TAG, "[XTENSA-CALL-WB] local=%u vregs=%p v0=0x%016llx ret_type=%u",
+                             (unsigned)local_func_idx, (void *)v_regs,
+                             (unsigned long long)V_U64(v_regs[0]),
+                             (unsigned)(sig->num_returns ? sig->return_types[0] : 0u));
+                }
+            }
         }
         if (callee_regs_heap) heap_caps_free(callee_regs);
         return;
