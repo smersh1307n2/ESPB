@@ -39,15 +39,6 @@ static uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)
 
 extern const EspbEmbeddedModule espb_bench_modules[];
 extern const size_t espb_bench_module_count;
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-extern "C" {
-void espb_i64_probe_window_begin(void);
-void espb_i64_probe_window_end(void);
-}
-#else
-static inline void espb_i64_probe_window_begin(void) {}
-static inline void espb_i64_probe_window_end(void) {}
-#endif
 
 namespace {
 
@@ -181,12 +172,7 @@ bool measure_espb(const EspbEmbeddedModule &module,
     const uint32_t heap_ready = esp_get_free_heap_size();
     Value args[] = { ESPB_U32(kIterations), ESPB_U32(kSeed) };
     Value output = {};
-    const bool probe_window =
-        strstr(module.name, "07_fibonacci") != NULL ||
-        strstr(module.name, "10_i64_call") != NULL;
-    if (probe_window) espb_i64_probe_window_begin();
     status = espb_call_function_sync(handle, "app_main", args, 2, &output);
-    if (probe_window) espb_i64_probe_window_end();
     if (status != ESPB_OK || V_U64(output) != expected) {
         printf("[ESPB_BENCH] warmup_mismatch module=%s status=%d actual=0x%016llx expected=0x%016llx\n",
                module.name, (int)status, (unsigned long long)V_U64(output),

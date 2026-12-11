@@ -88,32 +88,14 @@ void espb_jit_alloca(EspbInstance *instance, Value *v_regs, uint8_t rd, uint8_t 
     espb_jit_alloca_ex(instance, v_regs, 256, rd, rs_size, align);
 }
 
-static bool espb_jit_debug_addr_valid(uintptr_t addr, uint32_t n)
-{
-    return addr >= 0x3F000000u && addr <= 0x40400000u &&
-           ((addr - 0x3F000000u) + (uintptr_t)n) <= (0x40400000u - 0x3F000000u) &&
-           n <= (1024u * 1024u);
-}
-
 __attribute__((noinline))
-void espb_jit_debug_memmove(void *dst, const void *src, uint32_t n, uint32_t bc)
+void espb_jit_memmove(void *dst, const void *src, uint32_t n)
 {
-    if (!espb_jit_debug_addr_valid((uintptr_t)dst, n) ||
-        !espb_jit_debug_addr_valid((uintptr_t)src, n)) {
-        ESP_LOGE("espb_jit", "[JIT-MEM-GUARD] op=copy bc=%u dst=%p src=%p n=%u",
-                 (unsigned)bc, dst, src, (unsigned)n);
-        return;
-    }
     memmove(dst, src, n);
 }
 
 __attribute__((noinline))
-void espb_jit_debug_memfill(void *dst, uint32_t c, uint32_t n, uint32_t bc)
+void espb_jit_memfill(void *dst, uint32_t c, uint32_t n)
 {
-    if (!espb_jit_debug_addr_valid((uintptr_t)dst, n)) {
-        ESP_LOGE("espb_jit", "[JIT-MEM-GUARD] op=fill bc=%u dst=%p c=0x%08x n=%u",
-                 (unsigned)bc, dst, (unsigned)c, (unsigned)n);
-        return;
-    }
     memset(dst, (int)c, n);
 }

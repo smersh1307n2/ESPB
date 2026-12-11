@@ -23,14 +23,6 @@
 #include <string.h>
 #include <stdint.h>
 
-#ifdef ESP_PLATFORM
-int g_espb_i64_probe_window = 0;
-#define ESPB_GLOBAL_PROBE(...) \
-    do { if (g_espb_i64_probe_window) { ESP_LOGI("espb_globals", __VA_ARGS__); } } while (0)
-#else
-#define ESPB_GLOBAL_PROBE(...) do { } while (0)
-#endif
-
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 0
 #endif
@@ -43,32 +35,6 @@ static inline uint8_t espb_value_size(EspbValueType t) {
         case ESPB_TYPE_I64: case ESPB_TYPE_U64: case ESPB_TYPE_F64: return 8;
         default: return 8;
     }
-}
-
-void espb_jit_ld_global_addr_xtensa_trace(EspbInstance* instance, uint16_t symbol_idx,
-                                               Value* v_regs, uint16_t num_virtual_regs,
-                                               uint8_t rd, uintptr_t caller_sp) {
-#ifdef ESP_PLATFORM
-    static uint32_t trace_count = 0;
-    EspbInstance *slot_before = *(EspbInstance **)(caller_sp + 32u);
-    if (trace_count < 32u) {
-        ++trace_count;
-        ESP_LOGI("espb_jit_globals",
-                 "[XTENSA-LDGA-CONTEXT] instance=%p caller_sp=%p slot_before=%p symbol=%u vregs=%p rd=%u",
-                 (void *)instance, (void *)caller_sp, (void *)slot_before,
-                 (unsigned)symbol_idx, (void *)v_regs, (unsigned)rd);
-    }
-    espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_virtual_regs, rd);
-    EspbInstance *slot_after = *(EspbInstance **)(caller_sp + 32u);
-    if (trace_count <= 32u) {
-        ESP_LOGI("espb_jit_globals",
-                 "[XTENSA-LDGA-SLOT-AFTER] caller_sp=%p slot_after=%p symbol=%u",
-                 (void *)caller_sp, (void *)slot_after, (unsigned)symbol_idx);
-    }
-#else
-    (void)caller_sp;
-    espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_virtual_regs, rd);
-#endif
 }
 
 void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd) {
@@ -155,11 +121,6 @@ void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_re
     memset(&v_regs[rd], 0, sizeof(Value));
     memcpy(&V_RAW(v_regs[rd]), base, size);
     SET_TYPE(v_regs[rd], g->type);
-    if (size == 8) {
-        uint64_t v; memcpy(&v, base, 8);
-        ESPB_GLOBAL_PROBE("[GLOBAL-PROBE] ld idx=%u rd=%u val=0x%016llx",
-                          (unsigned)global_idx, (unsigned)rd, (unsigned long long)v);
-    }
 }
 
 void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value* v_regs, uint16_t num_virtual_regs, uint8_t rs) {
@@ -183,11 +144,4 @@ void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value
 
     uint8_t size = espb_value_size(g->type);
     memcpy(target_addr, &V_RAW(v_regs[rs]), size);
-    if (size == 8) {
-        uint64_t v; memcpy(&v, target_addr, 8);
-        ESPB_GLOBAL_PROBE("[GLOBAL-PROBE] st idx=%u rs=%u mut=%u nglob=%u val=0x%016llx",
-                          (unsigned)global_idx, (unsigned)rs,
-                          (unsigned)g->mutability, (unsigned)module->num_globals,
-                          (unsigned long long)v);
-    }
 }

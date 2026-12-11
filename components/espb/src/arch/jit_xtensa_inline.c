@@ -1184,33 +1184,6 @@ slow_path:
 }
 
 // ===== I64 arithmetic helpers (called from JIT code) =====
-/*
- * Probe window: the paired-bench harness enables this only around the JIT
- * warmup of selected modules, so the capture budget is spent on the module
- * under diagnosis instead of the first benches that happen to call i64
- * helpers. The counter is thread-local and reset when the window opens.
- */
-extern int g_espb_i64_probe_window;
-static __thread uint32_t xtensa_i64_probe_count = 0;
-
-void espb_i64_probe_window_begin(void) {
-    xtensa_i64_probe_count = 0u;
-    g_espb_i64_probe_window = 1;
-}
-
-void espb_i64_probe_window_end(void) {
-    g_espb_i64_probe_window = 0;
-}
-
-static void xtensa_i64_probe(const char *name, uint64_t a, uint64_t b,
-                             uint64_t result) {
-    if (!g_espb_i64_probe_window || xtensa_i64_probe_count >= 64u) return;
-    ++xtensa_i64_probe_count;
-    ESP_LOGI(TAG, "[I64-HELP-PROBE] n=%u op=%s a=0x%016llx b=0x%016llx r=0x%016llx ra=%p",
-             (unsigned)xtensa_i64_probe_count, name,
-             (unsigned long long)a, (unsigned long long)b,
-             (unsigned long long)result, __builtin_return_address(1));
-}
 
 __attribute__((noinline))
 static uint64_t jit_helper_divu64(uint64_t a, uint64_t b) {
@@ -1240,25 +1213,12 @@ static int64_t jit_helper_rems64(int64_t a, int64_t b) {
 
 __attribute__((noinline))
 static uint64_t jit_helper_mulu64(uint64_t a, uint64_t b) {
-    const uint64_t xtensa_probe_result = a * b;
-    xtensa_i64_probe("mul", a, b, xtensa_probe_result);
-    return xtensa_probe_result;
+    return a * b;
 }
 
 __attribute__((noinline))
 static uint64_t jit_helper_addu64(uint64_t a, uint64_t b) {
-    const uint64_t result = a + b;
-    static __thread uint32_t add_probe_logs = 0;
-    if (add_probe_logs < 32u) {
-        add_probe_logs++;
-        ESP_LOGI(TAG, "[I64-ADD-PROBE] n=%u a=%lld b=%lld result=%lld hex=%08x:%08x ra=%p",
-                 (unsigned)add_probe_logs,
-                 (long long)(int64_t)a, (long long)(int64_t)b,
-                 (long long)(int64_t)result,
-                 (unsigned)(result >> 32), (unsigned)result,
-                 __builtin_return_address(0));
-    }
-    return result;
+    return a + b;
 }
 
 // NOTE: SUB.I64 (0x31) is now generated inline in the Xtensa JIT fast-path.
@@ -1272,11 +1232,8 @@ static uint64_t jit_helper_subu64(uint64_t a, uint64_t b) {
 __attribute__((noinline))
 static uint32_t jit_helper_divs32(uint32_t a, uint32_t b) {
     // Signed division
-    const uint32_t result = b == 0 ? 0u :
+    return b == 0 ? 0u :
         (uint32_t)((int32_t)a / (int32_t)b);
-    ESP_LOGI(TAG, "[JIT-DIVS32] a=0x%08x b=0x%08x result=0x%08x",
-             (unsigned)a, (unsigned)b, (unsigned)result);
-    return result;
 }
 
 __attribute__((noinline))
@@ -1305,25 +1262,17 @@ static uint32_t jit_helper_remu32(uint32_t a, uint32_t b) {
 // but only the low 6 bits are used for the shift amount.
 __attribute__((noinline))
 static int64_t jit_helper_shr64(int64_t a, uint64_t shift) {
-    const int64_t xtensa_probe_result = a >> (shift & 63);
-    xtensa_i64_probe("shr", (uint64_t)a, shift, (uint64_t)xtensa_probe_result);
-    return xtensa_probe_result;
+    return a >> (shift & 63);
 }
 
 __attribute__((noinline))
 static uint64_t jit_helper_ushr64(uint64_t a, uint64_t shift) {
-    const uint64_t xtensa_probe_result = a >> (shift & 63);
-    xtensa_i64_probe("ushr", a, shift, xtensa_probe_result);
-    return xtensa_probe_result;
+    return a >> (shift & 63);
 }
 
 __attribute__((noinline))
 static int64_t jit_helper_shl64(int64_t a, uint64_t shift) {
-    uint64_t u = (uint64_t)a;
-    u <<= (shift & 63);
-    const int64_t xtensa_probe_result = (int64_t)u;
-    xtensa_i64_probe("shl", (uint64_t)a, shift, (uint64_t)xtensa_probe_result);
-    return xtensa_probe_result;
+    return (int64_t)((uint64_t)a << (shift & 63));
 }
 
 // ===== F32<->F64 helpers (bits-preserving ABI) =====
@@ -4195,12 +4144,6 @@ static void xtensa_ssa_result_stage_out(
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
         if (r >= 64u) continue;
 
-        ESP_LOGI(TAG, "[SSA-RESULT-STAGE-OUT] idx=%u vreg=%u phys=a%u/%u slot=%u",
-                 (unsigned)index, (unsigned)r,
-                 (unsigned)map->ssa_insn_phys_maps[result_off + (size_t)ri * 2u],
-                 (unsigned)map->ssa_insn_phys_maps[result_off + (size_t)ri * 2u + 1u],
-                 (unsigned)map->ssa_insn_result_spills[index][ri]);
-
         const uint8_t width = map->ssa_insn_result_widths[index][ri];
         const uint8_t phys_lo = result_map[(size_t)ri * 2u];
         const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
@@ -6397,25 +6340,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_i64_mask |= bit;
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
-                        if (has_call_boundary && func_idx <= 3u)
-                            ESP_LOGI(TAG, "[SSA-CALL-LIVE64] func=%u insn=%u reg=%u value=%u flags=0x%02x width=%u first=%u last=%u phys=%u/%u spill=%u",
-                                     (unsigned)func_idx, (unsigned)i, (unsigned)reg,
-                                     (unsigned)v, (unsigned)ir->values[v].flags,
-                                     (unsigned)scratch->intervals[v].width,
-                                     (unsigned)scratch->intervals[v].first,
-                                     (unsigned)scratch->intervals[v].last,
-                                     (unsigned)scratch->physical_map[v],
-                                     (unsigned)scratch->physical_hi[v],
-                                     (unsigned)scratch->spill_slots[v]);
-                    }
-                    if (legacy_insn->decoded.opcode == 0x55u && reg == 2u) {
-                        ESP_LOGI(TAG, "[SSA-LIVE-WIDTH] insn=%u reg=%u value=%u flags=0x%02x interval_width=%u range=%u..%u pos=%u",
-                                 (unsigned)i, (unsigned)reg, (unsigned)v,
-                                 (unsigned)ir->values[v].flags,
-                                 (unsigned)scratch->intervals[v].width,
-                                 (unsigned)scratch->intervals[v].first,
-                                 (unsigned)scratch->intervals[v].last,
-                                 (unsigned)pos);
                     }
                 }
             }
@@ -6580,16 +6504,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 instruction_location_bridge = true;
             if (instruction_location_bridge)
                 map->ssa_insn_bridge[i] = 1u;
-            if (has_call_boundary)
-                ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-MAP] func=%u insn=%u off=%u call=%u bridge=%u reads=0x%02x writes=0x%02x result=%u/%u",
-                         (unsigned)func_idx, (unsigned)i,
-                         (unsigned)legacy_insn->offset,
-                         (unsigned)legacy_insn->call_index,
-                         (unsigned)map->ssa_insn_bridge[i],
-                         (unsigned)legacy_insn->read_lo,
-                         (unsigned)legacy_insn->write_lo,
-                         (unsigned)in->result,
-                         (unsigned)(d->result_count ? d->result_width[0] : 0u));
             /*
              * Exact operands/results are staged independently. Live-through
              * generations stay in call-preserved physical GPRs and must not
@@ -6691,24 +6605,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 map->ssa_insn_barrier_i64_mask[i] |= bridge_i64_mask;
                 map->ssa_insn_barrier_save_i64_mask[i] |= bridge_i64_mask;
                 map->ssa_insn_barrier_reload_i64_mask[i] |= bridge_i64_mask;
-                if (bridge_mask != 0u && func_idx == 0u)
-                    ESP_LOGI(TAG, "[SSA-SPILL-LIVE-BRIDGE] insn=%u block=%u pos=%u mask=0x%016llx i64=0x%016llx",
-                             (unsigned)i, (unsigned)bridge_block,
-                             (unsigned)bridge_pos,
-                             (unsigned long long)bridge_mask,
-                             (unsigned long long)bridge_i64_mask);
             }
         }
         if (!valid) break;
 
-        if (has_call_boundary && func_idx <= 3u) {
-            ESP_LOGI(TAG, "[SSA-CALL-MASK] func=%u insn=%u bc=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llx",
-                     (unsigned)func_idx, (unsigned)i, (unsigned)legacy_insn->offset,
-                     (unsigned long long)boundary_save_mask,
-                     (unsigned long long)boundary_reload_mask,
-                     (unsigned long long)boundary_save_i64_mask,
-                     (unsigned long long)boundary_reload_i64_mask);
-        }
         if (has_helper_boundary || has_call_boundary) {
             /*
              * Helper/call liveness and the spill-bridge scratch set are
@@ -8164,19 +8064,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
-                if (func_idx <= 3u) {
-                    const uint8_t ret_type = (sig->num_returns > 0u && sig->return_types)
-                        ? (uint8_t)sig->return_types[0] : 0xFFu;
-                    const uint8_t ret_width = (ret_type == 0xFFu) ? 0u :
-                        xtensa_jit_signature_value_width((EspbValueType)ret_type);
-                    ESP_LOGI(TAG, "[SSA-CALL-SIG] caller=%u callee=%u sig=%u args=%u returns=%u ret_type=%u ret_width=%u arg0_type=%u arg0_width=%u",
-                             (unsigned)func_idx, (unsigned)local_func_idx,
-                             (unsigned)sig_idx, (unsigned)args,
-                             (unsigned)sig->num_returns, (unsigned)ret_type,
-                             (unsigned)ret_width,
-                             (unsigned)((args > 0u && sig->param_types) ? sig->param_types[0] : 0xFFu),
-                             (unsigned)((args > 0u && sig->param_types) ? xtensa_jit_signature_value_width(sig->param_types[0]) : 0u));
-                }
                 if (args > 3u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
@@ -9854,37 +9741,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_has_calls)
             ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL call-aware sites=%u barriers=%u",
                      (unsigned)xtensa_nospill_map->call_count, (unsigned)xtensa_nospill_map->barrier_count);
-        if (func_idx <= 6u && xtensa_nospill_map->ssa_insn_phys_maps &&
-            xtensa_nospill_map->ssa_insn_count <= 192u) {
-            for (uint16_t di = 0; di < xtensa_nospill_map->ssa_insn_count; ++di) {
-                if (xtensa_nospill_map->ssa_insn_count > 64u &&
-                    !(func_idx == 4u && di >= 70u && di <= 84u))
-                    continue;
-                const size_t doff = (size_t)di * XTENSA_SSA_INSN_MAP_STRIDE;
-                ESP_LOGI(TAG, "[SSA-DUMP] func=%u insn=%u bc=%u op0=%u/%u s0=%u op1=%u/%u s1=%u res0=%u/%u rh0=%u rs0=%u rw0=%u spill=%u save=0x%llx reload=0x%llx rl64=0x%llx",
-                         (unsigned)func_idx, (unsigned)di,
-                         (unsigned)xtensa_nospill_map->ssa_insn_offsets[di],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[di][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
-                             doff + XTENSA_SSA_INSN_OPERAND_OFFSET],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[di][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[di][1],
-                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
-                             doff + XTENSA_SSA_INSN_OPERAND_OFFSET + 2u],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[di][1],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[di][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
-                             doff + XTENSA_SSA_INSN_RESULT_OFFSET],
-                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
-                             doff + XTENSA_SSA_INSN_RESULT_OFFSET + 1u],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_widths[di][0],
-                         (unsigned)xtensa_nospill_map->ssa_current_spill,
-                         (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_save_mask[di],
-                         (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_mask[di],
-                         (unsigned long long)xtensa_nospill_map->ssa_insn_barrier_reload_i64_mask[di]);
-            }
-        }
     }
 
     /* Register-only CALLX8 ABI is restricted to verified leaf NO_SPILL bodies.
@@ -10445,54 +10301,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
                 ssa_barrier_save != 0u;
-            if (func_idx == 0u && body->code_size > 500u &&
-                (op == 0x09u || op == 0x0Au)) {
-                ESP_LOGI(TAG, "[SSA-CALL-BARRIER-AUTH] bc=%u op=%02x save=0x%llx reload=0x%llx legacy=%u spill=%u",
-                         (unsigned)last_off, (unsigned)op,
-                         (unsigned long long)ssa_barrier_save,
-                         (unsigned long long)ssa_barrier_reload,
-                         (unsigned)xtensa_nospill_barrier,
-                         (unsigned)xtensa_nospill_map->ssa_current_spill);
-            }
-            const bool trace_call_map = (func_idx == 1u &&
-                xtensa_nospill_map->call_count == 2u);
-            const bool trace_bits = (func_idx >= 3u && func_idx <= 7u &&
-                body->header.num_virtual_regs <= 24u && body->code_size <= 512u);
-            const bool trace_chain_tail = (func_idx == 2u &&
-                body->code_size > 100u &&
-                (uint32_t)last_off + 32u >= body->code_size);
-            const bool trace_loop = (func_idx == 2u &&
-                body->header.num_virtual_regs <= 16u && body->code_size <= 256u);
-            if (trace_bits || trace_chain_tail || trace_loop || trace_call_map) {
-                const uint8_t *bc = &body->code[last_off];
-                const uint8_t b0 = bc[0];
-                const uint8_t b1 = (last_off + 1u < body->code_size) ? bc[1] : 0xFFu;
-                const uint8_t b2 = (last_off + 2u < body->code_size) ? bc[2] : 0xFFu;
-                const uint8_t b3 = (last_off + 3u < body->code_size) ? bc[3] : 0xFFu;
-                const size_t trace_map_off =
-                    (size_t)xtensa_nospill_map->ssa_current_index *
-                    XTENSA_SSA_INSN_MAP_STRIDE;
-                const uint8_t *trace_map =
-                    &xtensa_nospill_map->ssa_insn_phys_maps[trace_map_off];
-                ESP_LOGI(TAG, "[SSA-TRACE] func=%u size=%u off=%u op=%02x bytes=%02x/%02x/%02x/%02x idx=%u spill=%u v0=%u/%u r1=%u/%u r8=%u/%u r9=%u/%u r11=%u/%u r12=%u/%u op0=%u/%u op1=%u/%u res0=%u/%u",
-                         (unsigned)func_idx, (unsigned)body->code_size,
-                         (unsigned)last_off, (unsigned)b0,
-                         (unsigned)b0, (unsigned)b1, (unsigned)b2, (unsigned)b3,
-                         (unsigned)xtensa_nospill_map->ssa_current_index,
-                         (unsigned)xtensa_nospill_map->ssa_current_spill,
-                         (unsigned)trace_map[0], (unsigned)trace_map[64u],
-                         (unsigned)trace_map[1], (unsigned)trace_map[65u],
-                         (unsigned)trace_map[8], (unsigned)trace_map[72u],
-                         (unsigned)trace_map[9], (unsigned)trace_map[73u],
-                         (unsigned)trace_map[11], (unsigned)trace_map[75u],
-                         (unsigned)trace_map[12], (unsigned)trace_map[76u],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 1u],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 2u],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_OPERAND_OFFSET + 3u],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_RESULT_OFFSET],
-                         (unsigned)trace_map[XTENSA_SSA_INSN_RESULT_OFFSET + 1u]);
-            }
         }
 
         /*
@@ -12927,15 +12735,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         p1_hi >= 8u && p1_hi <= 15u &&
                         p2_lo >= 8u && p2_lo <= 15u &&
                         p2_hi >= 8u && p2_hi <= 15u) {
-                        if (func_idx <= 6u && xtensa_nospill_map->ssa_current_index < 40u) {
-                            ESP_LOGI(TAG, "[SSA-ADD64-MAP] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
-                                     (unsigned)func_idx, (unsigned)last_off,
-                                     (unsigned)xtensa_nospill_map->ssa_current_index,
-                                     (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
-                                     (unsigned)pd_lo, (unsigned)pd_hi,
-                                     (unsigned)p1_lo, (unsigned)p1_hi,
-                                     (unsigned)p2_lo, (unsigned)p2_hi);
-                        }
                         // Keep the original first low word for carry detection.
                         // A scratch copy is needed only when the destination aliases it.
                         uint8_t carry_src = p1_lo;
@@ -12966,16 +12765,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_flush_words(&ctx);
                         patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
                         break;
-                    }
-                    if (func_idx <= 6u &&
-                        xtensa_nospill_map->ssa_current_index < 40u) {
-                        ESP_LOGI(TAG, "[SSA-ADD64-BRIDGE] func=%u bc=%u insn=%u regs=%u,%u,%u phys dst=%u/%u lhs=%u/%u rhs=%u/%u",
-                                 (unsigned)func_idx, (unsigned)last_off,
-                                 (unsigned)xtensa_nospill_map->ssa_current_index,
-                                 (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
-                                 (unsigned)pd_lo, (unsigned)pd_hi,
-                                 (unsigned)p1_lo, (unsigned)p1_hi,
-                                 (unsigned)p2_lo, (unsigned)p2_hi);
                     }
                 }
 
@@ -15722,61 +15511,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * per-instruction SSA allocations and was the source of the
                      * missing CALL argument/live-through values.
                      */
-                    if (func_idx <= 3u) {
-                        const uint8_t bi = xtensa_nospill_map->ssa_current_index;
-                        const uint64_t sm = xtensa_nospill_map->ssa_insn_barrier_save_mask[bi];
-                        const uint64_t rm = xtensa_nospill_map->ssa_insn_barrier_reload_mask[bi];
-                        ESP_LOGI(TAG, "[SSA-CALL-BOUNDARY-v2] caller=%u callee=%u bc=%u index=%u next=%u save=0x%llx reload=0x%llx",
-                                 (unsigned)func_idx, (unsigned)local_func_idx,
-                                 (unsigned)last_off, (unsigned)bi, (unsigned)(bi + 1u),
-                                 (unsigned long long)sm, (unsigned long long)rm);
-                        const size_t co = (size_t)bi * XTENSA_SSA_INSN_MAP_STRIDE;
-                        const size_t no = (size_t)(bi + 1u) * XTENSA_SSA_INSN_MAP_STRIDE;
-                        for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
-                            const uint64_t bit = UINT64_C(1) << r;
-                            if (!((sm | rm) & bit)) continue;
-                            ESP_LOGI(TAG, "[SSA-CALL-REG] r=%u cur=%u/%u cur_slot=%u operand0=%u/%u next=%u/%u next_slot=%u i64=%u",
-                                     (unsigned)r,
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + 64u + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[(size_t)bi * 64u + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + XTENSA_SSA_INSN_OPERAND_OFFSET],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[co + XTENSA_SSA_INSN_OPERAND_OFFSET + 1u],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[no + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[no + 64u + r],
-                                     (unsigned)xtensa_nospill_map->ssa_insn_spill_slots[(size_t)(bi + 1u) * 64u + r],
-                                     (unsigned)((xtensa_nospill_map->ssa_insn_barrier_i64_mask[bi] & bit) != 0u));
-                        }
-                    }
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
-                    ESP_LOGI(TAG, "[SSA-CALL-BRIDGE-EMIT] func=%u bc=%u index=%u bridge=%u spill=%u call_args=%u result=%u operands=%u op0reg=%u op0spill=%u op1reg=%u op1spill=%u result0reg=%u result0phys=%u result0spill=%u",
-                             (unsigned)func_idx, (unsigned)last_off,
-                             (unsigned)xtensa_nospill_map->ssa_current_index,
-                             (unsigned)xtensa_nospill_map->ssa_insn_bridge[
-                                 xtensa_nospill_map->ssa_current_index],
-                             (unsigned)xtensa_nospill_map->ssa_current_spill,
-                             (unsigned)no_spill_call->arg_count,
-                             (unsigned)no_spill_call->has_result,
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_count[
-                                 xtensa_nospill_map->ssa_current_index],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[
-                                 xtensa_nospill_map->ssa_current_index][0],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[
-                                 xtensa_nospill_map->ssa_current_index][0],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[
-                                 xtensa_nospill_map->ssa_current_index][1],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[
-                                 xtensa_nospill_map->ssa_current_index][1],
-                             (unsigned)xtensa_nospill_map->ssa_insn_result_regs[
-                                 xtensa_nospill_map->ssa_current_index][0],
-                             (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
-                                 (size_t)xtensa_nospill_map->ssa_current_index *
-                                     XTENSA_SSA_INSN_MAP_STRIDE +
-                                 XTENSA_SSA_INSN_RESULT_OFFSET],
-                             (unsigned)xtensa_nospill_map->ssa_insn_result_spills[
-                                 xtensa_nospill_map->ssa_current_index][0]);
                 }
 
                                 bool direct_candidate = false;
@@ -16146,9 +15883,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 11, 8);
                 }
 
-                // Загружаем адрес диагностического wrapper в a8.
+                // Загружаем адрес helper в a8.
                 emit_load_u32_to_a8(&ctx, &litpool,
-                    (uint32_t)(uintptr_t)&espb_jit_ld_global_addr_xtensa_trace);
+                    (uint32_t)(uintptr_t)&espb_jit_ld_global_addr);
 
                 // a12 = v_regs (from stack) - не вызывает flush
                 emit_l32i(&ctx, 12, 1, 36);
@@ -16156,14 +15893,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // a10 = instance (from stack) - не вызывает flush
                 emit_l32i(&ctx, 10, 1, 32);
 
-                // 6-й аргумент wrapper: SP вызывающей JIT-функции.
-                // Сохраняем a15, так как он может быть живым physical SSA-регистром.
-                emit_s32i(&ctx, 15, 1, 56);
-                emit_mov_n(&ctx, 15, 1);
-
-                // Вызываем wrapper напрямую через callx8.
+                // Вызываем helper напрямую через callx8.
                 emit_callx8_a8(&ctx);
-                emit_l32i(&ctx, 15, 1, 56);
                 emit_l32i(&ctx, 6, 1, 36);
 
                 // Restore a11 back to v_regs pointer from stack
@@ -17012,9 +16743,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)ctx.current_bc_off);
-                        emit_mov_n(&ctx, 13, 8);
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_debug_memfill);
+                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_memfill);
                         break;
                     }
 
@@ -17037,9 +16766,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VCACHE_LOAD(rn, 12);
                         }
 
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)ctx.current_bc_off);
-                        emit_mov_n(&ctx, 13, 8);
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_debug_memmove);
+                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_memmove);
                         break;
                     }
 
@@ -18063,6 +17790,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     /* TEMP DIAGNOSTIC: dump the full native code and bc map of every
        compiled function so small helper functions are visible offline. */
+#if ESPB_JIT_DEBUG
     if (ctx.offset > 0u) {
         for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
             if (bc_to_native[dbg_bc] != XTENSA_BC_UNSET)
@@ -18077,6 +17805,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             ESP_LOGI(TAG, "[JIT-ASM] %04u=%08x", (unsigned)dbg_off, (unsigned)dbg_word);
         }
     }
+#endif
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
