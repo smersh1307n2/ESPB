@@ -13780,6 +13780,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -13873,6 +13874,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (imm8 != (-128) &&
                     xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -13958,6 +13960,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -14267,6 +14270,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -14354,6 +14358,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -14429,6 +14434,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -14527,6 +14533,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
@@ -14625,6 +14632,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
                     xtensa_nospill_map->ssa_insn_operand_count[
                         xtensa_nospill_map->ssa_current_index] > 0u &&
                     xtensa_nospill_map->ssa_insn_result_count[
