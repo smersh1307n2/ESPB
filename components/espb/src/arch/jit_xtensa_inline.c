@@ -4109,6 +4109,43 @@ static inline bool xtensa_nospill_reg_valid(
  * copy remains in the native stack frame; resident SSA values are copied from
  * or back to their assigned physical registers.
  */
+/*
+ * A spilled triadic I32 ALU instruction still executes fully in registers:
+ * the exact-operand bridge materializes each operand from its own spill slot
+ * or per-instruction physical register, and the result is published straight
+ * to its spill slot or destination physical register. Such instructions need
+ * no Value[] result round-trip after the opcode case.
+ */
+static bool xtensa_ssa_native_spill_alu_exec(
+    const XtensaNoSpillMap *map, const EspbFunctionBody *body,
+    size_t insn_offset, uint8_t op)
+{
+    if (!map || !body || !body->code ||
+        (op != 0x20u && op != 0x21u && op != 0x22u) ||
+        insn_offset + 4u > body->code_size ||
+        !map->ssa_current_valid || !map->ssa_current_spill ||
+        !map->ssa_insn_phys_maps ||
+        map->ssa_current_index >= map->ssa_insn_count) return false;
+    const uint8_t index = map->ssa_current_index;
+    if (map->ssa_insn_operand_count[index] < 2u) return false;
+    const uint8_t rs1 = body->code[insn_offset + 2u];
+    const uint8_t rs2 = body->code[insn_offset + 3u];
+    if (map->ssa_insn_operand_regs[index][0] != rs1 ||
+        map->ssa_insn_operand_regs[index][1] != rs2) return false;
+    for (uint8_t oi = 0; oi < 2u; ++oi) {
+        if (map->ssa_insn_operand_widths[index][oi] != 32u) return false;
+        if (map->ssa_insn_operand_spills[index][oi] !=
+            ESPB_XTENSA_SSA_NO_SPILL) continue;
+        if (map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                    XTENSA_SSA_INSN_OPERAND_OFFSET +
+                                    (size_t)oi * 2u] >= 16u) return false;
+    }
+    if (map->ssa_insn_result_count[index] < 1u ||
+        map->ssa_insn_result_regs[index][0] != body->code[insn_offset + 1u] ||
+        map->ssa_insn_result_widths[index][0] != 32u) return false;
+    return true;
+}
+
 static void xtensa_ssa_spill_stage_in(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t index)
 {
@@ -10595,6 +10632,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              xtensa_native_shru64_imm_no_sync)) {
             xtensa_nospill_barrier = false;
         }
+
+        /*
+         * Spilled instructions that the exact-operand bridge executes fully
+         * in registers publish their result themselves; the generic spill
+         * stage-out would only copy the same value back from Value[].
+         */
+        const bool xtensa_ssa_native_spill_exec =
+            xtensa_ssa_native_spill_alu_exec(
+                xtensa_nospill_map, body, last_off, op);
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill) {
             /*
@@ -17594,7 +17640,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill &&
-            !ctx.error) {
+            !xtensa_ssa_native_spill_exec && !ctx.error) {
             /*
              * VCACHE_FINISH may leave a result dirty when the legacy opcode
              * path coalesces writes. Publish those writes before copying
@@ -18113,11 +18159,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its
      * barrier and CALL coverage. */
-    printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u\n",
+    printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u spill=%u\n",
            (unsigned)func_idx,
            xtensa_nospill_fastpath ? "ssa_nospill" : "legacy",
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u),
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
-           (unsigned)ctx.offset);
+           (unsigned)ctx.offset,
+           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u));
     return ESPB_OK;
 }
