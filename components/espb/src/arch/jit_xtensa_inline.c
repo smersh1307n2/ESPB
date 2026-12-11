@@ -4126,7 +4126,8 @@ static bool xtensa_ssa_native_spill_alu_exec(
         !map->ssa_insn_phys_maps ||
         map->ssa_current_index >= map->ssa_insn_count) return false;
     const bool triadic = op == 0x20u || op == 0x21u || op == 0x22u ||
-        op == 0x28u || op == 0x29u || op == 0x2Au;
+        op == 0x28u || op == 0x29u || op == 0x2Au ||
+        op == 0x2Bu || op == 0x2Cu || op == 0x2Du;
     const bool unary = op == 0x2Eu;
     if (!triadic && !unary) return false;
     const size_t operand_count = unary ? 1u : 2u;
@@ -12038,6 +12039,73 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (xtensa_nospill_map->high_clear_mask & (uint8_t)(1u << rd))) {
                             const uint8_t pd_hi =
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        break;
+                    }
+                }
+
+                /*
+                 * Spilled operands and results still execute in registers:
+                 * stage both operands into the reserved a8/a9 scratch pair
+                 * and reuse the a8-based SSL/SSR+SLL/SRA/SRL sequences, then
+                 * publish the result straight to its slot or destination.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] >= 2u &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][0] == rs1 &&
+                    xtensa_nospill_map->ssa_insn_operand_regs[
+                        xtensa_nospill_map->ssa_current_index][1] == rs2) {
+                    const uint8_t bridge_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    if (xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, bridge_index,
+                            0u, 8u, 0xFFu) &&
+                        xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, bridge_index,
+                            1u, 9u, 0xFFu)) {
+                        switch (op) {
+                            case 0x2B: /* SSL a9 + SLL a8 */
+                                emit_u8(&ctx, 0x00);
+                                emit_u8(&ctx, 0x19);
+                                emit_u8(&ctx, 0x40);
+                                emit_u8(&ctx, 0x00);
+                                emit_u8(&ctx, 0x88);
+                                emit_u8(&ctx, 0xA1);
+                                break;
+                            case 0x2C: /* SSR a9 + SRA a8 */
+                                emit_u8(&ctx, 0x00);
+                                emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x40);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0xB1);
+                                break;
+                            default: /* 0x2D: SSR a9 + SRL a8 */
+                                emit_u8(&ctx, 0x00);
+                                emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x40);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0x91);
+                                break;
+                        }
+                        const uint8_t pd = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        if (pd < 16u && pd != 8u)
+                            emit_mov_n(&ctx, pd, 8u);
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd,
+                            pd < 16u ? pd : 8u);
+                        if (rd < 8u &&
+                            (xtensa_nospill_map->high_clear_mask &
+                             (uint8_t)(1u << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
                         break;
