@@ -8124,12 +8124,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
+                } else {
+                    in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 }
-                /*
-                 * High-register LDC.I32 stays off the barrier list: the
-                 * native emitter writes the assigned GPR directly, and a
-                 * spilled copy is covered by stage-in/stage-out.
-                 */
                 break;
             }
             case 0x19: { /* LDC.I64 */
@@ -8139,12 +8136,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_width[0] = 64u;
                 in->decoded.result_count = 1u;
                 pc += 8;
+                if (rd >= 8) in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->write_hi |= (uint8_t)(1u << rd);
                 }
-                /* High-register LDC.I64: native emitter writes the assigned
-                 * pair directly; spill is covered by stage-in/stage-out. */
                 break;
             }
             case 0x12: /* MOV.I32 / full Value copy */
@@ -8159,8 +8155,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                /* High-register MOV: the native emitter moves between the
-                 * exact SSA locations; spill is covered by stage-in/out. */
+                if (rd >= 8 || r1 >= 8) in->barrier = 1;
                 break;
             case 0x20: /* ADD.I32 */
             case 0x21: /* SUB.I32 */
@@ -8225,9 +8220,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
-                /* High-register NOT.I32: the native mixed path materializes
-                 * the operand and publishes the result for any location;
-                 * spill is covered by stage-in/stage-out. */
+                if (rd >= 8 || r1 >= 8) in->barrier = 1;
                 break;
             case 0x23: /* DIVS.I32 */
             case 0x24: /* REMS.I32 */
