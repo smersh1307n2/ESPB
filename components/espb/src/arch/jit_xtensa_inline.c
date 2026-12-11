@@ -8529,6 +8529,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                         if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
+                        in->decoded.result_reg[0] = rd; in->decoded.result_width[0] = 32u; in->decoded.result_count = 1u;
                         if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                         in->barrier = 1;
                         break;
@@ -8542,6 +8543,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     case 0x08: { /* TABLE.SIZE Rd, table */
                         if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                         rd = *pc++; pc++;
+                        in->decoded.result_reg[0] = rd; in->decoded.result_width[0] = 32u; in->decoded.result_count = 1u;
                         if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                         in->barrier = 1;
                         break;
@@ -8552,6 +8554,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                         if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
+                        in->decoded.result_reg[0] = rd; in->decoded.result_width[0] = 32u; in->decoded.result_count = 1u;
                         if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                         in->barrier = 1;
                         break;
@@ -8560,6 +8563,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                         rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                        in->decoded.result_reg[0] = rd; in->decoded.result_width[0] = 32u; in->decoded.result_count = 1u;
                         if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                         in->barrier = 1;
                         break;
@@ -8590,6 +8594,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                         if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                         rd = *pc++; pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
                         if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                        in->decoded.result_reg[0] = rd; in->decoded.result_width[0] = 32u; in->decoded.result_count = 1u;
                         if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                         in->barrier = 1;
                         break;
@@ -16966,6 +16971,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, 10u);
                         xtensa_ssa_vcache_wrote_value = true;
                         (void)table_idx;
                         break;
@@ -17026,6 +17033,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, 10u);
                         xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
@@ -17074,6 +17083,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // Store result (in a10) to v_regs[rd]
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, 10u);
                         xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
