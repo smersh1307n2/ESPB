@@ -10,9 +10,9 @@ Make generated code fast for ordinary workloads, not only hand-picked arithmetic
 
 - The LLVM-to-ESPB translator already performs LLVM IR liveness analysis and graph coloring. That assigns compact **ESPB virtual registers**; it does not assign physical MCU registers for the runtime JIT.
 - Runtime JIT code still treats `Value v_regs[]` as the canonical storage for most virtual registers.
-- Xtensa already has a separate whole-function NO_SPILL analyzer/allocator for a small register-number range (v0-v7), with CFG reachability, low/high-word liveness, call/barrier preservation, and physical assignment. It is capped at 256 decoded instructions / 2 KiB bytecode and allocates a comparatively large temporary scratch structure. A second four-register I32 cache (a12-a15) handles selected branch-free regions outside that path.
-- RISC-V has a two-register I32 peephole cache (x5/x6), typed F32/F64 cache slots, and a separate restricted NO_SPILL path for verified small leaf functions (up to eight virtual registers and a narrow opcode subset). It does not yet provide the Xtensa allocator's general CFG/call-aware behavior.
-- The two backends duplicate bytecode decoding and dataflow logic, use different eligibility limits, and fall back to repeated `v_regs` loads/stores for most functions.
+- Xtensa has a separate whole-function NO_SPILL analyzer/allocator with CFG reachability, low/high-word liveness, call/barrier preservation, and physical assignment. The decoder admits up to 256 decoded instructions / 2 KiB bytecode; the SSA primary allocator is gated to 192 instructions / 63 virtual registers and falls back to a graph-color path, then to the compatibility allocator, when its budgets do not hold. SSA lowering uses per-instruction physical maps plus an operand/result staging bridge; value round-trips through `Value[]` are restricted to explicit barriers (calls, helper fallbacks, SELECT, high-vreg edge cases) and SSA spills. The prologue saves only the callee-saved registers the plan can clobber: functions with no CALL8, no barriers and no SSA spills keep live values in a8-a15 without saving a12/a13/a15 (the `call8_free_lowering` contract).
+- RISC-V has a whole-function SSA emitter with CFG, PHI handling, edge moves and explicit spills, gated at 256 instructions / 64 virtual registers / 2 KiB bytecode. It does not yet support CALL; functions containing calls fall back to the conservative path.
+- The two backends still duplicate bytecode decoding and dataflow logic and use different eligibility limits; the goal remains one shared analysis feeding both emitters.
 - The current Xtensa analyzer's scratch allocation and fixed per-function limits are themselves optimization targets; simply expanding its arrays would increase compile-time RAM and is not an acceptable design.
 
 ## Target architecture
@@ -55,10 +55,28 @@ Xtensa emitter                 RISC-V emitter
 - Do not store full liveness sets per instruction. Keep block-level bitsets and perform bounded reverse scans to derive intervals/interference.
 - Keep the allocator sparse/bitset-based; avoid an unbounded quadratic graph of heap objects.
 - The optimized path must report compile-time scratch peak, spill count/bytes, generated code bytes, and fallback reason in debug builds.
-- Do not trade execution speed for unconditional prologue saves of large register sets. Save only the callee-saved registers actually used by the allocation plan.
+- Do not trade execution speed for unconditional prologue saves of large register sets. Save only the callee-saved registers actually used by the allocation plan. On Xtensa this is enforced through the `call8_free_lowering` whitelist: opcodes are added only when every emitter lowering for them provably emits no CALL8 and never writes a12-a15 outside the allocation plan.
+- Per-instruction diagnostics in the emitters must compile out unless `ESPB_JIT_DEBUG` is set. The JIT generator runs on the MCU; every ungated log line costs flash and compile latency. Function-level summary logs fire once per compiled function and may stay on Info.
 - Preserve the current ESP-IDF compiler flags and target configuration.
 
 ## Implementation sequence
+
+Progress is tracked against this list; landed items stay here with their commit references.
+
+Landed on `ESPB_WORK`:
+
+- `1d0324e4` RISC-V SSA bring-up logs gated behind `ESPB_JIT_DEBUG` (compiled out at Info level).
+- `8208acc7` Xtensa per-insn SSA logs compiled out; leftover crash probes removed.
+- `b6125453` Xtensa prologue/epilogue save only the callee-saved registers the plan can clobber (`call8_free_lowering` whitelist + reduced save mask).
+- `98ac4c27` call8-free whitelist extended with AND/OR/XOR.I64 and NOT.I64 (their only lowerings are unconditional inline paths; ADD/SUB.I64 reg forms stay out because their fallbacks clobber a12/a13 outside the plan).
+- `553bb837` remaining per-insn codegen logs (`SELECT-MAP`, `SSA-FC-BAR*`, `XTENSA-DIRECT/ABI-CALL`, `BC-TRACE`) compiled out.
+
+Open parity gaps, in priority order:
+
+1. Xtensa SSA primary gate is 192 instructions / 63 registers versus RISC-V 256 / 64. Raising it requires shrinking the fixed per-instruction map arrays (`XtensaSsaAnalysisScratch` is asserted to stay within 24 KiB); do not simply enlarge the arrays.
+2. Xtensa barrier coverage: SELECT and high-vreg edge cases still round-trip through `Value[]`; XOR.I64 is deliberately barrier-marked until its physical lowering is proven.
+3. RISC-V CALL support (direct register-ABI calls exist on Xtensa only).
+4. Shared decoder/dataflow across backends (steps 2-4 below).
 
 1. **Stabilize the baseline.** Keep the experimental Xtensa direct-destination fastpath reverted. Fix the current RISC-V QEMU FreeRTOS-task hang without disabling that test.
 2. **Shared bytecode model.** Extract the common parts of the existing Xtensa and RISC-V decoders into one authoritative decoder that validates instruction lengths, extracts register uses/defs and widths, and builds basic blocks/successors. Keep target-specific semantics (ABI barriers, helper clobbers, special lowering) outside the shared decoder.
