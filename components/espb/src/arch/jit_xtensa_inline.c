@@ -4133,14 +4133,15 @@ static bool xtensa_ssa_native_spill_alu_exec(
         op == 0x47u || op == 0x48u || op == 0x49u || op == 0x4Au ||
         op == 0x4Bu;
     const bool triadic64 = op == 0x38u || op == 0x39u || op == 0x3Au;
+    const bool unary64 = op == 0x3Eu;
     const bool carry64 = op == 0x30u || op == 0x31u;
     const bool cmp32 = op >= 0xC0u && op <= 0xC9u;
-    if (!triadic && !unary && !imm_single && !triadic64 && !carry64 &&
-        !cmp32) return false;
+    if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
+        !carry64 && !cmp32) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32) ? 2u
-        : ((unary || imm_single) ? 1u : 2u);
+        : ((unary || imm_single || unary64) ? 1u : 2u);
     const uint8_t need_width =
-        (triadic64 || carry64) ? 64u : 32u;
+        (triadic64 || carry64 || unary64) ? 64u : 32u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
     if (map->ssa_insn_operand_count[index] < operand_count) return false;
@@ -4204,6 +4205,23 @@ static bool xtensa_ssa_native_spill_alu_exec(
                 if (reg < 8u || reg > 15u) return false;
             }
         }
+    }
+    if (unary64) {
+        /* NOT.I64 writes the full resident result pair directly; a spilled
+         * result half must keep the Value[] path. With a spill slot the
+         * operand pair reloads from the slot per half; without one the
+         * low half is checked above, so only the high half needs a check. */
+        const uint8_t *result_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_RESULT_OFFSET];
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        if (result_map[0] >= 16u || result_map[1] >= 16u) return false;
+        if (map->ssa_insn_result_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        if (map->ssa_insn_operand_spills[index][0] ==
+            ESPB_XTENSA_SSA_NO_SPILL && operand_map[1] >= 16u) return false;
     }
     /* Every read must be an explicit operand: the bridge stages those from
      * their authoritative locations, and no implicit Value[] read remains
@@ -9477,7 +9495,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                reservation so the SSA allocator never assigns it. */
             reserve_a8_scratch = true;
         }
-        if (op == 0x2E || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xCA || op == 0xCB)
+        if (op == 0x2E || op == 0x31 || op == 0x3E || op == 0x50 ||
+            op == 0x51 || op == 0xCA || op == 0xCB)
             reserve_a9_scratch = true;
         if (op == 0x49 || op == 0x4A || op == 0x4B) {
             /* Immediate bitwise lowering materializes its constant in a9. */
@@ -13570,6 +13589,74 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
+                        break;
+                    }
+                }
+
+                /*
+                 * Native NOT.I64 execution at a spill instruction: the
+                 * operand pair reloads from its spill slot (or moves from
+                 * its resident registers), the XOR pair runs in place and
+                 * the resident result pair is published to Value[]. a9 is
+                 * an allocator-reserved scratch for this opcode.
+                 */
+                if (xtensa_nospill_fastpath && op == 0x3E &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_nospill_map->ssa_insn_operand_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u &&
+                    xtensa_nospill_map->ssa_insn_result_count[
+                        xtensa_nospill_map->ssa_current_index] > 0u) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t result_lo =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t result_hi =
+                        xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                    const uint16_t src_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    if (result_lo < 16u && result_hi < 16u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
+                        xtensa_nospill_map->ssa_insn_result_spills[si][0] ==
+                            ESPB_XTENSA_SSA_NO_SPILL) {
+                        if (src_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, result_lo, 1u,
+                                      (uint16_t)(64u + src_slot * 8u));
+                            emit_l32i(&ctx, result_hi, 1u,
+                                      (uint16_t)(64u + src_slot * 8u + 4u));
+                        } else {
+                            const uint8_t ps_lo =
+                                xtensa_ssa_operand_phys(
+                                    xtensa_nospill_map, 0u, false, rs1);
+                            const uint8_t ps_hi =
+                                xtensa_ssa_operand_phys(
+                                    xtensa_nospill_map, 0u, true, rs1);
+                            if (ps_lo < 16u && ps_hi < 16u) {
+                                if (ps_lo != result_lo)
+                                    emit_mov_n(&ctx, result_lo, ps_lo);
+                                if (ps_hi != result_hi)
+                                    emit_mov_n(&ctx, result_hi, ps_hi);
+                            } else {
+                                ESP_LOGE(TAG, "SSA-NOT64-SPILL-REJECT func-staging operand not resident rs1=%u slot=%u ps_lo=%u ps_hi=%u",
+                                         (unsigned)rs1, (unsigned)src_slot,
+                                         (unsigned)ps_lo, (unsigned)ps_hi);
+                                ctx.error = true;
+                                break;
+                            }
+                        }
+                        emit_movi_n(&ctx, 9u, -1);
+                        emit_u8(&ctx, (uint8_t)(9u << 4));
+                        emit_u8(&ctx, (uint8_t)((result_lo << 4) | result_lo));
+                        emit_u8(&ctx, 0x30u);
+                        emit_u8(&ctx, (uint8_t)(9u << 4));
+                        emit_u8(&ctx, (uint8_t)((result_hi << 4) | result_hi));
+                        emit_u8(&ctx, 0x30u);
+                        emit_s32i(&ctx, result_lo, 6u,
+                                  (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, result_hi, 6u,
+                                  (uint16_t)(rd * 8u + 4u));
                         break;
                     }
                 }
