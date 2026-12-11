@@ -17763,29 +17763,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
-    /* TEMP DIAGNOSTIC: dump the native code emitted around the crashing
-       0xFC mem.fill site (bc 340-400) so the emitted instruction stream can
-       be decoded offline against the SSA save/reload logs. */
-    if (ctx.offset > 3000u) {
-        for (size_t dbg_bc = 250u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
+    /* TEMP DIAGNOSTIC: dump the full native code and bc map of every
+       compiled function so small helper functions are visible offline. */
+    if (ctx.offset > 0u) {
+        for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
             if (bc_to_native[dbg_bc] != XTENSA_BC_UNSET)
                 ESP_LOGI(TAG, "[JIT-ASM-MAP] bc=%u native=%u",
                          (unsigned)dbg_bc, (unsigned)bc_to_native[dbg_bc]);
         }
-        size_t dbg_lo = ctx.offset;
-        size_t dbg_hi = 0u;
-        for (size_t dbg_bc = 250u; dbg_bc <= 400u && dbg_bc <= code_size; ++dbg_bc) {
-            if (bc_to_native[dbg_bc] == XTENSA_BC_UNSET) continue;
-            if (bc_to_native[dbg_bc] < dbg_lo) dbg_lo = (size_t)bc_to_native[dbg_bc];
-            const size_t dbg_end = (size_t)bc_to_native[dbg_bc] + 64u;
-            if (dbg_end > dbg_hi) dbg_hi = dbg_end;
-        }
-        if (dbg_lo >= dbg_hi) {
-            ESP_LOGI(TAG, "[JIT-ASM] no bc_to_native entries in 340..400");
-        }
-        if (dbg_hi > ctx.offset) dbg_hi = ctx.offset;
-        dbg_lo &= ~(size_t)3u;
-        for (size_t dbg_off = dbg_lo; dbg_off + 4u <= dbg_hi; dbg_off += 4u) {
+        size_t dbg_hi = ctx.offset;
+        dbg_hi &= ~(size_t)3u;
+        for (size_t dbg_off = 0u; dbg_off + 4u <= dbg_hi; dbg_off += 4u) {
             uint32_t dbg_word = 0u;
             memcpy(&dbg_word, buffer + dbg_off, 4u);
             ESP_LOGI(TAG, "[JIT-ASM] %04u=%08x", (unsigned)dbg_off, (unsigned)dbg_word);
