@@ -9,6 +9,7 @@ on:
       - "tools/bytecode_groups/**"
       - "tests/host_tools/**"
       - "components/espb/src/espb_jit_ir.h"
+      - "components/espb/src/espb_jit_opcode_info.h"
       - "components/espb/src/espb_jit_analysis.h"
       - "components/espb/src/arch/jit_riscv.c"
       - "components/espb/src/arch/jit_xtensa_inline.c"
