@@ -10281,13 +10281,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          * them unused AND no decoded lowering can emit a CALL8: a CALL8
          * callee may clobber the whole caller a8-a15 window, and helper
          * argument staging writes a10-a15. Anything else keeps 0x0F.
+         *
+         * Spill machinery alone never touches a12-a15: stage-in/stage-out
+         * use a2 as their only scratch, the native-at-spill lowerings use
+         * a2/a8/a9 plus allocation-plan registers, and the live bridge only
+         * runs for barrier-ordinal instructions (barrier_count != 0 keeps
+         * the full set). A spill-only call8-free function therefore keeps
+         * the reduced mask.
          */
         const uint8_t xtensa_used_callee =
             (uint8_t)((xtensa_nospill_map->used_phys_mask >> 12) & 0x0Fu);
         uint8_t xtensa_save_mask = (uint8_t)(0x04u | xtensa_used_callee);
         if (xtensa_nospill_map->call_count != 0 ||
             xtensa_nospill_map->barrier_count != 0 ||
-            xtensa_nospill_map->ssa_spill_count != 0 ||
             !xtensa_nospill_map->call8_free_lowering)
             xtensa_save_mask = 0x0Fu;
         xtensa_callee_save_mask = xtensa_save_mask;
