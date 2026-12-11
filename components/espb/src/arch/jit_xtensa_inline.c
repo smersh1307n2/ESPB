@@ -4702,6 +4702,35 @@ typedef struct {
     uint8_t crosses_branch;
 } XtensaNoSpillInterval;
 
+/*
+ * Helper calls in the 0xFC family (HEAP_REALLOC, HEAP_CALLOC, ...) publish
+ * their returned Value[] payload only into the compatibility slot. When the
+ * SSA allocator placed that result generation in a spill slot, the next
+ * instruction's spill bridge reloads the compatibility view from the stale
+ * spill area and the fresh helper result is lost. Publish the returned
+ * payload into the result's own SSA spill slot right after the
+ * compatibility publish so the spill bridge restores the fresh generation.
+ */
+static void xtensa_ssa_publish_call_result_spill(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint8_t rd, uint8_t res_reg)
+{
+    if (!ctx || ctx->error || !map || !map->ssa_current_valid ||
+        !map->ssa_insn_result_regs || !map->ssa_insn_result_spills ||
+        !map->ssa_insn_result_widths ||
+        map->ssa_current_index >= map->ssa_insn_count) return;
+    const uint8_t ci = map->ssa_current_index;
+    for (uint8_t ri = 0; ri < map->ssa_insn_result_count[ci]; ++ri) {
+        if (map->ssa_insn_result_regs[ci][ri] != rd) continue;
+        const uint16_t slot = map->ssa_insn_result_spills[ci][ri];
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL) return;
+        const uint16_t off = (uint16_t)(64u + (uint32_t)slot * 8u);
+        emit_s32i(ctx, res_reg, 1u, off);
+        if (map->ssa_insn_result_widths[ci][ri] == 64u)
+            emit_s32i(ctx, 0u, 1u, (uint16_t)(off + 4u));
+        return;
+    }
+}
+
 static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
                                              uint16_t count,
                                              const XtensaNoSpillInsn* insns,
@@ -11560,6 +11589,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_mov_n(&ctx, pd, 8u);
                     }
                     XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                    xtensa_ssa_publish_call_result_spill(
+                        &ctx, xtensa_nospill_map, rd, 8u);
                     if (xtensa_nospill_fastpath &&
                         xtensa_nospill_map != NULL && rd < 8u &&
                         (xtensa_nospill_map->high_clear_mask &
@@ -11585,6 +11616,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_mov_n(&ctx, pd, 8u);
                     }
                     emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
+                    xtensa_ssa_publish_call_result_spill(
+                        &ctx, xtensa_nospill_map, rd, 8u);
                 }
                 break;
             }
@@ -16734,6 +16767,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, 10u);
                         xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
@@ -16770,6 +16805,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
+                        xtensa_ssa_publish_call_result_spill(
+                            &ctx, xtensa_nospill_map, rd, 10u);
                         xtensa_ssa_vcache_wrote_value = true;
                         break;
                     }
