@@ -3700,6 +3700,9 @@ typedef struct {
     uint8_t phys_count;
     uint8_t max_pressure;
     uint8_t call_count;
+    /* 1 while every decoded opcode's lowering is proven free of CALL8
+       emission and free of a12-a15 writes outside the allocation plan. */
+    uint8_t call8_free_lowering;
     uint8_t reserve_a8;
     XtensaNoSpillCallSite calls[32];
     uint16_t barrier_count;
@@ -7634,6 +7637,43 @@ static inline uint8_t xtensa_jit_signature_value_width(EspbValueType type)
     }
 }
 
+/*
+ * Opcodes whose inline lowering is proven to never emit a CALL8 and never
+ * write a12-a15 outside the SSA allocation plan. A CALL8 callee may clobber
+ * the whole caller a8-a15 window, and helper argument staging writes a10-a15,
+ * so any other opcode keeps the conservative full callee-save set. Keep this
+ * list in sync with the inline lowerings below.
+ */
+static inline bool xtensa_opcode_is_call8_free(uint8_t op)
+{
+    switch (op) {
+        case 0x00: case 0x01:                        /* NOP */
+        case 0x02: case 0x03: case 0x04:             /* BR / BR_IF / BR_TABLE */
+        case 0x0F:                                   /* END */
+        case 0x10: case 0x11: case 0x12: case 0x13:  /* MOV family */
+        case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: /* LDC */
+        case 0x20: case 0x21: case 0x22:             /* I32 add/sub/mul */
+        case 0x28: case 0x29: case 0x2A:             /* I32 and/or/xor */
+        case 0x2B: case 0x2C: case 0x2D: case 0x2E:  /* I32 shifts/not */
+        case 0x40: case 0x41: case 0x42:             /* I32 imm add/sub/mul */
+        case 0x47: case 0x48: case 0x49:             /* I32 imm shifts */
+        case 0x4A: case 0x4B:                        /* I32 imm or/xor */
+        case 0x58:                                   /* SHRU.I64.IMM8 (inline) */
+        case 0x7A:                                   /* STORE.PTR (inline) */
+        case 0x80: case 0x81: case 0x82: case 0x83:  /* LOAD.I8/I16 */
+        case 0x88: case 0x89:                        /* LOAD.PTR / LOAD.BOOL */
+        case 0x92: case 0x93: case 0x94: case 0x95:  /* TRUNC */
+        case 0x98: case 0x99:                        /* ZEXT */
+        case 0x9B: case 0x9C: case 0x9D:             /* ZEXT/SEXT */
+        case 0x9E: case 0x9F: case 0xA0: case 0xA1:  /* SEXT */
+        case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
+        case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9: /* CMP.I32 */
+            return true;
+        default:
+            return false;
+    }
+}
+
 static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                          const EspbFunctionBody* body,
                                          XtensaNoSpillMap* out)
@@ -7644,6 +7684,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     memset(out, 0, sizeof(*out));
     memset(out->phys_lo, 0xFF, sizeof(out->phys_lo));
     memset(out->phys_hi, 0xFF, sizeof(out->phys_hi));
+    out->call8_free_lowering = 1u;
 
     const uint8_t max_reg = body->header.max_reg_used;
     out->reserve_a8 = (max_reg > 7u) ? 1u : 0u;
@@ -8663,6 +8704,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                               (unsigned)op, (unsigned)in->offset);
                 XNS_RETURN_FALSE();
         }
+        if (!xtensa_opcode_is_call8_free(op))
+            out->call8_free_lowering = 0u;
         if (pc <= instruction_start) {
             ESP_LOGE(TAG, "[NO_SPILL-DECODE-STALLED] off=%u opcode=0x%02x count=%u",
                      (unsigned)in->offset, (unsigned)op, (unsigned)count);
@@ -9886,8 +9929,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        NO_SPILL reserves a6 as the stable Value[] base. Across CALL8, callee
        a6 aliases caller a14, so every generated NO_SPILL callee must preserve
        a14 even when the allocator did not assign it to an SSA value. */
-    if (xtensa_nospill_fastpath)
-        xtensa_callee_save_mask = 0x0Fu;
+    if (xtensa_nospill_fastpath) {
+        /*
+         * Save only the callee-saved registers the generated body can
+         * actually clobber. a14 stays forced per the a6/a14 CALL8 contract
+         * above. a12/a13/a15 are dropped only when the allocation plan left
+         * them unused AND no decoded lowering can emit a CALL8: a CALL8
+         * callee may clobber the whole caller a8-a15 window, and helper
+         * argument staging writes a10-a15. Anything else keeps 0x0F.
+         */
+        const uint8_t xtensa_used_callee =
+            (uint8_t)((xtensa_nospill_map->used_phys_mask >> 12) & 0x0Fu);
+        uint8_t xtensa_save_mask = (uint8_t)(0x04u | xtensa_used_callee);
+        if (xtensa_nospill_map->call_count != 0 ||
+            xtensa_nospill_map->barrier_count != 0 ||
+            xtensa_nospill_map->ssa_spill_count != 0 ||
+            !xtensa_nospill_map->call8_free_lowering)
+            xtensa_save_mask = 0x0Fu;
+        xtensa_callee_save_mask = xtensa_save_mask;
+    }
     if (xtensa_callee_save_mask & 0x01u) emit_s32i(&ctx, 12, 1, 40);
     if (xtensa_callee_save_mask & 0x02u) emit_s32i(&ctx, 13, 1, 44);
     if (xtensa_callee_save_mask & 0x04u) emit_s32i(&ctx, 14, 1, 48);
