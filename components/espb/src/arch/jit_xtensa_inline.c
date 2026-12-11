@@ -8875,6 +8875,29 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             out->barrier_offsets[out->barrier_count++] = in->offset;
         }
     }
+    /* Cross-check the decoded offsets against the shared authoritative
+     * operand-size table: outside the variable-length opcodes (0x09
+     * CALL_IMPORT tail, 0xFC extended prefix) every instruction must occupy
+     * exactly 1 + operand bytes and the stream must be fully consumed, so
+     * this decoder cannot drift from the runtime contract. 0x04 BR_TABLE is
+     * rejected by the decoder above. */
+    {
+        bool base_valid = true;
+        size_t expected_offset = 0u;
+        for (uint16_t i = 0; i < count; ++i) {
+            const uint8_t table_op = insns[i].decoded.opcode;
+            if (base_valid && insns[i].offset != expected_offset) XNS_RETURN_FALSE();
+            if (table_op == 0x09u || table_op == 0xFCu) {
+                base_valid = false;
+                continue;
+            }
+            const uint8_t operand_bytes = espb_jit_opcode_operand_size(table_op);
+            if (operand_bytes == ESPB_JIT_OPCODE_OPERAND_UNKNOWN) XNS_RETURN_FALSE();
+            expected_offset = (size_t)insns[i].offset + 1u + operand_bytes;
+            base_valid = true;
+        }
+        if (base_valid && expected_offset != (size_t)code_size) XNS_RETURN_FALSE();
+    }
     if (code_size > 300u) {
         ESP_LOGI(TAG, "[NO_SPILL-DECODE-END] count=%u code=%u saw_end=%u",
                  (unsigned)count, (unsigned)code_size, (unsigned)saw_end);
