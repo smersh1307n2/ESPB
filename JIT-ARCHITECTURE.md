@@ -71,7 +71,7 @@ Landed on `ESPB_WORK`:
 - `98ac4c27` call8-free whitelist extended with AND/OR/XOR.I64 and NOT.I64 (their only lowerings are unconditional inline paths; ADD/SUB.I64 reg forms stay out because their fallbacks clobber a12/a13 outside the plan).
 - `553bb837` remaining per-insn codegen logs (`SELECT-MAP`, `SSA-FC-BAR*`, `XTENSA-DIRECT/ABI-CALL`, `BC-TRACE`) compiled out.
 - `95f01aea` call8-free whitelist extended with ZEXT.I8.I32 and CMP.EQ/NE.I64 (unconditional inline lowerings; 0x96 stays barrier-marked because of the I16 type tag).
-- `08d1670a` + `16636c72` XOR.I64 barrier re-lift attempt and revert. With host tests, opcode translation and the ESP-IDF build green, the paired QEMU corpus hung instead of reporting a wrong value: a corrupted 64-bit XOR result feeding a loop bound presents as a non-terminating generated loop, not an assert. The barrier stays; re-enabling requires a call-boundary-safe provenance fix verified against the failing corpus module under a debugger.
+- `08d1670a` + `16636c72` XOR.I64 barrier re-lift attempt and revert. Re-examined in `ff8703b`+CI: the recorded CI runs for `08d1670a` are green on both targets (esp32 QEMU smoke 3m27s, paired benchmark 2m27s, all 10 cases result=PASS); the suspected hang matches the quota-limited bitcode-build job (21m14s), not any QEMU run. The lift is restored with the paired-corpus guard.
 - `e6599c4` Xtensa SSA barrier masks compacted: five inline per-instruction u64 arrays (~7.5 KiB of `XtensaNoSpillMap`) replaced by an instruction-to-ordinal byte map plus a growable per-ordinal mask block.
 - `967f500` Xtensa SSA primary gate raised from 192 to 256 instructions with `ssa_insn_count` and reload indices widened to uint16_t; `XtensaSsaAnalysisScratch` stays within its asserted 24 KiB budget.
 - `23f7d47` this document: SSA allocator/emitter contract, ABI barrier model and CI verification status recorded.
@@ -84,7 +84,7 @@ Landed on `ESPB_WORK`:
 
 Open parity gaps, in priority order:
 
-1. Xtensa barrier coverage: SELECT and high-vreg edge cases still round-trip through `Value[]`; XOR.I64 stays barrier-marked (see the `08d1670a`/`16636c72` attempt above).
+1. Xtensa barrier coverage: SELECT and high-vreg edge cases still round-trip through `Value[]`; XOR.I64 native lowering is re-lifted (guarded by the paired QEMU corpus and the per-function `[XTENSA-SSA-USE]` barrier counts).
 2. RISC-V direct register-ABI calls: implemented for internal-entry callees (see the entry above); still missing is a fallback for callees whose entry arguments did not all land in physical registers.
 3. Shared decoder/dataflow across backends (steps 2-4 below).
 
