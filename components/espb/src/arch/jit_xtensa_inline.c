@@ -8008,9 +8008,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 /* AND/OR/XOR have direct SSA physical-register emitters.
-                   XOR.I64 lowering is byte-identical in shape to AND.I64
-                   (per-half triplets, op2=0x30); the historical call-pressure
-                   miscompile is guarded by the paired QEMU corpus in CI. */
+                   Keep XOR.I64 on the compatibility path: re-enabling the
+                   native lowering (08d1670a) hung the paired QEMU corpus,
+                   reproducing the historical call-pressure failure mode. */
+                if (op == 0x3A) in->barrier = 1u;
                 break;
             case 0x50: /* ADD.I64.IMM8 */
             case 0x51: /* SUB.I64.IMM8 */
@@ -12705,13 +12706,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = (op == 0x3E) ? 0u : *pc++;
 
-                /* XOR.I64 uses the same direct SSA lowering as AND/OR: the
-                   per-half XOR triplets read both sources and write the
-                   destination in one instruction, so coalesced destinations
-                   alias safely. The old allocator-side barrier for 0x3A is
-                   lifted together with this path; the paired call-pressure
-                   corpus in CI guards the regression that once justified it. */
-                if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39 || op == 0x3A) &&
+                /* XOR.I64 is deliberately marked as a barrier in the
+                   allocator. The 08d1670a attempt to lift it reproduced the
+                   historical call-pressure failure mode: the paired QEMU
+                   corpus (host tests, ESP-IDF build and opcode translation
+                   all green) hung the QEMU smoke test and the paired JIT
+                   benchmark far past their normal durations, which is how a
+                   wrong 64-bit value feeding a loop bound presents itself.
+                   Do not bypass that barrier here: use the Value[] bridge
+                   below; the lowering needs a call-boundary-safe provenance
+                   fix before it can be re-enabled. */
+                if (xtensa_nospill_fastpath && (op == 0x38 || op == 0x39) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rs1) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rs2)) {
