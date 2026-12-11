@@ -1,4 +1,4 @@
-﻿/*
+/*
  * espb component
  * Copyright (C) 2025 Smersh
  *
@@ -37,6 +37,22 @@
 #include "esp_heap_caps.h"
 #include "esp_cache.h"  // from esp_mm
 #include "esp_memory_utils.h"  // for esp_ptr_executable, esp_ptr_in_iram, esp_ptr_in_dram
+
+// General RISC-V JIT debug logging (for verbose bring-up logs).
+// Must be disabled by default: the JIT generator runs on-device, where every
+// printf leaves through UART and measurably slows compilation. This mirrors
+// the ESPB_JIT_DEBUG gate used by the Xtensa inline JIT.
+#ifndef ESPB_JIT_DEBUG
+#define ESPB_JIT_DEBUG 0
+#endif
+
+#if ESPB_JIT_DEBUG
+#define RISCV_JIT_LOGI(...) do { printf(__VA_ARGS__); } while (0)
+#define RISCV_JIT_LOGD(...) do { printf(__VA_ARGS__); } while (0)
+#else
+#define RISCV_JIT_LOGI(...) ((void)0)
+#define RISCV_JIT_LOGD(...) ((void)0)
+#endif
 
 // Return the virtual-register base explicitly across the native helper boundary.
 // Some C3 helper paths have returned with s2 altered; the generated caller uses
@@ -2779,10 +2795,11 @@ static bool ssa_cmp_branch_params(uint8_t cmp_op, uint8_t p1, uint8_t p2,
     }
 }
 
-#define RISCV_SSA_REJECT() do { printf("[SSA-REJECT] func=%u line=%u\\n", (unsigned)func_idx, (unsigned)__LINE__); return false; } while (0)
+#define RISCV_SSA_REJECT() do { RISCV_JIT_LOGD("[SSA-REJECT] func=%u line=%u\n", (unsigned)func_idx, (unsigned)__LINE__); return false; } while (0)
 static bool jit_riscv_try_compile_ssa_native(
     EspbInstance *instance, uint32_t func_idx, const EspbFunctionBody *body,
     JitContext *ctx, uint8_t *exec_buffer, uint8_t num_args, uint8_t num_returns) {
+    (void)func_idx;
     if (!instance || !body || !body->code || !ctx || !exec_buffer) RISCV_SSA_REJECT();
     if (body->code_size == 0u || body->code_size > 2048u) RISCV_SSA_REJECT();
     if (body->header.frame_size != 0u || body->header.max_reg_used >= RISCV_SSA_MAX_REGS ||
@@ -3082,7 +3099,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
                 break;
             default:
-                printf("[SSA-REJECT-OP] func=%u offset=%u opcode=0x%02x code_size=%u\\n",
+                RISCV_JIT_LOGD("[SSA-REJECT-OP] func=%u offset=%u opcode=0x%02x code_size=%u\n",
                        (unsigned)func_idx, (unsigned)in->offset, (unsigned)op,
                        (unsigned)body->code_size);
                 heap_caps_free(sc);
@@ -3226,7 +3243,7 @@ static bool jit_riscv_try_compile_ssa_native(
             sc->insns, sizeof(sc->insns[0]), offsetof(EspbJitAnalysisInsn, decoded),
             insn_count, reg_count, entry_mask, sc->register_types, sc->register_widths,
             true, &sc->ws, &block_count, &value_count, &ir)) {
-        printf("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\\n",
+        RISCV_JIT_LOGD("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\n",
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
                (unsigned)sc->ws.failure_detail,
                (unsigned)insn_count, (unsigned)reg_count);
@@ -4208,7 +4225,7 @@ static bool jit_riscv_try_compile_ssa_native(
     jit_body->jit_call_zero_mask = 0u;
     jit_body->jit_i32_high_clear_mask = 0u;
 
-    printf("[SSA-NATIVE] RISC-V SSA selected: func=%u blocks=%u insns=%u values=%u phis=%u spills=%u saved=0x%08" PRIx32 " bytes=%u\n",
+    RISCV_JIT_LOGI("[SSA-NATIVE] RISC-V SSA selected: func=%u blocks=%u insns=%u values=%u phis=%u spills=%u saved=0x%08" PRIx32 " bytes=%u\n",
            (unsigned)func_idx, (unsigned)block_count, (unsigned)insn_count,
            (unsigned)value_count, (unsigned)ir.phi_count, (unsigned)spill_count,
            used_callee_saved, (unsigned)ctx->offset);
