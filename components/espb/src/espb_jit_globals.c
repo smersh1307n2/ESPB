@@ -23,6 +23,14 @@
 #include <string.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+extern int g_espb_i64_probe_window;
+#define ESPB_GLOBAL_PROBE(...) \
+    do { if (g_espb_i64_probe_window) { ESP_LOGI("espb_globals", __VA_ARGS__); } } while (0)
+#else
+#define ESPB_GLOBAL_PROBE(...) do { } while (0)
+#endif
+
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 0
 #endif
@@ -147,6 +155,11 @@ void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_re
     memset(&v_regs[rd], 0, sizeof(Value));
     memcpy(&V_RAW(v_regs[rd]), base, size);
     SET_TYPE(v_regs[rd], g->type);
+    if (size == 8) {
+        uint64_t v; memcpy(&v, base, 8);
+        ESPB_GLOBAL_PROBE("[GLOBAL-PROBE] ld idx=%u rd=%u val=0x%016llx",
+                          (unsigned)global_idx, (unsigned)rd, (unsigned long long)v);
+    }
 }
 
 void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value* v_regs, uint16_t num_virtual_regs, uint8_t rs) {
@@ -170,4 +183,11 @@ void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value
 
     uint8_t size = espb_value_size(g->type);
     memcpy(target_addr, &V_RAW(v_regs[rs]), size);
+    if (size == 8) {
+        uint64_t v; memcpy(&v, target_addr, 8);
+        ESPB_GLOBAL_PROBE("[GLOBAL-PROBE] st idx=%u rs=%u mut=%u nglob=%u val=0x%016llx",
+                          (unsigned)global_idx, (unsigned)rs,
+                          (unsigned)g->mutability, (unsigned)module->num_globals,
+                          (unsigned long long)v);
+    }
 }
