@@ -13530,30 +13530,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else if (sh < 32) {
                         const uint8_t left = (uint8_t)(32u - sh);
                         // Form (hi << (32-sh)) in a2 before overwriting either source.
-                        if (left >= 16) {
-                            emit_u8(&ctx, (uint8_t)((32u - left) << 4));
-                            emit_u8(&ctx, (uint8_t)((2u << 4) | ps_hi));
-                            emit_u8(&ctx, 0x01);
-                        } else {
-                            emit_u8(&ctx, (uint8_t)((16u - left) << 4));
-                            emit_u8(&ctx, (uint8_t)((2u << 4) | ps_hi));
-                            emit_u8(&ctx, 0x11);
-                        }
-                        emit_u8(&ctx, (uint8_t)(ps_lo << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | sh));
-                        emit_u8(&ctx, 0x41);
-                        emit_or(&ctx, pd_lo, pd_lo, 2);
-                        emit_u8(&ctx, (uint8_t)(ps_hi << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_hi << 4) | sh));
-                        emit_u8(&ctx, 0x41);
+                        emit_slli(&ctx, 2u, ps_hi, left);
+                        emit_srli(&ctx, pd_lo, ps_lo, sh);
+                        emit_or(&ctx, pd_lo, pd_lo, 2u);
+                        emit_srli(&ctx, pd_hi, ps_hi, sh);
                     } else if (sh == 32) {
                         emit_mov_n(&ctx, pd_lo, ps_hi);
                         emit_movi_n(&ctx, pd_hi, 0);
                     } else {
                         const uint8_t s = (uint8_t)(sh - 32u);
-                        emit_u8(&ctx, (uint8_t)(ps_hi << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | s));
-                        emit_u8(&ctx, 0x41);
+                        emit_srli(&ctx, pd_lo, ps_hi, s);
                         emit_movi_n(&ctx, pd_hi, 0);
                     }
                     emit_l32i(&ctx, 6u, 1u, 36u);
@@ -13578,45 +13564,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // new_lo = (lo >> sh) | (hi << (32-sh))
                     // new_hi = hi >> sh (logical)
                     uint8_t left = 32 - sh;
-                    
+
                     // Step 1: srli a8, a8, sh (a8 = lo >> sh)
-                    // Verified by objdump: srli a8, a8, 1 => 418180 (bytes: 80 81 41)
-                    // Format: byte0 = (as << 4), byte1 = (at << 4) | sh, byte2 = 0x41
-                    emit_u8(&ctx, (8 << 4) | 0x00);           // (as << 4) = 0x80
-                    emit_u8(&ctx, (8 << 4) | sh);             // (at << 4) | sh
-                    emit_u8(&ctx, 0x41);                       // opcode
-                    
+                    emit_srli(&ctx, 8, 8, sh);
+
                     // Step 2: slli a10, a9, (32-sh) (a10 = hi << left)
-                    // Verified by objdump:
-                    //   slli a10, a9, 31 => 01a910 (bytes: 10 A9 01) - left >= 16
-                    //   slli a10, a9, 1  => 11a9f0 (bytes: F0 A9 11) - left < 16
-                    if (left >= 16) {
-                        // slli at, as, left where left >= 16
-                        // Verified: slli a10, a9, 31 => bytes: 10 A9 01
-                        // byte0 = ((32 - left) << 4), byte1 = (at << 4) | as, byte2 = 0x01
-                        emit_u8(&ctx, ((32 - left) << 4) | 0x00);
-                        emit_u8(&ctx, (10 << 4) | 9);  // (at << 4) | as = 0xA9
-                        emit_u8(&ctx, 0x01);
-                    } else {
-                        // slli at, as, left where left < 16 (i.e., sh > 16)
-                        // Verified: slli a10, a9, 1 => bytes: F0 A9 11
-                        // byte0 = ((16 - left) << 4), byte1 = (at << 4) | as, byte2 = 0x11
-                        emit_u8(&ctx, ((16 - left) << 4) | 0x00);
-                        emit_u8(&ctx, (10 << 4) | 9);  // (at << 4) | as = 0xA9
-                        emit_u8(&ctx, 0x11);
-                    }
-                    
+                    emit_slli(&ctx, 10, 9, left);
+
                     // Step 3: or a8, a8, a10 (a8 = (lo >> sh) | (hi << left))
-                    // Verified: or a8, a8, a10 => 2088a0 (bytes: A0 88 20)
-                    emit_u8(&ctx, 0xA0);  // (at << 4) | 0 = (10 << 4) | 0
-                    emit_u8(&ctx, 0x88);  // (as << 4) | ar = (8 << 4) | 8
-                    emit_u8(&ctx, 0x20);  // opcode
-                    
+                    emit_or(&ctx, 8, 8, 10);
+
                     // Step 4: srli a9, a9, sh (a9 = hi >> sh) - new high word
-                    // Verified by objdump: srli a9, a9, 1 => bytes 90 91 41
-                    emit_u8(&ctx, (9 << 4) | 0x00);           // (as << 4) = 0x90
-                    emit_u8(&ctx, (9 << 4) | sh);             // (at << 4) | sh = 0x90 | sh
-                    emit_u8(&ctx, 0x41);                       // opcode
+                    emit_srli(&ctx, 9, 9, sh);
                 } else if (sh == 32) {
                     // new_lo = hi, new_hi = 0
                     // mov.n a8, a9 => 098d (bytes: 8D 09)
@@ -13627,14 +13586,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 } else {
                     // sh in 33..63: new_lo = hi >> (sh-32), new_hi = 0
                     uint8_t s = sh - 32;
-                    
+
                     // srli a8, a9, s  (a8 = hi >> s)
-                    // Verified: srli a8, a9, 10 => 418a90 (bytes: 90 8A 41)
-                    // Format: byte0 = (as << 4) | 0, byte1 = (sh << 4) | at, byte2 = 0x41
-                    emit_u8(&ctx, (9 << 4) | 0x00);           // (as << 4) | 0 = 0x90
-                    emit_u8(&ctx, (s << 4) | 8);              // (s << 4) | at
-                    emit_u8(&ctx, 0x41);                       // opcode
-                    
+                    emit_srli(&ctx, 8, 9, s);
+
                     // movi.n a9, 0
                     emit_movi_n(&ctx, 9, 0);
                 }
