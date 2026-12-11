@@ -39,10 +39,15 @@ static uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)
 
 extern const EspbEmbeddedModule espb_bench_modules[];
 extern const size_t espb_bench_module_count;
+#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 extern "C" {
 void espb_i64_probe_window_begin(void);
 void espb_i64_probe_window_end(void);
 }
+#else
+static inline void espb_i64_probe_window_begin(void) {}
+static inline void espb_i64_probe_window_end(void) {}
+#endif
 
 namespace {
 
