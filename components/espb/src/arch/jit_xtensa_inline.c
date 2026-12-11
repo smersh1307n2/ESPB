@@ -4720,7 +4720,19 @@ static void xtensa_ssa_publish_call_result_spill(
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[ci]; ++ri) {
         if (map->ssa_insn_result_regs[ci][ri] != rd) continue;
         const uint16_t slot = map->ssa_insn_result_spills[ci][ri];
-        if (slot == ESPB_XTENSA_SSA_NO_SPILL) return;
+        if (slot == ESPB_XTENSA_SSA_NO_SPILL) {
+            if (!map->ssa_insn_phys_maps) return;
+            const size_t off = (size_t)ci * XTENSA_SSA_INSN_MAP_STRIDE +
+                XTENSA_SSA_INSN_RESULT_OFFSET + (size_t)ri * 2u;
+            const uint8_t phys_lo = map->ssa_insn_phys_maps[off];
+            const uint8_t phys_hi = map->ssa_insn_phys_maps[off + 1u];
+            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS && phys_lo != res_reg)
+                emit_mov_n(ctx, phys_lo, res_reg);
+            if (map->ssa_insn_result_widths[ci][ri] == 64u &&
+                phys_hi != ESPB_XTENSA_SSA_NO_PHYS && phys_hi != res_reg)
+                emit_movi(ctx, phys_hi, 0);
+            return;
+        }
         const uint16_t off = (uint16_t)(64u + (uint32_t)slot * 8u);
         emit_s32i(ctx, res_reg, 1u, off);
         if (map->ssa_insn_result_widths[ci][ri] == 64u)
