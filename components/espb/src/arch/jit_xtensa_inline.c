@@ -12873,7 +12873,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 JIT_LOGD(TAG, "LDC.I32 rd=%u imm32=%u", rd, imm32);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_nospill_map->ssa_current_valid &&
+                    !xtensa_nospill_barrier &&
+                    !xtensa_ssa_spill_live_bridge) {
                     const uint8_t ldc_si = xtensa_nospill_map->ssa_current_index;
                     const uint16_t ldc_rspill =
                         (ldc_si < xtensa_nospill_map->ssa_insn_count)
@@ -12958,7 +12960,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint32_t hi = (uint32_t)((imm64 >> 32) & 0xFFFFFFFFu);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_nospill_map->ssa_current_valid &&
+                    !xtensa_nospill_barrier &&
+                    !xtensa_ssa_spill_live_bridge) {
                     const uint8_t ldc64_si = xtensa_nospill_map->ssa_current_index;
                     const uint16_t ldc64_rspill =
                         (ldc64_si < xtensa_nospill_map->ssa_insn_count)
