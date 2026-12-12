@@ -16477,6 +16477,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD)
                 // The real ADD.I64 fast path is above (lines 3088-3125)
 
+                if (op == 0x32u || op == 0x33u || op == 0x34u ||
+                    op == 0x35u || op == 0x36u || op == 0x37u ||
+                    op == 0x3Bu || op == 0x3Cu || op == 0x3Du) {
+                    ESP_LOGI(TAG, "[SSA-I64HELPER-GATE] bc=%u op=0x%02x fastpath=%u valid=%u spill=%u",
+                             (unsigned)last_off, (unsigned)op,
+                             (unsigned)xtensa_nospill_fastpath,
+                             (unsigned)xtensa_nospill_map->ssa_current_valid,
+                             (unsigned)xtensa_nospill_map->ssa_current_spill);
+                }
+
                 /*
                  * Native execution at a spill instruction for the register
                  * form helper class: each operand pair is either resident
@@ -16665,6 +16675,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid) {
+                    ESP_LOGI(TAG, "[SSA-I64HELPER-LEGACY-STAGE] bc=%u op=0x%02x rd=%u rs1=%u rs2=%u",
+                             (unsigned)last_off, (unsigned)op,
+                             (unsigned)rd, (unsigned)rs1, (unsigned)rs2);
                     emit_l32i(&ctx, 6u, 1u, 36u);
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
@@ -16672,6 +16685,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index, 1u);
+                } else {
+                    ESP_LOGI(TAG, "[SSA-I64HELPER-LEGACY-RAW] bc=%u op=0x%02x rd=%u rs1=%u rs2=%u",
+                             (unsigned)last_off, (unsigned)op,
+                             (unsigned)rd, (unsigned)rs1, (unsigned)rs2);
                 }
 
                 // Save v_regs pointer (a11) to a6 (maps to callee a14, callee-saved)
