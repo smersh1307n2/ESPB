@@ -4186,8 +4186,8 @@ static bool xtensa_ssa_native_spill_alu_exec(
     const bool cmp32 = op >= 0xC0u && op <= 0xC9u;
     const bool div32imm = op >= 0x43u && op <= 0x46u;
     const bool divrem64 = op == 0x32u || op == 0x33u || op == 0x34u ||
-        op == 0x35u || op == 0x37u || op == 0x3Bu || op == 0x3Cu ||
-        op == 0x3Du;
+        op == 0x35u || op == 0x36u || op == 0x37u || op == 0x3Bu ||
+        op == 0x3Cu || op == 0x3Du;
     const bool imm8_64 = op >= 0x52u && op <= 0x56u;
     const bool select = op == 0xBEu || op == 0xBFu ||
         op == 0xD4u || op == 0xD5u || op == 0xD6u;
@@ -16491,8 +16491,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     (op == 0x32u || op == 0x33u || op == 0x34u ||
-                     op == 0x35u || op == 0x37u || op == 0x3Bu ||
-                     op == 0x3Cu || op == 0x3Du) &&
+                     op == 0x35u || op == 0x36u || op == 0x37u ||
+                     op == 0x3Bu || op == 0x3Cu || op == 0x3Du) &&
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_current_spill) {
                     const uint8_t si = xtensa_nospill_map->ssa_current_index;
@@ -16532,6 +16532,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (op == 0x33u || op == 0x35u) ?
                                 (void*)jit_helper_divs64 :
                             (op == 0x34u) ? (void*)jit_helper_rems64 :
+                            (op == 0x36u) ? (void*)jit_helper_divu64 :
                             (op == 0x37u) ? (void*)jit_helper_remu64 :
                             (op == 0x3Bu) ? (void*)jit_helper_shl64 :
                             (op == 0x3Cu) ? (void*)jit_helper_shr64 :
