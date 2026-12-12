@@ -7222,6 +7222,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_reload_i64_mask |= bit;
                         boundary_live_through_i64_mask |= bit;
                     }
+                } else if (legacy_insn->decoded.opcode >= 0x32u &&
+                           legacy_insn->decoded.opcode <= 0x3Du &&
+                           scratch->value_reg[v] < 8u) {
+                    ESP_LOGI(TAG, "[SSA-LIVETHRU-SKIP] insn=%u v=%u reg=%u first=%u last=%u pos=%u def=%u arg=%u w64=%u",
+                             (unsigned)i, (unsigned)v,
+                             (unsigned)scratch->value_reg[v],
+                             (unsigned)scratch->intervals[v].first,
+                             (unsigned)scratch->intervals[v].last,
+                             (unsigned)pos,
+                             (unsigned)ir->values[v].def_insn,
+                             (unsigned)((ir->values[v].flags &
+                                         ESPB_JIT_IR_VALUE_ARGUMENT) != 0u),
+                             (unsigned)((ir->values[v].flags &
+                                         ESPB_JIT_IR_VALUE_WIDTH64) != 0u));
                 }
             }
             /*
