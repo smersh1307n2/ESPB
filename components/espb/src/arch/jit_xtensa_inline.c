@@ -4136,10 +4136,11 @@ static bool xtensa_ssa_native_spill_alu_exec(
     const bool unary64 = op == 0x3Eu;
     const bool carry64 = op == 0x30u || op == 0x31u;
     const bool cmp32 = op >= 0xC0u && op <= 0xC9u;
+    const bool div32imm = op >= 0x43u && op <= 0x46u;
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
-        !carry64 && !cmp32) return false;
+        !carry64 && !cmp32 && !div32imm) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32) ? 2u
-        : ((unary || imm_single || unary64) ? 1u : 2u);
+        : ((unary || imm_single || unary64 || div32imm) ? 1u : 2u);
     const uint8_t need_width =
         (triadic64 || carry64 || unary64) ? 64u : 32u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
@@ -4222,6 +4223,16 @@ static bool xtensa_ssa_native_spill_alu_exec(
             ESPB_XTENSA_SSA_NO_SPILL) return false;
         if (map->ssa_insn_operand_spills[index][0] ==
             ESPB_XTENSA_SSA_NO_SPILL && operand_map[1] >= 16u) return false;
+    }
+    if (div32imm) {
+        /* The DIV/REM.I32.IMM8 mixed path reads the operand from its
+         * resident register and publishes the result straight to its
+         * location. A spilled operand must keep the Value[] path:
+         * barrier_save skips spilled exact operands on the stage-in
+         * assumption, so skipping stage-in would leave a stale Value[]
+         * copy for a live-through reload. */
+        if (map->ssa_insn_operand_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
     }
     /* Every read must be an explicit operand: the bridge stages those from
      * their authoritative locations, and no implicit Value[] read remains
@@ -14710,14 +14721,77 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
             }
 
-            case 0x43: { // DIVS.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
+            case 0x43: // DIVS.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
+            case 0x44: // DIVU.I32.IMM8
+            case 0x45: // REMS.I32.IMM8
+            case 0x46: // REMU.I32.IMM8
+            {
                 if (pc + 3 > end) { ctx.error = true; break; }
                 uint8_t rd = *pc++;
                 uint8_t r1 = *pc++;
                 int8_t imm8 = *(int8_t*)pc; pc++;
 
                 if (rd == 0) {
-                    JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x43 DIVS.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                    JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x%02x DIV/REM.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)op, (unsigned)r1, (int)imm8);
+                }
+
+                /*
+                 * Native execution at a spill instruction (div32imm class):
+                 * the helper reads the operand straight from its resident
+                 * register and the result publishes to its spill slot or
+                 * physical register plus the Value[] mirror, so both staging
+                 * sides are skipped. A spilled operand stays on the legacy
+                 * Value[] path: barrier_save skips spilled exact operands,
+                 * so skipping stage-in would leave a stale Value[] copy for
+                 * a live-through reload.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t p0 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    if (p0 < 16u &&
+                        xtensa_nospill_map->ssa_insn_operand_count[si] > 0u &&
+                        xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 32u &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
+                            ESPB_XTENSA_SSA_NO_SPILL) {
+                        void* helper = (op == 0x43u) ? (void*)&jit_helper_divs32
+                                     : (op == 0x44u) ? (void*)&jit_helper_divu32
+                                     : (op == 0x45u) ? (void*)&jit_helper_rems32
+                                     : (void*)&jit_helper_remu32;
+                        if (p0 != 10u) emit_mov_n(&ctx, 10, p0);
+                        if (op == 0x44u || op == 0x46u) {
+                            emit_movi(&ctx, 11, (int16_t)(uint8_t)imm8);
+                        } else {
+                            emit_movi(&ctx, 11, (int16_t)imm8);
+                        }
+                        emit_call_helper(&ctx, &litpool, helper);
+                        const uint16_t dst_slot =
+                            xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                        if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_s32i(&ctx, 10, 1, (uint16_t)(64 + dst_slot * 8));
+                        } else {
+                            const uint8_t pd = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, false, rd);
+                            if (pd < 16u) {
+                                if (pd != 10u) emit_mov_n(&ctx, pd, 10);
+                            } else {
+                                ESP_LOGE(TAG, "SSA-DIV32IMM-SPILL-REJECT bc=%u op=0x%02x rd=%u r1=%u slot=%u pd=%u",
+                                         (unsigned)last_off, (unsigned)op,
+                                         (unsigned)rd, (unsigned)r1,
+                                         (unsigned)dst_slot, (unsigned)pd);
+                                ctx.error = true;
+                                break;
+                            }
+                        }
+                        emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
+                        break;
+                    }
                 }
 
                 uint16_t r1_off = (uint16_t)(r1 * 8);
@@ -14725,136 +14799,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a8 = v_regs[r1].low32
                 emit_l32i(&ctx, 8, 6, r1_off);
-                // a9 = imm32 (sign-extended)
-                emit_movi(&ctx, 9, (int16_t)imm8);
-
-                // Save v_regs pointer across helper call
-
-                // Move args into a10/a11
-                emit_mov_n(&ctx, 10, 8);
-                emit_mov_n(&ctx, 11, 9);
-
-                emit_call_helper(&ctx, &litpool, (void*)&jit_helper_divs32);
-
-                // Result in a10 -> a8
-                emit_mov_n(&ctx, 8, 10);
-
-                // Restore a11 after CALLX8 (a6 is pinned across the windowed call).
-                emit_mov_n(&ctx, 11, 6);
-
-                // store result low32
-                emit_s32i(&ctx, 8, 6, rd_off);
-                // clear high32
-                emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
-                break;
-            }
-
-            case 0x44: { // DIVU.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
-                if (pc + 3 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t r1 = *pc++;
-                int8_t imm8 = *(int8_t*)pc; pc++;
-
-                if (rd == 0) {
-                    JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x44 DIVU.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
+                // a9 = imm32 (zero-extended from imm8 for DIVU/REMU)
+                if (op == 0x44u || op == 0x46u) {
+                    emit_movi(&ctx, 9, (int16_t)(uint8_t)imm8);
+                } else {
+                    emit_movi(&ctx, 9, (int16_t)imm8);
                 }
 
-                uint16_t r1_off = (uint16_t)(r1 * 8);
-                uint16_t rd_off = (uint16_t)(rd * 8);
-
-                // a8 = v_regs[r1].low32
-                emit_l32i(&ctx, 8, 6, r1_off);
-                // a9 = imm32 (zero-extended from imm8)
-                emit_movi(&ctx, 9, (int16_t)(uint8_t)imm8);
-
                 // Save v_regs pointer across helper call
 
                 // Move args into a10/a11
                 emit_mov_n(&ctx, 10, 8);
                 emit_mov_n(&ctx, 11, 9);
 
-                emit_call_helper(&ctx, &litpool, (void*)&jit_helper_divu32);
-
-                // Result in a10 -> a8
-                emit_mov_n(&ctx, 8, 10);
-
-                // Restore a11 after CALLX8 (a6 is pinned across the windowed call).
-                emit_mov_n(&ctx, 11, 6);
-
-                // store result low32
-                emit_s32i(&ctx, 8, 6, rd_off);
-                // clear high32
-                emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
-                break;
-            }
-
-            case 0x45: { // REMS.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
-                if (pc + 3 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t r1 = *pc++;
-                int8_t imm8 = *(int8_t*)pc; pc++;
-
-                if (rd == 0) {
-                    JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x45 REMS.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
-                }
-
-                uint16_t r1_off = (uint16_t)(r1 * 8);
-                uint16_t rd_off = (uint16_t)(rd * 8);
-
-                // a8 = v_regs[r1].low32
-                emit_l32i(&ctx, 8, 6, r1_off);
-                // a9 = imm32 (sign-extended from imm8)
-                emit_movi(&ctx, 9, (int16_t)imm8);
-
-                // Save v_regs pointer across helper call
-
-                // Move args into a10/a11
-                emit_mov_n(&ctx, 10, 8);
-                emit_mov_n(&ctx, 11, 9);
-
-                emit_call_helper(&ctx, &litpool, (void*)&jit_helper_rems32);
-
-                // Result in a10 -> a8
-                emit_mov_n(&ctx, 8, 10);
-
-                // Restore a11 after CALLX8 (a6 is pinned across the windowed call).
-                emit_mov_n(&ctx, 11, 6);
-
-                // store result low32
-                emit_s32i(&ctx, 8, 6, rd_off);
-                // clear high32
-                emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
-                break;
-            }
-
-            case 0x46: { // REMU.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
-                if (pc + 3 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t r1 = *pc++;
-                int8_t imm8 = *(int8_t*)pc; pc++;
-
-                if (rd == 0) {
-                    JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x46 REMU.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
-                }
-
-                uint16_t r1_off = (uint16_t)(r1 * 8);
-                uint16_t rd_off = (uint16_t)(rd * 8);
-
-                // a8 = v_regs[r1].low32
-                emit_l32i(&ctx, 8, 6, r1_off);
-                // a9 = imm32 (zero-extended from imm8)
-                emit_movi(&ctx, 9, (int16_t)(uint8_t)imm8);
-
-                // Save v_regs pointer across helper call
-
-                // Move args into a10/a11
-                emit_mov_n(&ctx, 10, 8);
-                emit_mov_n(&ctx, 11, 9);
-
-                emit_call_helper(&ctx, &litpool, (void*)&jit_helper_remu32);
+                void* legacy_helper = (op == 0x43u) ? (void*)&jit_helper_divs32
+                                    : (op == 0x44u) ? (void*)&jit_helper_divu32
+                                    : (op == 0x45u) ? (void*)&jit_helper_rems32
+                                    : (void*)&jit_helper_remu32;
+                emit_call_helper(&ctx, &litpool, legacy_helper);
 
                 // Result in a10 -> a8
                 emit_mov_n(&ctx, 8, 10);
