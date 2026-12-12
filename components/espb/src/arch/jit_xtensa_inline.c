@@ -113,6 +113,19 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
 }
 #endif
 
+#if ESPB_JIT_DEBUG
+static volatile uint32_t s_jit_rt_trace_count;
+__attribute__((noinline))
+static void jit_xtensa_rt_trace(uint32_t tag, uint32_t va, uint32_t vb, uint32_t vc)
+{
+    uint32_t n = ++s_jit_rt_trace_count;
+    if (n <= 8u) {
+        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u",
+                 (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc);
+    }
+}
+#endif
+
 // ===== Debug helpers (called from JIT code) =====
 // ===== C helpers for complex ops (called from JIT code) =====
 // Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
@@ -3416,6 +3429,23 @@ static void emit_trace_backedge(XtensaJitContext* ctx, XtensaLiteralPool* pool,
     emit_call_helper(ctx, pool, (void*)&jit_xtensa_trace_backedge);
     // Restore the generated-code convention: a11 holds the v_regs pointer.
     emit_l32i(ctx, 11, 1, 8);
+}
+#endif
+
+#if ESPB_JIT_DEBUG
+static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func);
+
+static void emit_rt_trace4(XtensaJitContext* ctx, XtensaLiteralPool* pool,
+                           uint32_t tag, uint8_t src_a, uint8_t src_b, uint8_t src_c)
+{
+    emit_mov_n(ctx, 11, src_a);
+    emit_mov_n(ctx, 12, src_b);
+    emit_mov_n(ctx, 13, src_c);
+    emit_load_u32_to_a8(ctx, pool, tag);
+    emit_mov_n(ctx, 10, 8);
+    emit_call_helper(ctx, pool, (void*)&jit_xtensa_rt_trace);
+    /* Restore the generated-code convention: a11 holds the v_regs pointer. */
+    emit_l32i(ctx, 11, 1, 36);
 }
 #endif
 
@@ -12582,6 +12612,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                     uint32_t tgt_native = bc_to_native[target_bc];
                     bool backward = (tgt_native < (uint32_t)ctx.offset);
+#if ESPB_JIT_DEBUG
+                    if (source_bc == 26u && cond_reg == 10u) {
+                        emit_rt_trace4(&ctx, &litpool, 0x26u,
+                                       branch_reg, branch_reg, branch_reg);
+                    }
+#endif
 #if ESPB_JIT_TRACE_BACKEDGES
                     /* 0x03 = backward (loop backedge), 0x83 = forward
                        (loop-exit or skip). Both paths leave the block, so the
@@ -18790,6 +18826,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Keep the comparison result in the vreg cache when the next
                 // instruction can consume it (including a BR_IF condition).
                 XTENSA_VCACHE_FINISH(rd, 10, vcache_next);
+#if ESPB_JIT_DEBUG
+                if (last_off == 22u && rd == 10u && r1 == 8u && r2 == 17u) {
+                    emit_rt_trace4(&ctx, &litpool, 0x22u, 8u, 9u, 10u);
+                }
+#endif
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
