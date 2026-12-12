@@ -4011,29 +4011,35 @@ static inline uint8_t xtensa_ssa_result_phys(
  * instruction's pre-map (spill slot or physical register) instead of the
  * Value[] mirror: the pre-map describes where every live vreg lives at
  * this program point, so the read never depends on def-site Value[]
- * synchronization. Returns false when the vreg has no pre-map location
- * (dead at this point) and the caller keeps the legacy Value[] read.
+ * synchronization. A vreg with no pre-map location is dead at this point;
+ * keep the legacy Value[] read for it and say so in the log.
  */
-static bool xtensa_ssa_emit_nonoperand_load(
+static void xtensa_ssa_emit_nonoperand_load(
     XtensaJitContext *ctx, const XtensaNoSpillMap *map,
     uint8_t index, uint8_t vreg, uint8_t dst)
 {
     if (!ctx || !map || !map->ssa_insn_phys_maps ||
         !map->ssa_insn_spill_slots || index >= map->ssa_insn_count ||
-        vreg >= 64u || dst >= 16u) return false;
+        vreg >= 64u || dst >= 16u) {
+        if (ctx) ctx->error = true;
+        return;
+    }
     const uint8_t plo = map->ssa_insn_phys_maps[
         (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE + vreg];
     const uint16_t vslot =
         map->ssa_insn_spill_slots[(size_t)index * 64u + vreg];
     if (vslot != ESPB_XTENSA_SSA_NO_SPILL) {
         emit_l32i(ctx, dst, 1u, (uint16_t)(64u + vslot * 8u));
-        return true;
+        return;
     }
     if (plo < 16u) {
         if (plo != dst) emit_mov_n(ctx, dst, plo);
-        return true;
+        return;
     }
-    return false;
+    JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u",
+             (unsigned)ctx->current_bc_off, (unsigned)vreg,
+             (unsigned)map->ssa_insn_operand_count[index]);
+    emit_l32i(ctx, dst, 6u, (uint16_t)(vreg * 8u));
 }
 
 /* Diagnostic materialization of a 0xFC helper argument from its exact SSA
@@ -11495,13 +11501,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  * from the pre-map, never from the Value[] mirror (see \
                  * xtensa_ssa_emit_nonoperand_load). \
                  */ \
-                if (!xtensa_ssa_emit_nonoperand_load( \
-                        &ctx, xtensa_nospill_map, _si, (v), (dst))) { \
-                    JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u", \
-                             (unsigned)ctx.current_bc_off, (unsigned)(v), \
-                             (unsigned)_count); \
-                    emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
-                } \
+                xtensa_ssa_emit_nonoperand_load( \
+                    &ctx, xtensa_nospill_map, _si, (v), (dst)); \
             } \
         } else if (xtensa_nospill_fastpath) { \
             emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
