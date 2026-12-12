@@ -8226,7 +8226,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x24: /* REMS.I32 */
             case 0x26: /* DIVU.I32 */
             case 0x27: /* REMU.I32 */
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2]) || out->call_count >= 32) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
                 /*
                  * These helper-backed opcodes still define a new I32 SSA
@@ -8245,6 +8245,18 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     in->write_hi |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
+                /*
+                 * Register the windowed helper call so the call-aware
+                 * machinery covers it exactly like ADD.I64/SUB.I64: the
+                 * barrier audit admits the map (is_call_site), the boundary
+                 * analysis saves/reloads live values across the CALL8 window
+                 * rotation, and the allocator applies the callee-saved pool.
+                 * Without this the unaudited barrier rejected the whole map.
+                 */
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                    .offset = in->offset, .arg_count = 2, .has_result = 1
+                };
                 in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
             case 0x30: /* ADD.I64 */
