@@ -4320,6 +4320,41 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
+    const bool zext32to64 = op == 0x9Bu;
+    if (zext32to64) {
+        /* The inline ZEXT.I32.I64 lowering moves the resident 32-bit
+         * operand low word into the resident result pair and zeroes the
+         * high half plus the Value[] mirror. Only a register move and a
+         * movi are involved, so no call window is entered and no scratch
+         * register is clobbered. The operand must be resident (same
+         * barrier_save reasoning as div32imm) and the result must be a
+         * complete resident pair: 0x9B is not in the a8/a9 reserve list,
+         * so a spilled result would have to compute through scratch
+         * registers that a native bridge may have skipped saving. */
+        if (insn_offset + 3u > body->code_size) return false;
+        const uint8_t index = map->ssa_current_index;
+        if (map->ssa_insn_operand_count[index] < 1u ||
+            map->ssa_insn_result_count[index] < 1u) return false;
+        if (map->ssa_insn_operand_regs[index][0] !=
+            body->code[insn_offset + 2u]) return false;
+        if (map->ssa_insn_result_regs[index][0] !=
+            body->code[insn_offset + 1u]) return false;
+        if (map->ssa_insn_operand_widths[index][0] != 32u ||
+            map->ssa_insn_result_widths[index][0] != 64u) return false;
+        if (map->ssa_insn_operand_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        if (map->ssa_insn_result_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        const uint8_t *result_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_RESULT_OFFSET];
+        if (operand_map[0] >= 16u) return false;
+        if (result_map[0] >= 16u || result_map[1] >= 16u) return false;
+        return true;
+    }
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
         !carry64 && !cmp32 && !div32imm && !divrem64 && !imm8_64) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
@@ -12939,6 +12974,40 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (pc + 2 > end) { ctx.error = true; break; }
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
+
+                /*
+                 * Native execution at a spill instruction for ZEXT.I32.I64:
+                 * the resident 32-bit operand low word moves into the
+                 * result location with a zeroed high half, straight to its
+                 * spill slot or physical registers plus the Value[] mirror,
+                 * so the operand stage-in and result stage-out round trip
+                 * are skipped. The predicate verified the map shape; any
+                 * mismatch here is a defect.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t ps_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, rs);
+                    const uint8_t t_lo = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    const uint8_t t_hi = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, true, rd);
+                    if (ps_lo >= 16u || t_lo >= 16u || t_hi >= 16u) {
+                        ESP_LOGE(TAG, "SSA-ZEXT64-SPILL-REJECT bc=%u rd=%u t=%u/%u ps=%u",
+                                 (unsigned)last_off, (unsigned)rd,
+                                 (unsigned)t_lo, (unsigned)t_hi,
+                                 (unsigned)ps_lo);
+                        ctx.error = true;
+                        break;
+                    }
+                    if (t_lo != ps_lo) emit_mov_n(&ctx, t_lo, ps_lo);
+                    emit_movi_n(&ctx, t_hi, 0);
+                    emit_s32i(&ctx, t_lo, 6, (uint16_t)(rd * 8));
+                    emit_s32i(&ctx, t_hi, 6, (uint16_t)(rd * 8 + 4));
+                    break;
+                }
 
                 /*
                  * SSA contract: the operand's reaching generation may live in
