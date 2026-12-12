@@ -4399,6 +4399,46 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
+    const bool fcmpeq = op == 0xE0u || op == 0xE1u;
+    if (fcmpeq) {
+        /* The inline F32 EQ/NE lowering branches on the raw IEEE-754 bit
+         * patterns with pure integer instructions (XOR, SLLI, BEQZ.N,
+         * BLTU/BEQ against one litpool constant): no FPU and no soft-float
+         * library is involved, which also covers FPU-less Xtensa variants.
+         * It uses only the reserved a2/a8/a9 scratch. Both operands must be
+         * resident (same barrier_save reasoning as div32imm); the 32-bit
+         * result may be resident or spilled. Sources are read before any
+         * result write, so no result aliasing hazard exists. */
+        if (insn_offset + 4u > body->code_size) return false;
+        const uint8_t index = map->ssa_current_index;
+        if (map->ssa_insn_operand_count[index] < 2u ||
+            map->ssa_insn_result_count[index] < 1u) return false;
+        if (map->ssa_insn_operand_regs[index][0] !=
+                body->code[insn_offset + 2u] ||
+            map->ssa_insn_operand_regs[index][1] !=
+                body->code[insn_offset + 3u]) return false;
+        if (map->ssa_insn_result_regs[index][0] !=
+            body->code[insn_offset + 1u]) return false;
+        if (map->ssa_insn_operand_widths[index][0] != 32u ||
+            map->ssa_insn_operand_widths[index][1] != 32u ||
+            map->ssa_insn_result_widths[index][0] != 32u) return false;
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        for (uint8_t oi = 0; oi < 2u; ++oi) {
+            if (map->ssa_insn_operand_spills[index][oi] !=
+                ESPB_XTENSA_SSA_NO_SPILL) return false;
+            if (operand_map[(size_t)oi * 2u] >= 16u) return false;
+        }
+        if (map->ssa_insn_result_spills[index][0] ==
+            ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint8_t *result_map =
+                &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                         XTENSA_SSA_INSN_RESULT_OFFSET];
+            if (result_map[0] >= 16u) return false;
+        }
+        return true;
+    }
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
         !carry64 && !cmp32 && !div32imm && !divrem64 && !imm8_64) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
@@ -9057,6 +9097,40 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 break;
+            case 0xE0: /* CMP.EQ.F32 */
+            case 0xE1: /* CMP.NE.F32 */
+            case 0xE2: /* CMP.LT.F32 */
+            case 0xE3: /* CMP.GT.F32 */
+            case 0xE4: /* CMP.LE.F32 */
+            case 0xE5: /* CMP.GE.F32 */
+            case 0xE6: /* CMP.EQ.F64 */
+            case 0xE7: /* CMP.NE.F64 */
+            case 0xE8: /* CMP.LT.F64 */
+            case 0xE9: /* CMP.GT.F64 */
+            case 0xEA: /* CMP.LE.F64 */
+            case 0xEB: /* CMP.GE.F64 */
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
+                {
+                    const uint8_t fwidth = (op >= 0xE6u) ? 64u : 32u;
+                    in->decoded.operand_width[0] = fwidth;
+                    in->decoded.operand_width[1] = fwidth;
+                    if (r1 < 8) {
+                        in->read_lo |= (uint8_t)(1u << r1);
+                        if (fwidth == 64u) in->read_hi |= (uint8_t)(1u << r1);
+                    }
+                    if (r2 < 8) {
+                        in->read_lo |= (uint8_t)(1u << r2);
+                        if (fwidth == 64u) in->read_hi |= (uint8_t)(1u << r2);
+                    }
+                }
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
+                if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
+                in->barrier = 1;
+                break;
             case 0xBE: /* SELECT.I32 */
             case 0xBF: /* SELECT.I64 */
             case 0xD4: /* SELECT.F32 */
@@ -9713,7 +9787,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0x50u || op == 0x51u || op == 0x58u ||
             (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
-            op == 0x1Cu) {
+            (op >= 0xE0u && op <= 0xEBu) || op == 0x1Cu) {
             /* The compatibility bridge uses a8/a9 for Value[] operands. */
             out->reserve_a8 = 1u;
         }
@@ -9827,7 +9901,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0x50u || op == 0x51u || op == 0x58u ||
             (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
-            op == 0x1Cu) {
+            (op >= 0xE0u && op <= 0xEBu) || op == 0x1Cu) {
             /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
             reserve_a2_scratch = true;
             reserve_a8_scratch = true;
@@ -17562,6 +17636,100 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t r1 = *pc++;
                 uint8_t r2 = *pc++;
+
+                /*
+                 * Native execution at a spill instruction for F32 EQ/NE: the
+                 * branch chain decides on the raw IEEE-754 bit patterns with
+                 * pure integer instructions (no FPU, no soft-float library,
+                 * so FPU-less Xtensa variants get the same code). Identical
+                 * bits mean equal unless the pattern is NaN (checked with
+                 * one litpool constant); differing bits are equal only for
+                 * the +0/-0 pair. The result publishes straight to the
+                 * result's spill slot or physical register plus the Value[]
+                 * mirror. The predicate verified the map shape; any mismatch
+                 * here is a defect.
+                 */
+                if (op <= 0xE1u &&
+                    xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t fc_si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t p1 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t p2 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r2);
+                    const uint16_t fc_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[fc_si][0];
+                    const bool fc_resident =
+                        fc_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t pd = fc_resident ?
+                        xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd) : 2u;
+                    if (p1 >= 16u || p2 >= 16u || pd >= 16u) {
+                        ESP_LOGE(TAG, "SSA-FCMP-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u p1=%u p2=%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)fc_slot,
+                                 (unsigned)pd, (unsigned)p1, (unsigned)p2);
+                        ctx.error = true;
+                        break;
+                    }
+                    const bool inv = (op == 0xE1u);
+                    /* a8 = p1 ^ p2 */
+                    emit_u8(&ctx, (uint8_t)((p2 << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | p1));
+                    emit_u8(&ctx, 0x30);
+                    const uint32_t br_same =
+                        emit_beqz_n_a8_placeholder(&ctx);
+                    emit_slli(&ctx, 9u, p1, 1u);
+                    const uint32_t br_p1z =
+                        emit_beqz_n_reg_placeholder(&ctx, 9u);
+                    const uint32_t j_ne1 = emit_j_placeholder(&ctx);
+                    /* identical bits: equal unless NaN; a9 = p1 << 1 is the
+                       exponent+mantissa tail, 0xFF000000 is the NaN/inf
+                       boundary */
+                    emit_slli(&ctx, 9u, p2, 1u);
+                    const uint32_t br_p2z =
+                        emit_beqz_n_reg_placeholder(&ctx, 9u);
+                    const uint32_t j_ne2 = emit_j_placeholder(&ctx);
+                    emit_slli(&ctx, 9u, p1, 1u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFF000000u);
+                    const uint32_t br_finite = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 8u);
+                    const uint32_t br_inf = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 9u, 8u);
+                    const uint32_t pos_not_eq = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, pd, inv ? 1 : 0);
+                    const uint32_t j_end = emit_j_placeholder(&ctx);
+                    const uint32_t pos_eq = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, pd, inv ? 0 : 1);
+                    const uint32_t pos_end = (uint32_t)ctx.offset;
+                    emit_flush_words(&ctx);
+                    patch_beqz_n_a8_at(ctx.buffer, br_same,
+                                       (int32_t)((pos_not_eq - 12u) -
+                                                 (int32_t)(br_same + 2u)));
+                    patch_beqz_n_reg_at(ctx.buffer, br_p1z, 9u,
+                                        (int32_t)((pos_not_eq - 20u) -
+                                                  (int32_t)(br_p1z + 2u)));
+                    patch_beqz_n_reg_at(ctx.buffer, br_p2z, 9u,
+                                        (int32_t)(pos_eq -
+                                                  (int32_t)(br_p2z + 2u)));
+                    patch_j_at(ctx.buffer, j_ne1,
+                               (int32_t)(pos_not_eq - (j_ne1 + 3u)));
+                    patch_j_at(ctx.buffer, j_ne2,
+                               (int32_t)(pos_not_eq - (j_ne2 + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, br_finite,
+                                     (int32_t)pos_eq);
+                    patch_bcc_reg_at(ctx.buffer, br_inf,
+                                     (int32_t)pos_eq);
+                    patch_j_at(ctx.buffer, j_end,
+                               (int32_t)(pos_end - (j_end + 3u)));
+                    if (!fc_resident)
+                        emit_s32i(&ctx, 2u, 1,
+                                  (uint16_t)(64 + fc_slot * 8));
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8));
+                    break;
+                }
 
                 void* helper = NULL;
                 switch (op) {
