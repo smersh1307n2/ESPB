@@ -120,8 +120,16 @@ static void jit_xtensa_rt_trace(uint32_t tag, uint32_t va, uint32_t vb, uint32_t
 {
     uint32_t n = ++s_jit_rt_trace_count;
     if (n <= 8u) {
-        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u",
-                 (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc);
+        Value *vr = espb_jit_get_active_vregs();
+        uint32_t v0 = vr ? (uint32_t)V_I32(vr[0]) : 0u;
+        uint32_t v1 = vr ? (uint32_t)V_I32(vr[1]) : 0u;
+        uint32_t v2 = vr ? (uint32_t)V_I32(vr[2]) : 0u;
+        uint32_t v3 = vr ? (uint32_t)V_I32(vr[3]) : 0u;
+        uint32_t v8 = vr ? (uint32_t)V_I32(vr[8]) : 0u;
+        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u",
+                 (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc,
+                 (unsigned)v0, (unsigned)v1, (unsigned)v2, (unsigned)v3,
+                 (unsigned)v8);
     }
 }
 #endif
@@ -13108,6 +13116,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 emit_movi_n(&ctx, pd_hi, 0);
                             }
                         }
+#if ESPB_JIT_DEBUG
+                        if (last_off == 0u && rd == 8u && pd_lo < 16u) {
+                            emit_rt_trace4(&ctx, &litpool, 0x20u, pd_lo, 8u, 10u);
+                        }
+#endif
                     }
                     break;
                 }
@@ -18814,6 +18827,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                     cmp_diag_si < xtensa_nospill_map->ssa_insn_count
                                         ? xtensa_nospill_map->ssa_insn_result_spills[cmp_diag_si][0]
                                         : 0u));
+#if ESPB_JIT_DEBUG
+                if (last_off == 22u && rd == 10u && r1 == 8u && r2 == 17u) {
+                    emit_rt_trace4(&ctx, &litpool, 0x21u, 3u, 10u, 0u);
+                }
+#endif
                 XTENSA_VCACHE_LOAD(r1, 8);
                 XTENSA_VCACHE_LOAD(r2, 9);
 
@@ -18831,8 +18849,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_rt_trace4(&ctx, &litpool, 0x22u, 8u, 9u, 10u);
                 }
 #endif
-                emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
+                emit_movi_n(&ctx, 8, 0);                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                 emit_flush_words(&ctx);
                 patch_bcc_reg_at(&ctx, br_pos, (int32_t)end_pos);
