@@ -11278,7 +11278,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * outside the SSA map keeps the legacy path exactly as it was.
      */
     uint64_t xtensa_val_sync_mask = ~UINT64_C(0);
-    if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) {
+    if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
         xtensa_val_sync_mask = 0u;
         for (uint16_t ii = 0; ii < xtensa_nospill_map->ssa_insn_count; ++ii) {
             xtensa_val_sync_mask |= xtensa_ssa_barrier_mask_get(
