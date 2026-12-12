@@ -25,7 +25,7 @@
 
 // General Xtensa JIT debug logging (for verbose build-time logs).
 #ifndef ESPB_JIT_DEBUG
-#define ESPB_JIT_DEBUG 0
+#define ESPB_JIT_DEBUG 1
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
