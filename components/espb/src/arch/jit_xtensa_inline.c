@@ -5244,7 +5244,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
-            ESP_LOGI(TAG, "[SSA-BAR-SAVE] idx=%u vreg=%u exact=%u phys=a%u/%u slot=%u",
+            JIT_LOGD(TAG, "[SSA-BAR-SAVE] idx=%u vreg=%u exact=%u phys=a%u/%u slot=%u",
                      (unsigned)index, (unsigned)r, (unsigned)exact_operand,
                      (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
         }
@@ -5451,7 +5451,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                     if (res_lo == home_lo ||
                         (home_hi != ESPB_XTENSA_SSA_NO_PHYS &&
                          res_hi == home_hi)) {
-                        ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME-SKIP] bar=%u next=%u vreg=%u home=a%u/%u result_reg=a%u/%u",
+                        JIT_LOGD(TAG, "[SSA-BAR-RELOAD-HOME-SKIP] bar=%u next=%u vreg=%u home=a%u/%u result_reg=a%u/%u",
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)r, (unsigned)home_lo,
                                  (unsigned)home_hi, (unsigned)res_lo,
@@ -5461,7 +5461,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                     }
                 }
                 if (home_taken) continue;
-                ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
+                JIT_LOGD(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
                          (unsigned)barrier_index, (unsigned)reload_index,
                          (unsigned)r, (unsigned)home_lo, (unsigned)home_hi);
                 emit_l32i(ctx, home_lo, 6u, (uint16_t)(r * 8u));
@@ -5478,7 +5478,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 ctx->error = true;
                 return;
             }
-            ESP_LOGI(TAG, "[SSA-BAR-RELOAD] bar=%u next=%u vreg=%u exact_op=%u exact_res=%u phys=a%u/%u slot=%u",
+            JIT_LOGD(TAG, "[SSA-BAR-RELOAD] bar=%u next=%u vreg=%u exact_op=%u exact_res=%u phys=a%u/%u slot=%u",
                      (unsigned)barrier_index, (unsigned)reload_index,
                      (unsigned)r, (unsigned)exact_next_operand,
                      (unsigned)exact_result,
@@ -7229,20 +7229,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         boundary_reload_i64_mask |= bit;
                         boundary_live_through_i64_mask |= bit;
                     }
-                } else if (legacy_insn->decoded.opcode >= 0x32u &&
-                           legacy_insn->decoded.opcode <= 0x3Du &&
-                           scratch->value_reg[v] < 8u) {
-                    ESP_LOGI(TAG, "[SSA-LIVETHRU-SKIP] insn=%u v=%u reg=%u first=%u last=%u pos=%u def=%u arg=%u w64=%u",
-                             (unsigned)i, (unsigned)v,
-                             (unsigned)scratch->value_reg[v],
-                             (unsigned)scratch->intervals[v].first,
-                             (unsigned)scratch->intervals[v].last,
-                             (unsigned)pos,
-                             (unsigned)ir->values[v].def_insn,
-                             (unsigned)((ir->values[v].flags &
-                                         ESPB_JIT_IR_VALUE_ARGUMENT) != 0u),
-                             (unsigned)((ir->values[v].flags &
-                                         ESPB_JIT_IR_VALUE_WIDTH64) != 0u));
                 }
             }
             /*
@@ -16563,16 +16549,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD)
                 // The real ADD.I64 fast path is above (lines 3088-3125)
 
-                if (op == 0x32u || op == 0x33u || op == 0x34u ||
-                    op == 0x35u || op == 0x36u || op == 0x37u ||
-                    op == 0x3Bu || op == 0x3Cu || op == 0x3Du) {
-                    ESP_LOGI(TAG, "[SSA-I64HELPER-GATE] bc=%u op=0x%02x fastpath=%u valid=%u spill=%u",
-                             (unsigned)last_off, (unsigned)op,
-                             (unsigned)xtensa_nospill_fastpath,
-                             (unsigned)xtensa_nospill_map->ssa_current_valid,
-                             (unsigned)xtensa_nospill_map->ssa_current_spill);
-                }
-
                 /*
                  * Native execution at a spill instruction for the register
                  * form helper class: each operand pair is either resident
@@ -16637,21 +16613,36 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * operand's load destination relocates first, then
                          * spilled pairs load from their slots, then the
                          * remaining resident pairs copy. Slot loads clobber
-                         * only a10-a13, so earlier copies stay intact. */
+                         * only a10-a13, so earlier copies stay intact.
+                         * Within a pair, the word whose source register is
+                         * also this pair's destination must move first:
+                         * a split home like a10/a12 copies hi (a13<-a12)
+                         * before lo (a12<-a10), otherwise the lo move
+                         * destroys the hi source. */
                         bool src1_placed = false;
                         bool src2_placed = false;
                         if (!src2_spilled &&
                             (p2_lo == 10u || p2_lo == 11u ||
                              p2_hi == 10u || p2_hi == 11u)) {
-                            if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
-                            if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            if (p2_hi == 12u) {
+                                if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                                if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                            } else {
+                                if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                                if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            }
                             src2_placed = true;
                         }
                         if (!src1_spilled &&
                             (p1_lo == 12u || p1_lo == 13u ||
                              p1_hi == 12u || p1_hi == 13u)) {
-                            if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
-                            if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                            if (p1_hi == 10u) {
+                                if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                                if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                            } else {
+                                if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                                if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                            }
                             src1_placed = true;
                         }
                         if (src1_spilled) {
@@ -16669,12 +16660,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             src2_placed = true;
                         }
                         if (!src1_placed) {
-                            if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
-                            if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                            if (p1_hi == 10u) {
+                                if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                                if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                            } else {
+                                if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                                if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                            }
                         }
                         if (!src2_placed) {
-                            if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
-                            if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            if (p2_hi == 12u) {
+                                if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                                if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                            } else {
+                                if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                                if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            }
                         }
                         emit_load_u32_to_a8(&ctx, &litpool,
                             (uint32_t)(uintptr_t)value_helper);
@@ -16716,14 +16717,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                         break;
-                    } else {
-                        ESP_LOGI(TAG, "[SSA-I64HELPER-STAGED] bc=%u op=0x%02x rd=%u s1=%u s2=%u p1=%u/%u p2=%u/%u",
-                                 (unsigned)last_off, (unsigned)op,
-                                 (unsigned)rd,
-                                 src1_spilled ? (unsigned)src1_slot : 0xFFFFu,
-                                 src2_spilled ? (unsigned)src2_slot : 0xFFFFu,
-                                 (unsigned)p1_lo, (unsigned)p1_hi,
-                                 (unsigned)p2_lo, (unsigned)p2_hi);
                     }
                 }
 
@@ -16761,9 +16754,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid) {
-                    ESP_LOGI(TAG, "[SSA-I64HELPER-LEGACY-STAGE] bc=%u op=0x%02x rd=%u rs1=%u rs2=%u",
-                             (unsigned)last_off, (unsigned)op,
-                             (unsigned)rd, (unsigned)rs1, (unsigned)rs2);
                     emit_l32i(&ctx, 6u, 1u, 36u);
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
@@ -16771,10 +16761,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index, 1u);
-                } else {
-                    ESP_LOGI(TAG, "[SSA-I64HELPER-LEGACY-RAW] bc=%u op=0x%02x rd=%u rs1=%u rs2=%u",
-                             (unsigned)last_off, (unsigned)op,
-                             (unsigned)rd, (unsigned)rs1, (unsigned)rs2);
                 }
 
                 // Save v_regs pointer (a11) to a6 (maps to callee a14, callee-saved)
@@ -22723,8 +22709,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
                     ctx.error = true;
                 } else {
-                    if ((func_idx <= 3u && (op == 0x53u || op == 0x55u)) ||
-                        (op >= 0x32u && op <= 0x3Du)) {
+                    if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
                         const uint64_t save_mask = xtensa_ssa_barrier_mask_get(
                             xtensa_nospill_map, barrier_index,
                             XTENSA_SSA_BARRIER_MASK_SAVE);
@@ -22738,22 +22723,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_SSA_INSN_MAP_STRIDE;
                         const size_t next_off = (size_t)reload_index *
                             XTENSA_SSA_INSN_MAP_STRIDE;
-                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx si64=0x%llx ri64=0x%llx",
+                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)op,
                                  (unsigned long long)save_mask,
                                  (unsigned long long)reload_mask,
-                                 (unsigned long long)i64_mask,
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                     xtensa_nospill_map, barrier_index,
-                                     XTENSA_SSA_BARRIER_MASK_SAVE_I64),
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                     xtensa_nospill_map, barrier_index,
-                                     XTENSA_SSA_BARRIER_MASK_RELOAD_I64));
-                        for (uint8_t r = 0;
-                             r < ((op >= 0x32u && op <= 0x3Du) ? 16u : 4u);
-                             ++r) {
+                                 (unsigned long long)i64_mask);
+                        for (uint8_t r = 0; r < 4u; ++r) {
                             if (!(save_mask & (UINT64_C(1) << r)) &&
                                 !(reload_mask & (UINT64_C(1) << r))) continue;
                             ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
