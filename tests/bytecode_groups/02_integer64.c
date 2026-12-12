@@ -278,7 +278,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)(spill_div64 == 0x463224EAD40379B8ull),
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
            (unsigned long long)unsigned_value);
-    printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32);
+    printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u div64=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32, (unsigned long long)spill_div64);
     printf("[ESPB_I64_SHIFTS] sh0=%llu sh31=%llu sh32=%llu sh33=%llu sh63=%llu\n",
            (unsigned long long)shift_sh0, (unsigned long long)shift_sh31,
            (unsigned long long)shift_sh32, (unsigned long long)shift_sh33,
