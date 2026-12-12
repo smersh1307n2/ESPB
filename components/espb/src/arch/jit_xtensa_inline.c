@@ -4355,16 +4355,15 @@ static bool xtensa_ssa_native_spill_alu_exec(
         if (result_map[0] >= 16u || result_map[1] >= 16u) return false;
         return true;
     }
-    const bool cmp64eqne = op == 0xCAu || op == 0xCBu;
+    const bool cmp64eqne = op >= 0xCAu && op <= 0xD3u;
     if (cmp64eqne) {
-        /* The inline CMP.EQ/NE.I64 lowering XOR-reduces both resident
-         * operand pairs through the reserved a8/a9 scratch and branches on
-         * the reduction to materialize the boolean. It writes only the
-         * reserved scratch plus the result location, so no call window is
-         * entered. Both operand pairs must be resident (same barrier_save
-         * reasoning as div32imm); the 32-bit result may be resident or
-         * spilled. Sources are read before any result write, so no result
-         * aliasing hazard exists. */
+        /* The inline I64 compare family (EQ/NE XOR-reduction plus the
+         * LT/GT/LE/GE branch chain) reads both resident operand pairs and
+         * materializes the boolean into the result location only, so no
+         * call window is entered. Both operand pairs must be resident
+         * (same barrier_save reasoning as div32imm); the 32-bit result may
+         * be resident or spilled. Sources are read before any result
+         * write, so no result aliasing hazard exists. */
         if (insn_offset + 4u > body->code_size) return false;
         const uint8_t index = map->ssa_current_index;
         if (map->ssa_insn_operand_count[index] < 2u ||
@@ -9702,7 +9701,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0x47u && op <= 0x4Bu) ||
             op == 0x50u || op == 0x51u || op == 0x58u ||
             (op >= 0xBEu && op <= 0xBFu) ||
-            (op >= 0xC0u && op <= 0xCBu) || op == 0xD6u ||
+            (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             op == 0x1Cu) {
             /* The compatibility bridge uses a8/a9 for Value[] operands. */
             out->reserve_a8 = 1u;
@@ -9816,7 +9815,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0x47u && op <= 0x4Bu) ||
             op == 0x50u || op == 0x51u || op == 0x58u ||
             (op >= 0xBEu && op <= 0xBFu) ||
-            (op >= 0xC0u && op <= 0xCBu) || op == 0xD6u ||
+            (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             op == 0x1Cu) {
             /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
             reserve_a2_scratch = true;
@@ -17411,6 +17410,101 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_a8_a9_at(ctx.buffer, br_lo_ne, (int32_t)set1_pos);
                         patch_bcc_a8_a9_at(ctx.buffer, br_hi_ne, (int32_t)set1_pos);
                         patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
+                        break;
+                    }
+                } else {
+                    /*
+                     * Native execution at a spill instruction: the 64-bit
+                     * ordering compares branch on the resident high words
+                     * (signed for 0xCC-0xCF, unsigned for 0xD0-0xD3) and
+                     * defer to the unsigned low-word comparison only when
+                     * the high words are equal, materializing the boolean
+                     * into the result's spill slot or physical register
+                     * plus the Value[] low-word mirror. No call window is
+                     * entered and no scratch register is written.
+                     */
+                    if (xtensa_nospill_fastpath &&
+                        xtensa_nospill_map->ssa_current_valid &&
+                        xtensa_nospill_map->ssa_current_spill &&
+                        xtensa_ssa_native_spill_exec) {
+                        const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                        const uint8_t p1_lo = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 0u, false, r1);
+                        const uint8_t p1_hi = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 0u, true, r1);
+                        const uint8_t p2_lo = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 1u, false, r2);
+                        const uint8_t p2_hi = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 1u, true, r2);
+                        const uint16_t dst_slot =
+                            xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                        const bool res_resident =
+                            dst_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                        const uint8_t pd = res_resident ?
+                            xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, false, rd) : 8u;
+                        if (p1_lo >= 16u || p1_hi >= 16u ||
+                            p2_lo >= 16u || p2_hi >= 16u || pd >= 16u) {
+                            ESP_LOGE(TAG, "SSA-CMP64-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u p1=%u/%u p2=%u/%u",
+                                     (unsigned)last_off, (unsigned)op,
+                                     (unsigned)rd, (unsigned)dst_slot,
+                                     (unsigned)pd,
+                                     (unsigned)p1_lo, (unsigned)p1_hi,
+                                     (unsigned)p2_lo, (unsigned)p2_hi);
+                            ctx.error = true;
+                            break;
+                        }
+                        /* GT/GE compare the high words with swapped
+                           operands; the first branch decides on inequality,
+                           the BNE defers equal high words to the lo
+                           compare, which is always unsigned. */
+                        const bool op_swapped =
+                            (op == 0xCDu || op == 0xCFu ||
+                             op == 0xD1u || op == 0xD3u);
+                        const uint8_t cond_hi =
+                            (op <= 0xCFu) ? 0x2u : 0x3u;
+                        const uint8_t hi_rs = op_swapped ? p2_hi : p1_hi;
+                        const uint8_t hi_rt = op_swapped ? p1_hi : p2_hi;
+                        uint8_t cond_lo, lo_rs, lo_rt;
+                        switch (op) {
+                            case 0xCC: case 0xD0:
+                                cond_lo = 0x3u; lo_rs = p1_lo; lo_rt = p2_lo;
+                                break;
+                            case 0xCD: case 0xD1:
+                                cond_lo = 0x3u; lo_rs = p2_lo; lo_rt = p1_lo;
+                                break;
+                            case 0xCE: case 0xD2:
+                                cond_lo = 0xBu; lo_rs = p2_lo; lo_rt = p1_lo;
+                                break;
+                            default:
+                                cond_lo = 0xBu; lo_rs = p1_lo; lo_rt = p2_lo;
+                                break;
+                        }
+                        const uint32_t br_hi = emit_bcc_reg_placeholder(
+                            &ctx, cond_hi, hi_rs, hi_rt);
+                        const uint32_t br_ne = emit_bcc_reg_placeholder(
+                            &ctx, 0x9u, p1_hi, p2_hi);
+                        const uint32_t br_lo = emit_bcc_reg_placeholder(
+                            &ctx, cond_lo, lo_rs, lo_rt);
+                        const uint32_t false_pos = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t j_end = emit_j_placeholder(&ctx);
+                        const uint32_t one_pos = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t end_pos = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
+                        patch_bcc_reg_at(ctx.buffer, br_hi,
+                                         (int32_t)one_pos);
+                        patch_bcc_reg_at(ctx.buffer, br_ne,
+                                         (int32_t)false_pos);
+                        patch_bcc_reg_at(ctx.buffer, br_lo,
+                                         (int32_t)one_pos);
+                        patch_j_at(ctx.buffer, j_end,
+                                   (int32_t)(end_pos - (j_end + 3u)));
+                        if (!res_resident)
+                            emit_s32i(&ctx, 8u, 1,
+                                      (uint16_t)(64 + dst_slot * 8));
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8));
                         break;
                     }
                 }
