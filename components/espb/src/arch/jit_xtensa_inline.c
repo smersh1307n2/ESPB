@@ -1896,8 +1896,8 @@ static inline void store_u8_exec(uint8_t* buf, uint32_t pos, uint8_t v) {
 
 static inline void store_u16_exec(uint8_t* buf, uint32_t pos, uint16_t v) {
     // Little-endian 16-bit store via two byte RMWs.
-    xtensa_patch_byte_at(ctx, pos + 0, (uint8_t)(v & 0xFF));
-    xtensa_patch_byte_at(ctx, pos + 1, (uint8_t)((v >> 8) & 0xFF));
+    store_u8_exec(buf, pos + 0, (uint8_t)(v & 0xFF));
+    store_u8_exec(buf, pos + 1, (uint8_t)((v >> 8) & 0xFF));
 }
 
 /*
