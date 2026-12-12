@@ -131,6 +131,25 @@ JIT_PROBE static uint32_t spill_i32_probe(
     return w0 ^ w1 ^ w2 ^ w3 ^ w4 ^ w5 ^ w6 ^ w7 ^ w8 ^ a ^ b ^ c ^ d ^ e;
 }
 
+/* Div/rem/mul I64 with operands defined long before the opcode: six pairs
+   stay live across the helper instructions, so the reaching generations of
+   the div/rem/mul operands themselves spill and the helpers must load them
+   from their SSA frame slots. */
+JIT_PROBE static uint64_t spill_div64_probe(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    uint64_t v0 = a + b;
+    uint64_t v1 = a - c;
+    uint64_t v2 = b ^ c;
+    uint64_t v3 = c + d;
+    uint64_t v4 = d ^ e;
+    uint64_t v5 = e + a;
+    uint64_t q = v0 / v1;
+    uint64_t r = v2 % v3;
+    uint64_t m = v4 * v5;
+    return q ^ r ^ m ^ v1 ^ v3 ^ v5 ^ a ^ e;
+}
+
 JIT_HOT static int64_t signed_divrem(int64_t value)
 {
     return (value / -10) + (value % 13);
@@ -209,6 +228,10 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x5152535455565758ull);
     uint32_t spill_i32 = spill_i32_probe(
         0x12345678u, 0x9ABCDEF0u, 0x0F1E2D3Cu, 0x4B5A6978u, 0x87A6B5C4u);
+    uint64_t spill_div64 = spill_div64_probe(
+        0x1020304050607080ull, 0x0102030405060708ull,
+        0x1112131415161718ull, 0x2122232425262728ull,
+        0x5152535455565758ull);
 
     uint64_t shift_sh0 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 0u);
     uint64_t shift_sh31 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 31u);
@@ -230,6 +253,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
              (spill_arith == 0xC2EBDCB469201FF6ull) &&
              (spill_i32 == 0x282A288Eu) &&
+             (spill_div64 == 0x463224EAD40379B8ull) &&
              ((unsigned_value >> 4) == 0x10000002ull) &&
              (shift_sh0 == 0xFFFFFFFFFFFFFC18ull) &&
              (shift_sh31 == 0x3B2A19087DB97530ull) &&
@@ -240,7 +264,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (direct_call_u64 == 0x020406080A0C0E15ull) &&
              (direct_call_i32 == 303ll);
 
-    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u arith=%u i32=%u shift=%u raw=%llu\n",
+    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u arith=%u i32=%u div64=%u shift=%u raw=%llu\n",
            (unsigned)(signed_result == 88),
            (unsigned)(unsigned_result != 0),
            (unsigned)(narrowed == 42),
@@ -251,6 +275,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)(spill_phi_pressure == 0x20207801DF72BCC0ull),
            (unsigned)(spill_arith == 0xC2EBDCB469201FF6ull),
            (unsigned)(spill_i32 == 0x282A288Eu),
+           (unsigned)(spill_div64 == 0x463224EAD40379B8ull),
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
            (unsigned long long)unsigned_value);
     printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32);

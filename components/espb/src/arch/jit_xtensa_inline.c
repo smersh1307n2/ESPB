@@ -16477,16 +16477,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD)
                 // The real ADD.I64 fast path is above (lines 3088-3125)
 
-                if (op == 0x32u || op == 0x33u || op == 0x34u ||
-                    op == 0x35u || op == 0x37u || op == 0x3Bu ||
-                    op == 0x3Cu || op == 0x3Du) {
-                    ESP_LOGI(TAG, "[SSA-I64HELPER-GATE] bc=%u op=0x%02x fastpath=%u valid=%u spill=%u",
-                             (unsigned)last_off, (unsigned)op,
-                             (unsigned)xtensa_nospill_fastpath,
-                             (unsigned)xtensa_nospill_map->ssa_current_valid,
-                             (unsigned)xtensa_nospill_map->ssa_current_spill);
-                }
-
                 /*
                  * Native execution at a spill instruction for the register
                  * form helper class: each operand pair is either resident
