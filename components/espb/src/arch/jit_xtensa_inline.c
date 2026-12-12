@@ -114,7 +114,7 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
 #endif
 
 #if ESPB_JIT_DEBUG
-static volatile uint32_t s_jit_probe_slots[8];
+static volatile uint32_t s_jit_probe_slots[32];
 static volatile uint32_t s_jit_rt_trace_count;
 static volatile uint32_t s_jit_rt_trace_tag_count[64];
 __attribute__((noinline))
@@ -130,13 +130,23 @@ static void jit_xtensa_rt_trace(uint32_t tag, uint32_t va, uint32_t vb, uint32_t
         uint32_t v2 = vr ? (uint32_t)V_I32(vr[2]) : 0u;
         uint32_t v3 = vr ? (uint32_t)V_I32(vr[3]) : 0u;
         uint32_t v8 = vr ? (uint32_t)V_I32(vr[8]) : 0u;
-        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u P=%u,%u,%u,%u,%u,%u",
+        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u "
+                 "P=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
                  (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc,
                  (unsigned)v0, (unsigned)v1, (unsigned)v2, (unsigned)v3,
                  (unsigned)v8,
                  (unsigned)s_jit_probe_slots[0], (unsigned)s_jit_probe_slots[1],
                  (unsigned)s_jit_probe_slots[2], (unsigned)s_jit_probe_slots[3],
-                 (unsigned)s_jit_probe_slots[4], (unsigned)s_jit_probe_slots[5]);
+                 (unsigned)s_jit_probe_slots[4], (unsigned)s_jit_probe_slots[5],
+                 (unsigned)s_jit_probe_slots[6], (unsigned)s_jit_probe_slots[7],
+                 (unsigned)s_jit_probe_slots[8], (unsigned)s_jit_probe_slots[9],
+                 (unsigned)s_jit_probe_slots[10], (unsigned)s_jit_probe_slots[11],
+                 (unsigned)s_jit_probe_slots[12], (unsigned)s_jit_probe_slots[13],
+                 (unsigned)s_jit_probe_slots[14], (unsigned)s_jit_probe_slots[15],
+                 (unsigned)s_jit_probe_slots[16], (unsigned)s_jit_probe_slots[17],
+                 (unsigned)s_jit_probe_slots[18], (unsigned)s_jit_probe_slots[19],
+                 (unsigned)s_jit_probe_slots[20], (unsigned)s_jit_probe_slots[21],
+                 (unsigned)s_jit_probe_slots[22], (unsigned)s_jit_probe_slots[23]);
     }
 }
 #endif
@@ -12259,9 +12269,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             else if (last_off == 16u && op == 18u) dbg_slot = 4u;
             else if (last_off == 22u && op == 0xC0u) dbg_slot = 5u;
             if (dbg_slot != 0xFFu) {
+                const uint8_t dbg_base = (uint8_t)(dbg_slot * 4u);
                 emit_load_u32_to_reg(&ctx, &litpool, 2,
-                    (uint32_t)(uintptr_t)&s_jit_probe_slots[dbg_slot]);
+                    (uint32_t)(uintptr_t)&s_jit_probe_slots[dbg_base]);
                 emit_s32i(&ctx, 3, 2, 0);
+                emit_s32i(&ctx, 5, 2, 4);
+                emit_s32i(&ctx, 10, 2, 8);
+                emit_l32i(&ctx, 2, 6, 64);
+                emit_s32i(&ctx, 2, 2, 12);
             }
         }
 #endif
@@ -18854,11 +18869,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                     cmp_diag_si < xtensa_nospill_map->ssa_insn_count
                                         ? xtensa_nospill_map->ssa_insn_result_spills[cmp_diag_si][0]
                                         : 0u));
-#if ESPB_JIT_DEBUG
-                if (last_off == 22u && rd == 10u && r1 == 8u && r2 == 17u) {
-                    emit_rt_trace4(&ctx, &litpool, 0x21u, 3u, 10u, 0u);
-                }
-#endif
                 XTENSA_VCACHE_LOAD(r1, 8);
                 XTENSA_VCACHE_LOAD(r2, 9);
 
