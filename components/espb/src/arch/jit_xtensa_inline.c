@@ -5062,7 +5062,8 @@ static void xtensa_ssa_barrier_save_to_vregs(
 
 static void xtensa_ssa_barrier_reload_from_vregs(
     XtensaJitContext *ctx, XtensaNoSpillMap *map,
-    uint8_t barrier_index, uint8_t reload_index)
+    uint8_t barrier_index, uint8_t reload_index,
+    const bool result_published)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         !map->ssa_insn_phys_maps || barrier_index >= map->ssa_insn_count ||
@@ -5106,6 +5107,20 @@ static void xtensa_ssa_barrier_reload_from_vregs(
          * merged per-vreg slot is not necessarily the result's spill slot.
          */
         bool exact_result = false;
+        if (result_published) {
+            /*
+             * The direct register-ABI call already stored its result into
+             * the exact SSA location of this generation; copying the stale
+             * Value[] mirror over it would corrupt the result.
+             */
+            for (uint8_t ri = 0; ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
+                if (map->ssa_insn_result_regs[barrier_index][ri] == r) {
+                    exact_result = true;
+                    break;
+                }
+            }
+            if (exact_result) continue;
+        }
         for (uint8_t ri = 0; ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
             if (map->ssa_insn_result_regs[barrier_index][ri] != r) continue;
             exact_result = true;
@@ -18487,6 +18502,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                                 bool direct_candidate = false;
                 bool direct_register_abi = false;
+                bool abi_result_published = false;
                 void* direct_entry = NULL;
                 /* Callee analysis has large barrier tables; keep this temporary map off-stack.
                    Allocation failure only disables the direct-call fast path. */
@@ -18662,7 +18678,54 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             }
                         }
                         emit_call_direct_entry(&ctx, &litpool, direct_entry);
-                        if (direct_num_returns > 0) {
+                        /*
+                         * Stage D: publish the register-ABI result straight
+                         * into the exact SSA location of the result
+                         * generation (physical pair or spill slot) instead
+                         * of the Value[0] round trip through the reload
+                         * barrier. The narrow-return high word is clean
+                         * (the internal-ABI entry zeroes it), so both
+                         * widths store the same a10/a11 pair for slots.
+                         */
+                        if (direct_num_returns > 0 &&
+                            xtensa_nospill_map->ssa_current_valid &&
+                            xtensa_nospill_map->ssa_insn_result_count[
+                                xtensa_nospill_map->ssa_current_index] > 0u) {
+                            const uint8_t pub_bi =
+                                xtensa_nospill_map->ssa_current_index;
+                            const uint16_t pub_slot =
+                                xtensa_nospill_map->ssa_insn_result_spills[
+                                    pub_bi][0];
+                            const uint8_t pub_width =
+                                xtensa_nospill_map->ssa_insn_result_widths[
+                                    pub_bi][0];
+                            const size_t pub_off =
+                                (size_t)pub_bi *
+                                XTENSA_SSA_INSN_MAP_STRIDE +
+                                XTENSA_SSA_INSN_RESULT_OFFSET;
+                            const uint8_t pub_lo =
+                                xtensa_nospill_map->ssa_insn_phys_maps[
+                                    pub_off];
+                            const uint8_t pub_hi =
+                                xtensa_nospill_map->ssa_insn_phys_maps[
+                                    pub_off + 1u];
+                            if (pub_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                                emit_s32i(&ctx, 10, 1,
+                                          (uint16_t)(64 + pub_slot * 8));
+                                emit_s32i(&ctx, 11, 1,
+                                          (uint16_t)(64 + pub_slot * 8 + 4u));
+                                abi_result_published = true;
+                            } else if (pub_lo != ESPB_XTENSA_SSA_NO_PHYS &&
+                                       (pub_width != 64u ||
+                                        pub_hi !=
+                                            ESPB_XTENSA_SSA_NO_PHYS)) {
+                                emit_mov_n(&ctx, pub_lo, 10u);
+                                if (pub_width == 64u)
+                                    emit_mov_n(&ctx, pub_hi, 11u);
+                                abi_result_published = true;
+                            }
+                        }
+                        if (!abi_result_published && direct_num_returns > 0) {
                             emit_s32i(&ctx, 10, 6, 0);
                             emit_s32i(&ctx, 11, 6, 4);
                         }
@@ -18754,7 +18817,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else {
                         xtensa_ssa_barrier_reload_from_vregs(
                             &ctx, xtensa_nospill_map,
-                            boundary_index, reload_index);
+                            boundary_index, reload_index,
+                            abi_result_published);
                     }
                 }
                 xtensa_free_nospill_map(direct_callee_map);
@@ -19377,7 +19441,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else {
                         xtensa_ssa_barrier_reload_from_vregs(
                             &ctx, xtensa_nospill_map,
-                            boundary_index, reload_index);
+                            boundary_index, reload_index, false);
                     }
                 }
                 XTENSA_VCACHE_FLUSH();
@@ -20548,7 +20612,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else {
                         xtensa_ssa_barrier_reload_from_vregs(
                             &ctx, xtensa_nospill_map,
-                            barrier_index, reload_index);
+                            barrier_index, reload_index, false);
                     }
                 }
             } else {
