@@ -11649,6 +11649,35 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u]) &&
             xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 4u]);
+        /*
+         * The resident I32 compare lowering computes the 0/1 boolean directly
+         * in the SSA result register and clobbers no live-through home, so
+         * the generic barrier bridge only round-trips live-through values
+         * through Value[] and then reloads the stale destination word over
+         * the fresh compare result. Suppress the bridge when every operand
+         * and the result are resident and the fused compare-and-branch form
+         * is not selected: that form materializes its operands in the
+         * reserved a2/a8 scratch and relies on the bridge to protect live
+         * homes. rd==0 stays bridged because that lowering writes the
+         * Value[0] home and zeroes it through a8/a2 scratch.
+         */
+        bool xtensa_native_cmp32_no_sync = false;
+        if (xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_current_valid &&
+            !xtensa_nospill_map->ssa_current_spill &&
+            op >= 0xC0u && op <= 0xC9u &&
+            body->code[last_off + 1u] != 0u &&
+            last_off + 4u <= body->code_size) {
+            const bool fused_cmp =
+                (xtensa_nospill_map->fused_cmp_bits[last_off >> 3] &
+                 (uint8_t)(1u << (last_off & 7u))) != 0u;
+            if (!fused_cmp &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 1u]) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 2u]) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, body->code[last_off + 3u])) {
+                xtensa_native_cmp32_no_sync = true;
+            }
+        }
         /* ADD.I64 is classified as a barrier because its fallback uses Value[].
            When the emitter selects the native ADD.N carry sequence, however,
            it writes directly to the SSA pair. Reloading the old Value[]
@@ -11763,6 +11792,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
               ((op >= 0x10u && op <= 0x13u) ||
                op == 0x18u || op == 0x19u)) ||
              xtensa_native_select_no_sync ||
+             xtensa_native_cmp32_no_sync ||
              xtensa_native_add64_no_sync ||
              xtensa_native_sub64_no_sync ||
              xtensa_native_sub64_imm_no_sync ||
