@@ -18614,6 +18614,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, false, r1);
                     const uint8_t p2 = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 1u, false, r2);
+                    JIT_LOGI(TAG, "[CMPRES] bc=%u rd=v%u r1=v%u r2=v%u pd=%u p1=%u p2=%u",
+                             (unsigned)last_off, (unsigned)rd, (unsigned)r1,
+                             (unsigned)r2, (unsigned)pd, (unsigned)p1,
+                             (unsigned)p2);
                     if (pd != p1 && pd != p2) {
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t br = emit_bcc_reg_placeholder(&ctx, 0x9, p1, p2); /* bne -> done */
@@ -18621,8 +18625,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
                         patch_bcc_reg_at(&ctx, br, (int32_t)done);
-                    } else {
-                        const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, 0x1, p1, p2); /* beq -> true */
+                    } else {                        const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, 0x1, p1, p2); /* beq -> true */
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t j_done = emit_j_placeholder(&ctx);
                         const uint32_t true_pos = (uint32_t)ctx.offset;
@@ -18681,6 +18684,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, cmp_pd, 0);
                         const uint32_t cmp_br = emit_bcc_reg_placeholder(
                             &ctx, 0x9, 2u, 8u);
+                        JIT_LOGI(TAG, "[CMPSPILL] bc=%u rd=v%u pd=%u ops=%u,%u",
+                                 (unsigned)last_off, (unsigned)rd,
+                                 (unsigned)cmp_pd,
+                                 (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][0],
+                                 (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][1]);
                         emit_movi_n(&ctx, cmp_pd, 1);
                         const uint32_t cmp_done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
@@ -18706,6 +18714,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Inline compare using a8/a9 branch forms (same style as 0xC1..0xC9)
 
+                JIT_LOGI(TAG, "[CMPLEGACY] bc=%u rd=v%u r1=v%u r2=v%u",
+                         (unsigned)last_off, (unsigned)rd, (unsigned)r1,
+                         (unsigned)r2);
                 XTENSA_VCACHE_LOAD(r1, 8);
                 XTENSA_VCACHE_LOAD(r2, 9);
 
