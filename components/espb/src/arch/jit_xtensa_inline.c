@@ -23,9 +23,16 @@
 #define ESPB_JIT_DEBUG_OPTOCODES 0
 #endif
 
-// General Xtensa JIT debug logging (for verbose build-time logs).
+/* General Xtensa JIT debug logging (for verbose build-time logs). */
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 1
+#endif
+
+/* Per-instruction SSA-INSN dump. Crashed inside _vfprintf_r on QEMU when
+   the whole-function dump fired for its first instruction, so it stays off
+   until the printf is reworked; the rest of ESPB_JIT_DEBUG stays on. */
+#ifndef ESPB_JIT_DEBUG_SSA_INSN
+#define ESPB_JIT_DEBUG_SSA_INSN 0
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
@@ -11629,7 +11636,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
                 ssa_barrier_save != 0u;
-#if ESPB_JIT_DEBUG
+#if ESPB_JIT_DEBUG_SSA_INSN
             {
                 /* One compact line per instruction: per-vreg physical
                    locations (lo/hi), spill state, and barrier masks. */
