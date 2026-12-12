@@ -7216,7 +7216,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     boundary_save_mask |= bit;
                     boundary_reload_mask |= bit;
                     boundary_live_through_mask |= bit;
-                    if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) {
+                    /*
+                     * Width must come from the interval as well as the value
+                     * flag: the flag is not set for every I64 definition the
+                     * interval builder marks wide, and a missed hi word here
+                     * leaves the pair's upper half unstaged across the call.
+                     */
+                    if ((ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) ||
+                        scratch->intervals[v].width == 64u) {
                         boundary_i64_mask |= bit;
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
