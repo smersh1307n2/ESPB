@@ -12379,6 +12379,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd >= 16u || ps >= 16u) { ctx.error = true; break; }
                     emit_slli(&ctx, pd, ps, 16);
                     emit_srai(&ctx, pd, pd, 16);
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(pc[-2] * 8u));
                     break;
                 }
                 uint8_t rd = *pc++;
@@ -13179,6 +13180,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                             else ctx.error = true;
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd)) &&
+                            xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd) < 16u) {
+                            emit_s32i(&ctx,
+                                xtensa_ssa_result_phys(
+                                    xtensa_nospill_map, 0u, true, rd),
+                                6, (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -13379,6 +13390,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -13425,6 +13445,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, bridge_res);
+                        if (pd < 16u)
+                            emit_s32i(&ctx, pd, 6,
+                                (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
@@ -13519,6 +13542,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint8_t pd_hi =
                             xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                         if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
+                        emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                     } else {
                         ctx.error = true;
                     }
@@ -13572,6 +13596,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi =
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi =
+                                xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
                         }
                         break;
                     }
@@ -13633,6 +13666,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd,
                             pd < 16u ? pd : 8u);
+                        if (pd < 16u)
+                            emit_s32i(&ctx, pd, 6,
+                                (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
@@ -16237,6 +16273,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd_hi << 4) | p1_hi));
                         emit_u8(&ctx, op2);
                     }
+                    emit_s32i(&ctx, pd_lo, 6u,
+                        (uint16_t)(rd * 8u));
+                    emit_s32i(&ctx, pd_hi, 6u,
+                        (uint16_t)(rd * 8u + 4u));
                     break;
                 }
 
@@ -16372,6 +16412,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)after_carry);
+                        emit_s32i(&ctx, pd_lo, 6,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6,
+                            (uint16_t)(rd * 8u + 4u));
                         break;
                     }
                 }
@@ -16609,6 +16653,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
+                    emit_s32i(&ctx, pd_lo, 6,
+                        (uint16_t)(rd * 8u));
+                    emit_s32i(&ctx, pd_hi, 6,
+                        (uint16_t)(rd * 8u + 4u));
                     break;
                 }
 
@@ -17120,6 +17168,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
+                    emit_s32i(&ctx, pd_lo, 6,
+                        (uint16_t)(rd * 8u));
+                    emit_s32i(&ctx, pd_hi, 6,
+                        (uint16_t)(rd * 8u + 4u));
                     break;
                 }
 
@@ -17615,6 +17667,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -17706,6 +17767,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
                         }
                         break;
                     }
@@ -17828,6 +17898,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
                         }
                         break;
                     }
@@ -17989,6 +18068,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -18076,6 +18164,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
                         }
                         break;
                     }
@@ -18223,6 +18320,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -18321,6 +18427,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
+                        }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
                         }
                         break;
                     }
@@ -18421,6 +18536,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if ((xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd))) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -18484,6 +18608,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)done);
+                        emit_s32i(&ctx, pd_lo, 6,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6,
+                            (uint16_t)(rd * 8u + 4u));
                         break;
                     }
                 }
@@ -18696,6 +18824,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) &&
                         xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd) != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_movi_n(&ctx, xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
+                    if (rd != 0)
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     if (rd == 0) {
                         emit_s32i(&ctx, pd, 6, 0);
                         const uint8_t zero_reg = xtensa_nospill_has_calls ? 8u : 2u;
@@ -18926,6 +19056,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                             emit_movi_n(&ctx, pd_hi, 0);
                     }
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     emit_flush_words(&ctx);
                     break;
                 }
@@ -19881,6 +20012,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(&ctx, is_result_true, (int32_t)done);
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         emit_flush_words(&ctx);
                         break;
                     }
@@ -21621,6 +21753,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_extui(&ctx, pd, ps, 0, 8);
                     if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_movi_n(&ctx, pd_hi, 0);
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                    if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                        emit_s32i(&ctx, pd_hi, 6,
+                            (uint16_t)(rd * 8u + 4u));
                     break;
                 }
 
