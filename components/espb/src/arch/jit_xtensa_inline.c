@@ -7114,6 +7114,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint64_t boundary_i64_mask = 0u;
         uint64_t boundary_save_i64_mask = 0u;
         uint64_t boundary_reload_i64_mask = 0u;
+        /*
+         * Live-through generations at this boundary, tracked separately so
+         * the exact-operand mask strip below can restore them: a callx8
+         * helper is allowed to clobber the JIT caller's a2-a3 (its own
+         * a10-a11 outgoing/scratch window), so a live-through operand homed
+         * there must keep its save/reload bits even when its bytecode
+         * register is also the instruction's exact operand.
+         */
+        uint64_t boundary_live_through_mask = 0u;
+        uint64_t boundary_live_through_i64_mask = 0u;
         if (has_call_boundary || has_helper_boundary) {
             boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
                                   (uint64_t)legacy_insn->read_hi;
@@ -7205,10 +7215,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint64_t bit = UINT64_C(1) << reg;
                     boundary_save_mask |= bit;
                     boundary_reload_mask |= bit;
+                    boundary_live_through_mask |= bit;
                     if (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) {
                         boundary_i64_mask |= bit;
                         boundary_save_i64_mask |= bit;
                         boundary_reload_i64_mask |= bit;
+                        boundary_live_through_i64_mask |= bit;
                     }
                 }
             }
@@ -7402,6 +7414,27 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     boundary_save_i64_mask &= ~bit;
                     boundary_reload_i64_mask &= ~bit;
                 }
+            }
+            /*
+             * The strip above assumes exact operands either die at the
+             * instruction or live in call-preserved homes. The divrem64
+             * helpers break both halves: they execute as callx8 whose
+             * callee may write the JIT caller's a2-a3 (leaf mul/div temps,
+             * non-leaf libgcc return pairs), so a live-through value homed
+             * there is destroyed unless the barrier stages it through
+             * Value[]. Restore the live-through bits the strip removed;
+             * dead operands stay stripped and keep the staging lean.
+             */
+            if (boundary_opcode == 0x32u || boundary_opcode == 0x33u ||
+                boundary_opcode == 0x34u || boundary_opcode == 0x35u ||
+                boundary_opcode == 0x36u || boundary_opcode == 0x37u ||
+                boundary_opcode == 0x3Bu || boundary_opcode == 0x3Cu ||
+                boundary_opcode == 0x3Du) {
+                boundary_save_mask |= boundary_live_through_mask;
+                boundary_reload_mask |= boundary_live_through_mask;
+                boundary_i64_mask |= boundary_live_through_i64_mask;
+                boundary_save_i64_mask |= boundary_live_through_i64_mask;
+                boundary_reload_i64_mask |= boundary_live_through_i64_mask;
             }
         }
 
