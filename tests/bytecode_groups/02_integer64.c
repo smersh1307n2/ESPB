@@ -88,6 +88,49 @@ JIT_PROBE static uint64_t spill_phi_pressure_probe(
     return a ^ b ^ c ^ d ^ e;
 }
 
+/* Spill-point I64 arithmetic probe: ten 64-bit pairs stay live across
+   register-form ADD/SUB/AND/OR/XOR/NOT, IMM8 mul/shift helpers, unsigned
+   comparisons and a call barrier, so the arithmetic executes on spill
+   operands and the native-at-spill lowerings replace Value[] staging. */
+JIT_PROBE static uint64_t spill_arith_helper(uint64_t v)
+{
+    return (v ^ 0xA5A5A5A55A5A5A5Aull) + 0x0F0F0F0FF0F0F0F0ull;
+}
+
+JIT_PROBE static uint64_t spill_arith_probe(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+    uint64_t v0 = a + b;
+    uint64_t v1 = a - c;
+    uint64_t v2 = b ^ c;
+    uint64_t v3 = b & d;
+    uint64_t v4 = c | e;
+    uint64_t v5 = ~d;
+    uint64_t v6 = b * 3;
+    uint64_t v7 = e >> 5;
+    uint64_t v8 = spill_arith_helper(v0);
+    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
+    return v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7 ^ v8 ^
+           ge ^ a ^ b ^ c ^ d ^ e;
+}
+
+/* I32 pressure probe: IMM8 div/rem and shift/mul under the same live-value
+   pressure, exercising DIV/REM.I32.IMM8 and resident ALU at spill points. */
+JIT_PROBE static uint32_t spill_i32_probe(
+    uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
+{
+    uint32_t w0 = a / 7u;
+    uint32_t w1 = b % 5u;
+    uint32_t w2 = c + d;
+    uint32_t w3 = e ^ a;
+    uint32_t w4 = b << 3;
+    uint32_t w5 = c >> 2;
+    uint32_t w6 = d | e;
+    uint32_t w7 = a * 5u;
+    uint32_t w8 = e - b;
+    return w0 ^ w1 ^ w2 ^ w3 ^ w4 ^ w5 ^ w6 ^ w7 ^ w8 ^ a ^ b ^ c ^ d ^ e;
+}
+
 JIT_HOT static int64_t signed_divrem(int64_t value)
 {
     return (value / -10) + (value % 13);
@@ -160,6 +203,12 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1020304050607080ull, 0x0102030405060708ull,
         0x1112131415161718ull, 0x2122232425262728ull,
         0x5152535455565758ull, 3u);
+    uint64_t spill_arith = spill_arith_probe(
+        0x1020304050607080ull, 0x0102030405060708ull,
+        0x1112131415161718ull, 0x2122232425262728ull,
+        0x5152535455565758ull);
+    uint32_t spill_i32 = spill_i32_probe(
+        0x12345678u, 0x9ABCDEF0u, 0x0F1E2D3Cu, 0x4B5A6978u, 0x87A6B5C4u);
 
     uint64_t shift_sh0 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 0u);
     uint64_t shift_sh31 = reg_shift_probe(-1000ll, 0x0123456789abcdefull, 31u);
@@ -179,6 +228,8 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (spill_pressure == 0x5356555C5F5A5928ull) &&
              (spill_pressure_call == 0x8DFBEBB395A4E396ull) &&
              (spill_phi_pressure == 0x20207801DF72BCC0ull) &&
+             (spill_arith == 0xC2EBDCB469201FF6ull) &&
+             (spill_i32 == 0x282A288Eu) &&
              ((unsigned_value >> 4) == 0x10000002ull) &&
              (shift_sh0 == 0xFFFFFFFFFFFFFC18ull) &&
              (shift_sh31 == 0x3B2A19087DB97530ull) &&
@@ -189,7 +240,7 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (direct_call_u64 == 0x020406080A0C0E15ull) &&
              (direct_call_i32 == 303ll);
 
-    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u shift=%u raw=%llu\n",
+    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u arith=%u i32=%u shift=%u raw=%llu\n",
            (unsigned)(signed_result == 88),
            (unsigned)(unsigned_result != 0),
            (unsigned)(narrowed == 42),
@@ -198,9 +249,11 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)(spill_pressure == 0x5356555C5F5A5928ull),
            (unsigned)(spill_pressure_call == 0x8DFBEBB395A4E396ull),
            (unsigned)(spill_phi_pressure == 0x20207801DF72BCC0ull),
+           (unsigned)(spill_arith == 0xC2EBDCB469201FF6ull),
+           (unsigned)(spill_i32 == 0x282A288Eu),
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
            (unsigned long long)unsigned_value);
-    printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure);
+    printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32);
     printf("[ESPB_I64_SHIFTS] sh0=%llu sh31=%llu sh32=%llu sh33=%llu sh63=%llu\n",
            (unsigned long long)shift_sh0, (unsigned long long)shift_sh31,
            (unsigned long long)shift_sh32, (unsigned long long)shift_sh33,
