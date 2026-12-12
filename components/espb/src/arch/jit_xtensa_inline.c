@@ -4005,6 +4005,37 @@ static inline uint8_t xtensa_ssa_result_phys(
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
 
+/*
+ * The XTENSA_VCACHE_LOAD fallback for a vreg that is not an SSA operand of
+ * the current instruction. Resolve the location from the current
+ * instruction's pre-map (spill slot or physical register) instead of the
+ * Value[] mirror: the pre-map describes where every live vreg lives at
+ * this program point, so the read never depends on def-site Value[]
+ * synchronization. Returns false when the vreg has no pre-map location
+ * (dead at this point) and the caller keeps the legacy Value[] read.
+ */
+static bool xtensa_ssa_emit_nonoperand_load(
+    XtensaJitContext *ctx, const XtensaNoSpillMap *map,
+    uint8_t index, uint8_t vreg, uint8_t dst)
+{
+    if (!ctx || !map || !map->ssa_insn_phys_maps ||
+        !map->ssa_insn_spill_slots || index >= map->ssa_insn_count ||
+        vreg >= 64u || dst >= 16u) return false;
+    const uint8_t plo = map->ssa_insn_phys_maps[
+        (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE + vreg];
+    const uint16_t vslot =
+        map->ssa_insn_spill_slots[(size_t)index * 64u + vreg];
+    if (vslot != ESPB_XTENSA_SSA_NO_SPILL) {
+        emit_l32i(ctx, dst, 1u, (uint16_t)(64u + vslot * 8u));
+        return true;
+    }
+    if (plo < 16u) {
+        if (plo != dst) emit_mov_n(ctx, dst, plo);
+        return true;
+    }
+    return false;
+}
+
 /* Diagnostic materialization of a 0xFC helper argument from its exact SSA
    location; mirrors the XTENSA_VCACHE_LOAD fast path with logging. */
 /* Materialize a 0xFC helper argument set from exact SSA locations. The
@@ -11460,24 +11491,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                                            _operand, (dst), 0xFFu)) ctx.error = true; \
             } else { \
                 /* \
-                 * v is not an SSA operand of this instruction. Resolve its \
-                 * location from this instruction's pre-map instead of the \
-                 * Value[] mirror: the pre-map describes where every live \
-                 * vreg lives at this program point, so the read never \
-                 * depends on def-site Value[] synchronization. \
+                 * v is not an SSA operand of this instruction: resolve it \
+                 * from the pre-map, never from the Value[] mirror (see \
+                 * xtensa_ssa_emit_nonoperand_load). \
                  */ \
-                const uint8_t _plo = \
-                    xtensa_nospill_map->ssa_insn_phys_maps \
-                        [(size_t)_si * XTENSA_SSA_INSN_MAP_STRIDE + (v)]; \
-                const uint16_t _vslot = \
-                    xtensa_nospill_map->ssa_insn_spill_slots \
-                        [(size_t)_si * 64u + (v)]; \
-                if (_vslot != ESPB_XTENSA_SSA_NO_SPILL) { \
-                    emit_l32i(&ctx, (dst), 1u, \
-                              (uint16_t)(64u + _vslot * 8u)); \
-                } else if (_plo < 16u) { \
-                    if (_plo != (dst)) emit_mov_n(&ctx, (dst), _plo); \
-                } else { \
+                if (!xtensa_ssa_emit_nonoperand_load( \
+                        &ctx, xtensa_nospill_map, _si, (v), (dst))) { \
                     JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u", \
                              (unsigned)ctx.current_bc_off, (unsigned)(v), \
                              (unsigned)_count); \
