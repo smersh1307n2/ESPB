@@ -4189,6 +4189,62 @@ static bool xtensa_ssa_native_spill_alu_exec(
         op == 0x35u || op == 0x37u || op == 0x3Bu || op == 0x3Cu ||
         op == 0x3Du;
     const bool imm8_64 = op >= 0x52u && op <= 0x56u;
+    const bool select = op == 0xBEu || op == 0xBFu;
+    if (select) {
+        /* The mixed SELECT lowering copies the selected arm into the
+         * result's location with the same branchy, alias-safe shape as
+         * the resident fastpath. It reads all three operands from their
+         * resident physical registers (spilled operands must keep the
+         * Value[] staging, same barrier_save reasoning as div32imm) and
+         * publishes the result to its spill slot or physical registers
+         * plus the Value[] mirror. 0xD6 keeps the helper path: the
+         * decoder records 32-bit arms while the correct result is a full
+         * Value slot copy, so the register-only lowering cannot express
+         * it without extra metadata. */
+        if (insn_offset + 5u > body->code_size) return false;
+        const uint8_t index = map->ssa_current_index;
+        if (map->ssa_insn_operand_count[index] < 3u ||
+            map->ssa_insn_result_count[index] < 1u) return false;
+        if (map->ssa_insn_operand_regs[index][0] !=
+                body->code[insn_offset + 2u] ||
+            map->ssa_insn_operand_regs[index][1] !=
+                body->code[insn_offset + 3u] ||
+            map->ssa_insn_operand_regs[index][2] !=
+                body->code[insn_offset + 4u]) return false;
+        if (map->ssa_insn_result_regs[index][0] !=
+            body->code[insn_offset + 1u]) return false;
+        const uint8_t arm_width = (op == 0xBFu) ? 64u : 32u;
+        if (map->ssa_insn_operand_widths[index][0] != 32u ||
+            map->ssa_insn_operand_widths[index][1] != arm_width ||
+            map->ssa_insn_operand_widths[index][2] != arm_width) return false;
+        if (map->ssa_insn_result_widths[index][0] != arm_width) return false;
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        const uint8_t *result_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_RESULT_OFFSET];
+        for (uint8_t oi = 0; oi < 3u; ++oi) {
+            if (map->ssa_insn_operand_spills[index][oi] !=
+                ESPB_XTENSA_SSA_NO_SPILL) return false;
+            if (operand_map[(size_t)oi * 2u] >= 16u) return false;
+            if (op == 0xBFu && operand_map[(size_t)oi * 2u + 1u] >= 16u)
+                return false;
+        }
+        if (map->ssa_insn_result_spills[index][0] ==
+            ESPB_XTENSA_SSA_NO_SPILL) {
+            if (result_map[0] >= 16u) return false;
+            if (op == 0xBFu) {
+                /* The within-arm copy is sequential (low word first): a
+                 * result low register equal to an arm high register would
+                 * clobber that source half before it is read. */
+                if (result_map[1] >= 16u) return false;
+                if (result_map[0] == operand_map[3u] ||
+                    result_map[0] == operand_map[5u]) return false;
+            }
+        }
+        return true;
+    }
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
         !carry64 && !cmp32 && !div32imm && !divrem64 && !imm8_64) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
@@ -17019,6 +17075,124 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t r_cond = *pc++;
                 uint8_t r_true = *pc++;
                 uint8_t r_false = *pc++;
+
+                /*
+                 * Native execution at a spill instruction for SELECT.I32
+                 * (0xBE) and SELECT.I64 (0xBF): the branchy lowering reads
+                 * the condition and both arms from their resident physical
+                 * registers and publishes the selected arm straight to the
+                 * result's spill slot or physical registers plus the Value[]
+                 * mirror, so both staging sides are skipped. The predicate
+                 * verified the map shape; any mismatch here is a defect.
+                 * The generic post-block zeroes the Value[] high word and
+                 * the result high register of 32-bit results, so 0xBE only
+                 * mirrors the low word.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    (op == 0xBEu || op == 0xBFu) &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t sel_si = xtensa_nospill_map->ssa_current_index;
+                    const bool sel_wide = (op == 0xBFu);
+                    const uint8_t sel_pc_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r_cond);
+                    const uint8_t sel_pt_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r_true);
+                    const uint8_t sel_pf_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 2u, false, r_false);
+                    const uint8_t sel_pt_hi = sel_wide ?
+                        xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 1u, true, r_true) : 0u;
+                    const uint8_t sel_pf_hi = sel_wide ?
+                        xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 2u, true, r_false) : 0u;
+                    const uint16_t sel_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[sel_si][0];
+                    uint8_t sel_pd_lo = 0u;
+                    uint8_t sel_pd_hi = 0u;
+                    const bool sel_resident =
+                        sel_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                    if (sel_resident) {
+                        sel_pd_lo = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        sel_pd_hi = sel_wide ?
+                            xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd) : 0u;
+                    }
+                    if (sel_pc_lo >= 16u || sel_pt_lo >= 16u ||
+                        sel_pf_lo >= 16u ||
+                        (sel_wide && (sel_pt_hi >= 16u || sel_pf_hi >= 16u)) ||
+                        (sel_resident &&
+                         (sel_pd_lo >= 16u ||
+                          (sel_wide && sel_pd_hi >= 16u)))) {
+                        ESP_LOGE(TAG, "SSA-SELECT-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u/%u pc=%u pt=%u/%u pf=%u/%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)sel_slot,
+                                 (unsigned)sel_pd_lo, (unsigned)sel_pd_hi,
+                                 (unsigned)sel_pc_lo, (unsigned)sel_pt_lo,
+                                 (unsigned)sel_pt_hi, (unsigned)sel_pf_lo,
+                                 (unsigned)sel_pf_hi);
+                        ctx.error = true;
+                        break;
+                    }
+                    /* Keep the branch condition in reserved a8, then write
+                       the false arm first; the opposite arm is skipped
+                       before its source could be overwritten. Each arm
+                       also publishes its own Value[] mirror from registers
+                       that are still live inside the arm. */
+                    const uint8_t sel_mir_lo =
+                        sel_resident ? sel_pd_lo : sel_pf_lo;
+                    const uint8_t sel_mir_hi =
+                        sel_resident ? sel_pd_hi : sel_pf_hi;
+                    emit_mov_n(&ctx, 8, sel_pc_lo);
+                    const uint32_t sel_br = emit_bnez_n_a8_placeholder(&ctx);
+                    if (sel_resident) {
+                        emit_mov_n(&ctx, sel_pd_lo, sel_pf_lo);
+                        if (sel_wide) {
+                            emit_mov_n(&ctx, sel_pd_hi, sel_pf_hi);
+                        }
+                    } else {
+                        emit_s32i(&ctx, sel_pf_lo, 1,
+                                  (uint16_t)(64 + sel_slot * 8));
+                        if (sel_wide) {
+                            emit_s32i(&ctx, sel_pf_hi, 1,
+                                      (uint16_t)(64 + sel_slot * 8 + 4));
+                        }
+                    }
+                    emit_s32i(&ctx, sel_mir_lo, 6, (uint16_t)(rd * 8));
+                    if (sel_wide) {
+                        emit_s32i(&ctx, sel_mir_hi, 6,
+                                  (uint16_t)(rd * 8 + 4));
+                    }
+                    const uint32_t sel_j = emit_j_placeholder(&ctx);
+                    const uint32_t sel_true_pos = (uint32_t)ctx.offset;
+                    if (sel_resident) {
+                        emit_mov_n(&ctx, sel_pd_lo, sel_pt_lo);
+                        if (sel_wide) {
+                            emit_mov_n(&ctx, sel_pd_hi, sel_pt_hi);
+                        }
+                    } else {
+                        emit_s32i(&ctx, sel_pt_lo, 1,
+                                  (uint16_t)(64 + sel_slot * 8));
+                        if (sel_wide) {
+                            emit_s32i(&ctx, sel_pt_hi, 1,
+                                      (uint16_t)(64 + sel_slot * 8 + 4));
+                        }
+                    }
+                    emit_s32i(&ctx, sel_mir_lo, 6, (uint16_t)(rd * 8));
+                    if (sel_wide) {
+                        emit_s32i(&ctx, sel_mir_hi, 6,
+                                  (uint16_t)(rd * 8 + 4));
+                    }
+                    const uint32_t sel_end_pos = (uint32_t)ctx.offset;
+                    emit_flush_words(&ctx);
+                    patch_bnez_n_a8_at(&ctx, sel_br,
+                        (int32_t)sel_true_pos - (int32_t)(sel_br + 2u));
+                    patch_j_at(ctx.buffer, sel_j,
+                        (int32_t)(sel_end_pos - (sel_j + 3u)));
+                    break;
+                }
 
                 // SELECT.PTR: use helper to avoid subtle issues when pointer values are materialized via INTTOPTR/LDC.
                 // Helper copies full Value slot.
