@@ -4399,16 +4399,20 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
-    const bool fcmpeq = op == 0xE0u || op == 0xE1u;
+    const bool fcmpeq = op >= 0xE0u && op <= 0xE5u;
     if (fcmpeq) {
-        /* The inline F32 EQ/NE lowering branches on the raw IEEE-754 bit
-         * patterns with pure integer instructions (XOR, SLLI, BEQZ.N,
-         * BLTU/BEQ against one litpool constant): no FPU and no soft-float
-         * library is involved, which also covers FPU-less Xtensa variants.
-         * It uses only the reserved a2/a8/a9 scratch. Both operands must be
-         * resident (same barrier_save reasoning as div32imm); the 32-bit
-         * result may be resident or spilled. Sources are read before any
-         * result write, so no result aliasing hazard exists. */
+        /* The inline F32 compare lowering branches on the raw IEEE-754 bit
+         * patterns with pure integer instructions (XOR, OR, SLLI, BEQZ.N,
+         * BLTU/BEQ/BNONE against litpool constants): no FPU and no
+         * soft-float library is involved, which also covers FPU-less
+         * Xtensa variants. EQ/NE compare the patterns directly; the
+         * ordered compares map both operands through the sign-key
+         * transform (~x for negatives, x | sign for non-negatives) and
+         * compare the keys unsigned. It uses only the reserved
+         * a2/a8/a9 scratch. Both operands must be resident (same
+         * barrier_save reasoning as div32imm); the 32-bit result may be
+         * resident or spilled. Sources are read before any result write,
+         * so no result aliasing hazard exists. */
         if (insn_offset + 4u > body->code_size) return false;
         const uint8_t index = map->ssa_current_index;
         if (map->ssa_insn_operand_count[index] < 2u ||
@@ -17727,6 +17731,136 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (!fc_resident)
                         emit_s32i(&ctx, 2u, 1,
                                   (uint16_t)(64 + fc_slot * 8));
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8));
+                    break;
+                }
+
+                /*
+                 * Native execution at a spill instruction for the ordered
+                 * F32 compares (LT/GT/LE/GE): both operands map through
+                 * the sign-key transform (~x for negatives, x | sign bit
+                 * for non-negatives) and the keys compare unsigned in
+                 * ascending float order. Two NaN checks (sign-shifted
+                 * pattern above the 0xFF000000 boundary) force the false
+                 * result. Pure integer instructions, no FPU and no
+                 * soft-float library; only the reserved a2/a8/a9 scratch.
+                 */
+                if (op >= 0xE2u && op <= 0xE5u &&
+                    xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t fo_si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t p1 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t p2 = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r2);
+                    const uint16_t fo_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[fo_si][0];
+                    const bool fo_resident =
+                        fo_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t pd = fo_resident ?
+                        xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd) : 2u;
+                    if (p1 >= 16u || p2 >= 16u || pd >= 16u) {
+                        ESP_LOGE(TAG, "SSA-FCMP-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u p1=%u p2=%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)fo_slot,
+                                 (unsigned)pd, (unsigned)p1, (unsigned)p2);
+                        ctx.error = true;
+                        break;
+                    }
+                    /* NaN(p1): sign-shifted pattern vs 0xFF000000 */
+                    emit_slli(&ctx, 9u, p1, 1u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFF000000u);
+                    const uint32_t n1_finite = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 8u);
+                    const uint32_t n1_inf = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 9u, 8u);
+                    const uint32_t j1_nan = emit_j_placeholder(&ctx);
+                    const uint32_t pos_a_ok = (uint32_t)ctx.offset;
+                    /* NaN(p2) */
+                    emit_slli(&ctx, 9u, p2, 1u);
+                    const uint32_t n2_finite = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 8u);
+                    const uint32_t n2_inf = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 9u, 8u);
+                    const uint32_t j2_nan = emit_j_placeholder(&ctx);
+                    const uint32_t pos_b_ok = (uint32_t)ctx.offset;
+                    /* key(p1) -> a9: negatives invert, non-negatives set
+                       the sign bit (which sorts them above all negatives) */
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x80000000u);
+                    const uint32_t ka_pos = emit_bcc_reg_placeholder(
+                        &ctx, 0x0u, p1, 2u);
+                    emit_movi_n(&ctx, 8u, -1);
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((9u << 4) | p1));
+                    emit_u8(&ctx, 0x30);
+                    const uint32_t j_ka = emit_j_placeholder(&ctx);
+                    const uint32_t pos_ka_pos = (uint32_t)ctx.offset;
+                    emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((9u << 4) | p1));
+                    emit_u8(&ctx, 0x20);
+                    const uint32_t pos_ka_done = (uint32_t)ctx.offset;
+                    /* key(p2) -> a8 */
+                    const uint32_t kb_pos = emit_bcc_reg_placeholder(
+                        &ctx, 0x0u, p2, 2u);
+                    emit_movi_n(&ctx, 8u, -1);
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | p2));
+                    emit_u8(&ctx, 0x30);
+                    const uint32_t j_kb = emit_j_placeholder(&ctx);
+                    const uint32_t pos_kb_pos = (uint32_t)ctx.offset;
+                    emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | p2));
+                    emit_u8(&ctx, 0x20);
+                    const uint32_t pos_kb_done = (uint32_t)ctx.offset;
+                    /* unsigned key compare decides; LE/GE add equality */
+                    const uint32_t ord1 = (op == 0xE2u || op == 0xE4u)
+                        ? emit_bcc_reg_placeholder(&ctx, 0x3u, 9u, 8u)
+                        : emit_bcc_reg_placeholder(&ctx, 0x3u, 8u, 9u);
+                    const uint32_t ord2 = (op >= 0xE4u)
+                        ? emit_bcc_reg_placeholder(&ctx, 0x1u, 9u, 8u)
+                        : 0u;
+                    const uint32_t j_false = emit_j_placeholder(&ctx);
+                    const uint32_t pos_true = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, pd, 1);
+                    const uint32_t j_end = emit_j_placeholder(&ctx);
+                    const uint32_t pos_false = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, pd, 0);
+                    const uint32_t pos_end = (uint32_t)ctx.offset;
+                    emit_flush_words(&ctx);
+                    patch_bcc_reg_at(ctx.buffer, n1_finite,
+                                     (int32_t)pos_a_ok);
+                    patch_bcc_reg_at(ctx.buffer, n1_inf,
+                                     (int32_t)pos_a_ok);
+                    patch_j_at(ctx.buffer, j1_nan,
+                               (int32_t)(pos_false - (j1_nan + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, n2_finite,
+                                     (int32_t)pos_b_ok);
+                    patch_bcc_reg_at(ctx.buffer, n2_inf,
+                                     (int32_t)pos_b_ok);
+                    patch_j_at(ctx.buffer, j2_nan,
+                               (int32_t)(pos_false - (j2_nan + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, ka_pos,
+                                     (int32_t)pos_ka_pos);
+                    patch_j_at(ctx.buffer, j_ka,
+                               (int32_t)(pos_ka_done - (j_ka + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, kb_pos,
+                                     (int32_t)pos_kb_pos);
+                    patch_j_at(ctx.buffer, j_kb,
+                               (int32_t)(pos_kb_done - (j_kb + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, ord1, (int32_t)pos_true);
+                    if (ord2 != 0u)
+                        patch_bcc_reg_at(ctx.buffer, ord2,
+                                         (int32_t)pos_true);
+                    patch_j_at(ctx.buffer, j_false,
+                               (int32_t)(pos_false - (j_false + 3u)));
+                    patch_j_at(ctx.buffer, j_end,
+                               (int32_t)(pos_end - (j_end + 3u)));
+                    if (!fo_resident)
+                        emit_s32i(&ctx, 2u, 1,
+                                  (uint16_t)(64 + fo_slot * 8));
                     emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8));
                     break;
                 }
