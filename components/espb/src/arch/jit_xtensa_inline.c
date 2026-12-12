@@ -4137,18 +4137,22 @@ static bool xtensa_ssa_native_spill_alu_exec(
     const bool carry64 = op == 0x30u || op == 0x31u;
     const bool cmp32 = op >= 0xC0u && op <= 0xC9u;
     const bool div32imm = op >= 0x43u && op <= 0x46u;
+    const bool divrem64 = op == 0x32u || op == 0x33u || op == 0x34u ||
+        op == 0x35u || op == 0x37u || op == 0x3Bu || op == 0x3Cu ||
+        op == 0x3Du;
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
-        !carry64 && !cmp32 && !div32imm) return false;
-    const size_t operand_count = (triadic64 || carry64 || cmp32) ? 2u
+        !carry64 && !cmp32 && !div32imm && !divrem64) return false;
+    const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
+        ? 2u
         : ((unary || imm_single || unary64 || div32imm) ? 1u : 2u);
     const uint8_t need_width =
-        (triadic64 || carry64 || unary64) ? 64u : 32u;
+        (triadic64 || carry64 || unary64 || divrem64) ? 64u : 32u;
     if (insn_offset + operand_count + 2u > body->code_size) return false;
     const uint8_t index = map->ssa_current_index;
     if (map->ssa_insn_operand_count[index] < operand_count) return false;
     if (map->ssa_insn_operand_regs[index][0] !=
         body->code[insn_offset + 2u]) return false;
-    if ((triadic || triadic64 || carry64 || cmp32) &&
+    if ((triadic || triadic64 || carry64 || cmp32 || divrem64) &&
         map->ssa_insn_operand_regs[index][1] !=
         body->code[insn_offset + 3u]) return false;
     for (uint8_t oi = 0; oi < operand_count; ++oi) {
@@ -4233,6 +4237,40 @@ static bool xtensa_ssa_native_spill_alu_exec(
          * copy for a live-through reload. */
         if (map->ssa_insn_operand_spills[index][0] !=
             ESPB_XTENSA_SSA_NO_SPILL) return false;
+    }
+    if (divrem64) {
+        /* The register-form I64 helpers take both operand pairs in
+         * a10-a13 and return the pair in a10:a11. The mixed path copies
+         * the operands from their resident registers and publishes the
+         * result pair straight to its location. Spilled operands must
+         * keep the Value[] staging (same barrier_save reasoning as
+         * div32imm). The result may be resident or spilled, but a swapped
+         * resident pair cannot be published without a third register.
+         * A copy cycle (one operand pair occupying a12/a13 while the
+         * other occupies a10/a11) needs a third register as well and
+         * keeps the staged path. */
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        const uint8_t *result_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_RESULT_OFFSET];
+        for (uint8_t oi = 0; oi < 2u; ++oi) {
+            if (map->ssa_insn_operand_spills[index][oi] !=
+                ESPB_XTENSA_SSA_NO_SPILL) return false;
+            if (operand_map[(size_t)oi * 2u] >= 16u ||
+                operand_map[(size_t)oi * 2u + 1u] >= 16u) return false;
+        }
+        if (operand_map[0] == 11u && operand_map[1] == 10u) return false;
+        if (operand_map[2] == 13u && operand_map[3] == 12u) return false;
+        if (result_map[0] == 11u && result_map[1] == 10u) return false;
+        const bool op0_uses_cd =
+            operand_map[0] == 12u || operand_map[0] == 13u ||
+            operand_map[1] == 12u || operand_map[1] == 13u;
+        const bool op1_uses_ab =
+            operand_map[2] == 10u || operand_map[2] == 11u ||
+            operand_map[3] == 10u || operand_map[3] == 11u;
+        if (op0_uses_cd && op1_uses_ab) return false;
     }
     /* Every read must be an explicit operand: the bridge stages those from
      * their authoritative locations, and no implicit Value[] read remains
@@ -14072,6 +14110,109 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // NOTE: Duplicate ADD.I64 block removed - it was dead code (XOR instead of ADD)
                 // The real ADD.I64 fast path is above (lines 3088-3125)
+
+                /*
+                 * Native execution at a spill instruction for the register
+                 * form helper class: both operand pairs are resident, so the
+                 * value-ABI helper receives them in a10-a13 directly and the
+                 * result pair publishes straight to its location plus the
+                 * Value[] mirror. Spilled operands keep the staged path
+                 * below: barrier_save skips spilled exact operands, so
+                 * skipping stage-in would leave a stale Value[] copy for a
+                 * live-through reload.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    (op == 0x32u || op == 0x33u || op == 0x34u ||
+                     op == 0x35u || op == 0x37u || op == 0x3Bu ||
+                     op == 0x3Cu || op == 0x3Du) &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t p1_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, rs1);
+                    const uint8_t p1_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, true, rs1);
+                    const uint8_t p2_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, rs2);
+                    const uint8_t p2_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, true, rs2);
+                    if (p1_lo < 16u && p1_hi < 16u &&
+                        p2_lo < 16u && p2_hi < 16u &&
+                        xtensa_nospill_map->ssa_insn_operand_count[si] > 1u &&
+                        xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
+                        xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
+                        xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
+                            ESPB_XTENSA_SSA_NO_SPILL &&
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][1] ==
+                            ESPB_XTENSA_SSA_NO_SPILL &&
+                        !((p1_lo == 12u || p1_hi == 12u ||
+                           p1_lo == 13u || p1_hi == 13u) &&
+                          (p2_lo == 10u || p2_hi == 10u ||
+                           p2_lo == 11u || p2_hi == 11u))) {
+                        void* value_helper =
+                            (op == 0x32u) ? (void*)jit_helper_mulu64 :
+                            (op == 0x33u || op == 0x35u) ?
+                                (void*)jit_helper_divs64 :
+                            (op == 0x34u) ? (void*)jit_helper_rems64 :
+                            (op == 0x37u) ? (void*)jit_helper_remu64 :
+                            (op == 0x3Bu) ? (void*)jit_helper_shl64 :
+                            (op == 0x3Cu) ? (void*)jit_helper_shr64 :
+                                            (void*)jit_helper_ushr64;
+                        /* Two-pass parallel copy: the predicate rejects the
+                         * cycle where each pass would destroy an unread
+                         * source, so the pass that frees a10/a11 runs first
+                         * whenever operand 2 occupies them. */
+                        if (p2_lo == 10u || p2_hi == 10u ||
+                            p2_lo == 11u || p2_hi == 11u) {
+                            if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                            if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                            if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                        } else {
+                            if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
+                            if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                            if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
+                            if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                        }
+                        emit_load_u32_to_a8(&ctx, &litpool,
+                            (uint32_t)(uintptr_t)value_helper);
+                        emit_callx8_a8(&ctx);
+                        emit_l32i(&ctx, 6, 1, 36);
+                        const uint16_t dst_slot =
+                            xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                        if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_s32i(&ctx, 10, 1,
+                                      (uint16_t)(64 + dst_slot * 8));
+                            emit_s32i(&ctx, 11, 1,
+                                      (uint16_t)(64 + dst_slot * 8 + 4));
+                        } else {
+                            const uint8_t pd_lo = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, false, rd);
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_lo < 16u && pd_hi < 16u &&
+                                !(pd_lo == 11u && pd_hi == 10u)) {
+                                if (pd_lo != 10u) emit_mov_n(&ctx, pd_lo, 10);
+                                if (pd_hi != 11u) emit_mov_n(&ctx, pd_hi, 11);
+                            } else {
+                                ESP_LOGE(TAG, "SSA-I64HELPER-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd_lo=%u pd_hi=%u",
+                                         (unsigned)last_off, (unsigned)op,
+                                         (unsigned)rd, (unsigned)dst_slot,
+                                         (unsigned)pd_lo, (unsigned)pd_hi);
+                                ctx.error = true;
+                                break;
+                            }
+                        }
+                        emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
+                        emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                        break;
+                    }
+                }
 
 
                 // For other I64 operations on 32-bit Xtensa, we call helper functions.
