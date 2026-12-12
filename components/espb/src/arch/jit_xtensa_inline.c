@@ -12556,6 +12556,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
+                    JIT_LOGI(TAG, "[BRIF] bc=%u target_bc=%u cond=v%u phys=a%u map_lo=%u spill=%u valid=%u",
+                             (unsigned)last_off, (unsigned)target_bc,
+                             (unsigned)cond_reg, (unsigned)branch_reg,
+                             (unsigned)xtensa_nospill_map->phys_lo[cond_reg],
+                             (unsigned)xtensa_nospill_map->ssa_current_spill,
+                             (unsigned)xtensa_nospill_map->ssa_current_valid);
                 } else {
                     int cond_slot;
                     XTENSA_VCACHE_FIND(cond_reg, cond_slot);
@@ -12595,7 +12601,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x93);
 #endif
                     uint32_t j_pos = emit_j_placeholder(&ctx);
-                    JIT_LOGW(TAG, "BR_IF fixup: bc_off=%u off16=%d -> target_bc=%u", (unsigned)source_bc, (int)off16, (unsigned)target_bc);
+                    JIT_LOGW(TAG, "BR_IF fixup: bc_off=%u off16=%d -> target_bc=%u j_native=%u",
+                             (unsigned)source_bc, (int)off16, (unsigned)target_bc,
+                             (unsigned)j_pos);
                     fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = target_bc };
                 }
 
@@ -12670,7 +12678,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
                     // Forward branch: emit placeholder and patch later
                     uint32_t j_pos = emit_j_placeholder(&ctx);
-                    JIT_LOGW(TAG, "BR fixup: bc_off=%u off16=%d -> target_bc=%u", (unsigned)source_bc, (int)off16, (unsigned)target_bc);
+                    JIT_LOGW(TAG, "BR fixup: bc_off=%u off16=%d -> target_bc=%u j_native=%u",
+                             (unsigned)source_bc, (int)off16, (unsigned)target_bc,
+                             (unsigned)j_pos);
                     fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = target_bc };
                 }
 
@@ -18569,6 +18579,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t false_branch =
                         emit_bcc_reg_placeholder(&ctx, 0x9u, 2u, 8u);
                     bc_to_native[br_off] = false_branch;
+                    JIT_LOGI(TAG, "[CMPFUSE] bc=%u rd=v%u r1=v%u r2=v%u tgt_bc=%u op0=%u op1=%u",
+                             (unsigned)last_off, (unsigned)rd,
+                             (unsigned)body->code[last_off + 2u],
+                             (unsigned)body->code[last_off + 3u],
+                             (unsigned)target_bc,
+                             (unsigned)xtensa_ssa_operand_phys(
+                                 xtensa_nospill_map, 0u, false,
+                                 body->code[last_off + 2u]),
+                             (unsigned)xtensa_ssa_operand_phys(
+                                 xtensa_nospill_map, 1u, false,
+                                 body->code[last_off + 3u]));
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                         const uint32_t target_native = bc_to_native[target_bc];
                         emit_jump_to_target(&ctx, &litpool, target_native,
@@ -23258,10 +23279,37 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        compiled function so small helper functions are visible offline. */
 #if ESPB_JIT_DEBUG
     if (ctx.offset > 0u) {
-        for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
-            if (bc_to_native[dbg_bc] != XTENSA_BC_UNSET)
-                ESP_LOGI(TAG, "[JIT-ASM-MAP] bc=%u native=%u",
-                         (unsigned)dbg_bc, (unsigned)bc_to_native[dbg_bc]);
+        /* Packed bc->native map: 8 entries per line so the whole map fits
+           in a handful of UART lines and survives QEMU burst losses. */
+        {
+            char dbg_map[121];
+            size_t dbg_used = 0u;
+            size_t dbg_entries = 0u;
+            for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
+                if (bc_to_native[dbg_bc] == XTENSA_BC_UNSET)
+                    continue;
+                const int dbg_w = snprintf(dbg_map + dbg_used,
+                                           sizeof(dbg_map) - dbg_used,
+                                           "%u:%u ",
+                                           (unsigned)dbg_bc,
+                                           (unsigned)bc_to_native[dbg_bc]);
+                if (dbg_w < 0 ||
+                    (size_t)dbg_w >= sizeof(dbg_map) - dbg_used) {
+                    ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    dbg_used = 0u;
+                    dbg_entries = 0u;
+                    continue;
+                }
+                dbg_used += (size_t)dbg_w;
+                ++dbg_entries;
+                if (dbg_entries >= 8u) {
+                    ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    dbg_used = 0u;
+                    dbg_entries = 0u;
+                }
+            }
+            if (dbg_entries > 0u)
+                ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
         }
         /* Packed dump: 4 words per line. The QEMU UART drops individual
            lines under burst load, so fewer, longer lines survive. */
