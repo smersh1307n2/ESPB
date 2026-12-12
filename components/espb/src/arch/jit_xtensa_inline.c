@@ -1896,8 +1896,34 @@ static inline void store_u8_exec(uint8_t* buf, uint32_t pos, uint8_t v) {
 
 static inline void store_u16_exec(uint8_t* buf, uint32_t pos, uint16_t v) {
     // Little-endian 16-bit store via two byte RMWs.
-    store_u8_exec(buf, pos + 0, (uint8_t)(v & 0xFF));
-    store_u8_exec(buf, pos + 1, (uint8_t)((v >> 8) & 0xFF));
+    xtensa_patch_byte_at(ctx, pos + 0, (uint8_t)(v & 0xFF));
+    xtensa_patch_byte_at(ctx, pos + 1, (uint8_t)((v >> 8) & 0xFF));
+}
+
+/*
+ * Patch helpers must keep the byte accumulator (word_buf) consistent with
+ * the code buffer. emit_u8 owns the byte range [offset - word_fill, offset):
+ * those bytes live only in word_buf until the next word commits, and the
+ * commit RMW-merges them back over the buffer. A patch written straight to
+ * the buffer inside that range is silently reverted by the next commit.
+ * These helpers write the buffer AND the accumulator lane, so a patch is
+ * durable no matter where it lands relative to the flush boundary.
+ */
+static inline void xtensa_patch_byte_at(XtensaJitContext* ctx, uint32_t pos, uint8_t v) {
+    store_u8_exec(ctx->buffer, pos, v);
+    if (ctx->word_fill != 0) {
+        const uint32_t first = ctx->offset - ctx->word_fill;
+        if (pos >= first && pos < ctx->offset) {
+            const uint32_t shift = (pos & 3u) * 8u;
+            ctx->word_buf = (ctx->word_buf & ~(0xFFu << shift)) |
+                            ((uint32_t)v << shift);
+        }
+    }
+}
+
+static inline void xtensa_patch_u16_at(XtensaJitContext* ctx, uint32_t pos, uint16_t v) {
+    xtensa_patch_byte_at(ctx, pos + 0, (uint8_t)(v & 0xFF));
+    xtensa_patch_byte_at(ctx, pos + 1, (uint8_t)((v >> 8) & 0xFF));
 }
 
 // MOVI.N aR, imm4s (narrow, -1..15)
@@ -2505,7 +2531,7 @@ static uint32_t emit_bltu_placeholder(XtensaJitContext* ctx, uint8_t as, uint8_t
     return pos;
 }
 
-static void patch_bltu_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
+static void patch_bltu_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     // pc_after = br_pos + 3
     int32_t delta = target - (int32_t)(br_pos + 3);
     // encoding uses delta = imm + 1
@@ -2514,7 +2540,7 @@ static void patch_bltu_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
         ESP_LOGE(TAG, "patch_bltu_at: out of range br_pos=%u target=%d delta=%d imm=%d", (unsigned)br_pos, (int)target, (int)delta, (int)imm);
         return;
     }
-    store_u8_exec(buf, br_pos + 2, (uint8_t)imm);
+    xtensa_patch_byte_at(ctx, br_pos + 2, (uint8_t)imm);
 }
 
 // BGEU aS, aT, target (3-byte) forward patchable.
@@ -2532,14 +2558,14 @@ static uint32_t emit_bgeu_placeholder(XtensaJitContext* ctx, uint8_t as, uint8_t
     return pos;
 }
 
-static void patch_bgeu_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
+static void patch_bgeu_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     int32_t delta = target - (int32_t)(br_pos + 3);
     int32_t imm = delta - 1;
     if (imm < 0 || imm > 0xFF) {
         ESP_LOGE(TAG, "patch_bgeu_at: out of range br_pos=%u target=%d delta=%d imm=%d", (unsigned)br_pos, (int)target, (int)delta, (int)imm);
         return;
     }
-    store_u8_exec(buf, br_pos + 2, (uint8_t)imm);
+    xtensa_patch_byte_at(ctx, br_pos + 2, (uint8_t)imm);
 }
 
 // Generic conditional branches for a8,a9 using 0x97 form (3 bytes), patchable forward.
@@ -2565,7 +2591,7 @@ static uint32_t emit_bcc_reg_placeholder(XtensaJitContext* ctx, uint8_t cond_nib
     return pos;
 }
 
-static void patch_bcc_reg_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
+static void patch_bcc_reg_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     const int32_t delta = target - (int32_t)(br_pos + 3u);
     const int32_t imm = delta - 1;
     if (imm < 0 || imm > 0xFF) {
@@ -2573,7 +2599,7 @@ static void patch_bcc_reg_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
                  (unsigned)br_pos, (int)target, (int)imm);
         return;
     }
-    store_u8_exec(buf, br_pos + 2u, (uint8_t)imm);
+    xtensa_patch_byte_at(ctx, br_pos + 2u, (uint8_t)imm);
 }
 
 static uint32_t emit_bcc_a8_a9_placeholder(XtensaJitContext* ctx, uint8_t cond_nibble) {
@@ -2587,7 +2613,7 @@ static uint32_t emit_bcc_a8_a9_placeholder(XtensaJitContext* ctx, uint8_t cond_n
     return pos;
 }
 
-static void patch_bcc_a8_a9_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
+static void patch_bcc_a8_a9_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     // BNE/BEQ a8, a9 - verified by objdump:
     //   bne a8, a9, +6 => bytes 97 98 02 in memory
     // imm8 is in byte 2 (third byte)
@@ -2599,7 +2625,7 @@ static void patch_bcc_a8_a9_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
         ESP_LOGE(TAG, "patch_bcc_a8_a9_at: out of range br_pos=%u target=%d delta=%d imm=%d", (unsigned)br_pos, (int)target, (int)delta, (int)imm);
         return;
     }
-    store_u8_exec(buf, br_pos + 2, (uint8_t)imm);  // imm8 is in byte 2
+    xtensa_patch_byte_at(ctx, br_pos + 2, (uint8_t)imm);  // imm8 is in byte 2
 }
 
 // Forward decl for literal pool (used by some emitters before the full definition)
@@ -2682,7 +2708,7 @@ static uint32_t emit_beqz_n_a8_placeholder(XtensaJitContext* ctx) {
     return pos;
 }
 
-static void patch_beqz_n_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
+static void patch_beqz_n_a8_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t delta_bytes) {
     int32_t imm = delta_bytes - 2;
     if (imm < 0 || imm > 31) {
         ESP_LOGE(TAG, "patch_beqz_n_a8_at: delta=%d imm=%d OUT OF RANGE! br_pos=%u",
@@ -2690,7 +2716,7 @@ static void patch_beqz_n_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_byte
         return;
     }
     uint16_t ins = (uint16_t)(0x088C | ((imm & 0xF) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
+    xtensa_patch_u16_at(ctx, br_pos, ins);
 }
 
 // BEQZ.N with a selectable register (a8..a15), including vcache GPRs a12..a15.
@@ -2701,7 +2727,7 @@ static uint32_t emit_beqz_n_reg_placeholder(XtensaJitContext* ctx, uint8_t reg) 
     return pos;
 }
 
-static void patch_beqz_n_reg_at(uint8_t* buf, uint32_t br_pos, uint8_t reg, int32_t delta_bytes) {
+static void patch_beqz_n_reg_at(XtensaJitContext* ctx, uint32_t br_pos, uint8_t reg, int32_t delta_bytes) {
     const int32_t imm = delta_bytes - 2;
     if (reg < 8u || reg > 15u || imm < 0 || imm > 31) {
         ESP_LOGE(TAG, "patch_beqz_n_reg_at: reg=%u delta=%d imm=%d OUT OF RANGE!",
@@ -2710,7 +2736,7 @@ static void patch_beqz_n_reg_at(uint8_t* buf, uint32_t br_pos, uint8_t reg, int3
     }
     const uint16_t ins = (uint16_t)(0x008Cu | ((uint16_t)reg << 8) |
                                     ((imm & 0x0F) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
+    xtensa_patch_u16_at(ctx, br_pos, ins);
 }
 
 // BEQZ a8, target (3-byte, wider range) -- patchable
@@ -2725,14 +2751,14 @@ static uint32_t emit_beqz_a8_placeholder(XtensaJitContext* ctx) {
     return pos;
 }
 
-static void patch_beqz_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
+static void patch_beqz_a8_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t delta_bytes) {
     // pc_after = br_pos + 3
     // imm8 = floor(delta/16)
     if (delta_bytes < 0) return;
     uint32_t imm = (uint32_t)delta_bytes >> 4;
     if (imm > 0xFFu) return;
     // NOTE: IRAM does not support byte writes - use word RMW via store_u8_exec
-    store_u8_exec(buf, br_pos + 2, (uint8_t)imm);
+    xtensa_patch_byte_at(ctx, br_pos + 2, (uint8_t)imm);
 }
 
 // BNEZ.N a8, target (2-byte) -- patchable (same imm encoding as BEQZ.N, different base opcode)
@@ -2751,7 +2777,7 @@ static void patch_bnez_n_a8_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t d
         return;
     }
     const uint16_t ins = (uint16_t)(0x08CC | ((imm & 0x0F) << 12) | (imm & 0x10));
-    store_u16_exec(ctx->buffer, br_pos, ins);
+    xtensa_patch_u16_at(ctx, br_pos, ins);
 }
 
 // ADDI aR, aS, imm8s (add immediate -128..127)
@@ -2994,7 +3020,7 @@ static uint32_t emit_j_placeholder(XtensaJitContext* ctx) {
     return pos;
 }
 
-static void patch_j_at(uint8_t* buf, uint32_t j_pos, int32_t delta_bytes) {
+static void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_bytes) {
     uint32_t target = (uint32_t)((int32_t)(j_pos + 3u) + delta_bytes);
     
     // Log alignment issue but don't abort - j can jump to any address
@@ -3020,9 +3046,9 @@ static void patch_j_at(uint8_t* buf, uint32_t j_pos, int32_t delta_bytes) {
     uint8_t byte1 = (uint8_t)((uimm >> 2) & 0xFFu);
     uint8_t byte2 = (uint8_t)((uimm >> 10) & 0xFFu);
     
-    store_u8_exec(buf, j_pos + 0, byte0);
-    store_u8_exec(buf, j_pos + 1, byte1);
-    store_u8_exec(buf, j_pos + 2, byte2);
+    xtensa_patch_byte_at(ctx, j_pos + 0, byte0);
+    xtensa_patch_byte_at(ctx, j_pos + 1, byte1);
+    xtensa_patch_byte_at(ctx, j_pos + 2, byte2);
 }
 
 static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
@@ -3333,12 +3359,12 @@ static void record_call_fixup(XtensaJitContext* ctx, uint32_t pos, uintptr_t tar
     ctx->call_fixup_count++;
 }
 
-static void patch_call8_at(uint8_t* buf, uint32_t pos, int32_t delta_bytes) {
+static void patch_call8_at(XtensaJitContext* ctx, uint32_t pos, int32_t delta_bytes) {
     const uint32_t words = (uint32_t)(delta_bytes / 4) & 0x3FFFFu;
     const uint32_t instr = 0x000025u | (words << 6);
-    store_u8_exec(buf, pos + 0, (uint8_t)(instr & 0xFFu));
-    store_u8_exec(buf, pos + 1, (uint8_t)((instr >> 8) & 0xFFu));
-    store_u8_exec(buf, pos + 2, (uint8_t)((instr >> 16) & 0xFFu));
+    xtensa_patch_byte_at(ctx, pos + 0, (uint8_t)(instr & 0xFFu));
+    xtensa_patch_byte_at(ctx, pos + 1, (uint8_t)((instr >> 8) & 0xFFu));
+    xtensa_patch_byte_at(ctx, pos + 2, (uint8_t)((instr >> 16) & 0xFFu));
 }
 
 /* Direct CALL8 displacements must survive a post-emission buffer move:
@@ -12468,7 +12494,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     
-                    patch_beqz_n_reg_at(ctx.buffer, beqz_pos, branch_reg, delta);
+                    patch_beqz_n_reg_at(&ctx, beqz_pos, branch_reg, delta);
                 }
 
                 break;
@@ -12634,7 +12660,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #if ESPB_JIT_DEBUG_OPTOCODES
                         ESP_LOGI(TAG, "BR_TABLE case %u: patch BNE at %u to skip to %zu", i, bne_pos, ctx.offset);
 #endif
-                        patch_bcc_a8_a9_at(ctx.buffer, bne_pos, (int32_t)ctx.offset);
+                        patch_bcc_a8_a9_at(&ctx, bne_pos, (int32_t)ctx.offset);
                     }
 
                     // Fall through to default
@@ -14285,68 +14311,68 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     if (!f32_signed)
-                        patch_bcc_reg_at(ctx.buffer, s0_br,
+                        patch_bcc_reg_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, nan_br,
+                    patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(ctx.buffer, inf_br,
+                    patch_bcc_reg_at(&ctx, inf_br,
                                      (int32_t)sats_pos);
-                    patch_j_at(ctx.buffer, nan_j,
+                    patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, z1_br,
+                    patch_bcc_reg_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, sat_br,
+                    patch_bcc_reg_at(&ctx, sat_br,
                                      (int32_t)sats_pos);
-                    patch_bcc_reg_at(ctx.buffer, id_br,
+                    patch_bcc_reg_at(&ctx, id_br,
                                      (int32_t)ide_pos);
-                    patch_bcc_reg_at(ctx.buffer, rz_br,
+                    patch_bcc_reg_at(&ctx, rz_br,
                                      (int32_t)rs_pos);
                     {
                         const uint8_t lb_count =
                             f32_res64 ? 5u : 4u;
                         for (uint8_t st = 0; st < lb_count; ++st)
-                            patch_bcc_reg_at(ctx.buffer, lb_br[st],
+                            patch_bcc_reg_at(&ctx, lb_br[st],
                                              (int32_t)lb_at[st]);
                     }
-                    patch_j_at(ctx.buffer, lj_j,
+                    patch_j_at(&ctx, lj_j,
                                (int32_t)((f32_signed ? neg_pos
                                                      : store_pos) -
                                          (lj_j + 3u)));
                     for (uint8_t st = 0; st < 5u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, rb_br[st],
+                        patch_bcc_reg_at(&ctx, rb_br[st],
                                          (int32_t)rb_at[st]);
-                    patch_j_at(ctx.buffer, rj_j,
+                    patch_j_at(&ctx, rj_j,
                                (int32_t)((f32_signed ? neg_pos
                                                      : store_pos) -
                                          (rj_j + 3u)));
-                    patch_j_at(ctx.buffer, id_j,
+                    patch_j_at(&ctx, id_j,
                                (int32_t)(store_pos - (id_j + 3u)));
                     if (f32_signed) {
-                        patch_bcc_reg_at(ctx.buffer, neg_br,
+                        patch_bcc_reg_at(&ctx, neg_br,
                                          (int32_t)store_pos);
                         if (f32_res64) {
-                            patch_bcc_reg_at(ctx.buffer, carry_br,
+                            patch_bcc_reg_at(&ctx, carry_br,
                                              (int32_t)cd_pos);
-                            patch_j_at(ctx.buffer, cd_j,
+                            patch_j_at(&ctx, cd_j,
                                        (int32_t)(store_pos -
                                                  (cd_j + 3u)));
                         } else {
-                            patch_j_at(ctx.buffer, neg_j,
+                            patch_j_at(&ctx, neg_j,
                                        (int32_t)(store_pos -
                                                  (neg_j + 3u)));
                         }
                     }
-                    patch_j_at(ctx.buffer, zj_j,
+                    patch_j_at(&ctx, zj_j,
                                (int32_t)(store_pos - (zj_j + 3u)));
                     if (f32_signed) {
-                        patch_bcc_reg_at(ctx.buffer, sbr_br,
+                        patch_bcc_reg_at(&ctx, sbr_br,
                                          (int32_t)satmax_pos);
                         if (f32_res64)
-                            patch_j_at(ctx.buffer, sj2_j,
+                            patch_j_at(&ctx, sj2_j,
                                        (int32_t)(store_pos -
                                                  (sj2_j + 3u)));
                         else
-                            patch_j_at(ctx.buffer, sj_j,
+                            patch_j_at(&ctx, sj_j,
                                        (int32_t)(store_pos -
                                                  (sj_j + 3u)));
                     }
@@ -14606,42 +14632,42 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     if (op == 0xA8u)
-                        patch_bcc_reg_at(ctx.buffer, s0_br,
+                        patch_bcc_reg_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, nan_br,
+                    patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(ctx.buffer, inf_br,
+                    patch_bcc_reg_at(&ctx, inf_br,
                                      op == 0xA8u
                                          ? (int32_t)sats_pos
                                          : (int32_t)satmin_pos);
-                    patch_j_at(ctx.buffer, nan_j,
+                    patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, z1_br,
+                    patch_bcc_reg_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, sat_br,
+                    patch_bcc_reg_at(&ctx, sat_br,
                                      op == 0xA8u
                                          ? (int32_t)sats_pos
                                          : (int32_t)satmin_pos);
-                    patch_bcc_reg_at(ctx.buffer, l32_br,
+                    patch_bcc_reg_at(&ctx, l32_br,
                                      (int32_t)rslo_pos);
                     for (uint8_t st = 0; st < 5u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, rb_br[st],
+                        patch_bcc_reg_at(&ctx, rb_br[st],
                                          (int32_t)rb_at[st]);
                     if (op == 0xA8u) {
-                        patch_j_at(ctx.buffer, rj_j,
+                        patch_j_at(&ctx, rj_j,
                                    (int32_t)(store_pos - (rj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(ctx.buffer, neg_br,
+                        patch_bcc_reg_at(&ctx, neg_br,
                                          (int32_t)store_pos);
-                        patch_j_at(ctx.buffer, neg_j,
+                        patch_j_at(&ctx, neg_j,
                                    (int32_t)(store_pos - (neg_j + 3u)));
                     }
-                    patch_j_at(ctx.buffer, zj_j,
+                    patch_j_at(&ctx, zj_j,
                                (int32_t)(store_pos - (zj_j + 3u)));
                     if (op == 0xACu) {
-                        patch_bcc_reg_at(ctx.buffer, sbr_br,
+                        patch_bcc_reg_at(&ctx, sbr_br,
                                          (int32_t)satmax_pos);
-                        patch_j_at(ctx.buffer, sj_j,
+                        patch_j_at(&ctx, sj_j,
                                    (int32_t)(store_pos - (sj_j + 3u)));
                     }
                     break;
@@ -14916,60 +14942,60 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, q_hi, 6u, (uint16_t)(rd * 8 + 4u));
                     emit_flush_words(&ctx);
                     if (op == 0xA9u)
-                        patch_bcc_reg_at(ctx.buffer, s0_br,
+                        patch_bcc_reg_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, nan_br,
+                    patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(ctx.buffer, inf_br,
+                    patch_bcc_reg_at(&ctx, inf_br,
                                      op == 0xA9u
                                          ? (int32_t)satmax_pos
                                          : (int32_t)sats_pos);
-                    patch_j_at(ctx.buffer, nan_j,
+                    patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, z1_br,
+                    patch_bcc_reg_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(ctx.buffer, sat2_br,
+                    patch_bcc_reg_at(&ctx, sat2_br,
                                      op == 0xA9u
                                          ? (int32_t)satmax_pos
                                          : (int32_t)sats_pos);
-                    patch_bcc_reg_at(ctx.buffer, id_br,
+                    patch_bcc_reg_at(&ctx, id_br,
                                      (int32_t)store_pos);
-                    patch_bcc_reg_at(ctx.buffer, rz_br,
+                    patch_bcc_reg_at(&ctx, rz_br,
                                      (int32_t)rs_pos);
-                    patch_j_at(ctx.buffer, lj_j,
+                    patch_j_at(&ctx, lj_j,
                                (int32_t)((op == 0xADu ? neg_pos
                                                       : store_pos) -
                                          (lj_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, l32_br,
+                    patch_bcc_reg_at(&ctx, l32_br,
                                      (int32_t)rslo_pos);
                     for (uint8_t st = 0; st < 4u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, lb_br[st],
+                        patch_bcc_reg_at(&ctx, lb_br[st],
                                          (int32_t)lb_at[st]);
                     for (uint8_t st = 0; st < 5u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, rb_br[st],
+                        patch_bcc_reg_at(&ctx, rb_br[st],
                                          (int32_t)rb_at[st]);
                     if (op == 0xA9u) {
-                        patch_j_at(ctx.buffer, rj_j,
+                        patch_j_at(&ctx, rj_j,
                                    (int32_t)(store_pos - (rj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(ctx.buffer, neg_br,
+                        patch_bcc_reg_at(&ctx, neg_br,
                                          (int32_t)store_pos);
-                        patch_bcc_reg_at(ctx.buffer, carry_br,
+                        patch_bcc_reg_at(&ctx, carry_br,
                                          (int32_t)cd_pos);
-                        patch_j_at(ctx.buffer, cd_j,
+                        patch_j_at(&ctx, cd_j,
                                    (int32_t)(store_pos - (cd_j + 3u)));
                     }
-                    patch_j_at(ctx.buffer, zj_j,
+                    patch_j_at(&ctx, zj_j,
                                (int32_t)(store_pos - (zj_j + 3u)));
                     if (op == 0xA9u) {
-                        patch_j_at(ctx.buffer, sj_j,
+                        patch_j_at(&ctx, sj_j,
                                    (int32_t)(store_pos - (sj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(ctx.buffer, sbr_br,
+                        patch_bcc_reg_at(&ctx, sbr_br,
                                          (int32_t)satmin_pos);
-                        patch_j_at(ctx.buffer, sj1_j,
+                        patch_j_at(&ctx, sj1_j,
                                    (int32_t)(store_pos - (sj1_j + 3u)));
-                        patch_j_at(ctx.buffer, sj2_j,
+                        patch_j_at(&ctx, sj2_j,
                                    (int32_t)(store_pos - (sj2_j + 3u)));
                     }
                     break;
@@ -15160,21 +15186,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 2u, 6u,
                               (uint16_t)(rd * 8 + 4u));
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, z_br,
+                    patch_bcc_reg_at(&ctx, z_br,
                                      (int32_t)store_pos);
                     for (uint8_t st = 0; st < 5u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, cb_br[st],
+                        patch_bcc_reg_at(&ctx, cb_br[st],
                                          (int32_t)cb_at[st]);
-                    patch_bcc_reg_at(ctx.buffer, r_lt,
+                    patch_bcc_reg_at(&ctx, r_lt,
                                      (int32_t)asm_pos);
-                    patch_bcc_reg_at(ctx.buffer, r_ne,
+                    patch_bcc_reg_at(&ctx, r_ne,
                                      (int32_t)ru_pos);
-                    patch_bcc_reg_at(ctx.buffer, r_od,
+                    patch_bcc_reg_at(&ctx, r_od,
                                      (int32_t)asm_pos);
-                    patch_bcc_reg_at(ctx.buffer, r_c,
+                    patch_bcc_reg_at(&ctx, r_c,
                                      (int32_t)r_cpos);
                     if (ae_signed)
-                        patch_bcc_reg_at(ctx.buffer, sg_br,
+                        patch_bcc_reg_at(&ctx, sg_br,
                                          (int32_t)sg_pos);
                     break;
                 }
@@ -15355,12 +15381,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                   (uint16_t)(rd * 8 + 4u));
                     }
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, z_br,
+                    patch_bcc_reg_at(&ctx, z_br,
                                      (int32_t)zr_pos);
-                    patch_j_at(ctx.buffer, js_j,
+                    patch_j_at(&ctx, js_j,
                                (int32_t)(store_pos - (js_j + 3u)));
                     for (uint8_t st = 0; st < 5u; ++st)
-                        patch_bcc_reg_at(ctx.buffer, cb_br[st],
+                        patch_bcc_reg_at(&ctx, cb_br[st],
                                          (int32_t)cb_at[st]);
                     break;
                 }
@@ -15488,7 +15514,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                     &ctx, 0x9u, 8u, 2u);
                             emit_addi(&ctx, q_hi, q_hi, 1);
                             patch_bcc_reg_at(
-                                ctx.buffer, ng_carry,
+                                &ctx, ng_carry,
                                 (int32_t)ctx.offset);
                         }
                     }
@@ -15602,30 +15628,30 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 8u, 6u,
                               (uint16_t)(rd * 8 + 4u));
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, z_br,
+                    patch_bcc_reg_at(&ctx, z_br,
                                      (int32_t)store_pos);
-                    patch_bcc_reg_at(ctx.buffer, hz_br,
+                    patch_bcc_reg_at(&ctx, hz_br,
                                      (int32_t)lp_pos);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        patch_bcc_reg_at(ctx.buffer, hp_br[st],
+                        patch_bcc_reg_at(&ctx, hp_br[st],
                                          (int32_t)hp_at[st]);
-                        patch_bcc_reg_at(ctx.buffer, lp_br[st],
+                        patch_bcc_reg_at(&ctx, lp_br[st],
                                          (int32_t)lp_at[st]);
                     }
-                    patch_j_at(ctx.buffer, hp_j,
+                    patch_j_at(&ctx, hp_j,
                                (int32_t)(gz_pos - (hp_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, g_br,
+                    patch_bcc_reg_at(&ctx, g_br,
                                      (int32_t)no_pos);
-                    patch_bcc_reg_at(ctx.buffer, rst_br,
+                    patch_bcc_reg_at(&ctx, rst_br,
                                      (int32_t)ties_pos);
-                    patch_j_at(ctx.buffer, ru_j,
+                    patch_j_at(&ctx, ru_j,
                                (int32_t)(ru_pos - (ru_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, t_br,
+                    patch_bcc_reg_at(&ctx, t_br,
                                      (int32_t)no_pos);
-                    patch_bcc_reg_at(ctx.buffer, r_c,
+                    patch_bcc_reg_at(&ctx, r_c,
                                      (int32_t)r_cpos);
                     if (b0_signed)
-                        patch_bcc_reg_at(ctx.buffer, sg_br,
+                        patch_bcc_reg_at(&ctx, sg_br,
                                          (int32_t)sg_pos);
                     break;
                 }
@@ -15841,32 +15867,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9u, 6u, (uint16_t)(rd * 8 + 4u));
                     emit_flush_words(&ctx);
                     if (op == 0xB5u) {
-                        patch_bcc_reg_at(ctx.buffer, sg_br,
+                        patch_bcc_reg_at(&ctx, sg_br,
                                          (int32_t)sg_ppos);
-                        patch_bcc_reg_at(ctx.buffer, sg_carry,
+                        patch_bcc_reg_at(&ctx, sg_carry,
                                          (int32_t)sg_cpos);
-                        patch_j_at(ctx.buffer, sg_join,
+                        patch_j_at(&ctx, sg_join,
                                    (int32_t)(sg_jpos - (sg_join + 3u)));
                     }
-                    patch_bcc_reg_at(ctx.buffer, z_br, (int32_t)z_npos);
-                    patch_j_at(ctx.buffer, z_j,
+                    patch_bcc_reg_at(&ctx, z_br, (int32_t)z_npos);
+                    patch_j_at(&ctx, z_j,
                                (int32_t)(st_pos - (z_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, hz_br, (int32_t)lp_pos);
+                    patch_bcc_reg_at(&ctx, hz_br, (int32_t)lp_pos);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        patch_bcc_reg_at(ctx.buffer, hp_br[st],
+                        patch_bcc_reg_at(&ctx, hp_br[st],
                                          (int32_t)hp_at[st]);
-                        patch_bcc_reg_at(ctx.buffer, lp_br[st],
+                        patch_bcc_reg_at(&ctx, lp_br[st],
                                          (int32_t)lp_at[st]);
                     }
-                    patch_j_at(ctx.buffer, hp_j,
+                    patch_j_at(&ctx, hp_j,
                                (int32_t)(rm_pos - (hp_j + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, rm_br,
+                    patch_bcc_reg_at(&ctx, rm_br,
                                      (int32_t)rm_ipos);
-                    patch_j_at(ctx.buffer, rm_jasm,
+                    patch_j_at(&ctx, rm_jasm,
                                (int32_t)(as_pos - (rm_jasm + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, rm_c1,
+                    patch_bcc_reg_at(&ctx, rm_c1,
                                      (int32_t)rm_dpos);
-                    patch_bcc_reg_at(ctx.buffer, rm_c2,
+                    patch_bcc_reg_at(&ctx, rm_c2,
                                      (int32_t)rm_dpos);
                     break;
                 }
@@ -16077,7 +16103,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                         emit_flush_words(&ctx);
-                        patch_bgeu_at(ctx.buffer, no_carry,
+                        patch_bgeu_at(&ctx, no_carry,
                                       (int32_t)after_carry);
                         emit_s32i(&ctx, result_lo, 6u,
                             (uint16_t)(rd * 8u));
@@ -16144,7 +16170,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                         emit_flush_words(&ctx);
-                        patch_bgeu_at(ctx.buffer, no_carry, (int32_t)after_carry);
+                        patch_bgeu_at(&ctx, no_carry, (int32_t)after_carry);
                         break;
                     }
                 }
@@ -16334,7 +16360,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                         emit_flush_words(&ctx);
-                        patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
+                        patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
                         emit_s32i(&ctx, result_lo, 6u,
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, result_hi, 6u,
@@ -16381,7 +16407,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
+                    patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
                     break;
                 }
 
@@ -16451,7 +16477,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // Patch branch (flush first)
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, bgeu_pos, (int32_t)no_carry_target);
+                    patch_bgeu_at(&ctx, bgeu_pos, (int32_t)no_carry_target);
 
                     if (ssa_live_add) {
                         emit_l32i(&ctx, 6u, 1u, 36u);
@@ -16521,7 +16547,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // Patch branch (flush first)
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, bgeu_pos, (int32_t)no_borrow_target);
+                    patch_bgeu_at(&ctx, bgeu_pos, (int32_t)no_borrow_target);
 
                     if (ssa_live_sub) {
                         emit_l32i(&ctx, 6u, 1u, 36u);
@@ -16892,7 +16918,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
+                    patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
                     break;
                 }
 
@@ -16956,7 +16982,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
+                    patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
                     if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_s32i(&ctx, t_lo, 1,
                                   (uint16_t)(64 + dst_slot * 8));
@@ -18256,7 +18282,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             break;
                         }
                         emit_flush_words(&ctx);
-                        patch_bgeu_at(ctx.buffer, no_carry, (int32_t)done);
+                        patch_bgeu_at(&ctx, no_carry, (int32_t)done);
                         break;
                     }
                 }
@@ -18314,7 +18340,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     emit_flush_words(&ctx);
-                    patch_bgeu_at(ctx.buffer, no_carry, (int32_t)done);
+                    patch_bgeu_at(&ctx, no_carry, (int32_t)done);
                     if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_s32i(&ctx, t_lo, 1,
                                   (uint16_t)(64 + dst_slot * 8));
@@ -18361,7 +18387,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 8, 6, rd_off);
                 emit_s32i(&ctx, 9, 6, (uint16_t)(rd_off + 4));
                 emit_flush_words(&ctx);
-                patch_bgeu_at(ctx.buffer, bgeu_pos, (int32_t)no_carry_target);
+                patch_bgeu_at(&ctx, bgeu_pos, (int32_t)no_carry_target);
                 break;
             }
 
@@ -18423,7 +18449,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_align4_with_nops(&ctx);
                     const uint32_t after_pos = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, false_branch, (int32_t)after_pos);
+                    patch_bcc_reg_at(&ctx, false_branch, (int32_t)after_pos);
                     break;
                 }
 
@@ -18440,7 +18466,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
+                        patch_bcc_reg_at(&ctx, br, (int32_t)done);
                     } else {
                         const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, 0x1, p1, p2); /* beq -> true */
                         emit_movi_n(&ctx, pd, 0);
@@ -18449,8 +18475,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
-                        patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
+                        patch_bcc_reg_at(&ctx, br_true, (int32_t)true_pos);
+                        patch_j_at(&ctx, j_done, (int32_t)(done - (j_done + 3u)));
                     }
                     if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) &&
                         xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd) != ESPB_XTENSA_SSA_NO_PHYS)
@@ -18504,7 +18530,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, cmp_pd, 1);
                         const uint32_t cmp_done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, cmp_br,
+                        patch_bcc_reg_at(&ctx, cmp_br,
                                          (int32_t)cmp_done);
                         emit_s32i(&ctx, cmp_pd, 6u,
                             (uint16_t)(rd * 8u));
@@ -18542,7 +18568,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                 emit_flush_words(&ctx);
-                patch_bcc_reg_at(ctx.buffer, br_pos, (int32_t)end_pos);
+                patch_bcc_reg_at(&ctx, br_pos, (int32_t)end_pos);
                 break;
             }
 
@@ -18618,7 +18644,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_align4_with_nops(&ctx);
                     const uint32_t after_pos = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, false_branch, (int32_t)after_pos);
+                    patch_bcc_reg_at(&ctx, false_branch, (int32_t)after_pos);
                     break;
                 }
 
@@ -18634,7 +18660,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
+                        patch_bcc_reg_at(&ctx, br, (int32_t)done);
                     } else {
                         const uint8_t true_cond = (uint8_t)(false_cond ^ 0x8u);
                         const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, true_cond, lhs, rhs);
@@ -18644,8 +18670,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
-                        patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
+                        patch_bcc_reg_at(&ctx, br_true, (int32_t)true_pos);
+                        patch_j_at(&ctx, j_done, (int32_t)(done - (j_done + 3u)));
                     }
                     if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                         const uint8_t pd_hi = xtensa_ssa_result_phys(
@@ -18700,7 +18726,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, cmp_pd, 1);
                         const uint32_t cmp_done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, cmp_br,
+                        patch_bcc_reg_at(&ctx, cmp_br,
                                          (int32_t)cmp_done);
                         emit_s32i(&ctx, cmp_pd, 6u,
                             (uint16_t)(rd * 8u));
@@ -18734,7 +18760,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                 emit_flush_words(&ctx);
-                patch_bcc_reg_at(ctx.buffer, br_pos, (int32_t)end_pos);
+                patch_bcc_reg_at(&ctx, br_pos, (int32_t)end_pos);
                 break;
             }
 
@@ -19562,7 +19588,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint32_t done = (uint32_t)ctx.offset;
                             emit_movi_n(&ctx, pd, 0);
                             emit_flush_words(&ctx);
-                            patch_bcc_reg_at(ctx.buffer, cmp_br,
+                            patch_bcc_reg_at(&ctx, cmp_br,
                                              (int32_t)done);
                         } else {
                             emit_movi_n(&ctx, 8u, 0);
@@ -19571,9 +19597,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_movi_n(&ctx, 8u, 1);
                             const uint32_t end_pos = (uint32_t)ctx.offset;
                             emit_flush_words(&ctx);
-                            patch_bcc_reg_at(ctx.buffer, cmp_br,
+                            patch_bcc_reg_at(&ctx, cmp_br,
                                              (int32_t)one_pos);
-                            patch_j_at(ctx.buffer, j_end,
+                            patch_j_at(&ctx, j_end,
                                        (int32_t)(end_pos - (j_end + 3u)));
                             emit_s32i(&ctx, 8u, 1,
                                       (uint16_t)(64 + dst_slot * 8));
@@ -19605,7 +19631,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, is_result_true, (int32_t)done);
+                        patch_bcc_reg_at(&ctx, is_result_true, (int32_t)done);
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
                         emit_flush_words(&ctx);
@@ -19639,8 +19665,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                         emit_flush_words(&ctx);
-                        patch_bcc_a8_a9_at(ctx.buffer, br_lo_ne, (int32_t)end_pos);
-                        patch_bcc_a8_a9_at(ctx.buffer, br_hi_ne, (int32_t)end_pos);
+                        patch_bcc_a8_a9_at(&ctx, br_lo_ne, (int32_t)end_pos);
+                        patch_bcc_a8_a9_at(&ctx, br_hi_ne, (int32_t)end_pos);
                         break;
                     } else {
                         // NE: if (lo !=) -> true; else if (hi !=) -> true; else false
@@ -19661,9 +19687,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                         emit_flush_words(&ctx);
-                        patch_bcc_a8_a9_at(ctx.buffer, br_lo_ne, (int32_t)set1_pos);
-                        patch_bcc_a8_a9_at(ctx.buffer, br_hi_ne, (int32_t)set1_pos);
-                        patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
+                        patch_bcc_a8_a9_at(&ctx, br_lo_ne, (int32_t)set1_pos);
+                        patch_bcc_a8_a9_at(&ctx, br_hi_ne, (int32_t)set1_pos);
+                        patch_j_at(&ctx, j_end, (int32_t)(end_pos - (j_end + 3u)));
                         break;
                     }
                 } else {
@@ -19747,13 +19773,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t end_pos = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, br_hi,
+                        patch_bcc_reg_at(&ctx, br_hi,
                                          (int32_t)one_pos);
-                        patch_bcc_reg_at(ctx.buffer, br_ne,
+                        patch_bcc_reg_at(&ctx, br_ne,
                                          (int32_t)false_pos);
-                        patch_bcc_reg_at(ctx.buffer, br_lo,
+                        patch_bcc_reg_at(&ctx, br_lo,
                                          (int32_t)one_pos);
-                        patch_j_at(ctx.buffer, j_end,
+                        patch_j_at(&ctx, j_end,
                                    (int32_t)(end_pos - (j_end + 3u)));
                         if (!res_resident)
                             emit_s32i(&ctx, 8u, 1,
@@ -19874,24 +19900,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, pd, inv ? 0 : 1);
                     const uint32_t pos_end = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
-                    patch_beqz_n_a8_at(ctx.buffer, br_same,
+                    patch_beqz_n_a8_at(&ctx, br_same,
                                        (int32_t)((pos_not_eq - 12u) -
                                                  (int32_t)(br_same + 2u)));
-                    patch_beqz_n_reg_at(ctx.buffer, br_p1z, 9u,
+                    patch_beqz_n_reg_at(&ctx, br_p1z, 9u,
                                         (int32_t)((pos_not_eq - 20u) -
                                                   (int32_t)(br_p1z + 2u)));
-                    patch_beqz_n_reg_at(ctx.buffer, br_p2z, 9u,
+                    patch_beqz_n_reg_at(&ctx, br_p2z, 9u,
                                         (int32_t)(pos_eq -
                                                   (int32_t)(br_p2z + 2u)));
-                    patch_j_at(ctx.buffer, j_ne1,
+                    patch_j_at(&ctx, j_ne1,
                                (int32_t)(pos_not_eq - (j_ne1 + 3u)));
-                    patch_j_at(ctx.buffer, j_ne2,
+                    patch_j_at(&ctx, j_ne2,
                                (int32_t)(pos_not_eq - (j_ne2 + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, br_finite,
+                    patch_bcc_reg_at(&ctx, br_finite,
                                      (int32_t)pos_eq);
-                    patch_bcc_reg_at(ctx.buffer, br_inf,
+                    patch_bcc_reg_at(&ctx, br_inf,
                                      (int32_t)pos_eq);
-                    patch_j_at(ctx.buffer, j_end,
+                    patch_j_at(&ctx, j_end,
                                (int32_t)(pos_end - (j_end + 3u)));
                     if (!fc_resident)
                         emit_s32i(&ctx, 2u, 1,
@@ -19995,33 +20021,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, pd, 0);
                     const uint32_t pos_end = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(ctx.buffer, n1_finite,
+                    patch_bcc_reg_at(&ctx, n1_finite,
                                      (int32_t)pos_a_ok);
-                    patch_bcc_reg_at(ctx.buffer, n1_inf,
+                    patch_bcc_reg_at(&ctx, n1_inf,
                                      (int32_t)pos_a_ok);
-                    patch_j_at(ctx.buffer, j1_nan,
+                    patch_j_at(&ctx, j1_nan,
                                (int32_t)(pos_false - (j1_nan + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, n2_finite,
+                    patch_bcc_reg_at(&ctx, n2_finite,
                                      (int32_t)pos_b_ok);
-                    patch_bcc_reg_at(ctx.buffer, n2_inf,
+                    patch_bcc_reg_at(&ctx, n2_inf,
                                      (int32_t)pos_b_ok);
-                    patch_j_at(ctx.buffer, j2_nan,
+                    patch_j_at(&ctx, j2_nan,
                                (int32_t)(pos_false - (j2_nan + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, ka_pos,
+                    patch_bcc_reg_at(&ctx, ka_pos,
                                      (int32_t)pos_ka_pos);
-                    patch_j_at(ctx.buffer, j_ka,
+                    patch_j_at(&ctx, j_ka,
                                (int32_t)(pos_ka_done - (j_ka + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, kb_pos,
+                    patch_bcc_reg_at(&ctx, kb_pos,
                                      (int32_t)pos_kb_pos);
-                    patch_j_at(ctx.buffer, j_kb,
+                    patch_j_at(&ctx, j_kb,
                                (int32_t)(pos_kb_done - (j_kb + 3u)));
-                    patch_bcc_reg_at(ctx.buffer, ord1, (int32_t)pos_true);
+                    patch_bcc_reg_at(&ctx, ord1, (int32_t)pos_true);
                     if (ord2 != 0u)
-                        patch_bcc_reg_at(ctx.buffer, ord2,
+                        patch_bcc_reg_at(&ctx, ord2,
                                          (int32_t)pos_true);
-                    patch_j_at(ctx.buffer, j_false,
+                    patch_j_at(&ctx, j_false,
                                (int32_t)(pos_false - (j_false + 3u)));
-                    patch_j_at(ctx.buffer, j_end,
+                    patch_j_at(&ctx, j_end,
                                (int32_t)(pos_end - (j_end + 3u)));
                     if (!fo_resident)
                         emit_s32i(&ctx, 2u, 1,
@@ -20148,19 +20174,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t w_eq_done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, w1_fin,
+                        patch_bcc_reg_at(&ctx, w1_fin,
                                          (int32_t)w_pos_aok);
-                        patch_bcc_reg_at(ctx.buffer, w1_inf,
+                        patch_bcc_reg_at(&ctx, w1_inf,
                                          (int32_t)w_pos_aok);
-                        patch_j_at(ctx.buffer, wj1,
+                        patch_j_at(&ctx, wj1,
                                    (int32_t)(w_eq_done - (wj1 + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, w2_fin,
+                        patch_bcc_reg_at(&ctx, w2_fin,
                                          (int32_t)w_pos_bok);
-                        patch_bcc_reg_at(ctx.buffer, w2_inf,
+                        patch_bcc_reg_at(&ctx, w2_inf,
                                          (int32_t)w_pos_bok);
-                        patch_j_at(ctx.buffer, wj2,
+                        patch_j_at(&ctx, wj2,
                                    (int32_t)(w_eq_done - (wj2 + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, w_eqbr,
+                        patch_bcc_reg_at(&ctx, w_eqbr,
                                          (int32_t)w_eq_done);
                     } else {
                         /* Ordered: sign-key transform in place (the
@@ -20224,38 +20250,38 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t w_pos_end = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
-                        patch_bcc_reg_at(ctx.buffer, w1_fin,
+                        patch_bcc_reg_at(&ctx, w1_fin,
                                          (int32_t)w_pos_aok);
-                        patch_bcc_reg_at(ctx.buffer, w1_inf,
+                        patch_bcc_reg_at(&ctx, w1_inf,
                                          (int32_t)w_pos_aok);
-                        patch_j_at(ctx.buffer, wj1,
+                        patch_j_at(&ctx, wj1,
                                    (int32_t)(w_pos_false - (wj1 + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, w2_fin,
+                        patch_bcc_reg_at(&ctx, w2_fin,
                                          (int32_t)w_pos_bok);
-                        patch_bcc_reg_at(ctx.buffer, w2_inf,
+                        patch_bcc_reg_at(&ctx, w2_inf,
                                          (int32_t)w_pos_bok);
-                        patch_j_at(ctx.buffer, wj2,
+                        patch_j_at(&ctx, wj2,
                                    (int32_t)(w_pos_false - (wj2 + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, k1_pos,
+                        patch_bcc_reg_at(&ctx, k1_pos,
                                          (int32_t)w_pos_k1pos);
-                        patch_j_at(ctx.buffer, wj_ka,
+                        patch_j_at(&ctx, wj_ka,
                                    (int32_t)(w_pos_k1done -
                                              (wj_ka + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, k2_pos,
+                        patch_bcc_reg_at(&ctx, k2_pos,
                                          (int32_t)w_pos_k2pos);
-                        patch_j_at(ctx.buffer, wj_kb,
+                        patch_j_at(&ctx, wj_kb,
                                    (int32_t)(w_pos_k2done -
                                              (wj_kb + 3u)));
-                        patch_bcc_reg_at(ctx.buffer, w_c1,
+                        patch_bcc_reg_at(&ctx, w_c1,
                                          (int32_t)w_pos_true);
-                        patch_bcc_reg_at(ctx.buffer, w_bn,
+                        patch_bcc_reg_at(&ctx, w_bn,
                                          (int32_t)w_pos_false);
-                        patch_bcc_reg_at(ctx.buffer, w_c2,
+                        patch_bcc_reg_at(&ctx, w_c2,
                                          (int32_t)w_pos_true);
-                        patch_j_at(ctx.buffer, w_jf,
+                        patch_j_at(&ctx, w_jf,
                                    (int32_t)(w_pos_false -
                                              (w_jf + 3u)));
-                        patch_j_at(ctx.buffer, w_je,
+                        patch_j_at(&ctx, w_je,
                                    (int32_t)(w_pos_end - (w_je + 3u)));
                     }
                     if (!fw_resident)
@@ -20436,7 +20462,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_flush_words(&ctx);
                     patch_bnez_n_a8_at(&ctx, sel_br,
                         (int32_t)sel_true_pos - (int32_t)(sel_br + 2u));
-                    patch_j_at(ctx.buffer, sel_j,
+                    patch_j_at(&ctx, sel_j,
                         (int32_t)(sel_end_pos - (sel_j + 3u)));
                     break;
                 }
@@ -20553,7 +20579,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const int32_t delta = (int32_t)true_pos - (int32_t)(br_true + 2u);
                         patch_bnez_n_a8_at(&ctx, br_true, delta);
                     }
-                    patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
+                    patch_j_at(&ctx, j_end, (int32_t)(end_pos - (j_end + 3u)));
                     break;
                 }
 
@@ -20592,9 +20618,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 {
                     uint32_t pc_after = br_false + 2u;
                     int32_t delta = (int32_t)false_pos - (int32_t)pc_after;
-                    patch_beqz_n_a8_at(ctx.buffer, br_false, delta);
+                    patch_beqz_n_a8_at(&ctx, br_false, delta);
                 }
-                patch_j_at(ctx.buffer, j_end, (int32_t)(end_pos - (j_end + 3u)));
+                patch_j_at(&ctx, j_end, (int32_t)(end_pos - (j_end + 3u)));
                 break;
             }
 
@@ -21920,7 +21946,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 {
                     uint32_t pc_after = br_zero + 2u;
                     int32_t delta = (int32_t)end_pos - (int32_t)pc_after;
-                    patch_beqz_n_a8_at(ctx.buffer, br_zero, delta);
+                    patch_beqz_n_a8_at(&ctx, br_zero, delta);
                 }
                 break;
             }
@@ -22908,7 +22934,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_internal_entry_jump = emit_j_placeholder(&ctx);
         emit_flush_words(&ctx);
         if (!ctx.error) {
-            patch_j_at(ctx.buffer, xtensa_internal_entry_jump,
+            patch_j_at(&ctx, xtensa_internal_entry_jump,
                        (int32_t)xtensa_internal_body_offset -
                        (int32_t)(xtensa_internal_entry_jump + 3u));
         }
@@ -22930,7 +22956,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          (unsigned)func_idx, (int)delta);
                 ctx.error = true;
             } else {
-                store_u8_exec(ctx.buffer, loop_fixup_pos + 2u, (uint8_t)delta);
+                xtensa_patch_byte_at(&ctx, loop_fixup_pos + 2u, (uint8_t)delta);
             }
         }
     }
@@ -22963,7 +22989,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             ESP_LOGW(TAG, "BR patch: dead code branch to invalid target bc=%u, generating trap (j to self)",
                      (unsigned)tgt_bc);
             // Patch jump to itself (infinite loop / trap) - delta = -3 for j to self
-            patch_j_at(ctx.buffer, j_pos, -3);
+            patch_j_at(&ctx, j_pos, -3);
             continue;  // Skip normal patching, go to next fixup
         }
         
@@ -22975,7 +23001,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         JIT_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
                  (unsigned)j_pos, (unsigned)tgt_bc, (unsigned)tgt_native, (int)delta);
 #endif
-        patch_j_at(ctx.buffer, j_pos, delta);
+        patch_j_at(&ctx, j_pos, delta);
     }
     // Ensure any buffered bytes are committed to memory
     emit_flush_words(&ctx);
@@ -23077,7 +23103,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             ctx.error = true;
             break;
         }
-        patch_call8_at(buffer, ctx.call_fixups[i].pos, (int32_t)delta);
+        patch_call8_at(&ctx, ctx.call_fixups[i].pos, (int32_t)delta);
     }
 
     if (ctx.error) {
