@@ -6334,6 +6334,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
                 if (input >= ir->value_count ||
                     scratch->intervals[input].width != result_width) {
+                    ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u result_width=%u input=%u input_width=%u input_count=%u",
+                             (unsigned)func_idx, (unsigned)p,
+                             (unsigned)phi->result, (unsigned)result_width,
+                             (unsigned)input,
+                             (unsigned)(input < ir->value_count
+                                            ? scratch->intervals[input].width
+                                            : 0xFFu),
+                             (unsigned)phi->input_count);
                     if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4310u | p);
                     return false;
                 }
@@ -6805,6 +6813,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (!valid) break;
             if (return_reg >= register_count ||
                 return_value == ESPB_JIT_IR_NO_VALUE) {
+                ESP_LOGI(TAG, "[SSA-END-DIAG] func=%u i=%u return_reg=%u register_count=%u end_operands=%u end_op0=%u values=%u",
+                         (unsigned)func_idx, (unsigned)i,
+                         (unsigned)return_reg, (unsigned)register_count,
+                         (unsigned)end_ir->operand_count,
+                         (unsigned)(end_ir->operand_count == 1u
+                                        ? end_ir->operand[0]
+                                        : 0xFFFFu),
+                         (unsigned)ir->value_count);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
                 valid = false;
                 break;
