@@ -6863,9 +6863,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             const XtensaNoSpillInsn *legacy_insn = &legacy->insns[i];
             const uint8_t bit = (uint8_t)(1u << return_reg);
+            /*
+             * A missing physical high half is only fatal when no spill slot
+             * holds it: the same contract as the width-64 operand check
+             * above, where (slot != NO_SPILL) is a complete pair location.
+             * The END operand bridge materializes both halves from that
+             * slot, so the legacy read_hi mask is satisfied either way.
+             */
             if (return_reg < 8u &&
                 ((legacy_insn->read_hi | legacy_insn->write_hi) & bit) &&
-                hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                hi == ESPB_XTENSA_SSA_NO_PHYS &&
+                spill == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6320u | i);
                 valid = false;
                 break;
@@ -8312,11 +8320,17 @@ static bool xtensa_try_ssa_allocate_map(
         if ((per_value_failure & 0xFF00u) >= 0x6200u &&
             (per_value_failure & 0xFF00u) <= 0x7200u) {
             const uint16_t failure_class = (uint16_t)(per_value_failure & 0xFF00u);
+            /*
+             * The failure detail is (class | insn), so the instruction index
+             * is the complement of the class bits, not a fixed low nibble
+             * mask: bases like 0x6320 overlap the low byte and a 0x3F mask
+             * decoded 0x6335 as insn 53 instead of the true insn 21.
+             */
             const uint16_t failed_insn =
                 (failure_class == 0x7100u || failure_class == 0x7200u ||
                  failure_class == 0x7300u)
                     ? (uint16_t)(per_value_failure & 0x00FFu)
-                    : (uint16_t)(per_value_failure & 0x003Fu);
+                    : (uint16_t)(per_value_failure & (uint16_t)~failure_class);
             if (failed_insn < instruction_count) {
                 const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
                 const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
