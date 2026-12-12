@@ -4538,6 +4538,49 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
+    const bool cvt_truncf32 = op == 0xA6u || op == 0xA7u ||
+        op == 0xAAu || op == 0xABu;
+    if (cvt_truncf32) {
+        /* The inline f32 -> u32/u64/i32/i64 truncations run on pure
+         * integer instructions (no FPU and no soft-float library, so it
+         * also covers FPU-less Xtensa variants). The 24-bit mantissa is
+         * built in place from the resident single-word operand (dead
+         * after the instruction) and the branchy shift ladder truncates
+         * the magnitude toward zero with saturation on overflow. For the
+         * signed forms (0xAA/0xAB) the sign flag lives in the result
+         * low register from the sign test to the final negate, so the
+         * result low register must not alias the operand. The operand
+         * must be resident (same barrier_save reasoning as div32imm);
+         * the result may be resident or spilled. */
+        if (insn_offset + 3u > body->code_size) return false;
+        const uint8_t index = map->ssa_current_index;
+        if (map->ssa_insn_operand_count[index] < 1u ||
+            map->ssa_insn_result_count[index] < 1u) return false;
+        if (map->ssa_insn_operand_regs[index][0] !=
+            body->code[insn_offset + 2u]) return false;
+        if (map->ssa_insn_result_regs[index][0] !=
+            body->code[insn_offset + 1u]) return false;
+        if (map->ssa_insn_operand_widths[index][0] != 32u) return false;
+        if (map->ssa_insn_result_widths[index][0] !=
+            ((op == 0xA7u || op == 0xABu) ? 64u : 32u)) return false;
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        if (map->ssa_insn_operand_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        if (operand_map[0] >= 16u) return false;
+        if ((op == 0xAAu || op == 0xABu) &&
+            map->ssa_insn_result_spills[index][0] ==
+                ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint8_t *result_map =
+                &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                         XTENSA_SSA_INSN_RESULT_OFFSET];
+            if (result_map[0] >= 16u ||
+                (op == 0xABu && result_map[1] >= 16u)) return false;
+            if (result_map[0] == operand_map[0]) return false;
+        }
+        return true;
+    }
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
         !carry64 && !cmp32 && !div32imm && !divrem64 && !imm8_64) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
@@ -9182,6 +9225,21 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1;
                 break;
+            case 0xA6: /* CVT.F32.U32 */
+            case 0xA7: /* CVT.F32.U64 */
+            case 0xAA: /* CVT.F32.I32 */
+            case 0xAB: /* CVT.F32.I64 */
+                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.operand_width[0] = 32u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] =
+                    (op == 0xA7u || op == 0xABu) ? 64u : 32u;
+                in->decoded.result_count = 1u;
+                if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                in->barrier = 1;
+                break;
             case 0xA8: /* CVT.F64.U32 */
             case 0xAC: /* CVT.F64.I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
@@ -9931,7 +9989,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             (op >= 0xE0u && op <= 0xEBu) || op == 0xB1u || op == 0xB5u ||
-            op == 0xA8u || op == 0xA9u || op == 0xACu || op == 0xADu ||
+            op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
+            op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
             op == 0x1Cu) {
             /* The compatibility bridge uses a8/a9 for Value[] operands. */
             out->reserve_a8 = 1u;
@@ -10047,7 +10106,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             (op >= 0xE0u && op <= 0xEBu) || op == 0xB1u || op == 0xB5u ||
-            op == 0xA8u || op == 0xA9u || op == 0xACu || op == 0xADu ||
+            op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
+            op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
             op == 0x1Cu) {
             /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
             reserve_a2_scratch = true;
@@ -13561,49 +13621,416 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
             }
 
-            case 0xA6: { // CVT.F32.U32 Rd, Rs (F32 -> U32)
+            case 0xA6: // CVT.F32.U32 Rd, Rs (F32 -> U32)
+            case 0xA7: // CVT.F32.U64 Rd, Rs (F32 -> U64)
+            case 0xAA: // CVT.F32.I32 Rd, Rs (F32 -> I32)
+            case 0xAB: // CVT.F32.I64 Rd, Rs (F32 -> I64)
+            {
                 if (pc + 2 > end) { ctx.error = true; break; }
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
+
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t cv_si =
+                        xtensa_nospill_map->ssa_current_index;
+                    const uint8_t q = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, rs);
+                    const uint16_t cv_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[cv_si][0];
+                    const bool cv_resident =
+                        cv_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t pd_lo = cv_resident ?
+                        xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd) : 2u;
+                    const uint8_t pd_hi = cv_resident ?
+                        xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd) : 9u;
+                    const bool f32_res64 =
+                        op == 0xA7u || op == 0xABu;
+                    const bool f32_signed =
+                        op == 0xAAu || op == 0xABu;
+                    if (q >= 16u ||
+                        (cv_resident &&
+                         (pd_lo >= 16u || pd_hi >= 16u)) ||
+                        (f32_signed && cv_resident && pd_lo == q)) {
+                        ESP_LOGE(TAG, "SSA-CVT32TR-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u/%u q=%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)cv_slot,
+                                 (unsigned)pd_lo, (unsigned)pd_hi,
+                                 (unsigned)q);
+                        ctx.error = true;
+                        break;
+                    }
+                    /*
+                     * Native execution at a spill instruction for the
+                     * f32 -> integer truncations: pure integer
+                     * instructions, no FPU and no soft-float library, so
+                     * it also covers FPU-less Xtensa variants. The
+                     * 24-bit mantissa is built in place from the
+                     * resident operand word (dead after the
+                     * instruction); the biased exponent (a9) drives a
+                     * branchy shift ladder (k = 150 - E; single-register
+                     * steps for the 32-bit results, a hi/lo pair with
+                     * a9 as the high word for the 64-bit results) that
+                     * truncates the magnitude toward zero, with
+                     * saturation on overflow and NaN/negative/Inf
+                     * handling matching the helper semantics. The
+                     * signed forms negate the magnitude at the end when
+                     * the sign flag (pd_lo when the result is resident,
+                     * the result slot's high word until publication
+                     * when spilled) is set.
+                     */
+                    static const uint8_t f32_rsteps[5] = {
+                        16u, 8u, 4u, 2u, 1u};
+                    static const uint8_t f32_lsteps_s[4] = {
+                        8u, 4u, 2u, 1u};
+                    static const uint8_t f32_lsteps_p[5] = {
+                        32u, 8u, 4u, 2u, 1u};
+                    uint32_t lb_br[5], lb_at[5], rb_br[5], rb_at[5];
+                    uint32_t s0_br = 0, nan_br, inf_br, nan_j, z1_br,
+                        sat_br, id_br, rz_br, lj_j, rj_j, id_j, zj_j,
+                        sj_j = 0, sj2_j = 0, cd_j = 0, neg_j = 0;
+                    uint32_t neg_br = 0, sbr_br = 0, carry_br = 0;
+                    uint32_t ec_pos, ide_pos, zero_pos, sats_pos = 0,
+                        satmin_pos = 0, satmax_pos = 0, rs_pos,
+                        neg_pos = 0, cd_pos = 0, store_pos;
+                    if (!f32_signed) {
+                        /* Negative (including -0.0) truncates to 0. */
+                        emit_extui(&ctx, 8u, q, 31u, 1u);
+                        emit_movi_n(&ctx, 2u, 1);
+                        s0_br = emit_bcc_reg_placeholder(
+                            &ctx, 0x1u, 8u, 2u);
+                    } else if (cv_resident) {
+                        /* The sign flag must survive the in-place
+                           mantissa build, so it parks in pd_lo. */
+                        emit_extui(&ctx, pd_lo, q, 31u, 1u);
+                    } else {
+                        /* Spilled: park the flag in the result slot's
+                           high word, which the publication overwrites. */
+                        emit_extui(&ctx, 8u, q, 31u, 1u);
+                        emit_s32i(&ctx, 8u, 1u,
+                                  (uint16_t)(64 + cv_slot * 8 + 4u));
+                    }
+                    emit_extui(&ctx, 9u, q, 23u, 8u);
+                    /* Build the 24-bit mantissa in place (EXTUI tops
+                       out at 16 bits, so shift left then right). */
+                    emit_slli(&ctx, q, q, 9u);
+                    emit_srli(&ctx, q, q, 9u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                                         0x800000u);
+                    emit_or(&ctx, q, q, 2u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0xFFu);
+                    nan_br = emit_bcc_reg_placeholder(
+                        &ctx, 0x9u, 9u, 2u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                                         0x800000u);
+                    inf_br = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, q, 2u);
+                    nan_j = emit_j_placeholder(&ctx);
+                    ec_pos = (uint32_t)ctx.offset;
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 127u);
+                    z1_br = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 2u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                                         (op == 0xA6u) ? 159u
+                             : ((op == 0xA7u) ? 191u
+                             : ((op == 0xAAu) ? 158u : 190u)));
+                    sat_br = emit_bcc_reg_placeholder(
+                        &ctx, 0xBu, 9u, 2u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 150u);
+                    emit_sub_a8_a8_a9(&ctx);
+                    emit_movi_n(&ctx, 2u, 0);
+                    id_br = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 8u, 2u);
+                    rz_br = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 2u, 8u);
+                    /* Left shift amount s = -(k) = E - 150. */
+                    emit_mov_n(&ctx, 9u, 8u);
+                    emit_movi_n(&ctx, 2u, 0);
+                    emit_mov_n(&ctx, 8u, 2u);
+                    emit_sub_a8_a8_a9(&ctx);
+                    /* a9 becomes the result high word (0 for the right
+                       and identity paths and the left-shift init). */
+                    emit_movi_n(&ctx, 9u, 0);
+                    if (f32_res64) {
+                        for (uint8_t st = 0; st < 5u; ++st) {
+                            const uint8_t j = f32_lsteps_p[st];
+                            emit_movi_n(&ctx, 2u, (int8_t)j);
+                            lb_br[st] = emit_bcc_reg_placeholder(
+                                &ctx, 0x0u, 8u, 2u);
+                            if (j == 32u) {
+                                emit_mov_n(&ctx, 9u, q);
+                                emit_movi_n(&ctx, q, 0);
+                            } else {
+                                /* a8 holds the remaining shift count,
+                                   so the body shifts in place without
+                                   a scratch pair. */
+                                emit_slli(&ctx, 9u, 9u, j);
+                                emit_srli(&ctx, 2u, q,
+                                          (uint8_t)(32u - j));
+                                emit_or(&ctx, 9u, 9u, 2u);
+                                emit_slli(&ctx, q, q, j);
+                            }
+                            lb_at[st] = (uint32_t)ctx.offset;
+                        }
+                    } else {
+                        for (uint8_t st = 0; st < 4u; ++st) {
+                            const uint8_t j = f32_lsteps_s[st];
+                            emit_movi_n(&ctx, 2u, (int8_t)j);
+                            lb_br[st] = emit_bcc_reg_placeholder(
+                                &ctx, 0x0u, 8u, 2u);
+                            emit_slli(&ctx, q, q, j);
+                            lb_at[st] = (uint32_t)ctx.offset;
+                        }
+                    }
+                    lj_j = emit_j_placeholder(&ctx);
+                    rs_pos = (uint32_t)ctx.offset;
+                    /* The right path branches past the left-shift hi
+                       init, so zero the result high word here. */
+                    emit_movi_n(&ctx, 9u, 0);
+                    for (uint8_t st = 0; st < 5u; ++st) {
+                        const uint8_t j = f32_rsteps[st];
+                        emit_movi_n(&ctx, 2u, (int8_t)j);
+                        rb_br[st] = emit_bcc_reg_placeholder(
+                            &ctx, 0x0u, 8u, 2u);
+                        emit_srli(&ctx, q, q, j);
+                        rb_at[st] = (uint32_t)ctx.offset;
+                    }
+                    rj_j = emit_j_placeholder(&ctx);
+                    ide_pos = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, 9u, 0);
+                    id_j = emit_j_placeholder(&ctx);
+                    if (f32_signed) {
+                        neg_pos = (uint32_t)ctx.offset;
+                        if (cv_resident) {
+                            emit_movi_n(&ctx, 8u, 1);
+                            neg_br = emit_bcc_reg_placeholder(
+                                &ctx, 0x9u, pd_lo, 8u);
+                        } else {
+                            emit_l32i(&ctx, 2u, 1u,
+                                      (uint16_t)(64 + cv_slot * 8 + 4u));
+                            emit_movi_n(&ctx, 8u, 1);
+                            neg_br = emit_bcc_reg_placeholder(
+                                &ctx, 0x9u, 2u, 8u);
+                        }
+                        emit_movi_n(&ctx, 8u, -1);
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q << 4) | q));
+                        emit_u8(&ctx, 0x30);
+                        emit_addi(&ctx, q, q, 1);
+                        if (f32_res64) {
+                            emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)((9u << 4) | 9u));
+                            emit_u8(&ctx, 0x30);
+                            emit_mov_n(&ctx, 8u, q);
+                            emit_movi_n(&ctx, 2u, 0);
+                            carry_br = emit_bcc_reg_placeholder(
+                                &ctx, 0x9u, 8u, 2u);
+                            emit_addi(&ctx, 9u, 9u, 1);
+                            cd_pos = (uint32_t)ctx.offset;
+                            cd_j = emit_j_placeholder(&ctx);
+                        } else {
+                            neg_j = emit_j_placeholder(&ctx);
+                        }
+                    }
+                    zero_pos = (uint32_t)ctx.offset;
+                    emit_movi_n(&ctx, q, 0);
+                    emit_movi_n(&ctx, 9u, 0);
+                    zj_j = emit_j_placeholder(&ctx);
+                    if (op == 0xA6u) {
+                        /* Only the positive Inf / overflow path reaches
+                           the saturate block (the sign was tested
+                           first). */
+                        sats_pos = (uint32_t)ctx.offset;
+                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                                             0xFFFFFFFFu);
+                        emit_movi_n(&ctx, 9u, 0);
+                    } else if (op == 0xA7u) {
+                        sats_pos = (uint32_t)ctx.offset;
+                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                                             0xFFFFFFFFu);
+                        emit_load_u32_to_reg(&ctx, &litpool, 9u,
+                                             0xFFFFFFFFu);
+                    } else {
+                        sats_pos = (uint32_t)ctx.offset;
+                        if (cv_resident) {
+                            emit_movi_n(&ctx, 8u, 1);
+                            sbr_br = emit_bcc_reg_placeholder(
+                                &ctx, 0x9u, pd_lo, 8u);
+                        } else {
+                            emit_l32i(&ctx, 2u, 1u,
+                                      (uint16_t)(64 + cv_slot * 8 + 4u));
+                            emit_movi_n(&ctx, 8u, 1);
+                            sbr_br = emit_bcc_reg_placeholder(
+                                &ctx, 0x9u, 2u, 8u);
+                        }
+                        /* BNE flag,1: flag==0 (positive) branches to the
+                           MAX arm; flag==1 falls through to the MIN
+                           arm. */
+                        satmin_pos = (uint32_t)ctx.offset;
+                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                                             0x80000000u);
+                        if (f32_res64) {
+                            emit_movi_n(&ctx, 9u, 0);
+                            sj2_j = emit_j_placeholder(&ctx);
+                            satmax_pos = (uint32_t)ctx.offset;
+                            emit_load_u32_to_reg(&ctx, &litpool, q,
+                                                 0x7FFFFFFFu);
+                            emit_load_u32_to_reg(&ctx, &litpool, 9u,
+                                                 0xFFFFFFFFu);
+                        } else {
+                            sj_j = emit_j_placeholder(&ctx);
+                            satmax_pos = (uint32_t)ctx.offset;
+                            emit_load_u32_to_reg(&ctx, &litpool, q,
+                                                 0x7FFFFFFFu);
+                        }
+                    }
+                    store_pos = (uint32_t)ctx.offset;
+                    if (f32_res64) {
+                        if (cv_resident) {
+                            emit_mov_n(&ctx, pd_lo, q);
+                            emit_mov_n(&ctx, pd_hi, 9u);
+                        } else {
+                            emit_s32i(&ctx, q, 1u,
+                                      (uint16_t)(64 + cv_slot * 8));
+                            emit_s32i(&ctx, 9u, 1u,
+                                      (uint16_t)(64 + cv_slot * 8 + 4u));
+                        }
+                        emit_s32i(&ctx, q, 6u, (uint16_t)(rd * 8));
+                        emit_s32i(&ctx, 9u, 6u,
+                                  (uint16_t)(rd * 8 + 4u));
+                    } else {
+                        if (cv_resident) {
+                            emit_mov_n(&ctx, pd_lo, q);
+                            if (op == 0xA6u)
+                                emit_movi_n(&ctx, pd_hi, 0);
+                            else
+                                emit_srai(&ctx, pd_hi, q, 31);
+                        } else {
+                            emit_s32i(&ctx, q, 1u,
+                                      (uint16_t)(64 + cv_slot * 8));
+                            if (op == 0xA6u) {
+                                emit_movi_n(&ctx, 2u, 0);
+                            } else {
+                                emit_srai(&ctx, 2u, q, 31);
+                            }
+                            emit_s32i(&ctx, 2u, 1u,
+                                      (uint16_t)(64 + cv_slot * 8 + 4u));
+                        }
+                        emit_s32i(&ctx, q, 6u, (uint16_t)(rd * 8));
+                        if (op == 0xA6u) {
+                            emit_movi_n(&ctx, 2u, 0);
+                        } else {
+                            emit_srai(&ctx, 2u, q, 31);
+                        }
+                        emit_s32i(&ctx, 2u, 6u,
+                                  (uint16_t)(rd * 8 + 4u));
+                    }
+                    emit_flush_words(&ctx);
+                    if (!f32_signed)
+                        patch_bcc_reg_at(ctx.buffer, s0_br,
+                                         (int32_t)zero_pos);
+                    patch_bcc_reg_at(ctx.buffer, nan_br,
+                                     (int32_t)ec_pos);
+                    patch_bcc_reg_at(ctx.buffer, inf_br,
+                                     (int32_t)sats_pos);
+                    patch_j_at(ctx.buffer, nan_j,
+                               (int32_t)(zero_pos - (nan_j + 3u)));
+                    patch_bcc_reg_at(ctx.buffer, z1_br,
+                                     (int32_t)zero_pos);
+                    patch_bcc_reg_at(ctx.buffer, sat_br,
+                                     (int32_t)sats_pos);
+                    patch_bcc_reg_at(ctx.buffer, id_br,
+                                     (int32_t)ide_pos);
+                    patch_bcc_reg_at(ctx.buffer, rz_br,
+                                     (int32_t)rs_pos);
+                    {
+                        const uint8_t lb_count =
+                            f32_res64 ? 5u : 4u;
+                        for (uint8_t st = 0; st < lb_count; ++st)
+                            patch_bcc_reg_at(ctx.buffer, lb_br[st],
+                                             (int32_t)lb_at[st]);
+                    }
+                    patch_j_at(ctx.buffer, lj_j,
+                               (int32_t)((f32_signed ? neg_pos
+                                                     : store_pos) -
+                                         (lj_j + 3u)));
+                    for (uint8_t st = 0; st < 5u; ++st)
+                        patch_bcc_reg_at(ctx.buffer, rb_br[st],
+                                         (int32_t)rb_at[st]);
+                    patch_j_at(ctx.buffer, rj_j,
+                               (int32_t)((f32_signed ? neg_pos
+                                                     : store_pos) -
+                                         (rj_j + 3u)));
+                    patch_j_at(ctx.buffer, id_j,
+                               (int32_t)(store_pos - (id_j + 3u)));
+                    if (f32_signed) {
+                        patch_bcc_reg_at(ctx.buffer, neg_br,
+                                         (int32_t)store_pos);
+                        if (f32_res64) {
+                            patch_bcc_reg_at(ctx.buffer, carry_br,
+                                             (int32_t)cd_pos);
+                            patch_j_at(ctx.buffer, cd_j,
+                                       (int32_t)(store_pos -
+                                                 (cd_j + 3u)));
+                        } else {
+                            patch_j_at(ctx.buffer, neg_j,
+                                       (int32_t)(store_pos -
+                                                 (neg_j + 3u)));
+                        }
+                    }
+                    patch_j_at(ctx.buffer, zj_j,
+                               (int32_t)(store_pos - (zj_j + 3u)));
+                    if (f32_signed) {
+                        patch_bcc_reg_at(ctx.buffer, sbr_br,
+                                         (int32_t)satmax_pos);
+                        if (f32_res64)
+                            patch_j_at(ctx.buffer, sj2_j,
+                                       (int32_t)(store_pos -
+                                                 (sj2_j + 3u)));
+                        else
+                            patch_j_at(ctx.buffer, sj_j,
+                                       (int32_t)(store_pos -
+                                                 (sj_j + 3u)));
+                    }
+                    break;
+                }
+
+                // Select helper function
+                void* helper = (op == 0xA6)
+                    ? (void*)jit_helper_cvt_f32_u32_bits
+                    : ((op == 0xA7)
+                        ? (void*)jit_helper_cvt_f32_u64_bits
+                        : ((op == 0xAA)
+                            ? (void*)jit_helper_cvt_f32_i32_bits
+                            : (void*)jit_helper_cvt_f32_i64_bits));
 
                 // Save v_regs pointer in a6 across windowed call
 
                 // a10 = raw f32 bits
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
-                // call helper, returns uint32 u32 value in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_cvt_f32_u32_bits);
+                // call helper
+                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
-                // store result to v_regs[rd] low32 and clear high32
+                // store result: 64-bit results land in a10:a11, 32-bit
+                // results in a10 with a zeroed (u32) or sign-extended
+                // (i32) high word
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                emit_movi_n(&ctx, 10, 0);
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
-
-                // restore v_regs pointer
-                break;
-            }
-
-            case 0xA7: { // CVT.F32.U64 Rd, Rs (F32 -> U64)
-                if (pc + 2 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t rs = *pc++;
-
-                // Save v_regs pointer in a6 across windowed call
-
-                // a10 = raw f32 bits
-                emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
-
-                // call helper, returns uint64 u64 value in a10:a11
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_cvt_f32_u64_bits);
-                emit_callx8_a8(&ctx);
-                emit_l32i(&ctx, 6, 1, 36);
-
-                // store result to v_regs[rd] low/high
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                if (op == 0xA7 || op == 0xAB) {
+                    emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                } else if (op == 0xA6) {
+                    emit_movi_n(&ctx, 10, 0);
+                    emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
+                } else {
+                    emit_srai(&ctx, 11, 10, 31);
+                    emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
+                }
                 xtensa_ssa_vcache_wrote_value = true;
 
                 // restore v_regs pointer
@@ -13638,6 +14065,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, true, rd) : 9u;
                     if (q_lo >= 16u || q_hi >= 16u ||
+                        (cv_resident &&
+                         (pd_lo >= 16u || pd_hi >= 16u)) ||
                         (op == 0xACu && cv_resident &&
                          (pd_lo == q_lo || pd_lo == q_hi))) {
                         ESP_LOGE(TAG, "SSA-CVT64TR-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u/%u q=%u/%u",
@@ -13924,6 +14353,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, true, rd) : 9u;
                     if (q_lo >= 16u || q_hi >= 16u ||
+                        (cv_resident &&
+                         (pd_lo >= 16u || pd_hi >= 16u)) ||
                         (op == 0xADu && cv_resident &&
                          (pd_lo == q_lo || pd_lo == q_hi))) {
                         ESP_LOGE(TAG, "SSA-CVT64TR-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u/%u q=%u/%u",
@@ -14015,11 +14446,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, 9u, (int8_t)j);
                         lb_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, 8u, 9u);
-                        emit_srli(&ctx, 2u, q_lo, (uint8_t)(32u - j));
-                        emit_slli(&ctx, 8u, q_lo, j);
+                        /* a8 holds the remaining shift count, so the
+                           body shifts in place without a scratch pair. */
                         emit_slli(&ctx, q_hi, q_hi, j);
+                        emit_srli(&ctx, 2u, q_lo, (uint8_t)(32u - j));
                         emit_or(&ctx, q_hi, q_hi, 2u);
-                        emit_mov_n(&ctx, q_lo, 8u);
+                        emit_slli(&ctx, q_lo, q_lo, j);
                         lb_at[st] = (uint32_t)ctx.offset;
                     }
                     lj_j = emit_j_placeholder(&ctx);
@@ -14201,55 +14633,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // call helper, returns u64/i64 in a10:a11
                 emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
-                emit_callx8_a8(&ctx);
-                emit_l32i(&ctx, 6, 1, 36);
-
-                // store result to v_regs[rd] low/high
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
-
-                // restore v_regs pointer
-                break;
-            }
-
-            case 0xAA: { // CVT.F32.I32 Rd, Rs (F32 -> I32)
-                if (pc + 2 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t rs = *pc++;
-
-                // Save v_regs pointer in a6 across windowed call
-
-                // a10 = raw f32 bits
-                emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
-
-                // call helper, returns int32 in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_cvt_f32_i32_bits);
-                emit_callx8_a8(&ctx);
-                emit_l32i(&ctx, 6, 1, 36);
-
-                // store result to v_regs[rd] low32 and sign-extend high32
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                emit_srai(&ctx, 11, 10, 31);
-                emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
-
-                // restore v_regs pointer
-                break;
-            }
-
-            case 0xAB: { // CVT.F32.I64 Rd, Rs (F32 -> I64)
-                if (pc + 2 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t rs = *pc++;
-
-                // Save v_regs pointer in a6 across windowed call
-
-                // a10 = raw f32 bits
-                emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
-
-                // call helper, returns int64 in a10:a11
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_cvt_f32_i64_bits);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
