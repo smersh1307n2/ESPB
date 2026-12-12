@@ -92,7 +92,7 @@ extern Value *espb_jit_set_active_vregs(Value *v_regs);
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
 #ifndef ESPB_JIT_TRACE_BACKEDGES
-#define ESPB_JIT_TRACE_BACKEDGES 1
+#define ESPB_JIT_TRACE_BACKEDGES 0
 #endif
 #if ESPB_JIT_TRACE_BACKEDGES
 static volatile uint32_t s_jit_backedge_count;
