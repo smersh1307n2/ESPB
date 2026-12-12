@@ -92,7 +92,7 @@ extern Value *espb_jit_set_active_vregs(Value *v_regs);
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
 #ifndef ESPB_JIT_TRACE_BACKEDGES
-#define ESPB_JIT_TRACE_BACKEDGES 0
+#define ESPB_JIT_TRACE_BACKEDGES 1
 #endif
 #if ESPB_JIT_TRACE_BACKEDGES
 static volatile uint32_t s_jit_backedge_count;
@@ -11627,6 +11627,43 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
                 ssa_barrier_save != 0u;
+#if ESPB_JIT_DEBUG
+            {
+                /* One compact line per instruction: per-vreg physical
+                   locations (lo/hi), spill state, and barrier masks. */
+                char dbg_lo[65], dbg_hi[65];
+                uint8_t dbg_n = (uint8_t)(body->header.max_reg_used + 1u);
+                if (dbg_n > 64u) dbg_n = 64u;
+                for (uint8_t vr = 0; vr < dbg_n; ++vr) {
+                    const uint8_t pl = xtensa_nospill_map->phys_lo[vr];
+                    const uint8_t ph = xtensa_nospill_map->phys_hi[vr];
+                    dbg_lo[vr] = (char)(pl == ESPB_XTENSA_SSA_NO_PHYS ? '.' :
+                                        pl < 10u ? (char)('0' + pl) :
+                                                   (char)('a' + pl - 10u));
+                    dbg_hi[vr] = (char)(ph == ESPB_XTENSA_SSA_NO_PHYS ? '.' :
+                                        ph < 10u ? (char)('0' + ph) :
+                                                   (char)('a' + ph - 10u));
+                }
+                dbg_lo[dbg_n] = '\0';
+                dbg_hi[dbg_n] = '\0';
+                ESP_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u save=%08x%08x rel=%08x%08x o=%u,%u,%u r=%u,%u lo=%s hi=%s",
+                         (unsigned)si, (unsigned)last_off,
+                         (unsigned)body->code[last_off],
+                         (unsigned)xtensa_nospill_map->ssa_current_spill,
+                         (unsigned)(uint32_t)(ssa_barrier_save >> 32),
+                         (unsigned)(uint32_t)ssa_barrier_save,
+                         (unsigned)(uint32_t)(ssa_barrier_reload >> 32),
+                         (unsigned)(uint32_t)ssa_barrier_reload,
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_count[si],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][0],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][1],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][2],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_count[si],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[si][0],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[si][1],
+                         dbg_lo, dbg_hi);
+            }
+#endif
         }
 
         /*
@@ -12536,10 +12573,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint32_t tgt_native = bc_to_native[target_bc];
                     bool backward = (tgt_native < (uint32_t)ctx.offset);
 #if ESPB_JIT_TRACE_BACKEDGES
-                    if (backward) emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x03);
+                    /* 0x03 = backward (loop backedge), 0x83 = forward
+                       (loop-exit or skip). Both paths leave the block, so the
+                       helper's windowed call cannot disturb live values. */
+                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc,
+                                        backward ? 0x03 : 0x83);
 #endif
                     emit_jump_to_target(&ctx, &litpool, tgt_native, backward);
                 } else {
+#if ESPB_JIT_TRACE_BACKEDGES
+                    /* 0x93 = forward branch resolved through a fixup. */
+                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x93);
+#endif
                     uint32_t j_pos = emit_j_placeholder(&ctx);
                     JIT_LOGW(TAG, "BR_IF fixup: bc_off=%u off16=%d -> target_bc=%u", (unsigned)source_bc, (int)off16, (unsigned)target_bc);
                     fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = target_bc };
@@ -12606,10 +12651,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint32_t target_native = bc_to_native[target_bc];
                     bool backward = (target_native < (uint32_t)ctx.offset);
 #if ESPB_JIT_TRACE_BACKEDGES
-                    if (backward) emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x02);
+                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc,
+                                        backward ? 0x02 : 0x82);
 #endif
                     emit_jump_to_target(&ctx, &litpool, target_native, backward);
                 } else {
+#if ESPB_JIT_TRACE_BACKEDGES
+                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x92);
+#endif
                     // Forward branch: emit placeholder and patch later
                     uint32_t j_pos = emit_j_placeholder(&ctx);
                     JIT_LOGW(TAG, "BR fixup: bc_off=%u off16=%d -> target_bc=%u", (unsigned)source_bc, (int)off16, (unsigned)target_bc);
@@ -23205,12 +23254,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ESP_LOGI(TAG, "[JIT-ASM-MAP] bc=%u native=%u",
                          (unsigned)dbg_bc, (unsigned)bc_to_native[dbg_bc]);
         }
+        /* Packed dump: 4 words per line. The QEMU UART drops individual
+           lines under burst load, so fewer, longer lines survive. */
+        ESP_LOGI(TAG, "[JIT-ASM-START] bytes=%u", (unsigned)ctx.offset);
         size_t dbg_hi = ctx.offset;
         dbg_hi &= ~(size_t)3u;
-        for (size_t dbg_off = 0u; dbg_off + 4u <= dbg_hi; dbg_off += 4u) {
-            uint32_t dbg_word = 0u;
-            memcpy(&dbg_word, buffer + dbg_off, 4u);
-            ESP_LOGI(TAG, "[JIT-ASM] %04u=%08x", (unsigned)dbg_off, (unsigned)dbg_word);
+        for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
+            uint32_t dbg_w0 = 0u, dbg_w1 = 0u, dbg_w2 = 0u, dbg_w3 = 0u;
+            if (dbg_off + 4u <= dbg_hi) memcpy(&dbg_w0, buffer + dbg_off, 4u);
+            if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
+            if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
+            if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
+            ESP_LOGI(TAG, "[JIT-ASM4] %04x=%08x%08x%08x%08x", (unsigned)dbg_off,
+                     (unsigned)dbg_w0, (unsigned)dbg_w1,
+                     (unsigned)dbg_w2, (unsigned)dbg_w3);
         }
     }
 #endif

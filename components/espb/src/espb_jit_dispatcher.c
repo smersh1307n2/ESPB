@@ -283,7 +283,25 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     if (results) {
         *results = v_regs[0];
     }
-    
+
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    {
+        /* Diagnosis: what the JIT body staged out into Value[] at exit. */
+        static __thread uint32_t s_jit_exit_trace_count = 0;
+        if (s_jit_exit_trace_count < 24u) {
+            ++s_jit_exit_trace_count;
+            uint64_t v0 = 0, v8 = 0, v9 = 0, v14 = 0;
+            v0 = V_U64(v_regs[0]);
+            v8 = V_U64(v_regs[8]);
+            v9 = V_U64(v_regs[9]);
+            v14 = V_U64(v_regs[14]);
+            ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v8=%016llx v9=%016llx v14=%016llx",
+                     (void *)jit_func, (unsigned long long)v0, (unsigned long long)v8,
+                     (unsigned long long)v9, (unsigned long long)v14);
+        }
+    }
+#endif
+
     return ESPB_OK;
 }
 #endif
