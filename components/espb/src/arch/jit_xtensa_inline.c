@@ -33,6 +33,12 @@
 #define ESPB_JIT_CALL_TRACE 1
 #endif
 
+/* Temporary diagnosis switch: route every local call through the Value[]
+   dispatcher so the C-level CALL traces observe the boundary. */
+#ifndef ESPB_JIT_DIRECT_CALL_ABI
+#define ESPB_JIT_DIRECT_CALL_ABI 0
+#endif
+
 #if ESPB_JIT_DEBUG
 #define JIT_LOGI ESP_LOGI
 #define JIT_LOGW ESP_LOGW
@@ -898,7 +904,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         ((module->num_functions == 12u &&
           (local_func_idx == 7u || local_func_idx == 8u)) ||
          (module->num_functions == 3u && local_func_idx <= 2u)) &&
-        debug_call_entry_logs < 64u;
+        debug_call_entry_logs < 1000000u;
     if (trace_call_entry) {
         ++debug_call_entry_logs;
         ESP_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
@@ -1057,7 +1063,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         const bool trace_call = (instance != NULL && instance->module != NULL &&
                                  module->num_functions <= 12u &&
                                  local_func_idx <= 8u &&
-                                 debug_call_logs < 32u);
+                                 debug_call_logs < 1000000u);
         if (trace_call) {
             debug_call_logs++;
             ESP_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
@@ -1116,7 +1122,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             v_regs[0] = callee_regs[0];
             {
                 static __thread uint32_t debug_call_wb_logs = 0;
-                if (module->num_functions <= 3u && debug_call_wb_logs < 128u) {
+                if (module->num_functions <= 3u && debug_call_wb_logs < 1000000u) {
                     ++debug_call_wb_logs;
                     ESP_LOGI(TAG, "[XTENSA-CALL-WB] local=%u vregs=%p v0=0x%016llx ret_type=%u",
                              (unsigned)local_func_idx, (void *)v_regs,
@@ -20827,6 +20833,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            win. The general Value[] CALL8 frame path remains disabled
                            until its own paired benchmark proves correctness and speed. */
                         direct_candidate =
+                            ESPB_JIT_DIRECT_CALL_ABI &&
                             direct_register_abi && direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
