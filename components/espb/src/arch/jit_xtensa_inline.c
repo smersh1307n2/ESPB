@@ -11678,6 +11678,44 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_native_cmp32_no_sync = true;
             }
         }
+        /*
+         * The resident I32 ALU lowerings compute directly in the SSA result
+         * register and clobber no live-through home, so the generic barrier
+         * bridge only round-trips live-through values through Value[] and
+         * then reloads the stale destination word over the fresh result.
+         * SUB/MUL/AND/OR/XOR lower to RRR forms valid for every physical
+         * allocation. ADD lowers to ADD.N, which encodes only a8-a15, so
+         * only that window is bridge-free; other ADD allocations keep the
+         * bridge that protects their a8/a9 scratch materialization.
+         */
+        bool xtensa_native_alu32_no_sync = false;
+        if (xtensa_nospill_fastpath &&
+            xtensa_nospill_map->ssa_current_valid &&
+            !xtensa_nospill_map->ssa_current_spill &&
+            (op == 0x20u || op == 0x21u || op == 0x22u ||
+             op == 0x28u || op == 0x29u || op == 0x2Au) &&
+            last_off + 4u <= body->code_size) {
+            const uint8_t alu_rd = body->code[last_off + 1u];
+            const uint8_t alu_rs1 = body->code[last_off + 2u];
+            const uint8_t alu_rs2 = body->code[last_off + 3u];
+            if (xtensa_nospill_reg_valid(xtensa_nospill_map, alu_rd) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, alu_rs1) &&
+                xtensa_nospill_reg_valid(xtensa_nospill_map, alu_rs2)) {
+                const uint8_t alu_pd = xtensa_ssa_result_phys(
+                    xtensa_nospill_map, 0u, false, alu_rd);
+                const uint8_t alu_p1 = xtensa_ssa_operand_phys(
+                    xtensa_nospill_map, 0u, false, alu_rs1);
+                const uint8_t alu_p2 = xtensa_ssa_operand_phys(
+                    xtensa_nospill_map, 1u, false, alu_rs2);
+                if (alu_pd < 16u && alu_p1 < 16u && alu_p2 < 16u &&
+                    (op != 0x20u ||
+                     (alu_pd >= 8u && alu_pd <= 15u &&
+                      alu_p1 >= 8u && alu_p1 <= 15u &&
+                      alu_p2 >= 8u && alu_p2 <= 15u))) {
+                    xtensa_native_alu32_no_sync = true;
+                }
+            }
+        }
         /* ADD.I64 is classified as a barrier because its fallback uses Value[].
            When the emitter selects the native ADD.N carry sequence, however,
            it writes directly to the SSA pair. Reloading the old Value[]
@@ -11793,6 +11831,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                op == 0x18u || op == 0x19u)) ||
              xtensa_native_select_no_sync ||
              xtensa_native_cmp32_no_sync ||
+             xtensa_native_alu32_no_sync ||
              xtensa_native_add64_no_sync ||
              xtensa_native_sub64_no_sync ||
              xtensa_native_sub64_imm_no_sync ||
