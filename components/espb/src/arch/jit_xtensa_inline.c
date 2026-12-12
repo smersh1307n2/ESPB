@@ -19319,15 +19319,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Shrink-to-fit: release unused EXEC heap to avoid fragmentation.
     // Keep alignment to 4 bytes for safety.
-    size_t used_size = (ctx.offset + 3u) & ~3u;
-    if (used_size > 0 && used_size < ctx.capacity) {
-        uint8_t *shrunk = (uint8_t*)espb_exec_realloc(buffer, used_size);
-        if (shrunk) {
-            buffer = shrunk;
-            ctx.buffer = shrunk;
-            ctx.capacity = used_size;
-        } else {
-            ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
+    // Direct CALL8 helper branches recorded their displacements against the
+    // emission-time buffer address, where emit_call8_rel verified the CALL8
+    // range. The repatch below can only re-resolve them while the final
+    // address stays within that same range of each target, which a moved
+    // buffer does not guarantee (a ~512KB heap shift fails the whole
+    // compile). Keep the original allocation whenever direct calls were
+    // recorded; functions without call fixups still shrink.
+    if (ctx.call_fixup_count == 0u) {
+        size_t used_size = (ctx.offset + 3u) & ~3u;
+        if (used_size > 0 && used_size < ctx.capacity) {
+            uint8_t *shrunk = (uint8_t*)espb_exec_realloc(buffer, used_size);
+            if (shrunk) {
+                buffer = shrunk;
+                ctx.buffer = shrunk;
+                ctx.capacity = used_size;
+            } else {
+                ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
+            }
         }
     }
 
