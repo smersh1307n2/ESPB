@@ -6329,21 +6329,53 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 return false;
             }
             const uint8_t result_root = scratch->value_family[phi->result];
-            const uint8_t result_width = scratch->intervals[phi->result].width;
             for (uint16_t k = 0; k < phi->input_count; ++k) {
                 const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
-                if (input >= ir->value_count ||
-                    scratch->intervals[input].width != result_width) {
-                    ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u result_width=%u input=%u input_width=%u input_count=%u",
-                             (unsigned)func_idx, (unsigned)p,
-                             (unsigned)phi->result, (unsigned)result_width,
-                             (unsigned)input,
-                             (unsigned)(input < ir->value_count
-                                            ? scratch->intervals[input].width
-                                            : 0xFFu),
-                             (unsigned)phi->input_count);
+                if (input >= ir->value_count) {
                     if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4310u | p);
                     return false;
+                }
+                const uint8_t result_width = scratch->intervals[phi->result].width;
+                const uint8_t input_width = scratch->intervals[input].width;
+                if (result_width != input_width) {
+                    /*
+                     * Bytecode vregs are untyped slots: one register can hold
+                     * an I32 version on one path and an I64 version on
+                     * another, so a PHI family can be mixed-width even though
+                     * every member is an SSA version of the same slot. Widen
+                     * the family to 64 bits instead of rejecting it: the
+                     * union then reserves one GPR pair across all versions,
+                     * and high_clear_mask zero-extends the high half after
+                     * every I32 definition, the same contract the typed
+                     * mixed-width PHI gate above already validates.
+                     */
+                    if ((result_width != 32u && result_width != 64u) ||
+                        (input_width != 32u && input_width != 64u)) {
+                        ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u result_width=%u input=%u input_width=%u reason=unexpected_width",
+                                 (unsigned)func_idx, (unsigned)p,
+                                 (unsigned)phi->result, (unsigned)result_width,
+                                 (unsigned)input, (unsigned)input_width);
+                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4311u | p);
+                        return false;
+                    }
+                    scratch->intervals[phi->result].width = 64u;
+                    scratch->intervals[input].width = 64u;
+                    const uint8_t result_reg = scratch->value_reg[phi->result];
+                    const uint8_t input_reg = scratch->value_reg[input];
+                    if (result_reg >= 8u || input_reg >= 8u) {
+                        ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u input=%u result_reg=%u input_reg=%u reason=high_reg_no_high_clear",
+                                 (unsigned)func_idx, (unsigned)p,
+                                 (unsigned)phi->result, (unsigned)input,
+                                 (unsigned)result_reg, (unsigned)input_reg);
+                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4312u | p);
+                        return false;
+                    }
+                    map->high_clear_mask |=
+                        (uint8_t)((1u << result_reg) | (1u << input_reg));
+                    ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u input=%u widened=64 reg=%u",
+                             (unsigned)func_idx, (unsigned)p,
+                             (unsigned)phi->result, (unsigned)input,
+                             (unsigned)result_reg);
                 }
                 const uint8_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
