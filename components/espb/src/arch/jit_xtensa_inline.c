@@ -4006,6 +4006,23 @@ static inline uint8_t xtensa_ssa_result_phys(
 }
 
 /*
+ * Union of every instruction's RELOAD and RELOAD_I64 barrier masks: the
+ * set of vregs some barrier reload half actually restores from Value[].
+ */
+static uint64_t xtensa_ssa_barrier_reload_union(const XtensaNoSpillMap *map)
+{
+    uint64_t mask = 0u;
+    if (!map || !map->ssa_insn_phys_maps) return ~UINT64_C(0);
+    for (uint16_t ii = 0; ii < map->ssa_insn_count; ++ii) {
+        mask |= xtensa_ssa_barrier_mask_get(
+            map, (uint8_t)ii, XTENSA_SSA_BARRIER_MASK_RELOAD);
+        mask |= xtensa_ssa_barrier_mask_get(
+            map, (uint8_t)ii, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+    }
+    return mask;
+}
+
+/*
  * The XTENSA_VCACHE_LOAD fallback for a vreg that is not an SSA operand of
  * the current instruction. Resolve the location from the current
  * instruction's pre-map (spill slot or physical register) instead of the
@@ -11316,15 +11333,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      */
     uint64_t xtensa_val_sync_mask = ~UINT64_C(0);
     if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
-        xtensa_val_sync_mask = 0u;
-        for (uint16_t ii = 0; ii < xtensa_nospill_map->ssa_insn_count; ++ii) {
-            xtensa_val_sync_mask |= xtensa_ssa_barrier_mask_get(
-                xtensa_nospill_map, (uint8_t)ii,
-                XTENSA_SSA_BARRIER_MASK_RELOAD);
-            xtensa_val_sync_mask |= xtensa_ssa_barrier_mask_get(
-                xtensa_nospill_map, (uint8_t)ii,
-                XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
-        }
+        xtensa_val_sync_mask =
+            xtensa_ssa_barrier_reload_union(xtensa_nospill_map);
     }
 
     if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
