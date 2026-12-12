@@ -11267,6 +11267,29 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Emit initial pool now (jump+pool) so subsequent helper calls can use backward l32r without extra flushes.
     flush_literal_pool(&ctx, &litpool);
 
+    /*
+     * Value[] mirrors only need to stay current for vregs some barrier's
+     * reload half actually restores from Value[] (or a helper's windowed
+     * ABI publishes through it). Compute that read set once: the union of
+     * every instruction's RELOAD and RELOAD_I64 barrier masks. Barrier
+     * lowerings that read operands through Value[] are preceded by the
+     * barrier save or the spill stage-in, which refresh those mirrors
+     * themselves, so def-site syncs can be limited to this set. All-ones
+     * outside the SSA map keeps the legacy path exactly as it was.
+     */
+    uint64_t xtensa_val_sync_mask = ~UINT64_C(0);
+    if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) {
+        xtensa_val_sync_mask = 0u;
+        for (uint16_t ii = 0; ii < xtensa_nospill_map->ssa_insn_count; ++ii) {
+            xtensa_val_sync_mask |= xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, (uint8_t)ii,
+                XTENSA_SSA_BARRIER_MASK_RELOAD);
+            xtensa_val_sync_mask |= xtensa_ssa_barrier_mask_get(
+                xtensa_nospill_map, (uint8_t)ii,
+                XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+        }
+    }
+
     if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
         for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
             const uint64_t bit = UINT64_C(1) << r;
@@ -11436,10 +11459,30 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 } else if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
                                                            _operand, (dst), 0xFFu)) ctx.error = true; \
             } else { \
-                JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u", \
-                         (unsigned)ctx.current_bc_off, (unsigned)(v), \
-                         (unsigned)_count); \
-                emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
+                /* \
+                 * v is not an SSA operand of this instruction. Resolve its \
+                 * location from this instruction's pre-map instead of the \
+                 * Value[] mirror: the pre-map describes where every live \
+                 * vreg lives at this program point, so the read never \
+                 * depends on def-site Value[] synchronization. \
+                 */ \
+                const uint8_t _plo = \
+                    xtensa_nospill_map->ssa_insn_phys_maps \
+                        [(size_t)_si * XTENSA_SSA_INSN_MAP_STRIDE + (v)]; \
+                const uint16_t _vslot = \
+                    xtensa_nospill_map->ssa_insn_spill_slots \
+                        [(size_t)_si * 64u + (v)]; \
+                if (_vslot != ESPB_XTENSA_SSA_NO_SPILL) { \
+                    emit_l32i(&ctx, (dst), 1u, \
+                              (uint16_t)(64u + _vslot * 8u)); \
+                } else if (_plo < 16u) { \
+                    if (_plo != (dst)) emit_mov_n(&ctx, (dst), _plo); \
+                } else { \
+                    JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u", \
+                             (unsigned)ctx.current_bc_off, (unsigned)(v), \
+                             (unsigned)_count); \
+                    emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
+                } \
             } \
         } else if (xtensa_nospill_fastpath) { \
             emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
@@ -12379,7 +12422,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd >= 16u || ps >= 16u) { ctx.error = true; break; }
                     emit_slli(&ctx, pd, ps, 16);
                     emit_srai(&ctx, pd, pd, 16);
-                    emit_s32i(&ctx, pd, 6, (uint16_t)(pc[-2] * 8u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << pc[-2]))
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(pc[-2] * 8u));
                     break;
                 }
                 uint8_t rd = *pc++;
@@ -12900,8 +12944,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * Barrier reload masks restore bytecode registers from
                          * Value[], so a native exact-location write that skips
                          * Value[] lets a later reload resurrect a stale value.
+                         * The sync is needed only when some barrier reload
+                         * mask actually reads this vreg back from Value[].
                          */
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         break;
                     }
                     if (ldc_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -12979,8 +13026,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ldc64_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, pd_lo, lo);
                         emit_load_imm32(&ctx, &litpool, pd_hi, hi);
-                        emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
-                        emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
+                            emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                     if (ldc64_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -13089,10 +13138,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * Barrier reload masks restore bytecode registers from
                          * Value[], so the native exact-location result must keep
                          * the Value[] view coherent (04_calls guard regression).
+                         * Gated on the barrier reload read set: vregs no reload
+                         * mask reads back never need the mirror.
                          */
-                        emit_s32i(&ctx, pd_lo, 6, (uint16_t)(rd * 8u));
-                        if (copy_hi) {
-                            emit_s32i(&ctx, pd_hi, 6, (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd_lo, 6, (uint16_t)(rd * 8u));
+                            if (copy_hi) {
+                                emit_s32i(&ctx, pd_hi, 6, (uint16_t)(rd * 8u + 4u));
+                            }
                         }
                     }
                     break;
@@ -13180,15 +13233,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                             else ctx.error = true;
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            xtensa_ssa_result_phys(
-                                xtensa_nospill_map, 0u, true, rd) < 16u) {
-                            emit_s32i(&ctx,
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                            if ((xtensa_nospill_map->high_clear_mask &
+                                 (UINT64_C(1) << rd)) &&
                                 xtensa_ssa_result_phys(
-                                    xtensa_nospill_map, 0u, true, rd),
-                                6, (uint16_t)(rd * 8u + 4u));
+                                    xtensa_nospill_map, 0u, true, rd) < 16u) {
+                                emit_s32i(&ctx,
+                                    xtensa_ssa_result_phys(
+                                        xtensa_nospill_map, 0u, true, rd),
+                                    6, (uint16_t)(rd * 8u + 4u));
+                            }
                         }
                         break;
                     }
@@ -13390,14 +13445,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
-                            const uint8_t pd_hi = xtensa_ssa_result_phys(
-                                xtensa_nospill_map, 0u, true, rd);
-                            if (pd_hi < 16u)
-                                emit_s32i(&ctx, pd_hi, 6,
-                                    (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                            if ((xtensa_nospill_map->high_clear_mask &
+                                 (UINT64_C(1) << rd))) {
+                                const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                    xtensa_nospill_map, 0u, true, rd);
+                                if (pd_hi < 16u)
+                                    emit_s32i(&ctx, pd_hi, 6,
+                                        (uint16_t)(rd * 8u + 4u));
+                            }
                         }
                         break;
                     }
@@ -13542,7 +13599,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint8_t pd_hi =
                             xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                         if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
-                        emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                     } else {
                         ctx.error = true;
                     }
@@ -13597,14 +13655,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
-                            const uint8_t pd_hi =
-                                xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
-                            if (pd_hi < 16u)
-                                emit_s32i(&ctx, pd_hi, 6,
-                                    (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                            if ((xtensa_nospill_map->high_clear_mask &
+                                 (UINT64_C(1) << rd))) {
+                                const uint8_t pd_hi =
+                                    xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
+                                if (pd_hi < 16u)
+                                    emit_s32i(&ctx, pd_hi, 6,
+                                        (uint16_t)(rd * 8u + 4u));
+                            }
                         }
                         break;
                     }
@@ -16273,10 +16333,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd_hi << 4) | p1_hi));
                         emit_u8(&ctx, op2);
                     }
-                    emit_s32i(&ctx, pd_lo, 6u,
-                        (uint16_t)(rd * 8u));
-                    emit_s32i(&ctx, pd_hi, 6u,
-                        (uint16_t)(rd * 8u + 4u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        emit_s32i(&ctx, pd_lo, 6u,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6u,
+                            (uint16_t)(rd * 8u + 4u));
+                    }
                     break;
                 }
 
@@ -16412,10 +16474,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)after_carry);
-                        emit_s32i(&ctx, pd_lo, 6,
-                            (uint16_t)(rd * 8u));
-                        emit_s32i(&ctx, pd_hi, 6,
-                            (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd_lo, 6,
+                                (uint16_t)(rd * 8u));
+                            emit_s32i(&ctx, pd_hi, 6,
+                                (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -16653,10 +16717,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
-                    emit_s32i(&ctx, pd_lo, 6,
-                        (uint16_t)(rd * 8u));
-                    emit_s32i(&ctx, pd_hi, 6,
-                        (uint16_t)(rd * 8u + 4u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        emit_s32i(&ctx, pd_lo, 6,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6,
+                            (uint16_t)(rd * 8u + 4u));
+                    }
                     break;
                 }
 
@@ -17168,10 +17234,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
-                    emit_s32i(&ctx, pd_lo, 6,
-                        (uint16_t)(rd * 8u));
-                    emit_s32i(&ctx, pd_hi, 6,
-                        (uint16_t)(rd * 8u + 4u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        emit_s32i(&ctx, pd_lo, 6,
+                            (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6,
+                            (uint16_t)(rd * 8u + 4u));
+                    }
                     break;
                 }
 
@@ -17667,9 +17735,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -17768,9 +17838,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -17899,9 +17971,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18068,9 +18142,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18165,9 +18241,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18320,9 +18398,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18428,9 +18508,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18536,9 +18618,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd))) {
+                             (UINT64_C(1) << rd)) &&
+                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -18608,10 +18692,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)done);
-                        emit_s32i(&ctx, pd_lo, 6,
-                            (uint16_t)(rd * 8u));
-                        emit_s32i(&ctx, pd_hi, 6,
-                            (uint16_t)(rd * 8u + 4u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd_lo, 6,
+                                (uint16_t)(rd * 8u));
+                            emit_s32i(&ctx, pd_hi, 6,
+                                (uint16_t)(rd * 8u + 4u));
+                        }
                         break;
                     }
                 }
@@ -18824,7 +18910,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) &&
                         xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd) != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_movi_n(&ctx, xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
-                    if (rd != 0)
+                    if (rd != 0 &&
+                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)))
                         emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     if (rd == 0) {
                         emit_s32i(&ctx, pd, 6, 0);
@@ -19056,7 +19143,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                             emit_movi_n(&ctx, pd_hi, 0);
                     }
-                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     emit_flush_words(&ctx);
                     break;
                 }
@@ -20012,7 +20100,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(&ctx, is_result_true, (int32_t)done);
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         emit_flush_words(&ctx);
                         break;
                     }
@@ -21753,10 +21842,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_extui(&ctx, pd, ps, 0, 8);
                     if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_movi_n(&ctx, pd_hi, 0);
-                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                    if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                        emit_s32i(&ctx, pd_hi, 6,
-                            (uint16_t)(rd * 8u + 4u));
+                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                            emit_s32i(&ctx, pd_hi, 6,
+                                (uint16_t)(rd * 8u + 4u));
+                    }
                     break;
                 }
 
