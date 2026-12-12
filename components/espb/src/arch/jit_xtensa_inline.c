@@ -4399,20 +4399,25 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
-    const bool fcmpeq = op >= 0xE0u && op <= 0xE5u;
-    if (fcmpeq) {
-        /* The inline F32 compare lowering branches on the raw IEEE-754 bit
-         * patterns with pure integer instructions (XOR, OR, SLLI, BEQZ.N,
-         * BLTU/BEQ/BNONE against litpool constants): no FPU and no
-         * soft-float library is involved, which also covers FPU-less
+    const bool fcmp = op >= 0xE0u && op <= 0xEBu;
+    if (fcmp) {
+        const bool fcmp_wide = op >= 0xE6u;
+        /* The inline F32/F64 compare lowering branches on the raw IEEE-754
+         * bit patterns with pure integer instructions (XOR, OR, SLLI,
+         * BEQZ.N, BLTU/BEQ/BNONE/BGEU against litpool constants): no FPU
+         * and no soft-float library is involved, which also covers FPU-less
          * Xtensa variants. EQ/NE compare the patterns directly; the
          * ordered compares map both operands through the sign-key
-         * transform (~x for negatives, x | sign for non-negatives) and
-         * compare the keys unsigned. It uses only the reserved
-         * a2/a8/a9 scratch. Both operands must be resident (same
-         * barrier_save reasoning as div32imm); the 32-bit result may be
-         * resident or spilled. Sources are read before any result write,
-         * so no result aliasing hazard exists. */
+         * transform in place (~x for negatives, x | sign for
+         * non-negatives - the operand registers are dead after the
+         * instruction, so the in-place transform cannot clobber a
+         * live-through pre-home) and compare the keys with the same
+         * unsigned hi/lo branch chain as the I64 ordered compares. The
+         * lowering uses only the reserved a2/a8/a9 scratch. Both operand
+         * pairs must be resident (same barrier_save reasoning as
+         * div32imm); the 32-bit result may be resident or spilled.
+         * Sources are read before any result write, so no result aliasing
+         * hazard exists. */
         if (insn_offset + 4u > body->code_size) return false;
         const uint8_t index = map->ssa_current_index;
         if (map->ssa_insn_operand_count[index] < 2u ||
@@ -4423,8 +4428,9 @@ static bool xtensa_ssa_native_spill_alu_exec(
                 body->code[insn_offset + 3u]) return false;
         if (map->ssa_insn_result_regs[index][0] !=
             body->code[insn_offset + 1u]) return false;
-        if (map->ssa_insn_operand_widths[index][0] != 32u ||
-            map->ssa_insn_operand_widths[index][1] != 32u ||
+        if (map->ssa_insn_operand_widths[index][0] != (fcmp_wide ? 64u : 32u) ||
+            map->ssa_insn_operand_widths[index][1] !=
+                (fcmp_wide ? 64u : 32u) ||
             map->ssa_insn_result_widths[index][0] != 32u) return false;
         const uint8_t *operand_map =
             &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
@@ -4433,6 +4439,8 @@ static bool xtensa_ssa_native_spill_alu_exec(
             if (map->ssa_insn_operand_spills[index][oi] !=
                 ESPB_XTENSA_SSA_NO_SPILL) return false;
             if (operand_map[(size_t)oi * 2u] >= 16u) return false;
+            if (fcmp_wide && operand_map[(size_t)oi * 2u + 1u] >= 16u)
+                return false;
         }
         if (map->ssa_insn_result_spills[index][0] ==
             ESPB_XTENSA_SSA_NO_SPILL) {
@@ -17899,6 +17907,211 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t r1 = *pc++;
                 uint8_t r2 = *pc++;
+
+                /*
+                 * Native execution at a spill instruction for the whole F64
+                 * compare family: pure integer instructions over the two
+                 * resident operand pairs (no FPU, no soft-float library).
+                 * NaN is detected on each high word alone (the
+                 * sign-shifted high word exceeds 0xFFE00000 exactly when
+                 * the exponent is all ones with a nonzero tail). EQ/NE
+                 * XOR-reduce both pairs; the ordered compares map both
+                 * pairs through the sign-key transform in place (the
+                 * operand registers are dead after the instruction) and
+                 * run the same unsigned hi/lo branch chain as the I64
+                 * ordered compares. Only the reserved a2/a8/a9 scratch is
+                 * used. The predicate verified the map shape; any mismatch
+                 * here is a defect.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t fw_si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t q1_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t q1_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, true, r1);
+                    const uint8_t q2_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, false, r2);
+                    const uint8_t q2_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 1u, true, r2);
+                    const uint16_t fw_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[fw_si][0];
+                    const bool fw_resident =
+                        fw_slot == ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t pd = fw_resident ?
+                        xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd) : 2u;
+                    if (q1_lo >= 16u || q1_hi >= 16u ||
+                        q2_lo >= 16u || q2_hi >= 16u || pd >= 16u) {
+                        ESP_LOGE(TAG, "SSA-FCMP64-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u q1=%u/%u q2=%u/%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)fw_slot,
+                                 (unsigned)pd,
+                                 (unsigned)q1_lo, (unsigned)q1_hi,
+                                 (unsigned)q2_lo, (unsigned)q2_hi);
+                        ctx.error = true;
+                        break;
+                    }
+                    const bool inv = (op == 0xE7u);
+                    /* NaN(q1) / NaN(q2): sign-shifted high word vs the
+                       0xFFE00000 inf boundary (a8 holds the constant for
+                       both checks) */
+                    emit_slli(&ctx, 9u, q1_hi, 1u);
+                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFFE00000u);
+                    const uint32_t w1_fin = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 8u);
+                    const uint32_t w1_inf = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 9u, 8u);
+                    const uint32_t wj1 = emit_j_placeholder(&ctx);
+                    const uint32_t w_pos_aok = (uint32_t)ctx.offset;
+                    emit_slli(&ctx, 9u, q2_hi, 1u);
+                    const uint32_t w2_fin = emit_bcc_reg_placeholder(
+                        &ctx, 0x3u, 9u, 8u);
+                    const uint32_t w2_inf = emit_bcc_reg_placeholder(
+                        &ctx, 0x1u, 9u, 8u);
+                    const uint32_t wj2 = emit_j_placeholder(&ctx);
+                    const uint32_t w_pos_bok = (uint32_t)ctx.offset;
+                    if (op == 0xE6u || op == 0xE7u) {
+                        /* EQ/NE: XOR-reduce both pairs into a9|a8 and
+                           branch on the reduction, exactly like the I64
+                           EQ/NE lowering. */
+                        emit_u8(&ctx, (uint8_t)((q2_lo << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((9u << 4) | q1_lo));
+                        emit_u8(&ctx, 0x30);
+                        emit_u8(&ctx, (uint8_t)((q2_hi << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | q1_hi));
+                        emit_u8(&ctx, 0x30);
+                        emit_or(&ctx, 9u, 9u, 8u);
+                        emit_movi_n(&ctx, 8u, 0);
+                        const uint32_t w_eqbr = emit_bcc_reg_placeholder(
+                            &ctx, inv ? 0x9u : 0x1u, 9u, 8u);
+                        const uint32_t w_pos_true = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t w_jend = emit_j_placeholder(&ctx);
+                        const uint32_t w_pos_false = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t w_pos_end = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
+                        patch_bcc_reg_at(ctx.buffer, w1_fin,
+                                         (int32_t)w_pos_aok);
+                        patch_bcc_reg_at(ctx.buffer, w1_inf,
+                                         (int32_t)w_pos_aok);
+                        patch_j_at(ctx.buffer, wj1,
+                                   (int32_t)(w_pos_false - (wj1 + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, w2_fin,
+                                         (int32_t)w_pos_bok);
+                        patch_bcc_reg_at(ctx.buffer, w2_inf,
+                                         (int32_t)w_pos_bok);
+                        patch_j_at(ctx.buffer, wj2,
+                                   (int32_t)(w_pos_false - (wj2 + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, w_eqbr,
+                                         (int32_t)w_pos_true);
+                        patch_j_at(ctx.buffer, w_jend,
+                                   (int32_t)(w_pos_end - (w_jend + 3u)));
+                    } else {
+                        /* Ordered: sign-key transform in place (the
+                           operand pairs are dead), then the unsigned
+                           hi/lo branch chain. */
+                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                                             0x80000000u);
+                        const uint32_t k1_pos = emit_bcc_reg_placeholder(
+                            &ctx, 0x0u, q1_hi, 2u);
+                        emit_movi_n(&ctx, 8u, -1);
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q1_lo << 4) | q1_lo));
+                        emit_u8(&ctx, 0x30);
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q1_hi << 4) | q1_hi));
+                        emit_u8(&ctx, 0x30);
+                        const uint32_t wj_ka = emit_j_placeholder(&ctx);
+                        const uint32_t w_pos_k1pos = (uint32_t)ctx.offset;
+                        emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q1_hi << 4) | q1_hi));
+                        emit_u8(&ctx, 0x20);
+                        const uint32_t w_pos_k1done = (uint32_t)ctx.offset;
+                        const uint32_t k2_pos = emit_bcc_reg_placeholder(
+                            &ctx, 0x0u, q2_hi, 2u);
+                        emit_movi_n(&ctx, 8u, -1);
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q2_lo << 4) | q2_lo));
+                        emit_u8(&ctx, 0x30);
+                        emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q2_hi << 4) | q2_hi));
+                        emit_u8(&ctx, 0x30);
+                        const uint32_t wj_kb = emit_j_placeholder(&ctx);
+                        const uint32_t w_pos_k2pos = (uint32_t)ctx.offset;
+                        emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
+                        emit_u8(&ctx, (uint8_t)((q2_hi << 4) | q2_hi));
+                        emit_u8(&ctx, 0x20);
+                        const uint32_t w_pos_k2done = (uint32_t)ctx.offset;
+                        const bool w_swap = (op == 0xE9u || op == 0xEBu);
+                        const uint32_t w_c1 = emit_bcc_reg_placeholder(
+                            &ctx, 0x3u,
+                            w_swap ? q2_hi : q1_hi,
+                            w_swap ? q1_hi : q2_hi);
+                        const uint32_t w_bn = emit_bcc_reg_placeholder(
+                            &ctx, 0x9u, q1_hi, q2_hi);
+                        const uint32_t w_c2 =
+                            (op == 0xEAu)
+                                ? emit_bcc_reg_placeholder(
+                                      &ctx, 0xBu, q2_lo, q1_lo)
+                                : ((op == 0xEBu)
+                                       ? emit_bcc_reg_placeholder(
+                                             &ctx, 0xBu, q1_lo, q2_lo)
+                                       : emit_bcc_reg_placeholder(
+                                             &ctx, 0x3u,
+                                             (op == 0xE8u) ? q1_lo : q2_lo,
+                                             (op == 0xE8u) ? q2_lo : q1_lo));
+                        const uint32_t w_jf = emit_j_placeholder(&ctx);
+                        const uint32_t w_pos_true = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t w_je = emit_j_placeholder(&ctx);
+                        const uint32_t w_pos_false = (uint32_t)ctx.offset;
+                        emit_movi_n(&ctx, pd, 0);
+                        const uint32_t w_pos_end = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
+                        patch_bcc_reg_at(ctx.buffer, w1_fin,
+                                         (int32_t)w_pos_aok);
+                        patch_bcc_reg_at(ctx.buffer, w1_inf,
+                                         (int32_t)w_pos_aok);
+                        patch_j_at(ctx.buffer, wj1,
+                                   (int32_t)(w_pos_false - (wj1 + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, w2_fin,
+                                         (int32_t)w_pos_bok);
+                        patch_bcc_reg_at(ctx.buffer, w2_inf,
+                                         (int32_t)w_pos_bok);
+                        patch_j_at(ctx.buffer, wj2,
+                                   (int32_t)(w_pos_false - (wj2 + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, k1_pos,
+                                         (int32_t)w_pos_k1pos);
+                        patch_j_at(ctx.buffer, wj_ka,
+                                   (int32_t)(w_pos_k1done -
+                                             (wj_ka + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, k2_pos,
+                                         (int32_t)w_pos_k2pos);
+                        patch_j_at(ctx.buffer, wj_kb,
+                                   (int32_t)(w_pos_k2done -
+                                             (wj_kb + 3u)));
+                        patch_bcc_reg_at(ctx.buffer, w_c1,
+                                         (int32_t)w_pos_true);
+                        patch_bcc_reg_at(ctx.buffer, w_bn,
+                                         (int32_t)w_pos_false);
+                        patch_bcc_reg_at(ctx.buffer, w_c2,
+                                         (int32_t)w_pos_true);
+                        patch_j_at(ctx.buffer, w_jf,
+                                   (int32_t)(w_pos_false -
+                                             (w_jf + 3u)));
+                        patch_j_at(ctx.buffer, w_je,
+                                   (int32_t)(w_pos_end - (w_je + 3u)));
+                    }
+                    if (!fw_resident)
+                        emit_s32i(&ctx, 2u, 1,
+                                  (uint16_t)(64 + fw_slot * 8));
+                    emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8));
+                    break;
+                }
 
                 void* helper = NULL;
                 switch (op) {
