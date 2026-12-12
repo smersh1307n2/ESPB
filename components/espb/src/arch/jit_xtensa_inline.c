@@ -4730,15 +4730,18 @@ static bool xtensa_ssa_native_spill_alu_exec(
     }
     if (divrem64) {
         /* The register-form I64 helpers take both operand pairs in
-         * a10-a13 and return the pair in a10:a11. The mixed path copies
-         * the operands from their resident registers and publishes the
-         * result pair straight to its location. Spilled operands must
-         * keep the Value[] staging (same barrier_save reasoning as
-         * div32imm). The result may be resident or spilled, but a swapped
-         * resident pair cannot be published without a third register.
-         * A copy cycle (one operand pair occupying a12/a13 while the
-         * other occupies a10/a11) needs a third register as well and
-         * keeps the staged path. */
+         * a10-a13 and return the pair in a10:a11. A spilled operand is
+         * loaded directly from its authoritative SSA frame slot:
+         * barrier_save never copies a spilled-home value into Value[]
+         * and barrier_reload never reads one back from Value[], so
+         * skipping stage-in strands no stale mirror. A resident operand
+         * is copied from its physical register, after any resident pair
+         * sitting in the other operand's load destination has been
+         * relocated. The result may be resident or spilled, but a
+         * swapped resident pair cannot be published without a third
+         * register. The both-resident cross cycle (one pair occupying
+         * a12/a13 while the other occupies a10/a11) still needs a third
+         * register and keeps the staged path. */
         const uint8_t *operand_map =
             &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                                      XTENSA_SSA_INSN_OPERAND_OFFSET];
@@ -4746,21 +4749,30 @@ static bool xtensa_ssa_native_spill_alu_exec(
             &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                                      XTENSA_SSA_INSN_RESULT_OFFSET];
         for (uint8_t oi = 0; oi < 2u; ++oi) {
-            if (map->ssa_insn_operand_spills[index][oi] !=
-                ESPB_XTENSA_SSA_NO_SPILL) return false;
-            if (operand_map[(size_t)oi * 2u] >= 16u ||
-                operand_map[(size_t)oi * 2u + 1u] >= 16u) return false;
+            if (map->ssa_insn_operand_spills[index][oi] ==
+                ESPB_XTENSA_SSA_NO_SPILL) {
+                if (operand_map[(size_t)oi * 2u] >= 16u ||
+                    operand_map[(size_t)oi * 2u + 1u] >= 16u) return false;
+            }
         }
         if (operand_map[0] == 11u && operand_map[1] == 10u) return false;
         if (operand_map[2] == 13u && operand_map[3] == 12u) return false;
         if (result_map[0] == 11u && result_map[1] == 10u) return false;
-        const bool op0_uses_cd =
-            operand_map[0] == 12u || operand_map[0] == 13u ||
-            operand_map[1] == 12u || operand_map[1] == 13u;
-        const bool op1_uses_ab =
-            operand_map[2] == 10u || operand_map[2] == 11u ||
-            operand_map[3] == 10u || operand_map[3] == 11u;
-        if (op0_uses_cd && op1_uses_ab) return false;
+        const bool op0_spilled =
+            map->ssa_insn_operand_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL;
+        const bool op1_spilled =
+            map->ssa_insn_operand_spills[index][1] !=
+            ESPB_XTENSA_SSA_NO_SPILL;
+        if (!op0_spilled && !op1_spilled) {
+            const bool op0_uses_cd =
+                operand_map[0] == 12u || operand_map[0] == 13u ||
+                operand_map[1] == 12u || operand_map[1] == 13u;
+            const bool op1_uses_ab =
+                operand_map[2] == 10u || operand_map[2] == 11u ||
+                operand_map[3] == 10u || operand_map[3] == 11u;
+            if (op0_uses_cd && op1_uses_ab) return false;
+        }
     }
     if (imm8_64) {
         /* The I64.IMM8 mixed path passes the operand pair in a10:a11 and
@@ -16467,13 +16479,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 /*
                  * Native execution at a spill instruction for the register
-                 * form helper class: both operand pairs are resident, so the
-                 * value-ABI helper receives them in a10-a13 directly and the
-                 * result pair publishes straight to its location plus the
-                 * Value[] mirror. Spilled operands keep the staged path
-                 * below: barrier_save skips spilled exact operands, so
-                 * skipping stage-in would leave a stale Value[] copy for a
-                 * live-through reload.
+                 * form helper class: each operand pair is either resident
+                 * (copied from its physical register) or spilled (loaded
+                 * directly from its authoritative SSA frame slot), so the
+                 * value-ABI helper receives them in a10-a13 without any
+                 * Value[] staging and the result pair publishes straight
+                 * to its location plus the Value[] mirror. A resident pair
+                 * sitting inside the other operand's load destination
+                 * relocates before that load; the both-resident cross
+                 * cycle keeps the staged path below.
                  */
                 if (xtensa_nospill_fastpath &&
                     (op == 0x32u || op == 0x33u || op == 0x34u ||
@@ -16482,6 +16496,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_current_spill) {
                     const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint16_t src1_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint16_t src2_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][1];
+                    const bool src1_spilled =
+                        src1_slot != ESPB_XTENSA_SSA_NO_SPILL;
+                    const bool src2_spilled =
+                        src2_slot != ESPB_XTENSA_SSA_NO_SPILL;
                     const uint8_t p1_lo = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 0u, false, rs1);
                     const uint8_t p1_hi = xtensa_ssa_operand_phys(
@@ -16490,8 +16512,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 1u, false, rs2);
                     const uint8_t p2_hi = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 1u, true, rs2);
-                    if (p1_lo < 16u && p1_hi < 16u &&
-                        p2_lo < 16u && p2_hi < 16u &&
+                    if ((src1_spilled || (p1_lo < 16u && p1_hi < 16u)) &&
+                        (src2_spilled || (p2_lo < 16u && p2_hi < 16u)) &&
                         xtensa_nospill_map->ssa_insn_operand_count[si] > 1u &&
                         xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
                         xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
@@ -16500,14 +16522,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
-                        xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
-                            ESPB_XTENSA_SSA_NO_SPILL &&
-                        xtensa_nospill_map->ssa_insn_operand_spills[si][1] ==
-                            ESPB_XTENSA_SSA_NO_SPILL &&
-                        !((p1_lo == 12u || p1_hi == 12u ||
-                           p1_lo == 13u || p1_hi == 13u) &&
-                          (p2_lo == 10u || p2_hi == 10u ||
-                           p2_lo == 11u || p2_hi == 11u))) {
+                        !(!src1_spilled && !src2_spilled &&
+                          ((p1_lo == 12u || p1_hi == 12u ||
+                            p1_lo == 13u || p1_hi == 13u) &&
+                           (p2_lo == 10u || p2_hi == 10u ||
+                            p2_lo == 11u || p2_hi == 11u)))) {
                         void* value_helper =
                             (op == 0x32u) ? (void*)jit_helper_mulu64 :
                             (op == 0x33u || op == 0x35u) ?
@@ -16517,19 +16536,46 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (op == 0x3Bu) ? (void*)jit_helper_shl64 :
                             (op == 0x3Cu) ? (void*)jit_helper_shr64 :
                                             (void*)jit_helper_ushr64;
-                        /* Two-pass parallel copy: the predicate rejects the
-                         * cycle where each pass would destroy an unread
-                         * source, so the pass that frees a10/a11 runs first
-                         * whenever operand 2 occupies them. */
-                        if (p2_lo == 10u || p2_hi == 10u ||
-                            p2_lo == 11u || p2_hi == 11u) {
+                        /* Copy order: a resident pair inside the other
+                         * operand's load destination relocates first, then
+                         * spilled pairs load from their slots, then the
+                         * remaining resident pairs copy. Slot loads clobber
+                         * only a10-a13, so earlier copies stay intact. */
+                        bool src1_placed = false;
+                        bool src2_placed = false;
+                        if (!src2_spilled &&
+                            (p2_lo == 10u || p2_lo == 11u ||
+                             p2_hi == 10u || p2_hi == 11u)) {
                             if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
                             if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
+                            src2_placed = true;
+                        }
+                        if (!src1_spilled &&
+                            (p1_lo == 12u || p1_lo == 13u ||
+                             p1_hi == 12u || p1_hi == 13u)) {
                             if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
                             if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
-                        } else {
+                            src1_placed = true;
+                        }
+                        if (src1_spilled) {
+                            emit_l32i(&ctx, 10, 1,
+                                      (uint16_t)(64 + src1_slot * 8));
+                            emit_l32i(&ctx, 11, 1,
+                                      (uint16_t)(64 + src1_slot * 8 + 4));
+                            src1_placed = true;
+                        }
+                        if (src2_spilled) {
+                            emit_l32i(&ctx, 12, 1,
+                                      (uint16_t)(64 + src2_slot * 8));
+                            emit_l32i(&ctx, 13, 1,
+                                      (uint16_t)(64 + src2_slot * 8 + 4));
+                            src2_placed = true;
+                        }
+                        if (!src1_placed) {
                             if (p1_lo != 10u) emit_mov_n(&ctx, 10, p1_lo);
                             if (p1_hi != 11u) emit_mov_n(&ctx, 11, p1_hi);
+                        }
+                        if (!src2_placed) {
                             if (p2_lo != 12u) emit_mov_n(&ctx, 12, p2_lo);
                             if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
                         }
