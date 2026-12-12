@@ -25,7 +25,7 @@
 
 // General Xtensa JIT debug logging (for verbose build-time logs).
 #ifndef ESPB_JIT_DEBUG
-#define ESPB_JIT_DEBUG 0
+#define ESPB_JIT_DEBUG 1
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
@@ -6362,14 +6362,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     scratch->intervals[input].width = 64u;
                     const uint8_t result_reg = scratch->value_reg[phi->result];
                     const uint8_t input_reg = scratch->value_reg[input];
-                    if (result_reg >= 8u || input_reg >= 8u) {
-                        ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u input=%u result_reg=%u input_reg=%u reason=high_reg_no_high_clear",
-                                 (unsigned)func_idx, (unsigned)p,
-                                 (unsigned)phi->result, (unsigned)input,
-                                 (unsigned)result_reg, (unsigned)input_reg);
-                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4312u | p);
-                        return false;
-                    }
                     map->high_clear_mask |=
                         (UINT64_C(1) << result_reg) | (UINT64_C(1) << input_reg);
                     ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u input=%u widened=64 reg=%u",
@@ -8263,20 +8255,6 @@ static bool xtensa_try_ssa_allocate_map(
                 if (input >= value_count) { ready = false; break; }
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
-                /*
-                 * Zero-extension after every I32 definition of this register
-                 * requires a hi-clear emission in every I32 lowering site.
-                 * Register-only call ABI and high-register clear paths are
-                 * not proven yet: keep mixed-width PHIs on bytecode
-                 * registers >= 8 out of the native map until the generated
-                 * code for this contract is verified end to end.
-                 */
-                if (reg >= 8u) {
-                    ESP_LOGI(TAG, "[SSA-PHI-REJECT] Xtensa func=%u phi=%u reg=%u reason=i32_input_requires_low_vreg",
-                             (unsigned)func_idx, (unsigned)p, (unsigned)reg);
-                    ready = false;
-                    break;
-                }
                 /*
                  * An I32 predecessor entering an I64 PHI must contribute a
                  * zero-extended pair. Force the bytecode register's high half
