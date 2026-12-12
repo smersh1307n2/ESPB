@@ -16581,6 +16581,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_load_u32_to_a8(&ctx, &litpool,
                             (uint32_t)(uintptr_t)value_helper);
+                        if (src1_spilled || src2_spilled) {
+                            ESP_LOGI(TAG, "[SSA-I64HELPER-SPILL-OP] bc=%u op=0x%02x s1=%u s2=%u",
+                                     (unsigned)last_off, (unsigned)op,
+                                     src1_spilled ? (unsigned)src1_slot :
+                                                    0xFFFFu,
+                                     src2_spilled ? (unsigned)src2_slot :
+                                                    0xFFFFu);
+                        }
                         emit_callx8_a8(&ctx);
                         emit_l32i(&ctx, 6, 1, 36);
                         const uint16_t dst_slot =
@@ -16611,6 +16619,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                         emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                         break;
+                    } else {
+                        ESP_LOGI(TAG, "[SSA-I64HELPER-STAGED] bc=%u op=0x%02x rd=%u s1=%u s2=%u p1=%u/%u p2=%u/%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd,
+                                 src1_spilled ? (unsigned)src1_slot : 0xFFFFu,
+                                 src2_spilled ? (unsigned)src2_slot : 0xFFFFu,
+                                 (unsigned)p1_lo, (unsigned)p1_hi,
+                                 (unsigned)p2_lo, (unsigned)p2_hi);
                     }
                 }
 
