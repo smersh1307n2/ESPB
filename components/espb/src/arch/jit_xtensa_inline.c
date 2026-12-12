@@ -4245,6 +4245,44 @@ static bool xtensa_ssa_native_spill_alu_exec(
         }
         return true;
     }
+    const bool addsub64imm = op == 0x50u || op == 0x51u;
+    if (addsub64imm) {
+        /* The inline ADD/SUB.I64.IMM8 lowering computes both halves from
+         * the resident operand pair with plain RRR ADD/SUB (any destination
+         * register) and the carry/borrow branch, then publishes the result
+         * to its spill slot or physical registers plus the Value[] mirror.
+         * It clobbers only a2 plus the reserved a8/a9, so it needs no call
+         * window and no barrier round trip. The operand pair must be
+         * resident (same barrier_save reasoning as div32imm); the result
+         * may be resident or spilled, but the sequential low-then-high
+         * computation rejects a result low register equal to the operand
+         * high register. */
+        if (insn_offset + 4u > body->code_size) return false;
+        const uint8_t index = map->ssa_current_index;
+        if (map->ssa_insn_operand_count[index] < 1u ||
+            map->ssa_insn_result_count[index] < 1u) return false;
+        if (map->ssa_insn_operand_regs[index][0] !=
+            body->code[insn_offset + 2u]) return false;
+        if (map->ssa_insn_result_regs[index][0] !=
+            body->code[insn_offset + 1u]) return false;
+        if (map->ssa_insn_operand_widths[index][0] != 64u ||
+            map->ssa_insn_result_widths[index][0] != 64u) return false;
+        if (map->ssa_insn_operand_spills[index][0] !=
+            ESPB_XTENSA_SSA_NO_SPILL) return false;
+        const uint8_t *operand_map =
+            &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                     XTENSA_SSA_INSN_OPERAND_OFFSET];
+        if (operand_map[0] >= 16u || operand_map[1] >= 16u) return false;
+        if (map->ssa_insn_result_spills[index][0] ==
+            ESPB_XTENSA_SSA_NO_SPILL) {
+            const uint8_t *result_map =
+                &map->ssa_insn_phys_maps[(size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
+                                         XTENSA_SSA_INSN_RESULT_OFFSET];
+            if (result_map[0] >= 16u || result_map[1] >= 16u) return false;
+            if (result_map[0] == operand_map[1]) return false;
+        }
+        return true;
+    }
     if (!triadic && !unary && !imm_single && !triadic64 && !unary64 &&
         !carry64 && !cmp32 && !div32imm && !divrem64 && !imm8_64) return false;
     const size_t operand_count = (triadic64 || carry64 || cmp32 || divrem64)
@@ -14464,6 +14502,78 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 /*
+                 * Native execution at a spill instruction for SUB.I64.IMM8:
+                 * the inline borrow chain computes both halves from the
+                 * resident operand pair and publishes the result straight
+                 * to its spill slot or physical registers plus the Value[]
+                 * mirror, so both staging sides and the v_regs-ABI helper
+                 * call are skipped. It clobbers only a2 plus the reserved
+                 * a8/a9, so no call window is entered. The predicate
+                 * verified the map shape; any mismatch here is a defect.
+                 */
+                if (xtensa_nospill_fastpath && op == 0x51u &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const int8_t imm = (int8_t)imm_u8;
+                    const uint8_t ps_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t ps_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, true, r1);
+                    const uint16_t dst_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                    uint8_t t_lo = 8u;
+                    uint8_t t_hi = 9u;
+                    if (dst_slot == ESPB_XTENSA_SSA_NO_SPILL) {
+                        t_lo = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        t_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                    }
+                    if (ps_lo >= 16u || ps_hi >= 16u || t_lo >= 16u ||
+                        t_hi >= 16u || t_lo == ps_hi) {
+                        ESP_LOGE(TAG, "SSA-ADDSUB64IMM-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u t=%u/%u ps=%u/%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)dst_slot,
+                                 (unsigned)t_lo, (unsigned)t_hi,
+                                 (unsigned)ps_lo, (unsigned)ps_hi);
+                        ctx.error = true;
+                        break;
+                    }
+                    emit_mov_n(&ctx, 2, ps_lo);                 // preserve old low word
+                    emit_movi(&ctx, 8, (int16_t)imm);           // sign-extended immediate
+                    emit_movi_n(&ctx, 9, (imm < 0) ? -1 : 0);   // high-word sign extension
+                    emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((t_lo << 4) | ps_lo));
+                    emit_u8(&ctx, 0xC0);                         // low = source - immediate
+                    emit_u8(&ctx, (uint8_t)((9u << 4) | 0x00u));
+                    emit_u8(&ctx, (uint8_t)((t_hi << 4) | ps_hi));
+                    emit_u8(&ctx, 0xC0);                         // high -= sign extension
+                    const uint32_t no_borrow = emit_bgeu_placeholder(&ctx, 2, 8);
+                    emit_addi(&ctx, t_hi, t_hi, -1);
+                    const uint32_t done = no_borrow + 6u;
+                    if (ctx.offset != done) {
+                        ESP_LOGE(TAG, "SUB.I64 spill borrow emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_borrow, (unsigned)ctx.offset,
+                                 (unsigned)done);
+                        ctx.error = true;
+                        break;
+                    }
+                    emit_flush_words(&ctx);
+                    patch_bgeu_at(ctx.buffer, no_borrow, (int32_t)done);
+                    if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        emit_s32i(&ctx, t_lo, 1,
+                                  (uint16_t)(64 + dst_slot * 8));
+                        emit_s32i(&ctx, t_hi, 1,
+                                  (uint16_t)(64 + dst_slot * 8 + 4));
+                    }
+                    emit_s32i(&ctx, t_lo, 6, (uint16_t)(rd * 8));
+                    emit_s32i(&ctx, t_hi, 6, (uint16_t)(rd * 8 + 4));
+                    break;
+                }
+
+                /*
                  * Native execution at a spill instruction for the I64 IMM8
                  * helper class (0x52-0x56): the value-ABI helper receives
                  * the resident operand pair in a10:a11 and the raw imm8 in
@@ -15686,6 +15796,71 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bgeu_at(ctx.buffer, no_carry, (int32_t)done);
                         break;
                     }
+                }
+
+                /*
+                 * Native execution at a spill instruction for ADD.I64.IMM8:
+                 * the inline carry chain computes both halves from the
+                 * resident operand pair (ADDI handles the full imm8 range
+                 * on arbitrary registers) and publishes the result straight
+                 * to its spill slot or physical registers plus the Value[]
+                 * mirror, so the Value[] staging round trip is skipped. It
+                 * clobbers only a2 plus the reserved a8/a9. The predicate
+                 * verified the map shape; any mismatch here is a defect.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_spill &&
+                    xtensa_ssa_native_spill_exec) {
+                    const uint8_t si = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t ps_lo = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, false, r1);
+                    const uint8_t ps_hi = xtensa_ssa_operand_phys(
+                        xtensa_nospill_map, 0u, true, r1);
+                    const uint16_t dst_slot =
+                        xtensa_nospill_map->ssa_insn_result_spills[si][0];
+                    uint8_t t_lo = 8u;
+                    uint8_t t_hi = 9u;
+                    if (dst_slot == ESPB_XTENSA_SSA_NO_SPILL) {
+                        t_lo = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        t_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                    }
+                    if (ps_lo >= 16u || ps_hi >= 16u || t_lo >= 16u ||
+                        t_hi >= 16u || t_lo == ps_hi) {
+                        ESP_LOGE(TAG, "SSA-ADDSUB64IMM-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u t=%u/%u ps=%u/%u",
+                                 (unsigned)last_off, (unsigned)op,
+                                 (unsigned)rd, (unsigned)dst_slot,
+                                 (unsigned)t_lo, (unsigned)t_hi,
+                                 (unsigned)ps_lo, (unsigned)ps_hi);
+                        ctx.error = true;
+                        break;
+                    }
+                    emit_mov_n(&ctx, 2, ps_lo);                 // preserve old low word
+                    emit_addi(&ctx, t_lo, ps_lo, imm8);         // low = source + imm8
+                    emit_addi(&ctx, t_hi, ps_hi, (imm8 < 0) ? -1 : 0); // high += sign extension
+                    const uint32_t no_carry = emit_bgeu_placeholder(&ctx, t_lo, 2);
+                    emit_addi(&ctx, t_hi, t_hi, 1);
+                    const uint32_t done = no_carry + 6u;
+                    if (ctx.offset != done) {
+                        ESP_LOGE(TAG, "ADD.I64 spill carry emission mismatch branch=%u offset=%u expected=%u",
+                                 (unsigned)no_carry, (unsigned)ctx.offset,
+                                 (unsigned)done);
+                        ctx.error = true;
+                        break;
+                    }
+                    emit_flush_words(&ctx);
+                    patch_bgeu_at(ctx.buffer, no_carry, (int32_t)done);
+                    if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        emit_s32i(&ctx, t_lo, 1,
+                                  (uint16_t)(64 + dst_slot * 8));
+                        emit_s32i(&ctx, t_hi, 1,
+                                  (uint16_t)(64 + dst_slot * 8 + 4));
+                    }
+                    emit_s32i(&ctx, t_lo, 6, (uint16_t)(rd * 8));
+                    emit_s32i(&ctx, t_hi, 6, (uint16_t)(rd * 8 + 4));
+                    break;
                 }
 
                 uint16_t r1_off = (uint16_t)(r1 * 8);
