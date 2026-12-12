@@ -25,7 +25,7 @@
 
 // General Xtensa JIT debug logging (for verbose build-time logs).
 #ifndef ESPB_JIT_DEBUG
-#define ESPB_JIT_DEBUG 1
+#define ESPB_JIT_DEBUG 0
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
@@ -18439,6 +18439,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t br = emit_bcc_reg_placeholder(&ctx, 0x9, p1, p2); /* bne -> done */
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
                     } else {
                         const uint32_t br_true = emit_bcc_reg_placeholder(&ctx, 0x1, p1, p2); /* beq -> true */
@@ -18447,6 +18448,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t true_pos = (uint32_t)ctx.offset;
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
                         patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
                     }
@@ -18631,6 +18633,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t br = emit_bcc_reg_placeholder(&ctx, false_cond, lhs, rhs);
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, br, (int32_t)done);
                     } else {
                         const uint8_t true_cond = (uint8_t)(false_cond ^ 0x8u);
@@ -18640,6 +18643,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t true_pos = (uint32_t)ctx.offset;
                         emit_movi_n(&ctx, pd, 1);
                         const uint32_t done = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, br_true, (int32_t)true_pos);
                         patch_j_at(ctx.buffer, j_done, (int32_t)(done - (j_done + 3u)));
                     }
@@ -19600,6 +19604,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, (op == 0xCA) ? 0x1u : 0x9u, scratch_lo, scratch_hi);
                         emit_movi_n(&ctx, pd, 0);
                         const uint32_t done = (uint32_t)ctx.offset;
+                        emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, is_result_true, (int32_t)done);
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
@@ -22931,6 +22936,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     // Patch forward branch fixups
+    emit_flush_words(&ctx);
     for (uint32_t i = 0; i < fixup_count && !ctx.error; i++) {
         uint32_t tgt_bc = fixups[i].target_bc_off;
         uint32_t j_pos = fixups[i].j_pos_native;
