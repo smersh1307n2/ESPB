@@ -17985,31 +17985,26 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x30);
                         emit_or(&ctx, 9u, 9u, 8u);
                         emit_movi_n(&ctx, 8u, 0);
-                        const uint32_t w_eqbr = emit_bcc_reg_placeholder(
-                            &ctx, inv ? 0x9u : 0x1u, 9u, 8u);
-                        const uint32_t w_pos_true = (uint32_t)ctx.offset;
-                        emit_movi_n(&ctx, pd, 1);
-                        const uint32_t w_jend = emit_j_placeholder(&ctx);
-                        const uint32_t w_pos_false = (uint32_t)ctx.offset;
                         emit_movi_n(&ctx, pd, 0);
-                        const uint32_t w_pos_end = (uint32_t)ctx.offset;
+                        const uint32_t w_eqbr = emit_bcc_reg_placeholder(
+                            &ctx, inv ? 0x1u : 0x9u, 9u, 8u);
+                        emit_movi_n(&ctx, pd, 1);
+                        const uint32_t w_eq_done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
                         patch_bcc_reg_at(ctx.buffer, w1_fin,
                                          (int32_t)w_pos_aok);
                         patch_bcc_reg_at(ctx.buffer, w1_inf,
                                          (int32_t)w_pos_aok);
                         patch_j_at(ctx.buffer, wj1,
-                                   (int32_t)(w_pos_false - (wj1 + 3u)));
+                                   (int32_t)(w_eq_done - (wj1 + 3u)));
                         patch_bcc_reg_at(ctx.buffer, w2_fin,
                                          (int32_t)w_pos_bok);
                         patch_bcc_reg_at(ctx.buffer, w2_inf,
                                          (int32_t)w_pos_bok);
                         patch_j_at(ctx.buffer, wj2,
-                                   (int32_t)(w_pos_false - (wj2 + 3u)));
+                                   (int32_t)(w_eq_done - (wj2 + 3u)));
                         patch_bcc_reg_at(ctx.buffer, w_eqbr,
-                                         (int32_t)w_pos_true);
-                        patch_j_at(ctx.buffer, w_jend,
-                                   (int32_t)(w_pos_end - (w_jend + 3u)));
+                                         (int32_t)w_eq_done);
                     } else {
                         /* Ordered: sign-key transform in place (the
                            operand pairs are dead), then the unsigned
