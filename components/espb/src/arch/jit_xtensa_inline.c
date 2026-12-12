@@ -114,22 +114,29 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
 #endif
 
 #if ESPB_JIT_DEBUG
+static volatile uint32_t s_jit_probe_slots[8];
 static volatile uint32_t s_jit_rt_trace_count;
+static volatile uint32_t s_jit_rt_trace_tag_count[64];
 __attribute__((noinline))
 static void jit_xtensa_rt_trace(uint32_t tag, uint32_t va, uint32_t vb, uint32_t vc)
 {
     uint32_t n = ++s_jit_rt_trace_count;
-    if (n <= 8u) {
+    uint32_t tn = 0u;
+    if (tag < 64u) tn = ++s_jit_rt_trace_tag_count[tag];
+    if (n <= 64u && tn <= 6u) {
         Value *vr = espb_jit_get_active_vregs();
         uint32_t v0 = vr ? (uint32_t)V_I32(vr[0]) : 0u;
         uint32_t v1 = vr ? (uint32_t)V_I32(vr[1]) : 0u;
         uint32_t v2 = vr ? (uint32_t)V_I32(vr[2]) : 0u;
         uint32_t v3 = vr ? (uint32_t)V_I32(vr[3]) : 0u;
         uint32_t v8 = vr ? (uint32_t)V_I32(vr[8]) : 0u;
-        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u",
+        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u P=%u,%u,%u,%u,%u,%u",
                  (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc,
                  (unsigned)v0, (unsigned)v1, (unsigned)v2, (unsigned)v3,
-                 (unsigned)v8);
+                 (unsigned)v8,
+                 (unsigned)s_jit_probe_slots[0], (unsigned)s_jit_probe_slots[1],
+                 (unsigned)s_jit_probe_slots[2], (unsigned)s_jit_probe_slots[3],
+                 (unsigned)s_jit_probe_slots[4], (unsigned)s_jit_probe_slots[5]);
     }
 }
 #endif
@@ -3494,6 +3501,10 @@ static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, voi
     if (ctx->error) {
         /* Fallback: indirect callx8 uses the same reserved outgoing area. */
         ctx->error = false;
+        if (!pool) {
+            ctx->error = true;
+            return;
+        }
         emit_load_u32_to_a8(ctx, pool, (uint32_t)(uintptr_t)helper_func);
         emit_callx8_a8(ctx);
     }
@@ -12238,6 +12249,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         // NOTE: Alignment disabled for performance. Xtensa can execute unaligned 2/3-byte instructions.
         // emit_align4_with_nops(&ctx);
         // Update current_bc_off for potential bc_to_native update after literal pool
+#if ESPB_JIT_DEBUG
+        {
+            uint8_t dbg_slot = 0xFFu;
+            if (last_off == 0u && op == 0x12u) dbg_slot = 0u;
+            else if (last_off == 3u && op == 0x12u) dbg_slot = 1u;
+            else if (last_off == 6u && op == 18u) dbg_slot = 2u;
+            else if (last_off == 12u && op == 0x2Au) dbg_slot = 3u;
+            else if (last_off == 16u && op == 18u) dbg_slot = 4u;
+            else if (last_off == 22u && op == 0xC0u) dbg_slot = 5u;
+            if (dbg_slot != 0xFFu) {
+                emit_load_u32_to_reg(&ctx, &litpool, 2,
+                    (uint32_t)(uintptr_t)&s_jit_probe_slots[dbg_slot]);
+                emit_s32i(&ctx, 3, 2, 0);
+            }
+        }
+#endif
         ctx.current_bc_off = last_off;
         if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
             bc_to_native[last_off] = (uint32_t)ctx.offset;
