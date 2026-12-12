@@ -12981,6 +12981,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        /*
+                         * Barrier reload masks restore bytecode registers from
+                         * Value[], so a native exact-location write that skips
+                         * Value[] lets a later reload resurrect a stale value.
+                         */
+                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         break;
                     }
                     if (ldc_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -13058,6 +13064,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ldc64_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, pd_lo, lo);
                         emit_load_imm32(&ctx, &litpool, pd_hi, hi);
+                        emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
+                        emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
                         break;
                     }
                     if (ldc64_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -13161,6 +13169,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             } else {
                                 emit_movi_n(&ctx, pd_hi, 0);
                             }
+                        }
+                        /*
+                         * Barrier reload masks restore bytecode registers from
+                         * Value[], so the native exact-location result must keep
+                         * the Value[] view coherent (04_calls guard regression).
+                         */
+                        emit_s32i(&ctx, pd_lo, 6, (uint16_t)(rd * 8u));
+                        if (copy_hi) {
+                            emit_s32i(&ctx, pd_hi, 6, (uint16_t)(rd * 8u + 4u));
                         }
 #if ESPB_JIT_DEBUG
                         if (last_off == 0u && rd == 8u && pd_lo < 16u &&
