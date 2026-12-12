@@ -4189,7 +4189,8 @@ static bool xtensa_ssa_native_spill_alu_exec(
         op == 0x35u || op == 0x37u || op == 0x3Bu || op == 0x3Cu ||
         op == 0x3Du;
     const bool imm8_64 = op >= 0x52u && op <= 0x56u;
-    const bool select = op == 0xBEu || op == 0xBFu;
+    const bool select = op == 0xBEu || op == 0xBFu ||
+        op == 0xD4u || op == 0xD5u;
     if (select) {
         /* The mixed SELECT lowering copies the selected arm into the
          * result's location with the same branchy, alias-safe shape as
@@ -4197,7 +4198,9 @@ static bool xtensa_ssa_native_spill_alu_exec(
          * resident physical registers (spilled operands must keep the
          * Value[] staging, same barrier_save reasoning as div32imm) and
          * publishes the result to its spill slot or physical registers
-         * plus the Value[] mirror. 0xD6 keeps the helper path: the
+         * plus the Value[] mirror. FLOAT arms are raw bit patterns in the
+         * same general-purpose registers as integer arms, so 0xD4/0xD5
+         * share the 0xBE/0xBF shape. 0xD6 keeps the helper path: the
          * decoder records 32-bit arms while the correct result is a full
          * Value slot copy, so the register-only lowering cannot express
          * it without extra metadata. */
@@ -4213,7 +4216,8 @@ static bool xtensa_ssa_native_spill_alu_exec(
                 body->code[insn_offset + 4u]) return false;
         if (map->ssa_insn_result_regs[index][0] !=
             body->code[insn_offset + 1u]) return false;
-        const uint8_t arm_width = (op == 0xBFu) ? 64u : 32u;
+        const uint8_t arm_width =
+            (op == 0xBFu || op == 0xD5u) ? 64u : 32u;
         if (map->ssa_insn_operand_widths[index][0] != 32u ||
             map->ssa_insn_operand_widths[index][1] != arm_width ||
             map->ssa_insn_operand_widths[index][2] != arm_width) return false;
@@ -4228,13 +4232,14 @@ static bool xtensa_ssa_native_spill_alu_exec(
             if (map->ssa_insn_operand_spills[index][oi] !=
                 ESPB_XTENSA_SSA_NO_SPILL) return false;
             if (operand_map[(size_t)oi * 2u] >= 16u) return false;
-            if (op == 0xBFu && operand_map[(size_t)oi * 2u + 1u] >= 16u)
-                return false;
+            if (op == 0xBFu || op == 0xD5u)
+                if (operand_map[(size_t)oi * 2u + 1u] >= 16u)
+                    return false;
         }
         if (map->ssa_insn_result_spills[index][0] ==
             ESPB_XTENSA_SSA_NO_SPILL) {
             if (result_map[0] >= 16u) return false;
-            if (op == 0xBFu) {
+            if (op == 0xBFu || op == 0xD5u) {
                 /* The within-arm copy is sequential (low word first): a
                  * result low register equal to an arm high register would
                  * clobber that source half before it is read. */
@@ -9055,11 +9060,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0xBE: /* SELECT.I32 */
             case 0xBF: /* SELECT.I64 */
+            case 0xD4: /* SELECT.F32 */
+            case 0xD5: /* SELECT.F64 */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) ||
                     !XNS_VALID_REG(pc[2]) || !XNS_VALID_REG(pc[3])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2; {
                     const uint8_t rf = *pc++; in->decoded.operand_reg[2] = rf; in->decoded.operand_count = 3;
-                    const uint8_t value_width = (op == 0xBF) ? 64u : 32u;
+                    const uint8_t value_width =
+                        (op == 0xBF || op == 0xD5) ? 64u : 32u;
                     in->decoded.operand_width[0] = 32u;
                     in->decoded.operand_width[1] = value_width;
                     in->decoded.operand_width[2] = value_width;
@@ -9700,7 +9708,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0x40u && op <= 0x42u) ||
             (op >= 0x47u && op <= 0x4Bu) ||
             op == 0x50u || op == 0x51u || op == 0x58u ||
-            (op >= 0xBEu && op <= 0xBFu) ||
+            (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             op == 0x1Cu) {
             /* The compatibility bridge uses a8/a9 for Value[] operands. */
@@ -9814,7 +9822,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0x40u && op <= 0x42u) ||
             (op >= 0x47u && op <= 0x4Bu) ||
             op == 0x50u || op == 0x51u || op == 0x58u ||
-            (op >= 0xBEu && op <= 0xBFu) ||
+            (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
             (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
             op == 0x1Cu) {
             /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
@@ -17640,23 +17648,27 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 /*
                  * Native execution at a spill instruction for SELECT.I32
-                 * (0xBE) and SELECT.I64 (0xBF): the branchy lowering reads
+                 * (0xBE), SELECT.I64 (0xBF), SELECT.F32 (0xD4) and
+                 * SELECT.F64 (0xD5): the branchy lowering reads
                  * the condition and both arms from their resident physical
                  * registers and publishes the selected arm straight to the
                  * result's spill slot or physical registers plus the Value[]
                  * mirror, so both staging sides are skipped. The predicate
                  * verified the map shape; any mismatch here is a defect.
-                 * The generic post-block zeroes the Value[] high word and
-                 * the result high register of 32-bit results, so 0xBE only
-                 * mirrors the low word.
+                 * FLOAT arms are raw bit patterns in the same
+                 * general-purpose registers as integer arms, so 0xD4/0xD5
+                 * share the 0xBE/0xBF shape. The generic post-block zeroes
+                 * the Value[] high word and the result high register of
+                 * 32-bit results, so 0xBE/0xD4 only mirror the low word.
                  */
                 if (xtensa_nospill_fastpath &&
-                    (op == 0xBEu || op == 0xBFu) &&
+                    (op == 0xBEu || op == 0xBFu ||
+                     op == 0xD4u || op == 0xD5u) &&
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_current_spill &&
                     xtensa_ssa_native_spill_exec) {
                     const uint8_t sel_si = xtensa_nospill_map->ssa_current_index;
-                    const bool sel_wide = (op == 0xBFu);
+                    const bool sel_wide = (op == 0xBFu || op == 0xD5u);
                     const uint8_t sel_pc_lo = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 0u, false, r_cond);
                     const uint8_t sel_pt_lo = xtensa_ssa_operand_phys(
