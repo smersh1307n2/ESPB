@@ -32,7 +32,7 @@
    the whole-function dump fired for its first instruction, so it stays off
    until the printf is reworked; the rest of ESPB_JIT_DEBUG stays on. */
 #ifndef ESPB_JIT_DEBUG_SSA_INSN
-#define ESPB_JIT_DEBUG_SSA_INSN 0
+#define ESPB_JIT_DEBUG_SSA_INSN 1
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
@@ -11641,39 +11641,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ssa_barrier_save != 0u;
 #if ESPB_JIT_DEBUG_SSA_INSN
             {
-                /* One compact line per instruction: per-vreg physical
-                   locations (lo/hi), spill state, and barrier masks. */
-                char dbg_lo[65], dbg_hi[65];
-                uint8_t dbg_n = (uint8_t)(body->header.max_reg_used + 1u);
-                if (dbg_n > 64u) dbg_n = 64u;
-                for (uint8_t vr = 0; vr < dbg_n; ++vr) {
-                    const uint8_t pl = xtensa_nospill_map->phys_lo[vr];
-                    const uint8_t ph = xtensa_nospill_map->phys_hi[vr];
-                    dbg_lo[vr] = (char)(pl == ESPB_XTENSA_SSA_NO_PHYS ? '.' :
-                                        pl < 10u ? (char)('0' + pl) :
-                                                   (char)('a' + pl - 10u));
-                    dbg_hi[vr] = (char)(ph == ESPB_XTENSA_SSA_NO_PHYS ? '.' :
-                                        ph < 10u ? (char)('0' + ph) :
-                                                   (char)('a' + ph - 10u));
-                }
-                dbg_lo[dbg_n] = '\0';
-                dbg_hi[dbg_n] = '\0';
-                ESP_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u save=%08x%08x rel=%08x%08x o=%u,%u,%u r=%u,%u lo=%s hi=%s",
+                /* Compact per-instruction line: spill/bridge state, barrier
+                   masks, exact operand/result locations. Kept free of large
+                   stack buffers after the earlier _vfprintf_r crash. */
+                ESP_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u bridge=%u save=%llx rel=%llx o=%u:%u/%u/%u r=%u:%u/%u/%u",
                          (unsigned)found_ssa_index, (unsigned)last_off,
                          (unsigned)body->code[last_off],
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
-                         (unsigned)(uint32_t)(ssa_barrier_save >> 32),
-                         (unsigned)(uint32_t)ssa_barrier_save,
-                         (unsigned)(uint32_t)(ssa_barrier_reload >> 32),
-                         (unsigned)(uint32_t)ssa_barrier_reload,
+                         (unsigned)(xtensa_nospill_map->ssa_insn_bridge[
+                             found_ssa_index]),
+                         (unsigned long long)ssa_barrier_save,
+                         (unsigned long long)ssa_barrier_reload,
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index],
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][2],
+                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
+                             (size_t)found_ssa_index *
+                             XTENSA_SSA_INSN_MAP_STRIDE +
+                             XTENSA_SSA_INSN_OPERAND_OFFSET],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[found_ssa_index][0],
                          (unsigned)xtensa_nospill_map->ssa_insn_result_count[found_ssa_index],
                          (unsigned)xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][1],
-                         dbg_lo, dbg_hi);
+                         (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[
+                             (size_t)found_ssa_index *
+                             XTENSA_SSA_INSN_MAP_STRIDE +
+                             XTENSA_SSA_INSN_RESULT_OFFSET],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_spills[found_ssa_index][0]);
             }
 #endif
         }
