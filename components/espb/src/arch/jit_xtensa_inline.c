@@ -3305,12 +3305,23 @@ static void patch_call8_at(uint8_t* buf, uint32_t pos, int32_t delta_bytes) {
     store_u8_exec(buf, pos + 2, (uint8_t)((instr >> 16) & 0xFFu));
 }
 
+/* Direct CALL8 displacements must survive a post-emission buffer move:
+ * the shrink realloc can relocate the code block, and the repatch range
+ * check runs against the final address. Only record direct calls that
+ * keep a full 128KB safety margin below the CALL8 window; everything
+ * closer to the limit falls back to an indirect CALLX8 at emission. */
+#define XTENSA_CALL8_SAFE_MIN_WORDS (-98304LL)
+#define XTENSA_CALL8_SAFE_MAX_WORDS (98303LL)
+
 static void emit_call8_rel(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t target_abs) {
     /* CALL8 displacement is signed 18-bit words from PC+4. */
     const int64_t delta = (int64_t)target_abs - ((int64_t)pc_abs + 4);
     if ((delta & 3) != 0) { ctx->error = true; return; }
     const int64_t words = delta / 4;
-    if (words < -131072LL || words > 131071LL) { ctx->error = true; return; }
+    if (words < XTENSA_CALL8_SAFE_MIN_WORDS || words > XTENSA_CALL8_SAFE_MAX_WORDS) {
+        ctx->error = true;
+        return;
+    }
     record_call_fixup(ctx, ctx->offset, target_abs);
     if (ctx->error) return;
     emit_call8(ctx, (int32_t)delta);
@@ -3341,7 +3352,8 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
         const uintptr_t aligned_pc = (uintptr_t)(ctx->buffer + ctx->offset + pad);
         const int64_t delta = (int64_t)target - ((int64_t)aligned_pc + 4);
         const int64_t words = delta / 4;
-        if ((delta & 3) == 0 && words >= -131072LL && words <= 131071LL) {
+        if ((delta & 3) == 0 && words >= XTENSA_CALL8_SAFE_MIN_WORDS &&
+            words <= XTENSA_CALL8_SAFE_MAX_WORDS) {
             if (pad) emit_align4_with_nops(ctx);
             const uintptr_t call_pc = (uintptr_t)(ctx->buffer + ctx->offset);
             emit_call8_rel(ctx, call_pc, target);
@@ -19319,32 +19331,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Shrink-to-fit: release unused EXEC heap to avoid fragmentation.
     // Keep alignment to 4 bytes for safety.
-    // Direct CALL8 helper branches recorded their displacements against the
-    // emission-time buffer address, where emit_call8_rel verified the CALL8
-    // range. espb_exec_realloc may MOVE the code buffer, and a moved buffer
-    // can push a recorded call outside the +-512KB window, which fails the
-    // whole compile in the repatch below. Copy the code into a fresh block
-    // instead and keep the original whenever the new address would break a
-    // recorded call range.
     size_t used_size = (ctx.offset + 3u) & ~3u;
     if (used_size > 0 && used_size < ctx.capacity) {
-        uint8_t *shrunk = (uint8_t*)espb_exec_alloc(used_size);
-        bool shrink_ok = shrunk != NULL;
-        for (uint32_t i = 0; shrink_ok && i < ctx.call_fixup_count; ++i) {
-            const uintptr_t call_pc = (uintptr_t)shrunk + ctx.call_fixups[i].pos;
-            const int64_t delta = (int64_t)ctx.call_fixups[i].target - ((int64_t)call_pc + 4);
-            if ((delta & 3) != 0 || delta < -524288LL || delta > 524284LL)
-                shrink_ok = false;
-        }
-        if (shrink_ok) {
-            memcpy(shrunk, buffer, used_size);
-            espb_exec_free(buffer);
+        uint8_t *shrunk = (uint8_t*)espb_exec_realloc(buffer, used_size);
+        if (shrunk) {
             buffer = shrunk;
             ctx.buffer = shrunk;
             ctx.capacity = used_size;
-        } else if (shrunk) {
-            espb_exec_free(shrunk);
-            ESP_LOGD(TAG, "Shrink rejected: CALL8 range, keeping buffer (used=%zu, cap=%zu)", used_size, ctx.capacity);
         } else {
             ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
         }
