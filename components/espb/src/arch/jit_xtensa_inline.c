@@ -6084,17 +6084,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     /*
-     * Keep only simple natural loops on the native path for now. The current
-     * bytecode emitter can preserve the single compact loop-carried PHI used
-     * by iterative kernels, but complex loop bodies (multiple backedges or
-     * more than three blocks in a natural loop) need edge-specific PHI moves.
-     * Route only those complex CFGs to the compatibility allocator; this keeps
-     * small native-register loops such as Fibonacci eligible.
+     * Keep only single-backedge natural loops on the native path for now.
+     * PHI families are coalesced into one no-copy location group, so every
+     * version of a loop-carried bytecode register keeps the same physical
+     * location across the header and the backedge and no edge-specific PHI
+     * moves are required regardless of the loop body size. Loops with
+     * several backedges would need per-edge location agreement checks at
+     * each pred of the header; route those to the compatibility allocator
+     * until that lowering is implemented.
      */
     uint8_t backedge_count = 0u;
     uint16_t first_backedge_from = ESPB_JIT_IR_NO_BLOCK;
     uint16_t first_backedge_to = ESPB_JIT_IR_NO_BLOCK;
-    uint16_t max_natural_loop_blocks = 0u;
     for (uint16_t b = 0; b < ir->block_count; ++b) {
         const uint16_t succ[2] = {
             ir->blocks[b].succ0, ir->blocks[b].succ1
@@ -6113,43 +6114,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 first_backedge_from = b;
                 first_backedge_to = header;
             }
-            uint8_t in_loop[64] = {0};
-            uint16_t loop_queue[64];
-            uint16_t head = 0u, tail = 0u, loop_blocks = 1u;
-            in_loop[header] = 1u;
-            if (b != header) {
-                in_loop[b] = 1u;
-                loop_queue[tail++] = b;
-                ++loop_blocks;
-            }
-            while (head < tail) {
-                const uint16_t node = loop_queue[head++];
-                for (uint16_t pred = 0; pred < ir->block_count; ++pred) {
-                    if (in_loop[pred] ||
-                        !xtensa_ssa_block_dominates(
-                            header, pred, scratch->idom, ir->block_count))
-                        continue;
-                    if (ir->blocks[pred].succ0 != node &&
-                        ir->blocks[pred].succ1 != node)
-                        continue;
-                    in_loop[pred] = 1u;
-                    if (loop_blocks < UINT16_MAX) ++loop_blocks;
-                    if (pred != header && tail < ir->block_count)
-                        loop_queue[tail++] = pred;
-                }
-            }
-            if (loop_blocks > max_natural_loop_blocks)
-                max_natural_loop_blocks = loop_blocks;
         }
     }
-    if (backedge_count > 1u || max_natural_loop_blocks > 3u) {
+    if (backedge_count > 1u) {
         if (out_failure_detail)
             *out_failure_detail =
                 (uint16_t)(0x1400u | (first_backedge_from & 0xFFu));
-        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa complex loop requires edge-specific PHI lowering from=%u to=%u backedges=%u loop_blocks=%u",
+        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa complex loop requires edge-specific PHI lowering from=%u to=%u backedges=%u",
                  (unsigned)first_backedge_from,
-                 (unsigned)first_backedge_to, (unsigned)backedge_count,
-                 (unsigned)max_natural_loop_blocks);
+                 (unsigned)first_backedge_to, (unsigned)backedge_count);
         return false;
     }
 
