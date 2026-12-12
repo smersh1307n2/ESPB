@@ -12261,10 +12261,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         // Update current_bc_off for potential bc_to_native update after literal pool
 #if ESPB_JIT_DEBUG
         {
-            const bool dbg_probe_fn =
-                xtensa_nospill_map != NULL &&
-                xtensa_nospill_map->barrier_count == 33u &&
-                xtensa_nospill_map->call_count == 1u;
+            const bool dbg_probe_fn = code_size == 334u;
             uint8_t dbg_slot = 0xFFu;
             if (dbg_probe_fn && last_off == 0u && op == 0x12u) dbg_slot = 0u;
             else if (dbg_probe_fn && last_off == 3u && op == 0x12u) dbg_slot = 1u;
@@ -13164,9 +13161,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
 #if ESPB_JIT_DEBUG
                         if (last_off == 0u && rd == 8u && pd_lo < 16u &&
-                            xtensa_nospill_map != NULL &&
-                            xtensa_nospill_map->barrier_count == 33u &&
-                            xtensa_nospill_map->call_count == 1u) {
+                            code_size == 334u) {
                             emit_rt_trace4(&ctx, &litpool, 0x20u, pd_lo, 8u, 10u);
                         }
 #endif
@@ -18890,13 +18885,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VCACHE_FINISH(rd, 10, vcache_next);
 #if ESPB_JIT_DEBUG
                 if (last_off == 22u && rd == 10u && r1 == 8u && r2 == 17u &&
-                    xtensa_nospill_map != NULL &&
-                    xtensa_nospill_map->barrier_count == 33u &&
-                    xtensa_nospill_map->call_count == 1u) {
+                    code_size == 334u) {
                     emit_rt_trace4(&ctx, &litpool, 0x22u, 8u, 9u, 10u);
                 }
 #endif
-                emit_movi_n(&ctx, 8, 0);                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
+                emit_movi_n(&ctx, 8, 0);
+                emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
                 emit_flush_words(&ctx);
                 patch_bcc_reg_at(&ctx, br_pos, (int32_t)end_pos);
