@@ -19321,22 +19321,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Keep alignment to 4 bytes for safety.
     // Direct CALL8 helper branches recorded their displacements against the
     // emission-time buffer address, where emit_call8_rel verified the CALL8
-    // range. The repatch below can only re-resolve them while the final
-    // address stays within that same range of each target, which a moved
-    // buffer does not guarantee (a ~512KB heap shift fails the whole
-    // compile). Keep the original allocation whenever direct calls were
-    // recorded; functions without call fixups still shrink.
-    if (ctx.call_fixup_count == 0u) {
-        size_t used_size = (ctx.offset + 3u) & ~3u;
-        if (used_size > 0 && used_size < ctx.capacity) {
-            uint8_t *shrunk = (uint8_t*)espb_exec_realloc(buffer, used_size);
-            if (shrunk) {
-                buffer = shrunk;
-                ctx.buffer = shrunk;
-                ctx.capacity = used_size;
-            } else {
-                ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
-            }
+    // range. espb_exec_realloc may MOVE the code buffer, and a moved buffer
+    // can push a recorded call outside the +-512KB window, which fails the
+    // whole compile in the repatch below. Copy the code into a fresh block
+    // instead and keep the original whenever the new address would break a
+    // recorded call range.
+    size_t used_size = (ctx.offset + 3u) & ~3u;
+    if (used_size > 0 && used_size < ctx.capacity) {
+        uint8_t *shrunk = (uint8_t*)espb_exec_alloc(used_size);
+        bool shrink_ok = shrunk != NULL;
+        for (uint32_t i = 0; shrink_ok && i < ctx.call_fixup_count; ++i) {
+            const uintptr_t call_pc = (uintptr_t)shrunk + ctx.call_fixups[i].pos;
+            const int64_t delta = (int64_t)ctx.call_fixups[i].target - ((int64_t)call_pc + 4);
+            if ((delta & 3) != 0 || delta < -524288LL || delta > 524284LL)
+                shrink_ok = false;
+        }
+        if (shrink_ok) {
+            memcpy(shrunk, buffer, used_size);
+            espb_exec_free(buffer);
+            buffer = shrunk;
+            ctx.buffer = shrunk;
+            ctx.capacity = used_size;
+        } else if (shrunk) {
+            espb_exec_free(shrunk);
+            ESP_LOGD(TAG, "Shrink rejected: CALL8 range, keeping buffer (used=%zu, cap=%zu)", used_size, ctx.capacity);
+        } else {
+            ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
         }
     }
 
