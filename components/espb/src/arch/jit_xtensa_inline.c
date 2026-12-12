@@ -4008,17 +4008,17 @@ static bool xtensa_ssa_fc_arg_loc(
     *operand = 0xFFu;
     if (!map || !map->ssa_current_valid) return false;
     const uint8_t si = map->ssa_current_index;
-    const uint8_t count = map->ssa_insn_operand_count[si];
+    const uint8_t count = map->ssa_insn_operand_count[found_ssa_index];
     for (uint8_t oi = 0; oi < count; ++oi) {
         if (oi < 64u && (*used_mask & (UINT64_C(1) << oi)) == 0u &&
-            map->ssa_insn_operand_regs[si][oi] == vreg) {
+            map->ssa_insn_operand_regs[found_ssa_index][oi] == vreg) {
             *operand = oi;
             break;
         }
     }
     if (*operand == 0xFFu) {
         for (uint8_t oi = 0; oi < count; ++oi) {
-            if (map->ssa_insn_operand_regs[si][oi] == vreg) {
+            if (map->ssa_insn_operand_regs[found_ssa_index][oi] == vreg) {
                 *operand = oi;
                 break;
             }
@@ -11559,9 +11559,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             xtensa_nospill_map->ssa_insn_phys_maps) {
             xtensa_nospill_map->ssa_current_valid = 0u;
             bool found_ssa_map = false;
+            uint16_t found_ssa_index = 0u;
             for (uint16_t si = 0; si < xtensa_nospill_map->ssa_insn_count; ++si) {
                 if (xtensa_nospill_map->ssa_insn_offsets[si] != (uint16_t)last_off)
                     continue;
+                found_ssa_index = si;
                 const uint8_t *ssa_map =
                     &xtensa_nospill_map->ssa_insn_phys_maps[
                         (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE];
@@ -11581,7 +11583,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 /* Explicit SSA operands/results can spill independently of
                  * the legacy per-vreg compatibility slots. */
                 for (uint8_t oi = 0;
-                     oi < xtensa_nospill_map->ssa_insn_operand_count[si]; ++oi) {
+                     oi < xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index]; ++oi) {
                     if (xtensa_nospill_map->ssa_insn_operand_spills[si][oi] !=
                         ESPB_XTENSA_SSA_NO_SPILL) {
                         xtensa_nospill_map->ssa_current_spill = 1u;
@@ -11591,7 +11593,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_map->ssa_insn_bridge[si])
                     xtensa_nospill_map->ssa_current_spill = 1u;
                 for (uint8_t ri = 0;
-                     ri < xtensa_nospill_map->ssa_insn_result_count[si]; ++ri) {
+                     ri < xtensa_nospill_map->ssa_insn_result_count[found_ssa_index]; ++ri) {
                     if (xtensa_nospill_map->ssa_insn_result_spills[si][ri] !=
                         ESPB_XTENSA_SSA_NO_SPILL) {
                         xtensa_nospill_map->ssa_current_spill = 1u;
@@ -11647,20 +11649,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 dbg_lo[dbg_n] = '\0';
                 dbg_hi[dbg_n] = '\0';
                 ESP_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u save=%08x%08x rel=%08x%08x o=%u,%u,%u r=%u,%u lo=%s hi=%s",
-                         (unsigned)si, (unsigned)last_off,
+                         (unsigned)found_ssa_index, (unsigned)last_off,
                          (unsigned)body->code[last_off],
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
                          (unsigned)(uint32_t)(ssa_barrier_save >> 32),
                          (unsigned)(uint32_t)ssa_barrier_save,
                          (unsigned)(uint32_t)(ssa_barrier_reload >> 32),
                          (unsigned)(uint32_t)ssa_barrier_reload,
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_count[si],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][1],
-                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[si][2],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_count[si],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[si][0],
-                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[si][1],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1],
+                         (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][2],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_count[found_ssa_index],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0],
+                         (unsigned)xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][1],
                          dbg_lo, dbg_hi);
             }
 #endif
@@ -16098,9 +16100,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (result_lo < 16u && result_hi < 16u &&
                         p1_lo < 16u && p1_hi < 16u &&
                         p2_lo < 16u && p2_hi < 16u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u) {
@@ -16196,9 +16198,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         p1_hi >= 8u && p1_hi <= 15u &&
                         p2_lo >= 8u && p2_lo <= 15u &&
                         p2_hi >= 8u && p2_hi <= 15u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
@@ -16321,8 +16323,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint16_t src_slot =
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     if (result_lo < 16u && result_hi < 16u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_spills[si][0] ==
@@ -16452,9 +16454,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (result_lo < 16u && result_hi < 16u &&
                         p1_lo < 16u && p1_hi < 16u &&
                         p2_lo < 16u && p2_hi < 16u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
@@ -16787,11 +16789,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 1u, true, rs2);
                     if ((src1_spilled || (p1_lo < 16u && p1_hi < 16u)) &&
                         (src2_spilled || (p2_lo < 16u && p2_hi < 16u)) &&
-                        xtensa_nospill_map->ssa_insn_operand_count[si] > 1u &&
-                        xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == rs1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][1] == rs2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index] > 1u &&
+                        xtensa_nospill_map->ssa_insn_result_count[found_ssa_index] > 0u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == rs1 &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1] == rs2 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][1] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
@@ -17139,10 +17141,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, true, r1);
                     if (ps_lo < 16u && ps_hi < 16u &&
                         !(ps_lo == 11u && ps_hi == 10u) &&
-                        xtensa_nospill_map->ssa_insn_operand_count[si] > 0u &&
-                        xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index] > 0u &&
+                        xtensa_nospill_map->ssa_insn_result_count[found_ssa_index] > 0u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 64u &&
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
@@ -17501,8 +17503,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -17595,8 +17597,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -17681,8 +17683,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -17817,10 +17819,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p0 = xtensa_ssa_operand_phys(
                         xtensa_nospill_map, 0u, false, r1);
                     if (p0 < 16u &&
-                        xtensa_nospill_map->ssa_insn_operand_count[si] > 0u &&
-                        xtensa_nospill_map->ssa_insn_result_count[si] > 0u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                        xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index] > 0u &&
+                        xtensa_nospill_map->ssa_insn_result_count[found_ssa_index] > 0u &&
+                        xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0] == 32u &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
@@ -17942,8 +17944,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -18030,8 +18032,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -18106,8 +18108,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -18205,8 +18207,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -18304,8 +18306,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[si][0];
                     const uint8_t operand_width =
                         xtensa_nospill_map->ssa_insn_operand_widths[si][0];
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[si][0] == rd &&
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] == r1 &&
+                        xtensa_nospill_map->ssa_insn_result_regs[found_ssa_index][0] == rd &&
                         xtensa_nospill_map->ssa_insn_result_widths[si][0] == 32u &&
                         operand_width == 32u && result_phys < 16u &&
                         (operand_spill != ESPB_XTENSA_SSA_NO_SPILL ||
@@ -22693,12 +22695,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                  xtensa_nospill_map->ssa_current_valid),
                              (unsigned)si,
                              (unsigned)(si != 0xFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_count[si] : 0u),
+                                 ? xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index] : 0u),
                              (unsigned)ra, (unsigned)rv,
                              (unsigned)(si != 0xFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][0] : 0xFFu),
+                                 ? xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0] : 0xFFu),
                              (unsigned)(si != 0xFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][1] : 0xFFu),
+                                 ? xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][1] : 0xFFu),
                              (unsigned)(si != 0xFFu
                                  ? xtensa_nospill_map->ssa_insn_phys_maps[res_map_off] : 0xFFu),
                              (unsigned)(si != 0xFFu
