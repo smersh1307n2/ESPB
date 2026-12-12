@@ -12275,8 +12275,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 3, 2, 0);
                 emit_s32i(&ctx, 5, 2, 4);
                 emit_s32i(&ctx, 10, 2, 8);
-                emit_l32i(&ctx, 2, 6, 64);
-                emit_s32i(&ctx, 2, 2, 12);
+                emit_l32i(&ctx, 4, 6, 64);
+                emit_s32i(&ctx, 4, 2, 12);
             }
         }
 #endif
