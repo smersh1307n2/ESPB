@@ -5244,7 +5244,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
-            JIT_LOGD(TAG, "[SSA-BAR-SAVE] idx=%u vreg=%u exact=%u phys=a%u/%u slot=%u",
+            ESP_LOGI(TAG, "[SSA-BAR-SAVE] idx=%u vreg=%u exact=%u phys=a%u/%u slot=%u",
                      (unsigned)index, (unsigned)r, (unsigned)exact_operand,
                      (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
         }
@@ -5451,7 +5451,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                     if (res_lo == home_lo ||
                         (home_hi != ESPB_XTENSA_SSA_NO_PHYS &&
                          res_hi == home_hi)) {
-                        JIT_LOGD(TAG, "[SSA-BAR-RELOAD-HOME-SKIP] bar=%u next=%u vreg=%u home=a%u/%u result_reg=a%u/%u",
+                        ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME-SKIP] bar=%u next=%u vreg=%u home=a%u/%u result_reg=a%u/%u",
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)r, (unsigned)home_lo,
                                  (unsigned)home_hi, (unsigned)res_lo,
@@ -5461,7 +5461,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                     }
                 }
                 if (home_taken) continue;
-                JIT_LOGD(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
+                ESP_LOGI(TAG, "[SSA-BAR-RELOAD-HOME] bar=%u next=%u vreg=%u home=a%u/%u",
                          (unsigned)barrier_index, (unsigned)reload_index,
                          (unsigned)r, (unsigned)home_lo, (unsigned)home_hi);
                 emit_l32i(ctx, home_lo, 6u, (uint16_t)(r * 8u));
@@ -5478,7 +5478,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 ctx->error = true;
                 return;
             }
-            JIT_LOGD(TAG, "[SSA-BAR-RELOAD] bar=%u next=%u vreg=%u exact_op=%u exact_res=%u phys=a%u/%u slot=%u",
+            ESP_LOGI(TAG, "[SSA-BAR-RELOAD] bar=%u next=%u vreg=%u exact_op=%u exact_res=%u phys=a%u/%u slot=%u",
                      (unsigned)barrier_index, (unsigned)reload_index,
                      (unsigned)r, (unsigned)exact_next_operand,
                      (unsigned)exact_result,
@@ -22669,7 +22669,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
                     ctx.error = true;
                 } else {
-                    if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
+                    if ((func_idx <= 3u && (op == 0x53u || op == 0x55u)) ||
+                        (op >= 0x32u && op <= 0x3Du)) {
                         const uint64_t save_mask = xtensa_ssa_barrier_mask_get(
                             xtensa_nospill_map, barrier_index,
                             XTENSA_SSA_BARRIER_MASK_SAVE);
@@ -22683,14 +22684,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_SSA_INSN_MAP_STRIDE;
                         const size_t next_off = (size_t)reload_index *
                             XTENSA_SSA_INSN_MAP_STRIDE;
-                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx",
+                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx si64=0x%llx ri64=0x%llx",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)op,
                                  (unsigned long long)save_mask,
                                  (unsigned long long)reload_mask,
-                                 (unsigned long long)i64_mask);
-                        for (uint8_t r = 0; r < 4u; ++r) {
+                                 (unsigned long long)i64_mask,
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, barrier_index,
+                                     XTENSA_SSA_BARRIER_MASK_SAVE_I64),
+                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                     xtensa_nospill_map, barrier_index,
+                                     XTENSA_SSA_BARRIER_MASK_RELOAD_I64));
+                        for (uint8_t r = 0;
+                             r < ((op >= 0x32u && op <= 0x3Du) ? 16u : 4u);
+                             ++r) {
                             if (!(save_mask & (UINT64_C(1) << r)) &&
                                 !(reload_mask & (UINT64_C(1) << r))) continue;
                             ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
