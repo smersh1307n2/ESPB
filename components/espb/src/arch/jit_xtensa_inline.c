@@ -11674,6 +11674,26 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_nospill_map->ssa_insn_count) {
             const uint8_t nb_bar = xtensa_nospill_map->ssa_current_index;
             const uint8_t nb_next = (uint8_t)(nb_bar + 1u);
+            /*
+             * A call-site barrier wraps a callx8 whose callee may not be a
+             * leaf: the I64 div/rem helpers call libgcc, and that nested
+             * call8 writes its outgoing arguments into the helper's
+             * a10-a13, which are the JIT caller's a2-a5. Direct pre-home
+             * to post-location moves would copy clobbered registers, so
+             * call-site barriers keep the Value[] save/reload bridge.
+             */
+            bool nb_call_barrier = false;
+            for (uint8_t nb_ci = 0;
+                 nb_ci < xtensa_nospill_map->call_count; ++nb_ci) {
+                if (xtensa_nospill_map->calls[nb_ci].offset ==
+                    xtensa_nospill_map->ssa_insn_offsets[nb_bar]) {
+                    nb_call_barrier = true;
+                    break;
+                }
+            }
+            if (nb_call_barrier) {
+                xtensa_ssa_native_bridge = false;
+            } else {
             const uint64_t nb_reload = xtensa_ssa_barrier_mask_get(
                 xtensa_nospill_map, nb_bar,
                 XTENSA_SSA_BARRIER_MASK_RELOAD);
@@ -11838,6 +11858,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     if (!xtensa_ssa_native_bridge) break;
                 }
+            }
             }
         }
 
