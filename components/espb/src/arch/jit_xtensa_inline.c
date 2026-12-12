@@ -11432,6 +11432,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 } else if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
                                                            _operand, (dst), 0xFFu)) ctx.error = true; \
             } else { \
+                JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u", \
+                         (unsigned)ctx.current_bc_off, (unsigned)(v), \
+                         (unsigned)_count); \
                 emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
             } \
         } else if (xtensa_nospill_fastpath) { \
@@ -18714,9 +18717,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Inline compare using a8/a9 branch forms (same style as 0xC1..0xC9)
 
-                JIT_LOGI(TAG, "[CMPLEGACY] bc=%u rd=v%u r1=v%u r2=v%u",
+                const uint8_t cmp_diag_si = xtensa_nospill_map->ssa_current_index;
+                const uint8_t cmp_diag_oc =
+                    (xtensa_nospill_map->ssa_current_valid &&
+                     cmp_diag_si < xtensa_nospill_map->ssa_insn_count)
+                        ? xtensa_nospill_map->ssa_insn_operand_count[cmp_diag_si]
+                        : 0u;
+                JIT_LOGI(TAG, "[CMPLEGACY] bc=%u rd=v%u r1=v%u r2=v%u ocount=%u p1=%u s1=%u p2=%u s2=%u pd=%u sd=%u",
                          (unsigned)last_off, (unsigned)rd, (unsigned)r1,
-                         (unsigned)r2);
+                         (unsigned)r2, (unsigned)cmp_diag_oc,
+                         (unsigned)xtensa_ssa_operand_phys(
+                             xtensa_nospill_map, 0u, false, r1),
+                         (unsigned)(xtensa_nospill_map->ssa_current_valid &&
+                                    cmp_diag_si < xtensa_nospill_map->ssa_insn_count
+                                        ? xtensa_nospill_map->ssa_insn_operand_spills[cmp_diag_si][0]
+                                        : 0u),
+                         (unsigned)xtensa_ssa_operand_phys(
+                             xtensa_nospill_map, 1u, false, r2),
+                         (unsigned)(xtensa_nospill_map->ssa_current_valid &&
+                                    cmp_diag_si < xtensa_nospill_map->ssa_insn_count
+                                        ? xtensa_nospill_map->ssa_insn_operand_spills[cmp_diag_si][1]
+                                        : 0u),
+                         (unsigned)xtensa_ssa_result_phys(
+                             xtensa_nospill_map, 0u, false, rd),
+                         (unsigned)(xtensa_nospill_map->ssa_current_valid &&
+                                    cmp_diag_si < xtensa_nospill_map->ssa_insn_count
+                                        ? xtensa_nospill_map->ssa_insn_result_spills[cmp_diag_si][0]
+                                        : 0u));
                 XTENSA_VCACHE_LOAD(r1, 8);
                 XTENSA_VCACHE_LOAD(r2, 9);
 
