@@ -12873,14 +12873,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 JIT_LOGD(TAG, "LDC.I32 rd=%u imm32=%u", rd, imm32);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd)) {
+                    xtensa_nospill_map->ssa_current_valid) {
+                    const uint8_t ldc_si = xtensa_nospill_map->ssa_current_index;
+                    const uint16_t ldc_rspill =
+                        (ldc_si < xtensa_nospill_map->ssa_insn_count)
+                            ? xtensa_nospill_map->ssa_insn_result_spills[ldc_si][0]
+                            : ESPB_XTENSA_SSA_NO_SPILL;
                     const uint8_t pd = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, false, rd);
-                    if (pd < 16u) {
+                    if (pd < 16u && ldc_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         /*
                          * L32R writes directly to the assigned destination GPR.
                          * Do not route large literals through the legacy a8/vcache
                          * path: that path is not coherent with per-value SSA maps.
+                         * The exact SSA result location is authoritative even when
+                         * an unrelated live value is spilled at this instruction;
+                         * gating on the whole-instruction spill state here desyncs
+                         * the def (Value[]) from its native consumers (GPR).
                          */
                         emit_load_imm32(&ctx, &litpool, pd, imm32);
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
@@ -12888,6 +12897,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
+                        break;
+                    }
+                    if (ldc_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
+                        /*
+                         * Spilled result: the spill slot is the authoritative
+                         * SSA location. Write it directly and keep Value[]
+                         * coherent for any legacy fallback reader.
+                         */
+                        emit_load_imm32(&ctx, &litpool, 8, imm32);
+                        emit_s32i(&ctx, 8, 1u,
+                                  (uint16_t)(64u + (uint32_t)ldc_rspill * 8u));
+                        emit_s32i(&ctx, 8, 6u, (uint16_t)(rd * 8u));
                         break;
                     }
                 }
@@ -12937,14 +12958,31 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint32_t hi = (uint32_t)((imm64 >> 32) & 0xFFFFFFFFu);
 
                 if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_reg_valid(xtensa_nospill_map, rd)) {
+                    xtensa_nospill_map->ssa_current_valid) {
+                    const uint8_t ldc64_si = xtensa_nospill_map->ssa_current_index;
+                    const uint16_t ldc64_rspill =
+                        (ldc64_si < xtensa_nospill_map->ssa_insn_count)
+                            ? xtensa_nospill_map->ssa_insn_result_spills[ldc64_si][0]
+                            : ESPB_XTENSA_SSA_NO_SPILL;
                     const uint8_t pd_lo = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, false, rd);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(
                         xtensa_nospill_map, 0u, true, rd);
-                    if (pd_lo < 16u && pd_hi < 16u) {
+                    if (pd_lo < 16u && pd_hi < 16u &&
+                        ldc64_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, pd_lo, lo);
                         emit_load_imm32(&ctx, &litpool, pd_hi, hi);
+                        break;
+                    }
+                    if (ldc64_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
+                        const uint16_t slot_off =
+                            (uint16_t)(64u + (uint32_t)ldc64_rspill * 8u);
+                        emit_load_imm32(&ctx, &litpool, 8, lo);
+                        emit_s32i(&ctx, 8, 1u, slot_off);
+                        emit_s32i(&ctx, 8, 6u, (uint16_t)(rd * 8u));
+                        emit_load_imm32(&ctx, &litpool, 8, hi);
+                        emit_s32i(&ctx, 8, 1u, (uint16_t)(slot_off + 4u));
+                        emit_s32i(&ctx, 8, 6u, (uint16_t)(rd * 8u + 4u));
                         break;
                     }
                 }
