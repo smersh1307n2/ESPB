@@ -6743,6 +6743,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
                 return_block = 0u;
             if (return_block == ESPB_JIT_IR_NO_BLOCK) {
+                ESP_LOGI(TAG, "[SSA-END-BLOCK-DIAG] func=%u i=%u insn_count=%u itb_i=%u itb_prev=%u op=%02x offset=%u blocks=%u",
+                         (unsigned)func_idx, (unsigned)i,
+                         (unsigned)instruction_count,
+                         (unsigned)scratch->insn_to_block[i],
+                         (unsigned)(i != 0u
+                                        ? scratch->insn_to_block[i - 1u]
+                                        : 0xFFFFu),
+                         (unsigned)legacy->insns[i].decoded.opcode,
+                         (unsigned)legacy->insns[i].offset,
+                         (unsigned)ir->block_count);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
                 valid = false;
                 break;
