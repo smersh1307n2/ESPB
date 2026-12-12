@@ -25,19 +25,19 @@
 
 /* General Xtensa JIT debug logging (for verbose build-time logs). */
 #ifndef ESPB_JIT_DEBUG
-#define ESPB_JIT_DEBUG 1
+#define ESPB_JIT_DEBUG 0
 #endif
 
 /* Per-instruction SSA-INSN dump. Crashed inside _vfprintf_r on QEMU when
    the whole-function dump fired for its first instruction, so it stays off
    until the printf is reworked; the rest of ESPB_JIT_DEBUG stays on. */
 #ifndef ESPB_JIT_DEBUG_SSA_INSN
-#define ESPB_JIT_DEBUG_SSA_INSN 1
+#define ESPB_JIT_DEBUG_SSA_INSN 0
 #endif
 
 /* Temporary QEMU-only CALL boundary trace; disabled in normal builds. */
 #ifndef ESPB_JIT_CALL_TRACE
-#define ESPB_JIT_CALL_TRACE 1
+#define ESPB_JIT_CALL_TRACE 0
 #endif
 
 /* Temporary diagnosis switch: route every local call through the Value[]
@@ -109,44 +109,6 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
     if (n == 1 || (n & 31u) == 0) {
         ESP_LOGI(TAG, "[JIT_BACKEDGE] n=%u op=0x%02x src=%u target=%u",
                  (unsigned)n, (unsigned)opcode, (unsigned)source_bc, (unsigned)target_bc);
-    }
-}
-#endif
-
-#if ESPB_JIT_DEBUG
-static volatile uint32_t s_jit_probe_slots[32];
-static volatile uint32_t s_jit_rt_trace_count;
-static volatile uint32_t s_jit_rt_trace_tag_count[64];
-__attribute__((noinline))
-static void jit_xtensa_rt_trace(uint32_t tag, uint32_t va, uint32_t vb, uint32_t vc)
-{
-    uint32_t n = ++s_jit_rt_trace_count;
-    uint32_t tn = 0u;
-    if (tag < 64u) tn = ++s_jit_rt_trace_tag_count[tag];
-    if (n <= 64u && tn <= 6u) {
-        Value *vr = espb_jit_get_active_vregs();
-        uint32_t v0 = vr ? (uint32_t)V_I32(vr[0]) : 0u;
-        uint32_t v1 = vr ? (uint32_t)V_I32(vr[1]) : 0u;
-        uint32_t v2 = vr ? (uint32_t)V_I32(vr[2]) : 0u;
-        uint32_t v3 = vr ? (uint32_t)V_I32(vr[3]) : 0u;
-        uint32_t v8 = vr ? (uint32_t)V_I32(vr[8]) : 0u;
-        ESP_LOGI(TAG, "[CMP-RT] tag=%u a=%u b=%u c=%u V0=%u V1=%u V2=%u V3=%u V8=%u "
-                 "P=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
-                 (unsigned)tag, (unsigned)va, (unsigned)vb, (unsigned)vc,
-                 (unsigned)v0, (unsigned)v1, (unsigned)v2, (unsigned)v3,
-                 (unsigned)v8,
-                 (unsigned)s_jit_probe_slots[0], (unsigned)s_jit_probe_slots[1],
-                 (unsigned)s_jit_probe_slots[2], (unsigned)s_jit_probe_slots[3],
-                 (unsigned)s_jit_probe_slots[4], (unsigned)s_jit_probe_slots[5],
-                 (unsigned)s_jit_probe_slots[6], (unsigned)s_jit_probe_slots[7],
-                 (unsigned)s_jit_probe_slots[8], (unsigned)s_jit_probe_slots[9],
-                 (unsigned)s_jit_probe_slots[10], (unsigned)s_jit_probe_slots[11],
-                 (unsigned)s_jit_probe_slots[12], (unsigned)s_jit_probe_slots[13],
-                 (unsigned)s_jit_probe_slots[14], (unsigned)s_jit_probe_slots[15],
-                 (unsigned)s_jit_probe_slots[16], (unsigned)s_jit_probe_slots[17],
-                 (unsigned)s_jit_probe_slots[18], (unsigned)s_jit_probe_slots[19],
-                 (unsigned)s_jit_probe_slots[20], (unsigned)s_jit_probe_slots[21],
-                 (unsigned)s_jit_probe_slots[22], (unsigned)s_jit_probe_slots[23]);
     }
 }
 #endif
@@ -3454,23 +3416,6 @@ static void emit_trace_backedge(XtensaJitContext* ctx, XtensaLiteralPool* pool,
     emit_call_helper(ctx, pool, (void*)&jit_xtensa_trace_backedge);
     // Restore the generated-code convention: a11 holds the v_regs pointer.
     emit_l32i(ctx, 11, 1, 8);
-}
-#endif
-
-#if ESPB_JIT_DEBUG
-static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func);
-
-static void emit_rt_trace4(XtensaJitContext* ctx, XtensaLiteralPool* pool,
-                           uint32_t tag, uint8_t src_a, uint8_t src_b, uint8_t src_c)
-{
-    emit_mov_n(ctx, 11, src_a);
-    emit_mov_n(ctx, 12, src_b);
-    emit_mov_n(ctx, 13, src_c);
-    emit_load_u32_to_a8(ctx, pool, tag);
-    emit_mov_n(ctx, 10, 8);
-    emit_call_helper(ctx, pool, (void*)&jit_xtensa_rt_trace);
-    /* Restore the generated-code convention: a11 holds the v_regs pointer. */
-    emit_l32i(ctx, 11, 1, 36);
 }
 #endif
 
@@ -12259,31 +12204,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         // NOTE: Alignment disabled for performance. Xtensa can execute unaligned 2/3-byte instructions.
         // emit_align4_with_nops(&ctx);
         // Update current_bc_off for potential bc_to_native update after literal pool
-#if ESPB_JIT_DEBUG
-        {
-            const bool dbg_probe_fn =
-                xtensa_nospill_map != NULL &&
-                xtensa_nospill_map->barrier_count == 23u &&
-                xtensa_nospill_map->call_count == 2u;
-            uint8_t dbg_slot = 0xFFu;
-            if (dbg_probe_fn && last_off == 0u && op == 0x12u) dbg_slot = 0u;
-            else if (dbg_probe_fn && last_off == 3u && op == 0x12u) dbg_slot = 1u;
-            else if (dbg_probe_fn && last_off == 6u && op == 18u) dbg_slot = 2u;
-            else if (dbg_probe_fn && last_off == 12u && op == 0x2Au) dbg_slot = 3u;
-            else if (dbg_probe_fn && last_off == 16u && op == 18u) dbg_slot = 4u;
-            else if (dbg_probe_fn && last_off == 22u && op == 0xC0u) dbg_slot = 5u;
-            if (dbg_slot != 0xFFu) {
-                const uint8_t dbg_base = (uint8_t)(dbg_slot * 4u);
-                emit_load_u32_to_reg(&ctx, &litpool, 2,
-                    (uint32_t)(uintptr_t)&s_jit_probe_slots[dbg_base]);
-                emit_s32i(&ctx, 3, 2, 0);
-                emit_s32i(&ctx, 5, 2, 4);
-                emit_s32i(&ctx, 10, 2, 8);
-                emit_l32i(&ctx, 4, 6, 64);
-                emit_s32i(&ctx, 4, 2, 12);
-            }
-        }
-#endif
         ctx.current_bc_off = last_off;
         if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
             bc_to_native[last_off] = (uint32_t)ctx.offset;
@@ -12666,12 +12586,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                     uint32_t tgt_native = bc_to_native[target_bc];
                     bool backward = (tgt_native < (uint32_t)ctx.offset);
-#if ESPB_JIT_DEBUG
-                    if (source_bc == 26u && cond_reg == 10u) {
-                        emit_rt_trace4(&ctx, &litpool, 0x26u,
-                                       branch_reg, branch_reg, branch_reg);
-                    }
-#endif
 #if ESPB_JIT_TRACE_BACKEDGES
                     /* 0x03 = backward (loop backedge), 0x83 = forward
                        (loop-exit or skip). Both paths leave the block, so the
@@ -13179,14 +13093,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (copy_hi) {
                             emit_s32i(&ctx, pd_hi, 6, (uint16_t)(rd * 8u + 4u));
                         }
-#if ESPB_JIT_DEBUG
-                        if (last_off == 0u && rd == 8u && pd_lo < 16u &&
-                            xtensa_nospill_map != NULL &&
-                            xtensa_nospill_map->barrier_count == 23u &&
-                            xtensa_nospill_map->call_count == 2u) {
-                            emit_rt_trace4(&ctx, &litpool, 0x20u, pd_lo, 8u, 10u);
-                        }
-#endif
                     }
                     break;
                 }
@@ -18905,11 +18811,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Keep the comparison result in the vreg cache when the next
                 // instruction can consume it (including a BR_IF condition).
                 XTENSA_VCACHE_FINISH(rd, 10, vcache_next);
-#if ESPB_JIT_DEBUG
-                if (last_off == 22u && rd == 10u && r1 == 8u && r2 == 17u) {
-                    emit_rt_trace4(&ctx, &litpool, 0x22u, 8u, 9u, 10u);
-                }
-#endif
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
