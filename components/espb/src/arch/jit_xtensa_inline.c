@@ -9256,6 +9256,72 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
+            case 0x6C: /* MIN.F64 */
+            case 0x6D: /* MAX.F64 */
+                if (out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
+                if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
+                if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
+                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 4, .has_result = 0 };
+                in->barrier = 1; /* windowed store-helper writes Value[] directly */
+                break;
+            case 0x6E: /* ABS.F64 */
+            case 0x6F: /* SQRT.F64 */
+                if (out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++;
+                in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
+                if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
+                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 3, .has_result = 0 };
+                in->barrier = 1; /* windowed store-helper writes Value[] directly */
+                break;
+            case 0xA4: /* FPROUND F64 -> F32 */
+                if (out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++;
+                in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
+                if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                in->barrier = 1; /* windowed soft-float helper round trip */
+                break;
+            case 0xA5: /* FPROMOTE F32 -> F64 */
+                if (out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++; r1 = *pc++;
+                in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 32u; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
+                if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
+                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                in->barrier = 1; /* windowed soft-float helper round trip */
+                break;
             case 0x78: /* STORE.F32 */
             case 0x70: /* STORE.I8 */
             case 0x71: /* STORE.U8 */
@@ -13717,6 +13783,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Save v_regs pointer in a6 across windowed call
 
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
                 // a10 = raw f32 bits (low32)
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
@@ -13740,6 +13813,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs = *pc++;
 
                 // Save v_regs pointer in a6 across windowed call
+
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
 
                 // a10:a11 = raw f64 bits
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
@@ -21385,7 +21465,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Use store-helper: helper(v_regs, rd, rs1, rs2)
                 // Args: a10=v_regs, a11=rd, a12=rs1, a13=rs2
                 void* helper = (op == 0x6C) ? (void*)jit_helper_fmin_f64_store : (void*)jit_helper_fmax_f64_store;
-                
+
+                /*
+                 * The store-helper reads both operand pairs from Value[] and
+                 * writes the result pair there. Stage the exact reaching SSA
+                 * generations first and commit the helper's Value[] result to
+                 * its exact SSA location after the windowed call.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 1u);
+                }
+
                 // Save v_regs to a6 FIRST before we overwrite a11
                 
                 emit_mov_n(&ctx, 10, 6);    // a10 = pinned v_regs
@@ -21417,6 +21513,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
+                xtensa_ssa_vcache_wrote_value = true;
                 break;
             }
 
@@ -21427,7 +21524,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Use store-helper which logs input/output
                 // Args: a10=v_regs, a11=rd, a12=rs
-                
+
+                /*
+                 * The store-helper reads the operand pair from Value[] and
+                 * writes the result pair there. Stage the exact reaching SSA
+                 * generation first and commit the helper's Value[] result to
+                 * its exact SSA location after the windowed call.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
                 // Save v_regs to a6 FIRST before we overwrite a11
                 
                 emit_mov_n(&ctx, 10, 6);    // a10 = pinned v_regs
@@ -21452,6 +21562,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
+                xtensa_ssa_vcache_wrote_value = true;
                 
                 break;
             }
@@ -21462,6 +21573,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs1 = *pc++;
 
                 void* helper = (void*)jit_helper_fsqrt_f64_bits;
+
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid) {
+                    xtensa_ssa_operand_stage_in(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index, 0u);
+                }
 
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs1 * 8));
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs1 * 8 + 4));
