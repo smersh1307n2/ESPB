@@ -11681,9 +11681,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              * a10-a13, which are the JIT caller's a2-a5. Direct pre-home
              * to post-location moves would copy clobbered registers, so
              * call-site barriers keep the Value[] save/reload bridge.
+             *
+             * The I64 mul/div/rem helper barriers lower to the same callx8
+             * shape and their helpers are not leaves either: div/rem reach
+             * libgcc (__udivdi3 and friends), whose nested call8 clobbers
+             * the JIT caller's a2-a3 and takes its outgoing arguments from
+             * a2-a5. A live-through value keeping its home in a3 would stay
+             * in place under the location-change-only bridge and be
+             * destroyed, so these helper barriers stage through Value[] too.
              */
-            bool nb_call_barrier = false;
+            bool nb_call_barrier = op == 0x32u || op == 0x33u ||
+                op == 0x34u || op == 0x35u || op == 0x36u || op == 0x37u ||
+                op == 0x3Bu || op == 0x3Cu || op == 0x3Du;
             for (uint8_t nb_ci = 0;
+                 !nb_call_barrier &&
                  nb_ci < xtensa_nospill_map->call_count; ++nb_ci) {
                 if (xtensa_nospill_map->calls[nb_ci].offset ==
                     xtensa_nospill_map->ssa_insn_offsets[nb_bar]) {
