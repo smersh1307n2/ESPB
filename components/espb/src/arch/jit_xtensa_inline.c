@@ -14373,16 +14373,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
-                // store result to v_regs[rd] low32; zero (u32) or
-                // sign-extend (i32) the high32
+                // F32 occupies the low 32 bits of Value; clear the high half
+                // for both signed and unsigned integer-to-float conversions.
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
-                if (op == 0xAE) {
-                    emit_movi_n(&ctx, 10, 0);
-                    emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                } else {
-                    emit_srai(&ctx, 11, 10, 31);
-                    emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                }
+                emit_movi_n(&ctx, 10, 0);
+                emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
                 xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
