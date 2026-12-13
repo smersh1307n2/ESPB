@@ -5702,7 +5702,9 @@ static bool xtensa_ssa_function_has_branch(
 {
     if (!legacy) return true;
     for (uint16_t i = 0; i < instruction_count; ++i) {
-        if (legacy->insns[i].decoded.branch_kind != 0u) return true;
+        const uint8_t kind = legacy->insns[i].decoded.branch_kind;
+        /* kind 3 is END/return, not a control-flow branch. */
+        if (kind == 1u || kind == 2u) return true;
     }
     return false;
 }
