@@ -107,7 +107,7 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
 {
     uint32_t n = ++s_jit_backedge_count;
     if (n == 1 || (n & 31u) == 0) {
-        ESP_LOGI(TAG, "[JIT_BACKEDGE] n=%u op=0x%02x src=%u target=%u",
+        JIT_LOGI(TAG, "[JIT_BACKEDGE] n=%u op=0x%02x src=%u target=%u",
                  (unsigned)n, (unsigned)opcode, (unsigned)source_bc, (unsigned)target_bc);
     }
 }
@@ -362,7 +362,7 @@ static void jit_xtensa_atomic_fetch_add_8_out(volatile void* ptr, uint64_t val,
                                                uint64_t* out) {
     const uint64_t old_value = __atomic_fetch_add(
         (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
-    ESP_LOGI(TAG, "[JIT-ATOMIC64-ADD] ptr=%p add=0x%016llx old=0x%016llx new=0x%016llx out=%p",
+    JIT_LOGI(TAG, "[JIT-ATOMIC64-ADD] ptr=%p add=0x%016llx old=0x%016llx new=0x%016llx out=%p",
              (void*)ptr, (unsigned long long)val,
              (unsigned long long)old_value,
              (unsigned long long)(old_value + val), (void*)out);
@@ -374,7 +374,7 @@ static void jit_xtensa_atomic_fetch_sub_8_out(volatile void* ptr, uint64_t val,
                                                uint64_t* out) {
     const uint64_t old_value = __atomic_fetch_sub(
         (volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
-    ESP_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx out=%p",
+    JIT_LOGI(TAG, "[JIT-ATOMIC64-SUB] ptr=%p sub=0x%016llx old=0x%016llx new=0x%016llx out=%p",
              (void*)ptr, (unsigned long long)val,
              (unsigned long long)old_value,
              (unsigned long long)(old_value - val), (void*)out);
@@ -758,7 +758,7 @@ static void espb_jit_xtensa_mul_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, 
     int64_t val = V_I64(v_regs[r1]);
     int64_t multiplier = (int64_t)imm8;
     const int64_t result = val * multiplier;
-    ESP_LOGI(TAG, "[JIT-I64-IMM8-MUL] vregs=%p rd=%u r1=%u input=0x%016llx imm=%d result=0x%016llx",
+    JIT_LOGI(TAG, "[JIT-I64-IMM8-MUL] vregs=%p rd=%u r1=%u input=0x%016llx imm=%d result=0x%016llx",
              (void*)v_regs, (unsigned)rd, (unsigned)r1,
              (unsigned long long)(uint64_t)val, (int)imm8,
              (unsigned long long)(uint64_t)result);
@@ -774,13 +774,13 @@ static void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t dividend = V_I64(v_regs[r1]);
     int64_t divisor = (int64_t)imm8;
     const int64_t result = (divisor == 0) ? 0 : (dividend / divisor);
-    ESP_LOGI(TAG, "[I64-IMM8] divs r1=%u rd=%u imm=%d dividend=%lld result=%lld",
+    JIT_LOGI(TAG, "[I64-IMM8] divs r1=%u rd=%u imm=%d dividend=%lld result=%lld",
              (unsigned)r1, (unsigned)rd, (int)imm8,
              (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = result;
     if (rd == 2u && r1 == 1u && imm8 == -10) {
-        ESP_LOGI(TAG, "[I64-DIV-STORED] v2=%lld hi=0x%08lx",
+        JIT_LOGI(TAG, "[I64-DIV-STORED] v2=%lld hi=0x%08lx",
                  (long long)V_I64(v_regs[2]),
                  (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
     }
@@ -802,17 +802,17 @@ static void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     int64_t divisor = (int64_t)imm8;
     const int64_t result = (divisor == 0) ? 0 : (dividend % divisor);
     if (rd == 1u && r1 == 1u && imm8 == 13) {
-        ESP_LOGI(TAG, "[I64-REM-BEFORE] v2=%lld hi=0x%08lx",
+        JIT_LOGI(TAG, "[I64-REM-BEFORE] v2=%lld hi=0x%08lx",
                  (long long)V_I64(v_regs[2]),
                  (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
     }
-    ESP_LOGI(TAG, "[I64-IMM8] rems r1=%u rd=%u imm=%d dividend=%lld result=%lld",
+    JIT_LOGI(TAG, "[I64-IMM8] rems r1=%u rd=%u imm=%d dividend=%lld result=%lld",
              (unsigned)r1, (unsigned)rd, (int)imm8,
              (long long)dividend, (long long)result);
     SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
     V_I64(v_regs[rd]) = result;
     if (rd == 1u && r1 == 1u && imm8 == 13) {
-        ESP_LOGI(TAG, "[I64-REM-AFTER] v1=%lld v2=%lld hi2=0x%08lx",
+        JIT_LOGI(TAG, "[I64-REM-AFTER] v1=%lld v2=%lld hi2=0x%08lx",
                  (long long)V_I64(v_regs[1]),
                  (long long)V_I64(v_regs[2]),
                  (unsigned long)((uint64_t)V_I64(v_regs[2]) >> 32));
@@ -844,7 +844,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     static __thread uint32_t debug_raw_call_logs = 0;
     if (debug_raw_call_logs < 32u) {
         ++debug_raw_call_logs;
-        ESP_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p instance_slot=%p vregs_slot=%p",
+        JIT_LOGI(TAG, "[XTENSA-CALL-RAW] instance=%p local=%u vregs=%p instance_slot=%p vregs_slot=%p",
                  (void *)instance, (unsigned)local_func_idx, (void *)v_regs,
                  (void *)instance_slot, (void *)v_regs_slot);
     }
@@ -914,7 +914,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         debug_call_entry_logs < 1000000u;
     if (trace_call_entry) {
         ++debug_call_entry_logs;
-        ESP_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
+        JIT_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
                  (unsigned)local_func_idx, (unsigned)num_args,
                  (unsigned long long)(num_args > 0u ? V_U64(v_regs[0]) : 0u),
                  (unsigned long long)(num_args > 1u ? V_U64(v_regs[1]) : 0u),
@@ -926,7 +926,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     
     // FAST PATH: if HOT function is JIT-compiled, call directly
     if (callee_body->is_jit_compiled && callee_body->jit_code != NULL) {
-        // ESP_LOGI(TAG, "[CALL] FAST PATH: func_idx=%u is JIT-compiled", (unsigned)local_func_idx);
+        // JIT_LOGI(TAG, "[CALL] FAST PATH: func_idx=%u is JIT-compiled", (unsigned)local_func_idx);
         typedef void (*JitFunc)(EspbInstance*, Value*);
         JitFunc jit_func = (JitFunc)callee_body->jit_code;
 
@@ -981,7 +981,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             static __thread uint32_t debug_jit_target_logs = 0;
             if (module->num_functions == 10u && debug_jit_target_logs < 32u) {
                 ++debug_jit_target_logs;
-                ESP_LOGI(TAG, "[XTENSA-CALL-TARGET] local=%u jit=%p size=%u internal=%p abi=%u",
+                JIT_LOGI(TAG, "[XTENSA-CALL-TARGET] local=%u jit=%p size=%u internal=%p abi=%u",
                          (unsigned)local_func_idx, (void *)jit_func,
                          (unsigned)callee_body->jit_code_size,
                          callee_body->jit_code_internal,
@@ -999,7 +999,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             local_func_idx <= 6u && debug_local_call_prep_logs < 256u;
         if (trace_local_call) {
             ++debug_local_call_prep_logs;
-            ESP_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
+            JIT_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
                      (unsigned)module->num_functions, (unsigned)local_func_idx,
                      (unsigned)num_args, (unsigned)declared_regs,
                      (unsigned)max_used, (unsigned)callee_body->is_jit_compiled,
@@ -1046,7 +1046,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             : stack_callee_regs;
         if (!callee_regs) goto slow_path;
         if (trace_local_call) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-ALLOC] local=%u needed=%u heap=%u regs=%p",
+            JIT_LOGI(TAG, "[XTENSA-CALL-ALLOC] local=%u needed=%u heap=%u regs=%p",
                      (unsigned)local_func_idx, (unsigned)needed_regs,
                      (unsigned)callee_regs_heap, (void *)callee_regs);
         }
@@ -1073,7 +1073,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                                  debug_call_logs < 1000000u);
         if (trace_call) {
             debug_call_logs++;
-            ESP_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
+            JIT_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
                      (unsigned)local_func_idx, (unsigned)num_args,
                      (unsigned long long)(num_args > 0u ? V_U64(callee_regs[0]) : 0u),
                      (unsigned long long)(num_args > 1u ? V_U64(callee_regs[1]) : 0u),
@@ -1082,7 +1082,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
 
         const bool trace_local_boundary = trace_local_call;
         if (trace_local_boundary) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-DISPATCH] module_funcs=%u local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
+            JIT_LOGI(TAG, "[XTENSA-CALL-DISPATCH] module_funcs=%u local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
                      (unsigned)module->num_functions, (unsigned)local_func_idx,
                      (unsigned)num_args, (void *)v_regs, (void *)callee_regs,
                      (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
@@ -1091,7 +1091,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         __asm__ volatile("mov %0, a1" : "=a"(helper_sp_before));
         const uint8_t *callee_code = (const uint8_t *)jit_func;
         if (trace_local_boundary) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-CALLEE-CODE] jit=%p code=%02x%02x%02x%02x helper_sp=%p",
+            JIT_LOGI(TAG, "[XTENSA-CALL-CALLEE-CODE] jit=%p code=%02x%02x%02x%02x helper_sp=%p",
                      (void *)jit_func, callee_code[0], callee_code[1],
                      callee_code[2], callee_code[3], (void *)helper_sp_before);
         }
@@ -1101,17 +1101,17 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         uint32_t helper_sp_after = 0u;
         __asm__ volatile("mov %0, a1" : "=a"(helper_sp_after));
         if (trace_local_boundary) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-HELPER-SP] before=%p after=%p delta=%d",
+            JIT_LOGI(TAG, "[XTENSA-CALL-HELPER-SP] before=%p after=%p delta=%d",
                      (void *)helper_sp_before, (void *)helper_sp_after,
                      (int32_t)(helper_sp_after - helper_sp_before));
         }
         if (trace_local_boundary) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-RETURN] local=%u result0=0x%016llx",
+            JIT_LOGI(TAG, "[XTENSA-CALL-RETURN] local=%u result0=0x%016llx",
                      (unsigned)local_func_idx,
                      (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
         }
         if (trace_local_boundary) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-POST] local=%u caller_sp=%p instance_slot=%p vregs_slot=%p",
+            JIT_LOGI(TAG, "[XTENSA-CALL-POST] local=%u caller_sp=%p instance_slot=%p vregs_slot=%p",
                      (unsigned)local_func_idx,
                      instance_slot ? (void *)((uintptr_t)instance_slot - 32u) : NULL,
                      instance_slot ? (void *)*instance_slot : NULL,
@@ -1119,7 +1119,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         }
 
         if (trace_call) {
-            ESP_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
+            JIT_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
                      (unsigned)local_func_idx,
                      (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
         }
@@ -1131,7 +1131,7 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                 static __thread uint32_t debug_call_wb_logs = 0;
                 if (module->num_functions <= 3u && debug_call_wb_logs < 1000000u) {
                     ++debug_call_wb_logs;
-                    ESP_LOGI(TAG, "[XTENSA-CALL-WB] local=%u vregs=%p v0=0x%016llx ret_type=%u",
+                    JIT_LOGI(TAG, "[XTENSA-CALL-WB] local=%u vregs=%p v0=0x%016llx ret_type=%u",
                              (unsigned)local_func_idx, (void *)v_regs,
                              (unsigned long long)V_U64(v_regs[0]),
                              (unsigned)(sig->num_returns ? sig->return_types[0] : 0u));
@@ -1639,11 +1639,11 @@ static void jit_helper_fabs_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs) 
     uint64_t r_bits;
     memcpy(&r_bits, &r, sizeof(r_bits));
 #if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[ABS.F64] v_regs=%p rd=%d rs=%d in=%.6f out=%.6f", v_regs, rd, rs, a, r);
+    JIT_LOGI(TAG, "[ABS.F64] v_regs=%p rd=%d rs=%d in=%.6f out=%.6f", v_regs, rd, rs, a, r);
 #endif
     v_regs[rd] = r_bits;
 #if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[ABS.F64] v_regs[%d]=0x%08X%08X (%.6f)", rd, (unsigned)(v_regs[rd]>>32), (unsigned)v_regs[rd], r);
+    JIT_LOGI(TAG, "[ABS.F64] v_regs[%d]=0x%08X%08X (%.6f)", rd, (unsigned)(v_regs[rd]>>32), (unsigned)v_regs[rd], r);
 #endif
 }
 
@@ -1654,7 +1654,7 @@ static void jit_debug_check_vreg(uint64_t* v_regs, uint8_t rd) {
     double d;
     memcpy(&d, &val, sizeof(d));
 #if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[DEBUG] AFTER_RESTORE v_regs=%p v_regs[%d]=0x%08X%08X (%.6f)", 
+    JIT_LOGI(TAG, "[DEBUG] AFTER_RESTORE v_regs=%p v_regs[%d]=0x%08X%08X (%.6f)", 
              v_regs, rd, (unsigned)(val>>32), (unsigned)val, d);
 #else
     (void)v_regs;
@@ -1676,7 +1676,7 @@ static void jit_helper_fmin_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs1,
     uint64_t r_bits;
     memcpy(&r_bits, &r, sizeof(r_bits));
 #if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[MIN.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
+    JIT_LOGI(TAG, "[MIN.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
 #endif
     v_regs[rd] = r_bits;
 }
@@ -1693,7 +1693,7 @@ static void jit_helper_fmax_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs1,
     uint64_t r_bits;
     memcpy(&r_bits, &r, sizeof(r_bits));
 #if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[MAX.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
+    JIT_LOGI(TAG, "[MAX.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
 #endif
     v_regs[rd] = r_bits;
 }
@@ -2666,7 +2666,7 @@ static void emit_align4_with_nops(XtensaJitContext* ctx) {
     //   offset % 4 == 3: emit 3-byte NOP (to reach 6, mod 4 = 2), then 2-byte NOP.N
     //   offset % 4 == 0: already aligned
     uint32_t rem = ctx->offset & 3u;
-    ESP_LOGI(TAG, "[ALIGN4] off=%u rem=%u", (unsigned)ctx->offset, (unsigned)rem);
+    JIT_LOGI(TAG, "[ALIGN4] off=%u rem=%u", (unsigned)ctx->offset, (unsigned)rem);
     if (rem == 0) {
         return;
     } else if (rem == 1) {
@@ -3049,7 +3049,7 @@ static void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_byte
 }
 
 static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
-    ESP_LOGI(TAG, "[litpool] flush at off=%u", (unsigned)ctx->offset);
+    JIT_LOGI(TAG, "[litpool] flush at off=%u", (unsigned)ctx->offset);
     // Emit only literals with offset unset.
     // IMPORTANT: literal pool is data and must NOT be executed.
     // We therefore emit a forward jump over the pool, then emit the pool bytes.
@@ -3416,7 +3416,7 @@ static void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* poo
             if (pad) emit_align4_with_nops(ctx);
             const uintptr_t call_pc = (uintptr_t)(ctx->buffer + ctx->offset);
             emit_call8_rel(ctx, call_pc, target);
-            if (!ctx->error) ESP_LOGI(TAG, "[XTENSA-DIRECT-CALL8] pc=%p target=%p delta=%ld",
+            if (!ctx->error) JIT_LOGI(TAG, "[XTENSA-DIRECT-CALL8] pc=%p target=%p delta=%ld",
                                       (void*)call_pc, entry, (long)(target - (call_pc + 4u)));
             return;
         }
@@ -5885,14 +5885,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (value->def_insn < instruction_count) {
                 const EspbJitIRDecodedInsn *def =
                     &legacy->insns[value->def_insn].decoded;
-                ESP_LOGI(TAG, "[SSA-VALUE-REG-REJECT] value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u opcode=0x%02x results=%u r0=%u r1=%u",
+                JIT_LOGI(TAG, "[SSA-VALUE-REG-REJECT] value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u opcode=0x%02x results=%u r0=%u r1=%u",
                          (unsigned)v, (unsigned)reg,
                          (unsigned)register_count, (unsigned)value->flags,
                          (unsigned)value->def_block, (unsigned)value->def_insn,
                          (unsigned)def->opcode, (unsigned)def->result_count,
                          (unsigned)def->result_reg[0], (unsigned)def->result_reg[1]);
             } else {
-                ESP_LOGI(TAG, "[SSA-VALUE-REG-REJECT] value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u",
+                JIT_LOGI(TAG, "[SSA-VALUE-REG-REJECT] value=%u reg=%u reg_count=%u flags=0x%02x def_block=%u def_insn=%u",
                          (unsigned)v, (unsigned)reg,
                          (unsigned)register_count, (unsigned)value->flags,
                          (unsigned)value->def_block, (unsigned)value->def_insn);
@@ -5954,7 +5954,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (live > peak_live) peak_live = live;
                 if (live64 > peak_live64) peak_live64 = live64;
             }
-            ESP_LOGI(TAG, "[SSA-PRESSURE] func=%u insns=%u values=%u width64=%u peak_live=%u peak_i64=%u spills=%u pool=%u",
+            JIT_LOGI(TAG, "[SSA-PRESSURE] func=%u insns=%u values=%u width64=%u peak_live=%u peak_i64=%u spills=%u pool=%u",
                      (unsigned)func_idx, (unsigned)ir->insn_count,
                      (unsigned)ir->value_count, (unsigned)width64_values,
                      (unsigned)peak_live, (unsigned)peak_live64,
@@ -6176,7 +6176,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             &used_preserved);
         spill_count = group_spill_count;
         if (!allocated) {
-            ESP_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=cfg-graph-color",
+            JIT_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=cfg-graph-color",
                      (unsigned)ir->value_count, (unsigned)group_count,
                      (unsigned)pool_count);
             heap_caps_free(group_mem);
@@ -6239,7 +6239,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     (scratch->physical_hi[a] != ESPB_XTENSA_SSA_NO_PHYS &&
                      scratch->physical_hi[a] == scratch->physical_hi[b]);
                 if (overlap && physical_conflict) {
-                    ESP_LOGI(TAG, "[SSA-ALLOC-CONFLICT] a=%u b=%u reg=%u/%u interval=%u-%u/%u-%u",
+                    JIT_LOGI(TAG, "[SSA-ALLOC-CONFLICT] a=%u b=%u reg=%u/%u interval=%u-%u/%u-%u",
                              (unsigned)a, (unsigned)b,
                              (unsigned)scratch->physical_map[a],
                              (unsigned)scratch->physical_map[b],
@@ -6448,7 +6448,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
                 return_block = 0u;
             if (return_block == ESPB_JIT_IR_NO_BLOCK) {
-                ESP_LOGI(TAG, "[SSA-END-BLOCK-DIAG] func=%u i=%u insn_count=%u itb_i=%u itb_prev=%u op=%02x offset=%u blocks=%u",
+                JIT_LOGI(TAG, "[SSA-END-BLOCK-DIAG] func=%u i=%u insn_count=%u itb_i=%u itb_prev=%u op=%02x offset=%u blocks=%u",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)instruction_count,
                          (unsigned)scratch->insn_to_block[i],
@@ -6534,7 +6534,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (!valid) break;
             if (return_reg >= register_count ||
                 return_value == ESPB_JIT_IR_NO_VALUE) {
-                ESP_LOGI(TAG, "[SSA-END-DIAG] func=%u i=%u return_reg=%u register_count=%u end_operands=%u end_op0=%u values=%u",
+                JIT_LOGI(TAG, "[SSA-END-DIAG] func=%u i=%u return_reg=%u register_count=%u end_operands=%u end_op0=%u values=%u",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)return_reg, (unsigned)register_count,
                          (unsigned)(return_state_index <
@@ -6555,7 +6555,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const EspbJitIRValue *rv = &ir->values[return_value];
                 const uint8_t def_op = rv->def_insn < instruction_count
                     ? legacy->insns[rv->def_insn].decoded.opcode : 0xFFu;
-                ESP_LOGI(TAG, "[SSA-END-VALUE] func=%u end=%u value=%u reg=%u width=%u def_insn=%u def_op=%02x block=%u lo=%u hi=%u spill=%u",
+                JIT_LOGI(TAG, "[SSA-END-VALUE] func=%u end=%u value=%u reg=%u width=%u def_insn=%u def_op=%02x block=%u lo=%u hi=%u spill=%u",
                          (unsigned)func_idx, (unsigned)i, (unsigned)return_value,
                          (unsigned)return_reg, (unsigned)d->operand_width[0],
                          (unsigned)rv->def_insn, (unsigned)def_op,
@@ -6679,7 +6679,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
                     in->result2 : ESPB_JIT_IR_NO_VALUE);
             if (reg >= register_count || value >= ir->value_count) {
-                ESP_LOGI(TAG, "[SSA-RESULT-VALUE-REJECT] func=%u insn=%u opcode=0x%02x def=%u reg=%u value=%u ir_values=%u result_count=%u result2_flag=%u block=%u",
+                JIT_LOGI(TAG, "[SSA-RESULT-VALUE-REJECT] func=%u insn=%u opcode=0x%02x def=%u reg=%u value=%u ir_values=%u result_count=%u result2_flag=%u block=%u",
                          (unsigned)func_idx, (unsigned)i, (unsigned)d->opcode,
                          (unsigned)def, (unsigned)reg, (unsigned)value,
                          (unsigned)ir->value_count, (unsigned)d->result_count,
@@ -6738,7 +6738,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     instruction_location_bridge = true;
                     continue;
                 }
-                ESP_LOGI(TAG, "[SSA-SPILL-PHYS-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x reg=%u spill=%u phys=%u/%u operands=%u results=%u",
+                JIT_LOGI(TAG, "[SSA-SPILL-PHYS-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x reg=%u spill=%u phys=%u/%u operands=%u results=%u",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)legacy->insns[i].offset,
                          (unsigned)d->opcode, (unsigned)r,
@@ -6747,7 +6747,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                          (unsigned)d->result_count);
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
                     const uint16_t ov = in->operand[oi];
-                    ESP_LOGI(TAG, "[SSA-SPILL-PHYS-OPERAND] op=%u reg=%u value=%u spill=%u phys=%u/%u",
+                    JIT_LOGI(TAG, "[SSA-SPILL-PHYS-OPERAND] op=%u reg=%u value=%u spill=%u phys=%u/%u",
                              (unsigned)oi, (unsigned)d->operand_reg[oi],
                              (unsigned)ov,
                              (unsigned)(ov < ir->value_count ? scratch->spill_slots[ov] : ESPB_XTENSA_SSA_NO_SPILL),
@@ -6757,7 +6757,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 for (uint8_t di = 0; di < d->result_count; ++di) {
                     const uint16_t rv = di == 0u ? in->result :
                         ((in->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ? in->result2 : ESPB_JIT_IR_NO_VALUE);
-                    ESP_LOGI(TAG, "[SSA-SPILL-PHYS-RESULT] def=%u reg=%u value=%u spill=%u phys=%u/%u",
+                    JIT_LOGI(TAG, "[SSA-SPILL-PHYS-RESULT] def=%u reg=%u value=%u spill=%u phys=%u/%u",
                              (unsigned)di, (unsigned)d->result_reg[di],
                              (unsigned)rv,
                              (unsigned)(rv < ir->value_count ? scratch->spill_slots[rv] : ESPB_XTENSA_SSA_NO_SPILL),
@@ -6805,12 +6805,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     valid = false;
             }
             if (!valid) {
-                ESP_LOGI(TAG, "[SSA-SPILL-VIEW-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x",
+                JIT_LOGI(TAG, "[SSA-SPILL-VIEW-CONFLICT] func=%u insn=%u offset=%u opcode=0x%02x",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)legacy->insns[i].offset, (unsigned)d->opcode);
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
                     const uint8_t reg = d->operand_reg[oi];
-                    ESP_LOGI(TAG, "[SSA-SPILL-VIEW-OPERAND] op=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
+                    JIT_LOGI(TAG, "[SSA-SPILL-VIEW-OPERAND] op=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
                              (unsigned)oi, (unsigned)reg,
                              (unsigned)lo_map[reg], (unsigned)hi_map[reg],
                              (unsigned)operand_map[(size_t)oi * 2u],
@@ -6819,7 +6819,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 for (uint8_t di = 0; di < d->result_count; ++di) {
                     const uint8_t reg = d->result_reg[di];
-                    ESP_LOGI(TAG, "[SSA-SPILL-VIEW-RESULT] def=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
+                    JIT_LOGI(TAG, "[SSA-SPILL-VIEW-RESULT] def=%u reg=%u view=%u/%u expected=%u/%u spill=%u",
                              (unsigned)di, (unsigned)reg,
                              (unsigned)lo_map[reg], (unsigned)hi_map[reg],
                              (unsigned)result_map[(size_t)di * 2u],
@@ -7051,7 +7051,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         if (prior_width == 64u) {
                             boundary_i64_mask |= bit;
                             boundary_reload_i64_mask |= bit;
-                            ESP_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
+                            JIT_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
                                      (unsigned)i, (unsigned)reg, (unsigned)j);
                         }
                         break;
@@ -7417,7 +7417,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
-                    ESP_LOGI(TAG, "[SSA-BOUNDARY-VALUE-REJECT] insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx",
+                    JIT_LOGI(TAG, "[SSA-BOUNDARY-VALUE-REJECT] insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx",
                              (unsigned)i, (unsigned)r, (unsigned)boundary_block,
                              (unsigned)current_value, (unsigned)ambiguous,
                              (unsigned long long)boundary_save_mask,
@@ -7425,7 +7425,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     for (uint16_t cv = 0; cv < ir->value_count; ++cv) {
                         if (scratch->value_reg[cv] != r) continue;
                         const EspbJitIRValue *candidate = &ir->values[cv];
-                        ESP_LOGI(TAG, "[SSA-BOUNDARY-CANDIDATE] insn=%u reg=%u value=%u def_block=%u def_insn=%u flags=0x%04x interval=%u..%u phys=%u/%u spill=%u",
+                        JIT_LOGI(TAG, "[SSA-BOUNDARY-CANDIDATE] insn=%u reg=%u value=%u def_block=%u def_insn=%u flags=0x%04x interval=%u..%u phys=%u/%u spill=%u",
                                  (unsigned)i, (unsigned)r, (unsigned)cv,
                                  (unsigned)candidate->def_block,
                                  (unsigned)candidate->def_insn,
@@ -7447,7 +7447,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const uint16_t spill = scratch->spill_slots[current_value];
                 if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
                     if (spill == ESPB_XTENSA_SSA_NO_SPILL) {
-                        ESP_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u",
+                        JIT_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u",
                                  (unsigned)i, (unsigned)r, (unsigned)current_value,
                                  (unsigned)spill);
                         if (out_failure_detail)
@@ -7462,7 +7462,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     continue;
                 }
                 if (needs_hi && hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    ESP_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u phys=%u/%u spill=%u",
+                    JIT_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u phys=%u/%u spill=%u",
                              (unsigned)i, (unsigned)r, (unsigned)current_value,
                              (unsigned)needs_hi, (unsigned)lo, (unsigned)hi,
                              (unsigned)spill);
@@ -7513,7 +7513,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (((legacy_check_insn->read_lo | legacy_check_insn->write_lo) & bit) &&
                 lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
-                ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-REJECT] insn=%u offset=%u reg=%u opcode=0x%02x read_lo=0x%02x read_hi=0x%02x write_lo=0x%02x write_hi=0x%02x operands=%u results=%u",
+                JIT_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-REJECT] insn=%u offset=%u reg=%u opcode=0x%02x read_lo=0x%02x read_hi=0x%02x write_lo=0x%02x write_hi=0x%02x operands=%u results=%u",
                          (unsigned)i, (unsigned)legacy_check_insn->offset,
                          (unsigned)r, (unsigned)d->opcode,
                          (unsigned)legacy_check_insn->read_lo,
@@ -7522,12 +7522,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                          (unsigned)legacy_check_insn->write_hi,
                          (unsigned)d->operand_count, (unsigned)d->result_count);
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi)
-                    ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-OPERAND] op=%u reg=%u width=%u value=%u",
+                    JIT_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-OPERAND] op=%u reg=%u width=%u value=%u",
                              (unsigned)oi, (unsigned)d->operand_reg[oi],
                              (unsigned)d->operand_width[oi],
                              (unsigned)in->operand[oi]);
                 for (uint8_t ri = 0; ri < d->result_count; ++ri)
-                    ESP_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-RESULT] def=%u reg=%u width=%u",
+                    JIT_LOGI(TAG, "[SSA-IMPLICIT-LOCATION-RESULT] def=%u reg=%u width=%u",
                              (unsigned)ri, (unsigned)d->result_reg[ri],
                              (unsigned)d->result_width[ri]);
                 if (out_failure_detail)
@@ -7625,7 +7625,7 @@ static bool xtensa_try_ssa_allocate_map(
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
-        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
+        JIT_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
                  (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
@@ -7707,26 +7707,26 @@ static bool xtensa_try_ssa_allocate_map(
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         if (d->operand_count > 3u || d->result_count > 2u) {
-            ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operands=%u results=%u",
+            JIT_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operands=%u results=%u",
                      (unsigned)i, (unsigned)d->opcode,
                      (unsigned)d->operand_count, (unsigned)d->result_count);
         } else {
             for (uint8_t op = 0; op < d->operand_count; ++op)
                 if (d->operand_reg[op] >= register_count ||
                     (d->operand_width[op] != 32u && d->operand_width[op] != 64u))
-                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operand=%u reg=%u width=%u regs=%u",
+                    JIT_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u operand=%u reg=%u width=%u regs=%u",
                              (unsigned)i, (unsigned)d->opcode, (unsigned)op,
                              (unsigned)d->operand_reg[op],
                              (unsigned)d->operand_width[op], (unsigned)register_count);
             for (uint8_t def = 0; def < d->result_count; ++def) {
                 if (d->result_reg[def] >= register_count ||
                     (d->result_width[def] != 32u && d->result_width[def] != 64u))
-                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u result=%u reg=%u width=%u regs=%u",
+                    JIT_LOGI(TAG, "[SSA-IR-INPUT] Xtensa insn=%u opcode=%u result=%u reg=%u width=%u regs=%u",
                              (unsigned)i, (unsigned)d->opcode, (unsigned)def,
                              (unsigned)d->result_reg[def],
                              (unsigned)d->result_width[def], (unsigned)register_count);
                 if (def != 0u && d->result_reg[def] == d->result_reg[0])
-                    ESP_LOGI(TAG, "[SSA-IR-INPUT] Xtensa duplicate-result insn=%u opcode=%u reg=%u results=%u",
+                    JIT_LOGI(TAG, "[SSA-IR-INPUT] Xtensa duplicate-result insn=%u opcode=%u reg=%u results=%u",
                              (unsigned)i, (unsigned)d->opcode,
                              (unsigned)d->result_reg[0], (unsigned)d->result_count);
             }
@@ -7772,7 +7772,7 @@ static bool xtensa_try_ssa_allocate_map(
             (uint8_t)(scratch->ws.failure_detail & 0x7u);
         if (bad_insn < instruction_count && bad_operand < 3u) {
             const EspbJitIRDecodedInsn *bad = &legacy->insns[bad_insn].decoded;
-            ESP_LOGI(TAG, "[SSA-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x operand=%u reg=%u operand_width=%u register_width=%u results=%u",
+            JIT_LOGI(TAG, "[SSA-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x operand=%u reg=%u operand_width=%u register_width=%u results=%u",
                      (unsigned)bad_insn, (unsigned)bad->opcode,
                      (unsigned)bad_operand, (unsigned)bad_reg,
                      (unsigned)bad->operand_width[bad_operand],
@@ -7790,7 +7790,7 @@ static bool xtensa_try_ssa_allocate_map(
             const EspbJitIRDecodedInsn *bad = &legacy->insns[bad_insn].decoded;
             if (bad_result < bad->result_count) {
                 const uint8_t reg = bad->result_reg[bad_result];
-                ESP_LOGI(TAG, "[SSA-RESULT-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x result=%u reg=%u result_width=%u register_width=%u results=%u",
+                JIT_LOGI(TAG, "[SSA-RESULT-WIDTH-REJECT] Xtensa insn=%u opcode=0x%02x result=%u reg=%u result_width=%u register_width=%u results=%u",
                          (unsigned)bad_insn, (unsigned)bad->opcode,
                          (unsigned)bad_result, (unsigned)reg,
                          (unsigned)bad->result_width[bad_result],
@@ -7801,7 +7801,7 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     if (!ready) {
-        ESP_LOGI(TAG, "[SSA-BUILD-REJECT] Xtensa func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x",
+        JIT_LOGI(TAG, "[SSA-BUILD-REJECT] Xtensa func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x",
                  (unsigned)func_idx, (unsigned)instruction_count,
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
@@ -7907,7 +7907,7 @@ static bool xtensa_try_ssa_allocate_map(
             xtensa_try_ssa_allocate_per_insn_map(
                 func_idx, legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u phys=%u",
+            JIT_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
                      (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
@@ -7917,7 +7917,7 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(scratch);
             return true;
         }
-        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u",
+        JIT_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u",
                  (unsigned)func_idx, (unsigned)per_value_failure,
                  (unsigned)instruction_count, (unsigned)block_count,
                  (unsigned)value_count, (unsigned)ir.phi_count,
@@ -7947,7 +7947,7 @@ static bool xtensa_try_ssa_allocate_map(
             if (failed_insn < instruction_count) {
                 const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
                 const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
-                ESP_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u",
+                JIT_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u",
                          (unsigned)func_idx, (unsigned)per_value_failure,
                          (unsigned)failed_insn, (unsigned)failed->offset,
                          (unsigned)failed->decoded.opcode,
@@ -7963,7 +7963,7 @@ static bool xtensa_try_ssa_allocate_map(
                          (unsigned)(failed->decoded.operand_count > 1u ? failed->decoded.operand_reg[1] : 0xFFu),
                          (unsigned)(failed->decoded.operand_count > 2u ? failed->decoded.operand_reg[2] : 0xFFu));
             } else {
-                ESP_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x decoded_index=%u out_of_range",
+                JIT_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x decoded_index=%u out_of_range",
                          (unsigned)func_idx, (unsigned)per_value_failure,
                          (unsigned)failed_insn);
             }
@@ -8101,7 +8101,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     }
     if (num_regs == 0 || max_reg >= num_regs ||
         code_size == 0 || code_size > 2048) {
-        if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] header max=%u regs=%u bytes=%u",
+        if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] header max=%u regs=%u bytes=%u",
                                       (unsigned)max_reg, (unsigned)num_regs, (unsigned)code_size);
         return false;
     }
@@ -8112,7 +8112,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         code_size > 300u ? uxTaskGetStackHighWaterMark(NULL) : 0u;
     if (code_size > 300u) {
         const bool heap_ok = heap_caps_check_integrity_all(true);
-        ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=before_scratch func_code=%u heap_ok=%u stack_free=%u",
+        JIT_LOGI(TAG, "[NO_SPILL_HEAP] phase=before_scratch func_code=%u heap_ok=%u stack_free=%u",
                  (unsigned)code_size, (unsigned)heap_ok, (unsigned)stack_free_before_scratch);
     }
 #endif
@@ -8124,7 +8124,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u func=%u code=%u", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { JIT_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u func=%u code=%u", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     uint8_t* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
@@ -8147,7 +8147,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     bool saw_end = false;
     while (pc < end) {
         if (count >= MAX_INSNS) {
-            if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] instruction count exceeds %u", (unsigned)MAX_INSNS);
+            if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] instruction count exceeds %u", (unsigned)MAX_INSNS);
             XNS_RETURN_FALSE();
         }
         XtensaNoSpillInsn* in = &insns[count++];
@@ -9340,7 +9340,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             XNS_RETURN_FALSE();
         }
         if (code_size > 300u && (count & 31u) == 0u) {
-            ESP_LOGI(TAG, "[NO_SPILL-DECODE-PROGRESS] count=%u off=%u/%u",
+            JIT_LOGI(TAG, "[NO_SPILL-DECODE-PROGRESS] count=%u off=%u/%u",
                      (unsigned)count, (unsigned)(pc - body->code),
                      (unsigned)code_size);
         }
@@ -9431,7 +9431,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         if (base_valid && expected_offset != (size_t)code_size) XNS_RETURN_FALSE();
     }
     if (code_size > 300u) {
-        ESP_LOGI(TAG, "[NO_SPILL-DECODE-END] count=%u code=%u saw_end=%u",
+        JIT_LOGI(TAG, "[NO_SPILL-DECODE-END] count=%u code=%u saw_end=%u",
                  (unsigned)count, (unsigned)code_size, (unsigned)saw_end);
     }
     XNS_BIT_SET(boundary, code_size);
@@ -9497,7 +9497,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
     }
     if (changed) {
-        if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] forward liveness did not converge");
+        if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] forward liveness did not converge");
         XNS_RETURN_FALSE();
     }
     for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i)) {
@@ -9679,13 +9679,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #if ESPB_JIT_DEBUG
             if (code_size > 300u) {
                 const bool heap_ok = heap_caps_check_integrity_all(true);
-                ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=after_ssa_primary_free func_code=%u heap_ok=%u",
+                JIT_LOGI(TAG, "[NO_SPILL_HEAP] phase=after_ssa_primary_free func_code=%u heap_ok=%u",
                          (unsigned)code_size, (unsigned)heap_ok);
             }
 #endif
             return true;
         }
-        ESP_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; use Value[] compatibility JIT",
+        JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; use Value[] compatibility JIT",
                  (unsigned)func_idx);
     }
     JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA physical map unavailable; use Value[] compatibility JIT",
@@ -9781,7 +9781,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     size_t code_size = body->code_size;
     
 #if ESPB_JIT_DEBUG
-    ESP_LOGI(TAG, "Starting inline Xtensa JIT compilation for func_idx=%u (code_size=%zu, num_vregs=%u)", 
+    JIT_LOGI(TAG, "Starting inline Xtensa JIT compilation for func_idx=%u (code_size=%zu, num_vregs=%u)", 
              func_idx, code_size, num_vregs);
 #endif
 
@@ -9933,7 +9933,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const uint32_t jit_stack_after_analysis = uxTaskGetStackHighWaterMark(NULL);
     if (code_size > 300u) {
         const bool heap_ok = heap_caps_check_integrity_all(true);
-        ESP_LOGI(TAG, "[NO_SPILL_STACK] func=%u code=%u before_words=%u after_words=%u heap_ok=%u candidate=%u calls=%u barriers=%u",
+        JIT_LOGI(TAG, "[NO_SPILL_STACK] func=%u code=%u before_words=%u after_words=%u heap_ok=%u candidate=%u calls=%u barriers=%u",
                  (unsigned)func_idx, (unsigned)code_size,
                  (unsigned)jit_stack_before_analysis, (unsigned)jit_stack_after_analysis,
                  (unsigned)heap_ok, (unsigned)xtensa_nospill_candidate,
@@ -9991,12 +9991,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
     if (xtensa_nospill_fastpath) {
-        ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL enabled func=%u max_reg=%u phys=%u pressure=%u livein_lo=0x%02x livein_hi=0x%02x",
+        JIT_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL enabled func=%u max_reg=%u phys=%u pressure=%u livein_lo=0x%02x livein_hi=0x%02x",
                  (unsigned)func_idx, (unsigned)body->header.max_reg_used,
                  (unsigned)xtensa_nospill_map->phys_count, (unsigned)xtensa_nospill_map->max_pressure,
                  (unsigned)xtensa_nospill_map->livein_lo, (unsigned)xtensa_nospill_map->livein_hi);
         if (xtensa_nospill_has_calls)
-            ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL call-aware sites=%u barriers=%u",
+            JIT_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL call-aware sites=%u barriers=%u",
                      (unsigned)xtensa_nospill_map->call_count, (unsigned)xtensa_nospill_map->barrier_count);
     }
 
@@ -10452,7 +10452,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 /* Compact per-instruction line: spill/bridge state, barrier
                    masks, exact operand/result locations. Kept free of large
                    stack buffers after the earlier _vfprintf_r crash. */
-                ESP_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u bridge=%u save=%llx rel=%llx o=%u:%u/%u/%u r=%u:%u/%u/%u",
+                JIT_LOGI(TAG, "[SSA-INSN] i=%u bc=%u op=%02X spill=%u bridge=%u save=%llx rel=%llx o=%u:%u/%u/%u r=%u:%u/%u/%u",
                          (unsigned)found_ssa_index, (unsigned)last_off,
                          (unsigned)body->code[last_off],
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
@@ -11005,7 +11005,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             bc_to_native[last_off] = (uint32_t)ctx.offset;
             /* TEMP diagnostic: per-bc emit trace for the crashing 334-byte module. */
             if (body->code_size == 334u) {
-                ESP_LOGI(TAG, "[EMIT-BC] bc=%u op=0x%02X start=%u b=%02x %02x %02x %02x",
+                JIT_LOGI(TAG, "[EMIT-BC] bc=%u op=0x%02X start=%u b=%02x %02x %02x %02x",
                          (unsigned)last_off, (unsigned)op, (unsigned)ctx.offset,
                          (last_off + 0u < body->code_size) ? body->code[last_off + 0u] : 0u,
                          (last_off + 1u < body->code_size) ? body->code[last_off + 1u] : 0u,
@@ -11023,7 +11023,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
            against the actual bytecode register assignments. */
 #if ESPB_JIT_DEBUG
         if (ctx.offset > 3000u && last_off >= 330u && last_off <= 402u) {
-            ESP_LOGI(TAG, "[BC-TRACE] bc=%u op=0x%02X b=%02x %02x %02x %02x %02x %02x %02x %02x",
+            JIT_LOGI(TAG, "[BC-TRACE] bc=%u op=0x%02X b=%02x %02x %02x %02x %02x %02x %02x %02x",
                      (unsigned)last_off, (unsigned)op,
                      (last_off + 0u < body->code_size) ? body->code[last_off + 0u] : 0u,
                      (last_off + 1u < body->code_size) ? body->code[last_off + 1u] : 0u,
@@ -11247,7 +11247,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t result_hi =
                         xtensa_nospill_map->ssa_insn_phys_maps[map_off + 1u];
                     if (func_idx <= 6u) {
-                        ESP_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u result_slot=%u width=%u",
+                        JIT_LOGI(TAG, "[SSA-END-MAP] func=%u bc=%u index=%u valid=%u spill=%u result=%u/%u result_slot=%u width=%u",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)end_index,
                                  (unsigned)xtensa_nospill_map->ssa_current_valid,
@@ -11507,7 +11507,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // BR_TABLE is a switch-like control-flow op. Keep logging minimal by default.
 #if ESPB_JIT_DEBUG_OPTOCODES
-                ESP_LOGI(TAG, "BR_TABLE ridx=%u num_targets=%u default_off=%d src_bc=%u",
+                JIT_LOGI(TAG, "BR_TABLE ridx=%u num_targets=%u default_off=%d src_bc=%u",
                          ridx, num_targets, (int)default_off, (unsigned)(pc - code));
 #endif
 
@@ -11554,7 +11554,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint32_t target_bc_off = (uint32_t)target_bc_signed;
 
 #if ESPB_JIT_DEBUG_OPTOCODES
-                        ESP_LOGI(TAG, "BR_TABLE case %u: tgt_off=%d target_bc=%u native_off=%zu",
+                        JIT_LOGI(TAG, "BR_TABLE case %u: tgt_off=%d target_bc=%u native_off=%zu",
                                  i, (int)tgt_off, target_bc_off, ctx.offset);
 #endif
 
@@ -11568,7 +11568,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // emit_bcc_a8_a9_placeholder returns position, 0x9 = BNE condition
                         uint32_t bne_pos = emit_bcc_a8_a9_placeholder(&ctx, 0x9);
 #if ESPB_JIT_DEBUG_OPTOCODES
-                        ESP_LOGI(TAG, "BR_TABLE case %u: BNE at %u", i, bne_pos);
+                        JIT_LOGI(TAG, "BR_TABLE case %u: BNE at %u", i, bne_pos);
 #endif
 
                         // Emit J to target[i]
@@ -11576,21 +11576,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             uint32_t target_native = bc_to_native[target_bc_off];
                             bool backward = (target_native < (uint32_t)ctx.offset);
 #if ESPB_JIT_DEBUG_OPTOCODES
-                            ESP_LOGI(TAG, "BR_TABLE case %u: J (backward=%d) to native=%u at %zu",
+                            JIT_LOGI(TAG, "BR_TABLE case %u: J (backward=%d) to native=%u at %zu",
                                      i, backward, target_native, ctx.offset);
 #endif
                             emit_jump_to_target(&ctx, &litpool, target_native, backward);
                         } else {
                             uint32_t j_pos = emit_j_placeholder(&ctx);
 #if ESPB_JIT_DEBUG_OPTOCODES
-                            ESP_LOGI(TAG, "BR_TABLE case %u: J placeholder at %u -> bc=%u", i, j_pos, target_bc_off);
+                            JIT_LOGI(TAG, "BR_TABLE case %u: J placeholder at %u -> bc=%u", i, j_pos, target_bc_off);
 #endif
                             fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = target_bc_off };
                         }
 
                         // Patch BNE to skip the J instruction (skip to current position)
 #if ESPB_JIT_DEBUG_OPTOCODES
-                        ESP_LOGI(TAG, "BR_TABLE case %u: patch BNE at %u to skip to %zu", i, bne_pos, ctx.offset);
+                        JIT_LOGI(TAG, "BR_TABLE case %u: patch BNE at %u to skip to %zu", i, bne_pos, ctx.offset);
 #endif
                         patch_bcc_a8_a9_at(&ctx, bne_pos, (int32_t)ctx.offset);
                     }
@@ -11600,19 +11600,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint32_t default_target = (uint32_t)default_target_signed;
                     
 #if ESPB_JIT_DEBUG_OPTOCODES
-                    ESP_LOGI(TAG, "BR_TABLE default: target_bc=%u native_off=%zu", default_target, ctx.offset);
+                    JIT_LOGI(TAG, "BR_TABLE default: target_bc=%u native_off=%zu", default_target, ctx.offset);
 #endif
                     if (bc_to_native[default_target] != XTENSA_BC_UNSET) {
                         uint32_t target_native = bc_to_native[default_target];
                         bool backward = (target_native < (uint32_t)ctx.offset);
 #if ESPB_JIT_DEBUG_OPTOCODES
-                        ESP_LOGI(TAG, "BR_TABLE default: J (backward=%d) to native=%u", backward, target_native);
+                        JIT_LOGI(TAG, "BR_TABLE default: J (backward=%d) to native=%u", backward, target_native);
 #endif
                         emit_jump_to_target(&ctx, &litpool, target_native, backward);
                     } else {
                         uint32_t j_pos = emit_j_placeholder(&ctx);
 #if ESPB_JIT_DEBUG_OPTOCODES
-                        ESP_LOGI(TAG, "BR_TABLE default: J placeholder at %u -> bc=%u", j_pos, default_target);
+                        JIT_LOGI(TAG, "BR_TABLE default: J placeholder at %u -> bc=%u", j_pos, default_target);
 #endif
                         fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = default_target };
                     }
@@ -12008,7 +12008,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (code_size > 800u && op >= 0x23u && op <= 0x27u) {
                     const uint16_t debug_si =
                         xtensa_nospill_map->ssa_current_index;
-                    ESP_LOGI(TAG, "[SSA-DIV-OPERANDS] func=%u bc=%u idx=%u op=%02x rd=%u rs1=%u rs2=%u count=%u regs=%u/%u phys=%u/%u spill=%u/%u exact=%u",
+                    JIT_LOGI(TAG, "[SSA-DIV-OPERANDS] func=%u bc=%u idx=%u op=%02x rd=%u rs1=%u rs2=%u count=%u regs=%u/%u phys=%u/%u spill=%u/%u exact=%u",
                              (unsigned)func_idx, (unsigned)(pc - body->code),
                              (unsigned)debug_si, (unsigned)op,
                              (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
@@ -15827,7 +15827,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_load_u32_to_a8(&ctx, &litpool,
                             (uint32_t)(uintptr_t)value_helper);
                         if (src1_spilled || src2_spilled) {
-                            ESP_LOGI(TAG, "[SSA-I64HELPER-SPILL-OP] bc=%u op=0x%02x s1=%u s2=%u",
+                            JIT_LOGI(TAG, "[SSA-I64HELPER-SPILL-OP] bc=%u op=0x%02x s1=%u s2=%u",
                                      (unsigned)last_off, (unsigned)op,
                                      src1_spilled ? (unsigned)src1_slot :
                                                     0xFFFFu,
@@ -20701,7 +20701,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (func_idx <= 6u) {
                         const uint16_t bi = xtensa_nospill_map->ssa_current_index;
                         const size_t co = (size_t)bi * XTENSA_SSA_INSN_MAP_STRIDE;
-                        ESP_LOGI(TAG, "[SSA-IMPORT-CALL] func=%u bc=%u index=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llu op0=%u/%u op0slot=%u op1=%u/%u op1slot=%u res0=%u/%u res0slot=%u res0w=%u",
+                        JIT_LOGI(TAG, "[SSA-IMPORT-CALL] func=%u bc=%u index=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llu op0=%u/%u op0slot=%u op1=%u/%u op1slot=%u res0=%u/%u res0slot=%u res0w=%u",
                                  (unsigned)func_idx, (unsigned)last_off, (unsigned)bi,
                                  (unsigned long long)xtensa_ssa_barrier_mask_get(
                                      xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE),
@@ -21976,7 +21976,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_SSA_INSN_MAP_STRIDE;
                         const size_t next_off = (size_t)reload_index *
                             XTENSA_SSA_INSN_MAP_STRIDE;
-                        ESP_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx",
+                        JIT_LOGI(TAG, "[SSA-BARRIER-MAP] func=%u bc=%u index=%u next=%u op=%02x save=0x%llx reload=0x%llx i64=0x%llx",
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)op,
@@ -21986,7 +21986,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         for (uint8_t r = 0; r < 4u; ++r) {
                             if (!(save_mask & (UINT64_C(1) << r)) &&
                                 !(reload_mask & (UINT64_C(1) << r))) continue;
-                            ESP_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
+                            JIT_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
                                      (unsigned)r,
                                      (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[cur_off + r],
                                      (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[cur_off + 64u + r],
@@ -22149,7 +22149,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         
         uint32_t after_j = j_pos + 3u;
         int32_t delta = (int32_t)tgt_native - (int32_t)after_j;
-        ESP_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
+        JIT_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
                  (unsigned)j_pos, (unsigned)tgt_bc, (unsigned)tgt_native, (int)delta);
         patch_j_at(&ctx, j_pos, delta);
     }
@@ -22157,10 +22157,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     emit_flush_words(&ctx);
 
     /* TEMP diagnostic: bc_to_native map and raw code words for crash triage. */
-    ESP_LOGI(TAG, "[BCTONATIVE] begin func=%u code_size=%u", (unsigned)func_idx, (unsigned)code_size);
+    JIT_LOGI(TAG, "[BCTONATIVE] begin func=%u code_size=%u", (unsigned)func_idx, (unsigned)code_size);
     for (uint32_t bc = 0; bc <= code_size; ++bc) {
         if (bc_to_native[bc] != XTENSA_BC_UNSET)
-            ESP_LOGI(TAG, "[BCTONATIVE] bc=%u native=%u", (unsigned)bc, (unsigned)bc_to_native[bc]);
+            JIT_LOGI(TAG, "[BCTONATIVE] bc=%u native=%u", (unsigned)bc, (unsigned)bc_to_native[bc]);
     }
     for (uint32_t w = 0; w + 3 < ctx.offset + 3u; w += 16) {
         uint32_t a = 0, b = 0, c = 0, d = 0;
@@ -22168,23 +22168,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (w + 7 < ctx.offset) b = ((const uint32_t*)(const void*)ctx.buffer)[(w + 4) >> 2];
         if (w + 11 < ctx.offset) c = ((const uint32_t*)(const void*)ctx.buffer)[(w + 8) >> 2];
         if (w + 15 < ctx.offset) d = ((const uint32_t*)(const void*)ctx.buffer)[(w + 12) >> 2];
-        ESP_LOGI(TAG, "[CODEWORD] off=%u: %08X %08X %08X %08X", (unsigned)w, a, b, c, d);
+        JIT_LOGI(TAG, "[CODEWORD] off=%u: %08X %08X %08X %08X", (unsigned)w, a, b, c, d);
     }
 
 #if ESPB_JIT_DEBUG_OPTOCODES
     // Debug (BR_TABLE): dump bc_to_native mapping for selected targets
-    ESP_LOGI(TAG, "bc_to_native for BR_TABLE targets:");
+    JIT_LOGI(TAG, "bc_to_native for BR_TABLE targets:");
     uint32_t bc_targets[] = {202, 209, 216, 223};
     for (int t = 0; t < 4; t++) {
         uint32_t bc = bc_targets[t];
         if (bc < code_size) {
             uint32_t native = bc_to_native[bc];
-            ESP_LOGI(TAG, "  bc=%u -> native=%u (0x%08X)", bc, native, native);
+            JIT_LOGI(TAG, "  bc=%u -> native=%u (0x%08X)", bc, native, native);
         }
     }
 
     // Debug (BR_TABLE): dump small area after fixups
-    ESP_LOGI(TAG, "BR_TABLE dump AFTER fixups (1450-1490):");
+    JIT_LOGI(TAG, "BR_TABLE dump AFTER fixups (1450-1490):");
     for (size_t dbg_off = 1450; dbg_off < 1490 && dbg_off < ctx.offset; dbg_off += 16) {
         size_t end_off = dbg_off + 16;
         if (end_off > ctx.offset) end_off = ctx.offset;
@@ -22193,11 +22193,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         for (size_t j = dbg_off; j < end_off && pos < 70; j++) {
             pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", ctx.buffer[j]);
         }
-        ESP_LOGI(TAG, "%s", line);
+        JIT_LOGI(TAG, "%s", line);
     }
 
     // Debug (BR_TABLE): dump target areas for jumps
-    ESP_LOGI(TAG, "BR_TABLE targets dump (1470-1500, 1530-1550, 1580-1600, 1630-1660):");
+    JIT_LOGI(TAG, "BR_TABLE targets dump (1470-1500, 1530-1550, 1580-1600, 1630-1660):");
     size_t ranges[][2] = {{1470, 1500}, {1530, 1550}, {1580, 1600}, {1630, 1660}};
     for (int r = 0; r < 4; r++) {
         for (size_t dbg_off = ranges[r][0]; dbg_off < ranges[r][1] && dbg_off < ctx.offset; dbg_off += 16) {
@@ -22209,7 +22209,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             for (size_t j = dbg_off; j < end_off && pos < 70; j++) {
                 pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", ctx.buffer[j]);
             }
-            ESP_LOGI(TAG, "%s", line);
+            JIT_LOGI(TAG, "%s", line);
         }
     }
 #endif
@@ -22235,7 +22235,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Keep it disabled for now to avoid noisy errors; re-enable only if we place code in cacheable RAM.
     if (0) {
         if (ctx.offset > 0) {
-            ESP_LOGI(TAG, "Syncing code cache: buffer=%p size=%zu", (void*)buffer, ctx.offset);
+            JIT_LOGI(TAG, "Syncing code cache: buffer=%p size=%zu", (void*)buffer, ctx.offset);
             xtensa_sync_code(buffer, ctx.offset);
         }
     }
@@ -22303,7 +22303,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                            (unsigned)bc_to_native[dbg_bc]);
                 if (dbg_w < 0 ||
                     (size_t)dbg_w >= sizeof(dbg_map) - dbg_used) {
-                    ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
                     dbg_used = 0u;
                     dbg_entries = 0u;
                     continue;
@@ -22311,17 +22311,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 dbg_used += (size_t)dbg_w;
                 ++dbg_entries;
                 if (dbg_entries >= 8u) {
-                    ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
                     dbg_used = 0u;
                     dbg_entries = 0u;
                 }
             }
             if (dbg_entries > 0u)
-                ESP_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
         }
         /* Packed dump: 4 words per line. The QEMU UART drops individual
            lines under burst load, so fewer, longer lines survive. */
-        ESP_LOGI(TAG, "[JIT-ASM-START] bytes=%u", (unsigned)ctx.offset);
+        JIT_LOGI(TAG, "[JIT-ASM-START] bytes=%u", (unsigned)ctx.offset);
         size_t dbg_hi = ctx.offset;
         dbg_hi &= ~(size_t)3u;
         for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
@@ -22330,7 +22330,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
             if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
             if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
-            ESP_LOGI(TAG, "[JIT-ASM4] %04x=%08x%08x%08x%08x", (unsigned)dbg_off,
+            JIT_LOGI(TAG, "[JIT-ASM4] %04x=%08x%08x%08x%08x", (unsigned)dbg_off,
                      (unsigned)dbg_w0, (unsigned)dbg_w1,
                      (unsigned)dbg_w2, (unsigned)dbg_w3);
         }
@@ -22345,14 +22345,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     heap_caps_free(bc_to_native);
     xtensa_free_nospill_map(xtensa_nospill_map);
 
-    ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
+    JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
              (unsigned)ctx.emitted_stores);
 #if ESPB_JIT_DEBUG
     for (uint32_t opcode = 0; opcode < 256; ++opcode) {
         if (opcode_count[opcode] != 0 &&
             (opcode_loads[opcode] != 0 || opcode_stores[opcode] != 0)) {
-            ESP_LOGI(TAG, "[jit-opstat] func=%u op=0x%02X count=%u l32i=%u s32i=%u",
+            JIT_LOGI(TAG, "[jit-opstat] func=%u op=0x%02X count=%u l32i=%u s32i=%u",
                      (unsigned)func_idx, (unsigned)opcode,
                      (unsigned)opcode_count[opcode],
                      (unsigned)opcode_loads[opcode],
@@ -22365,7 +22365,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         /* Rebind after possible shrink/realloc of the executable buffer. */
         xtensa_jit_body->jit_code_internal =
             (void*)(buffer + xtensa_internal_entry_offset);
-        ESP_LOGI(TAG, "[XTENSA-ABI] register-only entry func=%u args=%u returns=%u zero=0x%02x entry_off=%u body_off=%u",
+        JIT_LOGI(TAG, "[XTENSA-ABI] register-only entry func=%u args=%u returns=%u zero=0x%02x entry_off=%u body_off=%u",
                  (unsigned)func_idx, (unsigned)xtensa_internal_num_args,
                  (unsigned)xtensa_internal_num_returns, (unsigned)xtensa_internal_zero_mask,
                  (unsigned)xtensa_internal_entry_offset, (unsigned)xtensa_internal_body_offset);
@@ -22377,7 +22377,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (code_size > 300u) {
         const uint32_t jit_stack_at_return = uxTaskGetStackHighWaterMark(NULL);
         const bool heap_ok = heap_caps_check_integrity_all(true);
-        ESP_LOGI(TAG, "[NO_SPILL_STACK] phase=compile_return func=%u code=%u stack_words=%u heap_ok=%u emitted=%u capacity=%u",
+        JIT_LOGI(TAG, "[NO_SPILL_STACK] phase=compile_return func=%u code=%u stack_words=%u heap_ok=%u emitted=%u capacity=%u",
                  (unsigned)func_idx, (unsigned)code_size,
                  (unsigned)jit_stack_at_return, (unsigned)heap_ok,
                  (unsigned)ctx.offset, (unsigned)ctx.capacity);
@@ -22387,7 +22387,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     *out_size = ctx.offset;
 
 #if ESPB_JIT_DEBUG
-    ESP_LOGI(TAG, "Inline JIT compiled: %zu bytes at %p", ctx.offset, (void*)buffer);
+    JIT_LOGI(TAG, "Inline JIT compiled: %zu bytes at %p", ctx.offset, (void*)buffer);
 #endif
     
 #if ESPB_JIT_DEBUG_OPTOCODES
@@ -22395,7 +22395,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // NOTE: IRAM on Xtensa ESP32 does NOT support byte reads! Must use 32-bit word reads.
     {
         // Dump first 64 bytes
-        ESP_LOGI(TAG, "[jit-dump] First 64 bytes of JIT buffer:");
+        JIT_LOGI(TAG, "[jit-dump] First 64 bytes of JIT buffer:");
         for (size_t i = 0; i < 64 && i < ctx.offset; i += 16) {
             char line[80];
             int pos = snprintf(line, sizeof(line), "%03zu: ", i);
@@ -22406,12 +22406,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t byte_val = (uint8_t)(word >> (8u * (byte_pos & 3u)));
                 pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", byte_val);
             }
-            ESP_LOGI(TAG, "[jit-dump] %s", line);
+            JIT_LOGI(TAG, "[jit-dump] %s", line);
         }
 
         // Dump area around offset 256-300 (where crash at 268 may happen)
         if (ctx.offset > 256) {
-            ESP_LOGI(TAG, "[jit-dump] Bytes 256-300 (crash area):");
+            JIT_LOGI(TAG, "[jit-dump] Bytes 256-300 (crash area):");
             for (size_t i = 256; i < 300 && i < ctx.offset; i += 16) {
                 char line[80];
                 int pos = snprintf(line, sizeof(line), "%03zu: ", i);
@@ -22422,13 +22422,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint8_t byte_val = (uint8_t)(word >> (8u * (byte_pos & 3u)));
                     pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", byte_val);
                 }
-                ESP_LOGI(TAG, "[jit-dump] %s", line);
+                JIT_LOGI(TAG, "[jit-dump] %s", line);
             }
         }
 
         // Dump area around offset 300-400 and 500-600 (where crash may happen)
         if (ctx.offset >= 300) {
-            ESP_LOGI(TAG, "[jit-dump] Bytes 300-400 (SUB/ZEXT/SHRU area):");
+            JIT_LOGI(TAG, "[jit-dump] Bytes 300-400 (SUB/ZEXT/SHRU area):");
             for (size_t i = 300; i < 400 && i < ctx.offset; i += 16) {
                 char line[80];
                 int pos = snprintf(line, sizeof(line), "%03zu: ", i);
@@ -22439,11 +22439,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint8_t byte_val = (uint8_t)(word >> (8u * (byte_pos & 3u)));
                     pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", byte_val);
                 }
-                ESP_LOGI(TAG, "[jit-dump] %s", line);
+                JIT_LOGI(TAG, "[jit-dump] %s", line);
             }
         }
         if (ctx.offset >= 500) {
-            ESP_LOGI(TAG, "[jit-dump] Bytes 500-600 (post-loop area):");
+            JIT_LOGI(TAG, "[jit-dump] Bytes 500-600 (post-loop area):");
             for (size_t i = 500; i < 600 && i < ctx.offset; i += 16) {
                 char line[80];
                 int pos = snprintf(line, sizeof(line), "%03zu: ", i);
@@ -22454,12 +22454,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint8_t byte_val = (uint8_t)(word >> (8u * (byte_pos & 3u)));
                     pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", byte_val);
                 }
-                ESP_LOGI(TAG, "[jit-dump] %s", line);
+                JIT_LOGI(TAG, "[jit-dump] %s", line);
             }
         }
         // Dump bytes 900-1000 where SHRU.I64.IMM8 should be
         if (ctx.offset >= 900) {
-            ESP_LOGI(TAG, "[jit-dump] Bytes 900-1000 (SHRU.I64.IMM8 area):");
+            JIT_LOGI(TAG, "[jit-dump] Bytes 900-1000 (SHRU.I64.IMM8 area):");
             for (size_t i = 900; i < 1000 && i < ctx.offset; i += 16) {
                 char line[80];
                 int pos = snprintf(line, sizeof(line), "%03zu: ", i);
@@ -22470,7 +22470,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint8_t byte_val = (uint8_t)(word >> (8u * (byte_pos & 3u)));
                     pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", byte_val);
                 }
-                ESP_LOGI(TAG, "[jit-dump] %s", line);
+                JIT_LOGI(TAG, "[jit-dump] %s", line);
             }
         }
     }
