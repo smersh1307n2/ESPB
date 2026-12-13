@@ -8612,8 +8612,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
-                } else {
-                    in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 }
                 break;
             }
@@ -8628,8 +8626,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
-                } else {
-                    in->barrier = 1;
                 }
                 break;
             }
@@ -8640,7 +8636,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_width[0] = 64u;
                 in->decoded.result_count = 1u;
                 pc += 8;
-                if (rd >= 8) in->barrier = 1; /* high-vreg compatibility remains boundary-backed */
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->write_hi |= (uint8_t)(1u << rd);
@@ -12172,10 +12167,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * SSA location. Write it directly and keep Value[]
                          * coherent for any legacy fallback reader.
                          */
-                        emit_load_imm32(&ctx, &litpool, 8, imm32);
-                        emit_s32i(&ctx, 8, 1u,
-                                  (uint16_t)(64u + (uint32_t)ldc_rspill * 8u));
+                        emit_load_imm32(&ctx, &litpool, 8u, imm32);
+                        const uint16_t spill_off =
+                            (uint16_t)(64u + (uint32_t)ldc_rspill * 8u);
+                        emit_s32i(&ctx, 8u, 1u, spill_off);
+                        emit_movi_n(&ctx, 2u, 0u);
+                        emit_s32i(&ctx, 2u, 1u, (uint16_t)(spill_off + 4u));
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
                         break;
                     }
                 }
