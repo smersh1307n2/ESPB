@@ -5217,7 +5217,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
 
 static void xtensa_ssa_barrier_reload_from_vregs(
     XtensaJitContext *ctx, XtensaNoSpillMap *map,
-    uint8_t barrier_index, uint8_t reload_index,
+    uint16_t barrier_index, uint16_t reload_index,
     const bool result_published)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
@@ -5477,7 +5477,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
  */
 static void xtensa_ssa_barrier_move_direct(
     XtensaJitContext *ctx, XtensaNoSpillMap *map,
-    uint8_t barrier_index, uint8_t reload_index)
+    uint16_t barrier_index, uint16_t reload_index)
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         !map->ssa_insn_phys_maps || barrier_index >= map->ssa_insn_count ||
@@ -10721,7 +10721,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             (size_t)xtensa_nospill_map->ssa_current_index + 1u <
                 xtensa_nospill_map->ssa_insn_count) {
             const uint16_t nb_bar = xtensa_nospill_map->ssa_current_index;
-            const uint8_t nb_next = (uint8_t)(nb_bar + 1u);
+            const uint16_t nb_next = (uint16_t)(nb_bar + 1u);
             /*
              * A call-site barrier wraps a callx8 whose callee may not be a
              * leaf: the I64 div/rem helpers call libgcc, and that nested
