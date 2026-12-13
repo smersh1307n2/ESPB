@@ -2157,7 +2157,7 @@ static void emit_s32i(XtensaJitContext* ctx, uint8_t at, uint8_t as, uint16_t of
 static __attribute__((noinline)) void xtensa_ssa_emit_value_store_raw(
     XtensaJitContext *ctx, uint8_t vreg, uint8_t src)
 {
-    xtensa_ssa_emit_value_store_raw(ctx, vreg, src);
+    emit_s32i(ctx, src, 6u, (uint16_t)(vreg * 8u));
 }
 
 static __attribute__((noinline)) void xtensa_ssa_emit_value_store_hi_raw(
