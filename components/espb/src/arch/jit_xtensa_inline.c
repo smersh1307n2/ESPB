@@ -5697,6 +5697,16 @@ static bool xtensa_ssa_block_dominates(
  * results and helper boundaries retain their own exact locations. Instructions
  * that need simultaneous source/result views use the SSA Value[] bridge.
  */
+static bool xtensa_ssa_function_has_branch(
+    const XtensaNoSpillScratch* legacy, uint16_t instruction_count)
+{
+    if (!legacy) return true;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (legacy->insns[i].decoded.branch_kind != 0u) return true;
+    }
+    return false;
+}
+
 static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count,
@@ -5911,7 +5921,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t call_preserved = 0u, branch_scratch = 0u;
     const bool has_calls = map->call_count != 0u || map->barrier_count != 0u;
     if (!espb_xtensa_ssa_build_pool(
-            has_calls, true, map->reserve_a8 != 0u, true,
+            has_calls, xtensa_ssa_function_has_branch(legacy, instruction_count),
+            map->reserve_a8 != 0u, true,
             pool, 13u, &pool_count, &call_preserved, &branch_scratch)) {
         if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
@@ -7865,7 +7876,8 @@ static bool xtensa_try_ssa_allocate_map(
     uint32_t used_preserved = 0u;
     if (ready) ready = espb_xtensa_ssa_build_pool(
         (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u),
-        true, legacy_map->reserve_a8 != 0u, true,
+        xtensa_ssa_function_has_branch(legacy, instruction_count),
+        legacy_map->reserve_a8 != 0u, true,
         pool, 13u, &pool_count, &call_preserved, &branch_scratch);
     (void)position_count;
     (void)used_preserved;

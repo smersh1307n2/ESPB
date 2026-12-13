@@ -1271,6 +1271,10 @@ int main(void)
             &preserved, &branch_scratch));
         assert(pool_count == 12u);
         assert((preserved & (UINT32_C(1) << 3)) != 0u);
+        bool saw_a2 = false;
+        for (uint8_t i = 0; i < pool_count; ++i)
+            if (pool[i] == 2u) saw_a2 = true;
+        assert(saw_a2);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
         for (uint8_t p = 0; p < pool_count; ++p)
             assert(pool[p] != 6u && pool[p] != 11u);
@@ -1279,9 +1283,9 @@ int main(void)
         assert(espb_xtensa_ssa_build_pool(
             false, true, false, true, pool, 13, &pool_count,
             &preserved, &branch_scratch));
-        assert(pool_count == 11u);
+        assert(pool_count == 10u);
         assert((preserved & (UINT32_C(1) << 6)) == 0u);
-        assert((branch_scratch & (UINT32_C(1) << 2)) != 0u);
+        assert((branch_scratch & (UINT32_C(1) << 2)) == 0u);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
         for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 11u);
         for (uint8_t p = 0; p < pool_count; ++p) assert(pool[p] != 6u);
