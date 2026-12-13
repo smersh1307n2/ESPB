@@ -8603,10 +8603,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_width[0] = 32u;
                 in->decoded.result_count = 1u;
                 pc += 4;
-                if (rd < 8)
+                if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
-                else
+                    in->i32_write |= (uint8_t)(1u << rd);
+                } else {
                     in->barrier = 1;
+                }
                 break;
             }
             case 0x19: { /* LDC.I64 */
@@ -12161,14 +12163,38 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd < 16u &&
                         ptr_spill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, pd, imm32);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (xtensa_nospill_map->high_clear_mask &
+                            (UINT64_C(1) << rd)) {
+                            const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                xtensa_nospill_map, 0u, true, rd);
+                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
+                        }
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
+                            if ((xtensa_nospill_map->high_clear_mask &
+                                 (UINT64_C(1) << rd))) {
+                                const uint8_t pd_hi = xtensa_ssa_result_phys(
+                                    xtensa_nospill_map, 0u, true, rd);
+                                if (pd_hi < 16u)
+                                    emit_s32i(&ctx, pd_hi, 6u,
+                                              (uint16_t)(rd * 8u + 4u));
+                            }
+                        }
                         break;
                     }
                     if (ptr_spill != ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, 8u, imm32);
-                        emit_s32i(&ctx, 8u, 1u,
-                                  (uint16_t)(64u + (uint32_t)ptr_spill * 8u));
+                        const uint16_t spill_off =
+                            (uint16_t)(64u + (uint32_t)ptr_spill * 8u);
+                        emit_s32i(&ctx, 8u, 1u, spill_off);
+                        if (xtensa_nospill_map->high_clear_mask &
+                            (UINT64_C(1) << rd)) {
+                            emit_movi_n(&ctx, 2u, 0u);
+                            emit_s32i(&ctx, 2u, 1u,
+                                      (uint16_t)(spill_off + 4u));
+                            if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
+                        }
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
                         break;
                     }
