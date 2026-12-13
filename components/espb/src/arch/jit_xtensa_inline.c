@@ -7631,7 +7631,13 @@ static bool xtensa_try_ssa_allocate_map(
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
-    const size_t out_value_count = (size_t)(instruction_count > 64u ? instruction_count : 64u) * register_count;
+    /*
+     * out_values stores one reaching-definition row per CFG block, not per
+     * bytecode instruction. Xtensa's bounded SSA workspace has 64 block
+     * slots, so scaling this allocation with instruction_count needlessly
+     * consumed up to 64 KiB on long functions.
+     */
+    const size_t out_value_count = 64u * (size_t)register_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t),
