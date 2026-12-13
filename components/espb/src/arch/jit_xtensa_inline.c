@@ -21688,10 +21688,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a10 = address (v_regs[ra].ptr)
                 emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
-                // For Xtensa windowed ABI, 64-bit arg after 32-bit ptr must be aligned to even register pair
-                // Since addr is in a10, the 64-bit value goes in a12:a13 (skipping a11)
-                emit_l32i(&ctx, 12, 6, (uint16_t)(rs * 8));      // low 32
-                emit_l32i(&ctx, 13, 6, (uint16_t)(rs * 8 + 4));  // high 32
+                /*
+                 * Xtensa's windowed C ABI places the second argument's
+                 * 64-bit pair in callee a3:a4 (high:low); the following
+                 * pointer argument is in callee a6. CALL8 maps those to
+                 * caller a11:a12 and a14 respectively.
+                 */
+                emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));  // high 32 -> callee a3
+                emit_l32i(&ctx, 12, 6, (uint16_t)(rs * 8));      // low 32 -> callee a4
 
                 // Call wrapper: void jit_xtensa_atomic_store_8(volatile void* ptr, uint64_t val)
                 emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_store_8);
@@ -21801,17 +21805,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     if (staged && !ctx.error) {
                         emit_l32i(&ctx, 10u, 1u, scratch_off);
+                        emit_l32i(&ctx, 11u, 1u,
+                                  (uint16_t)(scratch_off + 8u));
                         emit_l32i(&ctx, 12u, 1u,
                                   (uint16_t)(scratch_off + 4u));
-                        emit_l32i(&ctx, 13u, 1u,
-                                  (uint16_t)(scratch_off + 8u));
                         ssa_atomic_operands = !ctx.error;
                     }
                 }
                 if (!ssa_atomic_operands) {
                     emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
+                    emit_l32i(&ctx, 11, 6, (uint16_t)(rv * 8 + 4));
                     emit_l32i(&ctx, 12, 6, (uint16_t)(rv * 8));
-                    emit_l32i(&ctx, 13, 6, (uint16_t)(rv * 8 + 4));
                 }
 
                 // Third argument is the destination Value[] slot. This
