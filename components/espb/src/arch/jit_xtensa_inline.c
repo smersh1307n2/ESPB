@@ -5250,6 +5250,59 @@ static inline __attribute__((always_inline)) bool xtensa_ssa_emit_i64_imm_spill(
     return true;
 }
 
+/*
+ * Shared mixed-location lowering for CMP.EQ/NE and signed/unsigned ordered
+ * I32 comparisons. Both opcode groups use the same exact SSA operand
+ * materialization and boolean-result publication.
+ */
+static bool xtensa_ssa_emit_cmp32_spill(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map,
+    uint8_t rd, uint8_t r1, uint8_t r2,
+    uint8_t false_cond, bool swap, uint8_t op)
+{
+    if (!ctx || !map || !map->ssa_current_valid ||
+        !map->ssa_current_spill)
+        return false;
+    const uint16_t index = map->ssa_current_index;
+    if (index >= map->ssa_insn_count ||
+        map->ssa_insn_operand_count[index] <= 1u ||
+        map->ssa_insn_result_count[index] == 0u ||
+        map->ssa_insn_operand_regs[index][0] != r1 ||
+        map->ssa_insn_operand_regs[index][1] != r2 ||
+        map->ssa_insn_result_regs[index][0] != rd ||
+        map->ssa_insn_operand_widths[index][0] != 32u ||
+        map->ssa_insn_operand_widths[index][1] != 32u ||
+        map->ssa_insn_result_widths[index][0] != 32u)
+        return false;
+
+    const uint8_t dst = xtensa_ssa_result_phys(map, 0u, false, rd);
+    if (dst >= 16u || dst == 2u || dst == 8u)
+        return false;
+    if (!xtensa_ssa_emit_i32_operand(ctx, map, index, 0u, 2u) ||
+        !xtensa_ssa_emit_i32_operand(ctx, map, index, 1u, 8u)) {
+        ESP_LOGE(TAG, "[SSA-CMP-SPILL-REJECT] bc=%u op=0x%02x rd=%u",
+                 (unsigned)ctx->current_bc_off, (unsigned)op, (unsigned)rd);
+        ctx->error = true;
+        return true;
+    }
+
+    const uint8_t lhs = swap ? 8u : 2u;
+    const uint8_t rhs = swap ? 2u : 8u;
+    emit_movi_n(ctx, dst, 0u);
+    const uint32_t branch =
+        emit_bcc_reg_placeholder(ctx, false_cond, lhs, rhs);
+    emit_movi_n(ctx, dst, 1u);
+    const uint32_t done = (uint32_t)ctx->offset;
+    emit_flush_words(ctx);
+    patch_bcc_reg_at(ctx, branch, (int32_t)done);
+    emit_s32i(ctx, dst, 6u, (uint16_t)(rd * 8u));
+    emit_movi_n(ctx, 2u, 0u);
+    emit_s32i(ctx, 2u, 6u, (uint16_t)(rd * 8u + 4u));
+    const uint8_t dst_hi = xtensa_ssa_result_phys(map, 0u, true, rd);
+    if (dst_hi < 16u) emit_movi_n(ctx, dst_hi, 0u);
+    return true;
+}
+
 static void xtensa_ssa_spill_stage_out(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
@@ -17328,63 +17381,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                /*
-                 * Mixed SSA location case: the compare operands may be
-                 * spilled while the boolean result is resident. Materialize
-                 * the exact operands in the reserved scratch a2/a8 and
-                 * compute the 0/1 result directly in the destination
-                 * register; both Value[] staging sides are skipped.
-                 */
-                if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_map->ssa_current_valid &&
-                    xtensa_nospill_map->ssa_current_spill &&
-                    xtensa_nospill_map->ssa_insn_operand_count[
-                        xtensa_nospill_map->ssa_current_index] > 1u &&
-                    xtensa_nospill_map->ssa_insn_result_count[
-                        xtensa_nospill_map->ssa_current_index] > 0u) {
-                    const uint16_t cmp_si = xtensa_nospill_map->ssa_current_index;
-                    const uint8_t cmp_pd = xtensa_ssa_result_phys(
-                        xtensa_nospill_map, 0u, false, rd);
-                    if (cmp_pd < 16u && cmp_pd != 2u && cmp_pd != 8u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][1] == r2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[cmp_si][0] == rd &&
-                        xtensa_nospill_map->ssa_insn_operand_widths[cmp_si][0] == 32u &&
-                        xtensa_nospill_map->ssa_insn_operand_widths[cmp_si][1] == 32u &&
-                        xtensa_nospill_map->ssa_insn_result_widths[cmp_si][0] == 32u) {
-                        if (!xtensa_ssa_emit_i32_operand(
-                                &ctx, xtensa_nospill_map, cmp_si, 0u, 2u) ||
-                            !xtensa_ssa_emit_i32_operand(
-                                &ctx, xtensa_nospill_map, cmp_si, 1u, 8u)) {
-                            ESP_LOGE(TAG, "[SSA-CMP-SPILL-REJECT] func=%u bc=%u",
-                                     (unsigned)func_idx, (unsigned)last_off);
-                            ctx.error = true;
-                            break;
-                        }
-                        emit_movi_n(&ctx, cmp_pd, 0);
-                        const uint32_t cmp_br = emit_bcc_reg_placeholder(
-                            &ctx, 0x9, 2u, 8u);
-                        JIT_LOGI(TAG, "[CMPSPILL] bc=%u rd=v%u pd=%u ops=%u,%u",
-                                 (unsigned)last_off, (unsigned)rd,
-                                 (unsigned)cmp_pd,
-                                 (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][0],
-                                 (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][1]);
-                        emit_movi_n(&ctx, cmp_pd, 1);
-                        const uint32_t cmp_done = (uint32_t)ctx.offset;
-                        emit_flush_words(&ctx);
-                        patch_bcc_reg_at(&ctx, cmp_br,
-                                         (int32_t)cmp_done);
-                        emit_s32i(&ctx, cmp_pd, 6u,
-                            (uint16_t)(rd * 8u));
-                        emit_movi_n(&ctx, 2u, 0u);
-                        emit_s32i(&ctx, 2u, 6u,
-                            (uint16_t)(rd * 8u + 4u));
-                        const uint8_t cmp_pd_hi = xtensa_ssa_result_phys(
-                            xtensa_nospill_map, 0u, true, rd);
-                        if (cmp_pd_hi < 16u) emit_movi_n(&ctx, cmp_pd_hi, 0);
-                        break;
-                    }
-                }
+                if (xtensa_ssa_emit_cmp32_spill(
+                        &ctx, xtensa_nospill_map,
+                        rd, r1, r2, 0x9u, false, op))
+                    break;
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0xC0 CMP.EQ.I32 r1=%u r2=%u", (unsigned)last_off, (unsigned)r1, (unsigned)r2);
@@ -17553,62 +17553,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                /*
-                 * Mixed SSA location case, mirroring CMP.EQ: the compare
-                 * operands may be spilled while the boolean result is
-                 * resident. Materialize the exact operands in the reserved
-                 * scratch a2/a8 and compute the 0/1 result directly in the
-                 * destination register; both Value[] staging sides are
-                 * skipped.
-                 */
-                if (xtensa_nospill_fastpath &&
-                    xtensa_nospill_map->ssa_current_valid &&
-                    xtensa_nospill_map->ssa_current_spill &&
-                    xtensa_nospill_map->ssa_insn_operand_count[
-                        xtensa_nospill_map->ssa_current_index] > 1u &&
-                    xtensa_nospill_map->ssa_insn_result_count[
-                        xtensa_nospill_map->ssa_current_index] > 0u) {
-                    const uint16_t cmp_si = xtensa_nospill_map->ssa_current_index;
-                    const uint8_t cmp_pd = xtensa_ssa_result_phys(
-                        xtensa_nospill_map, 0u, false, rd);
-                    if (cmp_pd < 16u && cmp_pd != 2u && cmp_pd != 8u &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][0] == r1 &&
-                        xtensa_nospill_map->ssa_insn_operand_regs[cmp_si][1] == r2 &&
-                        xtensa_nospill_map->ssa_insn_result_regs[cmp_si][0] == rd &&
-                        xtensa_nospill_map->ssa_insn_operand_widths[cmp_si][0] == 32u &&
-                        xtensa_nospill_map->ssa_insn_operand_widths[cmp_si][1] == 32u &&
-                        xtensa_nospill_map->ssa_insn_result_widths[cmp_si][0] == 32u) {
-                        if (!xtensa_ssa_emit_i32_operand(
-                                &ctx, xtensa_nospill_map, cmp_si, 0u, 2u) ||
-                            !xtensa_ssa_emit_i32_operand(
-                                &ctx, xtensa_nospill_map, cmp_si, 1u, 8u)) {
-                            ESP_LOGE(TAG, "[SSA-CMP-SPILL-REJECT] func=%u bc=%u op=%02x",
-                                     (unsigned)func_idx, (unsigned)last_off,
-                                     (unsigned)op);
-                            ctx.error = true;
-                            break;
-                        }
-                        const uint8_t cmp_lhs = swap ? 8u : 2u;
-                        const uint8_t cmp_rhs = swap ? 2u : 8u;
-                        emit_movi_n(&ctx, cmp_pd, 0);
-                        const uint32_t cmp_br = emit_bcc_reg_placeholder(
-                            &ctx, false_cond, cmp_lhs, cmp_rhs);
-                        emit_movi_n(&ctx, cmp_pd, 1);
-                        const uint32_t cmp_done = (uint32_t)ctx.offset;
-                        emit_flush_words(&ctx);
-                        patch_bcc_reg_at(&ctx, cmp_br,
-                                         (int32_t)cmp_done);
-                        emit_s32i(&ctx, cmp_pd, 6u,
-                            (uint16_t)(rd * 8u));
-                        emit_movi_n(&ctx, 2u, 0u);
-                        emit_s32i(&ctx, 2u, 6u,
-                            (uint16_t)(rd * 8u + 4u));
-                        const uint8_t cmp_pd_hi = xtensa_ssa_result_phys(
-                            xtensa_nospill_map, 0u, true, rd);
-                        if (cmp_pd_hi < 16u) emit_movi_n(&ctx, cmp_pd_hi, 0);
-                        break;
-                    }
-                }
+                if (xtensa_ssa_emit_cmp32_spill(
+                        &ctx, xtensa_nospill_map,
+                        rd, r1, r2, false_cond, swap, op))
+                    break;
 
                 uint16_t rd_off = (uint16_t)(rd * 8);
 
