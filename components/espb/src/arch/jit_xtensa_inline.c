@@ -12145,20 +12145,33 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * the def (Value[]) from its native consumers (GPR).
                          */
                         emit_load_imm32(&ctx, &litpool, pd, imm32);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
-                            const uint8_t pd_hi = xtensa_ssa_result_phys(
-                                xtensa_nospill_map, 0u, true, rd);
-                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
-                        }
+                        const bool clear_hi =
+                            (xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd)) != 0u;
+                        const uint8_t pd_hi = clear_hi
+                            ? xtensa_ssa_result_phys(
+                                  xtensa_nospill_map, 0u, true, rd)
+                            : ESPB_XTENSA_SSA_NO_PHYS;
+                        if (clear_hi && pd_hi < 16u)
+                            emit_movi_n(&ctx, pd_hi, 0u);
                         /*
                          * Barrier reload masks restore bytecode registers from
-                         * Value[], so a native exact-location write that skips
-                         * Value[] lets a later reload resurrect a stale value.
-                         * The sync is needed only when some barrier reload
-                         * mask actually reads this vreg back from Value[].
+                         * Value[], so a native exact-location write must mirror
+                         * both halves when a later reload can observe this vreg.
                          */
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
-                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
+                            if (clear_hi) {
+                                if (pd_hi < 16u) {
+                                    xtensa_ssa_emit_value_store_hi_raw(
+                                        &ctx, rd, pd_hi);
+                                } else {
+                                    emit_movi_n(&ctx, 2u, 0u);
+                                    xtensa_ssa_emit_value_store_hi_raw(
+                                        &ctx, rd, 2u);
+                                }
+                            }
+                        }
                         break;
                     }
                     if (ldc_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -12217,21 +12230,26 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd < 16u &&
                         ptr_spill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, &litpool, pd, imm32);
-                        if (xtensa_nospill_map->high_clear_mask &
-                            (UINT64_C(1) << rd)) {
-                            const uint8_t pd_hi = xtensa_ssa_result_phys(
-                                xtensa_nospill_map, 0u, true, rd);
-                            if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
-                        }
+                        const bool clear_ptr_hi =
+                            (xtensa_nospill_map->high_clear_mask &
+                             (UINT64_C(1) << rd)) != 0u;
+                        const uint8_t pd_hi = clear_ptr_hi
+                            ? xtensa_ssa_result_phys(
+                                  xtensa_nospill_map, 0u, true, rd)
+                            : ESPB_XTENSA_SSA_NO_PHYS;
+                        if (clear_ptr_hi && pd_hi < 16u)
+                            emit_movi_n(&ctx, pd_hi, 0u);
                         if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
-                            if ((xtensa_nospill_map->high_clear_mask &
-                                 (UINT64_C(1) << rd))) {
-                                const uint8_t pd_hi = xtensa_ssa_result_phys(
-                                    xtensa_nospill_map, 0u, true, rd);
-                                if (pd_hi < 16u)
-                                    emit_s32i(&ctx, pd_hi, 6u,
-                                              (uint16_t)(rd * 8u + 4u));
+                            if (clear_ptr_hi) {
+                                if (pd_hi < 16u) {
+                                    xtensa_ssa_emit_value_store_hi_raw(
+                                        &ctx, rd, pd_hi);
+                                } else {
+                                    emit_movi_n(&ctx, 2u, 0u);
+                                    xtensa_ssa_emit_value_store_hi_raw(
+                                        &ctx, rd, 2u);
+                                }
                             }
                         }
                         break;
