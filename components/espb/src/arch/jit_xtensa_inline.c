@@ -10224,113 +10224,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 #endif
     const bool xtensa_nospill_has_calls = xtensa_nospill_candidate &&
-        (xtensa_nospill_map->call_count != 0);
-    /* Enable call-aware NO_SPILL only for explicitly analyzed CALL/CALL_IMPORT
-       sites. Generic Value[] barriers still require post-operation reload
-       semantics and remain on the general path. */
+        (xtensa_nospill_map->call_count != 0u);
     const bool xtensa_nospill_has_barriers = xtensa_nospill_candidate &&
-        (xtensa_nospill_map->barrier_count != 0);
-    /* Barriers round-trip live Value words around the operation. In addition
-       to full-Value helpers, ALLOCA is safe here because its helper reads/writes
-       Value[] directly; scalar LOAD/STORE opcodes are inline and use only
-       reserved scratch registers. */
-    bool xtensa_nospill_call_barriers_safe = true;
-    if (xtensa_nospill_has_barriers) {
-        for (uint16_t bi = 0; bi < xtensa_nospill_map->barrier_count; ++bi) {
-            const uint16_t off = xtensa_nospill_map->barrier_offsets[bi];
-            const uint8_t op = body->code[off];
-            bool is_call_site = false;
-            for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
-                if (xtensa_nospill_map->calls[ci].offset == off) { is_call_site = true; break; }
-            }
-            const bool audited_barrier =
-                (op == 0x12u || op == 0x13u || op == 0x18u || op == 0x19u ||
-                 op == 0x1Du || op == 0x40u || op == 0x41u || op == 0x9Bu) ||
-                (op >= 0x43u && op <= 0x46u) ||
-                (op >= 0x70u && op <= 0x88u) || op == 0x8Fu ||
-                (op >= 0xC0u && op <= 0xC9u);
-            if (!is_call_site && !audited_barrier) {
-                ESP_LOGI(TAG, "[NO_SPILL-BARRIER-REJECT] func=%u offset=%u opcode=0x%02x calls=%u barriers=%u",
-                         (unsigned)func_idx, (unsigned)off, (unsigned)op,
-                         (unsigned)xtensa_nospill_map->call_count,
-                         (unsigned)xtensa_nospill_map->barrier_count);
-                xtensa_nospill_call_barriers_safe = false;
-                break;
-            }
-        }
-    }
-    /* CALL arguments and helper-boundary values are synchronized by the
-       per-instruction SSA bridge; only maps with complete physical locations
-       and the audited barrier set are admitted below. */
+        (xtensa_nospill_map->barrier_count != 0u);
     /*
-     * The legacy family map only has proven bytecode-register coherence for
-     * the first eight vregs. If a wider function has no per-instruction SSA
-     * map, mixing mapped low registers with Value[] fallback operations can
-     * read stale copies. Keep such functions entirely on the compatibility
-     * path; the full per-value map is allowed to cover all 64 vregs.
-     */
-    const bool xtensa_nospill_wide_map_safe =
-        body->header.max_reg_used < 8u ||
-        xtensa_nospill_map->ssa_insn_phys_maps != NULL;
-    bool xtensa_nospill_local_call_sites_only = true;
-    if (xtensa_nospill_has_calls) {
-        for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
-            if (xtensa_nospill_map->calls[ci].is_import) {
-                xtensa_nospill_local_call_sites_only = false;
-                break;
-            }
-        }
-    }
-    const bool xtensa_nospill_call_map_safe =
-        !xtensa_nospill_has_calls ||
-        (xtensa_nospill_map->call_count <= 32u &&
-         xtensa_nospill_map->barrier_count == 0u &&
-         xtensa_nospill_map->ssa_block_count == 1u &&
-         xtensa_nospill_map->ssa_phi_count == 0u &&
-         xtensa_nospill_local_call_sites_only &&
-         xtensa_nospill_map->ssa_insn_phys_maps != NULL);
-    /*
-     * A validated per-instruction SSA map is the authoritative proof for
-     * call/helper boundaries, including imported calls and multi-block
-     * functions. Do not re-apply the older family-map restrictions (local
-     * calls only, zero barriers) after that map has already validated every
-     * save/reload location. Keep the conservative legacy gate only when no
-     * full per-value map was produced.
+     * xtensa_try_build_nospill_map now succeeds only with a complete
+     * per-instruction SSA physical map. There is no separate bytecode-vreg
+     * family allocator or legacy eight-register admission path.
      */
     const bool xtensa_nospill_has_full_ssa_map =
+        xtensa_nospill_candidate &&
         xtensa_nospill_map->ssa_insn_phys_maps != NULL &&
         xtensa_nospill_map->ssa_insn_count != 0u;
-    /*
-     * The per-value map allocates every PHI family as one no-copy register
-     * group using CFG interference, then records exact operand/result and
-     * barrier locations for every instruction. Successful construction has
-     * therefore already proved the join locations; requiring a single block
-     * here would throw away that proof and silently route call/PHI functions
-     * back through the vreg allocator. Complex loop CFGs are rejected earlier
-     * by the SSA builder until edge-specific loop lowering is implemented.
-     */
-    const bool xtensa_nospill_full_ssa_call_safe =
-        xtensa_nospill_has_full_ssa_map &&
-        ((!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers) ||
-         (xtensa_nospill_map->call_count <= 32u &&
-          xtensa_nospill_map->barrier_count <= 256u));
-    /*
-     * The legacy family-map barrier audit is only a fallback proof. When a
-     * complete per-instruction SSA map exists, it has already validated each
-     * barrier's exact reaching definitions, spill locations and reload map.
-     * Re-applying the legacy opcode whitelist here incorrectly rejects
-     * otherwise valid SSA call regions (for example I64 CALL-live-through).
-     * Without a full SSA map, retain the conservative legacy barrier gate.
-     */
-    const bool xtensa_nospill_legacy_barriers_safe =
-        xtensa_nospill_has_full_ssa_map || !xtensa_nospill_has_barriers ||
-        xtensa_nospill_call_barriers_safe;
-    const bool xtensa_nospill_fastpath = xtensa_nospill_candidate &&
-        xtensa_nospill_wide_map_safe &&
-        xtensa_nospill_legacy_barriers_safe &&
-        (xtensa_nospill_has_full_ssa_map
-            ? xtensa_nospill_full_ssa_call_safe
-            : xtensa_nospill_call_map_safe);
+    const bool xtensa_nospill_fastpath = xtensa_nospill_has_full_ssa_map;
 
     /*
      * END must materialize the declared function result width, not merely
@@ -10522,7 +10428,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     /* Leaf register ABI has a verified physical-register usage mask.
        Generic functions keep conservative full callee-save preservation.
-       NO_SPILL reserves a6 as the stable Value[] base. Across CALL8, callee
+       SSA reserves a6 as the stable Value[] base. Across CALL8, callee
        a6 aliases caller a14, so every generated NO_SPILL callee must preserve
        a14 even when the allocator did not assign it to an SSA value. */
     if (xtensa_nospill_fastpath) {
@@ -10566,7 +10472,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * lowerings that read operands through Value[] are preceded by the
      * barrier save or the spill stage-in, which refresh those mirrors
      * themselves, so def-site syncs can be limited to this set. All-ones
-     * outside the SSA map keeps the legacy path exactly as it was.
+     * on the Value[] compatibility path keeps mirrors fully coherent.
      */
     uint64_t xtensa_val_sync_mask = ~UINT64_C(0);
     if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_insn_phys_maps) {
@@ -10592,30 +10498,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_nospill_map->ssa_entry_i64_mask & bit)
                     emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6,
                               (uint16_t)(r * 8u + 4u));
-            }
-        }
-    } else if (xtensa_nospill_fastpath) {
-        /* Legacy eight-vreg map remains unchanged until the SSA map is admitted. */
-        for (uint8_t r = 0; r < 8; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (!(xtensa_nospill_map->livein_lo & bit) &&
-                !(xtensa_nospill_map->livein_hi & bit)) continue;
-            const uint16_t spill = xtensa_nospill_map->ssa_entry_spill_slots[r];
-            if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
-                const uint16_t off = (uint16_t)(64u + spill * 8u);
-                if (xtensa_nospill_map->livein_lo & bit) {
-                    emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u));
-                    emit_s32i(&ctx, 2u, 1u, off);
-                }
-                if (xtensa_nospill_map->livein_hi & bit) {
-                    emit_l32i(&ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                    emit_s32i(&ctx, 2u, 1u, (uint16_t)(off + 4u));
-                }
-            } else {
-                if (xtensa_nospill_map->livein_lo & bit)
-                    emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6, (uint16_t)(r * 8u));
-                if (xtensa_nospill_map->livein_hi & bit)
-                    emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
             }
         }
     }
