@@ -8984,9 +8984,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 rd = *pc++;
                 r1 = *pc++;
                 const uint8_t operand_width = (op == 0x90u) ? 64u : 32u;
-                const uint8_t result_width =
-                    (op == 0x94u || op == 0xA0u || op == 0xB2u) ?
-                        64u : 32u;
+                const uint8_t result_width = (op == 0xA0u) ? 64u : 32u;
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_width[0] = operand_width;
                 in->decoded.operand_count = 1u;
@@ -9001,7 +8999,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8u) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->write_hi |= (uint8_t)(1u << rd);
-                    if (op == 0x90u || op == 0xBCu)
+                    if (op == 0x90u || op == 0xB2u || op == 0xBCu)
                         in->i32_write |= (uint8_t)(1u << rd);
                 }
                 /*
