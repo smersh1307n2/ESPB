@@ -10,12 +10,11 @@
 #define ESPB_XTENSA_SSA_NO_SPILL UINT16_MAX
 
 /*
- * Xtensa-specific RV32-style GPR allocation for 32-bit SSA values.
+ * Xtensa SSA GPR allocation for scalar and paired 64-bit values.
  * call_preserved_mask describes the ABI-preserved subset of the supplied pool;
  * branch_scratch_mask identifies registers that cannot hold values live across
- * branch sites. The backend constructs the pool after reserving a2/a6/a8/a9
- * as required by the decoded function. 64-bit intervals are rejected pending
- * paired-register allocation.
+ * branch sites. The backend builds the pool after reserving a2/a6/a8/a9/a10/a11
+ * for ABI, Value[] and fixed-emitter scratch use.
  */
 static inline bool espb_xtensa_ssa_allocate_i32(
     const EspbJitIRLiveInterval *intervals, uint16_t value_count,
