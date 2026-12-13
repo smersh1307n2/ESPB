@@ -5188,15 +5188,14 @@ static bool xtensa_ssa_emit_divrem32_imm(
  * Materialize the exact SSA operand pair into a10:a11, call the typed helper,
  * then publish directly to the result's physical pair or spill slot.
  */
-static bool xtensa_ssa_emit_i64_imm_spill(
+static inline __attribute__((always_inline)) bool xtensa_ssa_emit_i64_imm_spill(
     XtensaJitContext *ctx, XtensaLiteralPool *pool, XtensaNoSpillMap *map,
     uint8_t op, uint8_t rd, uint8_t r1, uint8_t imm_u8)
 {
     if (!ctx || !pool || !map || !map->ssa_current_valid ||
-        !map->ssa_current_spill || op < 0x52u || op > 0x56u)
+        !map->ssa_current_spill)
         return false;
     const uint16_t index = map->ssa_current_index;
-    if (index >= map->ssa_insn_count) return false;
 
     const uint8_t src_lo = xtensa_ssa_operand_phys(map, 0u, false, r1);
     const uint8_t src_hi = xtensa_ssa_operand_phys(map, 0u, true, r1);
