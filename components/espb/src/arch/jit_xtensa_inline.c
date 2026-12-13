@@ -12117,17 +12117,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * a8 is reserved by the SSA pool at call boundaries,
                          * so these two moves cannot destroy another live value.
                          */
-                        if (xtensa_nospill_fastpath &&
-                            xtensa_nospill_map->ssa_current_valid) {
-                            const uint8_t p0 = xtensa_ssa_operand_phys(
-                                xtensa_nospill_map, 0u, false, rs1);
-                            const uint8_t p1 = xtensa_ssa_operand_phys(
-                                xtensa_nospill_map, 1u, false, rs2);
-                            if (p0 < 16u && p0 != 8u)
-                                emit_mov_n(&ctx, 8u, p0);
-                            if (p1 < 16u && p1 != 9u)
-                                emit_mov_n(&ctx, 9u, p1);
-                        }
+                        /*
+                         * a8/a9 were already populated above from the exact
+                         * SSA operand generations (including spill slots), or
+                         * from Value[] on the compatibility path. Do not
+                         * reload only resident physical operands here: a
+                         * spilled operand has NO_PHYS and would leave a9 stale.
+                         */
                         // Helper ABI arguments are passed in caller a10/a11.
                         emit_mov_n(&ctx, 10, 8);  // a10 = dividend
                         emit_mov_n(&ctx, 11, 9);  // a11 = divisor
