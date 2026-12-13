@@ -13720,27 +13720,27 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map, bridge_index,
                             1u, 9u, 0xFFu)) {
                         switch (op) {
-                            case 0x2B: /* SSL a9 + SLL a8, a9 */
+                            case 0x2B: /* SSL a9 sets SAR; SLL a8, a8 */
                                 emit_u8(&ctx, 0x00);
                                 emit_u8(&ctx, 0x19);
                                 emit_u8(&ctx, 0x40);
                                 emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x89);
+                                emit_u8(&ctx, 0x88);
                                 emit_u8(&ctx, 0xA1);
                                 break;
-                            case 0x2C: /* SSR a9 + SRA a8, a9 */
+                            case 0x2C: /* SSR a9 sets SAR; SRA a8, a8 */
                                 emit_u8(&ctx, 0x00);
                                 emit_u8(&ctx, 0x09);
                                 emit_u8(&ctx, 0x40);
-                                emit_u8(&ctx, 0x90);
+                                emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0xB1);
                                 break;
-                            default: /* 0x2D: SSR a9 + SRL a8, a9 */
+                            default: /* 0x2D: SSR a9 sets SAR; SRL a8, a8 */
                                 emit_u8(&ctx, 0x00);
                                 emit_u8(&ctx, 0x09);
                                 emit_u8(&ctx, 0x40);
-                                emit_u8(&ctx, 0x90);
+                                emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x91);
                                 break;
@@ -13776,14 +13776,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x19);
                         emit_u8(&ctx, 0x40);
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x89);
+                        emit_u8(&ctx, 0x88);
                         emit_u8(&ctx, 0xA1);
                         break;
                     case 0x2C: // SHRS.I32
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x09);
                         emit_u8(&ctx, 0x40);
-                        emit_u8(&ctx, 0x90);
+                        emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0xB1);
                         break;
@@ -13791,7 +13791,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x09);
                         emit_u8(&ctx, 0x40);
-                        emit_u8(&ctx, 0x90);
+                        emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x91);
                         break;
