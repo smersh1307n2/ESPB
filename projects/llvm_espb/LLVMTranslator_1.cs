@@ -2502,7 +2502,8 @@ namespace ESPB_Runtime
                 }
                 
                 size = 1 + sizeAfterPrefix;
-                return pc + size <= code.Count;
+                // pc is after the prefix; only the bytes following it remain.
+                return pc + sizeAfterPrefix <= code.Count;
             }
             
             // ==== PLATFORM SPECIFIC (0xFD, 0xFE) ====
