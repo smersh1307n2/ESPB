@@ -3690,6 +3690,7 @@ typedef struct {
        emission and free of a12-a15 writes outside the allocation plan. */
     uint8_t call8_free_lowering;
     uint8_t decode_complete;
+    uint8_t decode_temp_overflow;
     uint8_t reserve_a8;
     XtensaNoSpillCallSite calls[32];
     uint16_t barrier_count;
@@ -7276,7 +7277,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const XtensaNoSpillCallSite *call = &map->calls[cidx];
             if (call->offset != legacy_insn->offset ||
                 (legacy_insn->decoded.opcode != 0x09u &&
-                 legacy_insn->decoded.opcode != 0x0Au))
+                 legacy_insn->decoded.opcode != 0x0Au &&
+                 legacy_insn->decoded.opcode != 0x0Du))
                 continue;
             if (call->arg_count > register_count || call->arg_count > 16u) {
                 if (out_failure_detail)
@@ -7311,7 +7313,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const XtensaNoSpillCallSite *call = &map->calls[cidx];
                 if (call->offset != legacy_insn->offset ||
                     (legacy_insn->decoded.opcode != 0x09u &&
-                     legacy_insn->decoded.opcode != 0x0Au))
+                     legacy_insn->decoded.opcode != 0x0Au &&
+                     legacy_insn->decoded.opcode != 0x0Du))
                     continue;
                 if (call->arg_count != legacy_insn->decoded.operand_count) {
                     if (out_failure_detail)
@@ -8024,7 +8027,7 @@ static bool xtensa_try_ssa_allocate_map(
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
-        printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\\n",
+        printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\n",
                (unsigned)func_idx, (unsigned)instruction_count, (unsigned)max_reg,
                (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
@@ -8206,7 +8209,7 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     if (!ready) {
-        printf("[XTENSA-SSA-BUILD-REJECT] func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x\\n",
+        printf("[XTENSA-SSA-BUILD-REJECT] func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x\n",
                  (unsigned)func_idx, (unsigned)instruction_count,
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
@@ -8352,7 +8355,7 @@ static bool xtensa_try_ssa_allocate_map(
             if (failed_insn < instruction_count) {
                 const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
                 const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
-                printf("[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u\\n",
+                printf("[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u\n",
                          (unsigned)func_idx, (unsigned)per_value_failure,
                          (unsigned)failed_insn, (unsigned)failed->offset,
                          (unsigned)failed->decoded.opcode,
@@ -8466,9 +8469,24 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
     }
 }
 
-static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
-                                         const EspbFunctionBody* body,
-                                         XtensaNoSpillMap* out)
+/*
+ * Register validity for the native SSA decode window. A reference to a
+ * translator temporary (v16..v23) outside the declared register file is
+ * remembered so the caller can retry the decode with the widened window
+ * instead of rejecting the whole native SSA map.
+ */
+static inline bool xtensa_xns_reg_ok(uint8_t reg, uint8_t max_reg,
+                                     uint16_t num_regs, XtensaNoSpillMap* out)
+{
+    if (reg <= max_reg && reg < num_regs) return true;
+    if (reg >= 16u && reg <= 23u && out) out->decode_temp_overflow = 1u;
+    return false;
+}
+
+static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
+                                                  const EspbFunctionBody* body,
+                                                  XtensaNoSpillMap* out,
+                                                  bool widen_temps)
 {
     if (!instance || !instance->module || !instance->module->function_bodies ||
         !body || !body->code || !out) return false;
@@ -8478,9 +8496,21 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     memset(out->phys_hi, 0xFF, sizeof(out->phys_hi));
     out->call8_free_lowering = 1u;
 
-    const uint8_t max_reg = body->header.max_reg_used;
-    out->reserve_a8 = (max_reg > 7u) ? 1u : 0u;
-    const uint16_t num_regs = body->header.num_virtual_regs;
+    const uint8_t header_max_reg = body->header.max_reg_used;
+    out->reserve_a8 = (header_max_reg > 7u) ? 1u : 0u;
+    uint8_t max_reg = header_max_reg;
+    uint16_t num_regs = body->header.num_virtual_regs;
+    /*
+     * The translator addresses Value[] temporaries v16..v23 beyond the
+     * declared register file, and every caller-side Value[] frame is sized
+     * for at least 24 slots (espb_jit_frame_regs). The widened window lets
+     * the decode admit temp references instead of rejecting the whole map.
+     */
+    if (widen_temps) {
+        if (num_regs < 24u) num_regs = 24u;
+        if (max_reg < 23u) max_reg = 23u;
+        out->reserve_a8 = 1u;
+    }
     const uint16_t code_size = body->code_size;
 
     /*
@@ -8531,7 +8561,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     uint8_t* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
@@ -8547,7 +8577,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     const uint8_t* pc = body->code;
     const uint8_t* end = pc + code_size;
     
-#define XNS_VALID_REG(r) ((r) <= max_reg && (r) < num_regs)
+#define XNS_VALID_REG(r) xtensa_xns_reg_ok((r), max_reg, num_regs, out)
 #define XNS_BIT_TEST(bits, idx) (((bits)[(unsigned)(idx) >> 3] & (uint8_t)(1u << ((unsigned)(idx) & 7u))) != 0u)
 #define XNS_BIT_SET(bits, idx) ((bits)[(unsigned)(idx) >> 3] |= (uint8_t)(1u << ((unsigned)(idx) & 7u)))
 
@@ -8598,7 +8628,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0x18: { /* LDC.I32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) {
-                    printf("[XTENSA-SSA-LDC32-REJECT] func=%u offset=%u remain=%u reg=%u max_reg=%u regs=%u\\n",
+                    printf("[XTENSA-SSA-LDC32-REJECT] func=%u offset=%u remain=%u reg=%u max_reg=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)in->offset,
                            (unsigned)(end - pc), (unsigned)(pc < end ? pc[0] : 0xFFu),
                            (unsigned)max_reg, (unsigned)num_regs);
@@ -8898,7 +8928,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                  * a 64-bit register pair.
                  */
                 if (args > 5u || (has_varargs && args != sig->num_params))
-                    printf("[XTENSA-SSA-CALL-ARGS] kind=import func=%u target=%u args=%u sig_args=%u varargs=%u returns=%u regs=%u\\n",
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=import func=%u target=%u args=%u sig_args=%u varargs=%u returns=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)import_idx, (unsigned)args,
                            (unsigned)sig->num_params, (unsigned)has_varargs,
                            (unsigned)sig->num_returns, (unsigned)num_regs);
@@ -8961,7 +8991,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
                 if (args > 5u)
-                    printf("[XTENSA-SSA-CALL-ARGS] kind=local func=%u target=%u args=%u returns=%u regs=%u\\n",
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=local func=%u target=%u args=%u returns=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)local_func_idx,
                            (unsigned)args, (unsigned)sig->num_returns,
                            (unsigned)num_regs);
@@ -9000,6 +9030,49 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     .arg_count = args,
                     .has_result = (uint8_t)(sig->num_returns > 0)
                 };
+                break;
+            }
+            case 0x0D: { /* CALL_INDIRECT_PTR Rfunc_ptr(u8), type_idx(u16) */
+                if ((size_t)(end - pc) < 3 || out->call_count >= 32)
+                    XNS_RETURN_FALSE();
+                const uint8_t rptr = pc[0];
+                const uint16_t type_idx =
+                    (uint16_t)pc[1] | ((uint16_t)pc[2] << 8);
+                const EspbModule *module = instance->module;
+                if (!module->signatures || type_idx >= module->num_signatures)
+                    XNS_RETURN_FALSE();
+                const EspbFuncSignature *sig = &module->signatures[type_idx];
+                const uint8_t args = sig->num_params;
+                /*
+                 * The helper consumes the caller's arg slots v0..args-1 and
+                 * the target pointer from Value[rptr]. The decoded operand
+                 * list therefore carries the arg slots plus rptr as the
+                 * final exact SSA use, so the call boundary stages every
+                 * consumed value (including a high-vreg rptr) through the
+                 * u64 barrier masks.
+                 */
+                if (args > 4u || rptr < args || args + 1u > 5u ||
+                    args > num_regs || !XNS_VALID_REG(rptr) ||
+                    (args != 0u && !sig->param_types))
+                    XNS_RETURN_FALSE();
+                pc += 3;
+                for (uint8_t a = 0; a < args; ++a) {
+                    const uint8_t width =
+                        xtensa_jit_signature_value_width(sig->param_types[a]);
+                    if (width == 0u) XNS_RETURN_FALSE();
+                    in->decoded.operand_reg[a] = a;
+                    in->decoded.operand_width[a] = width;
+                }
+                in->decoded.operand_reg[args] = rptr;
+                in->decoded.operand_width[args] = 32u;
+                in->decoded.operand_count = (uint8_t)(args + 1u);
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                    .offset = in->offset,
+                    .arg_count = (uint8_t)(args + 1u),
+                    .has_result = 0
+                };
+                in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
             }
             case 0x40: /* ADD.I32.IMM8 */
@@ -9879,7 +9952,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             }
             default:
-                printf("[XTENSA-SSA-OPCODE-REJECT] func=%u opcode=0x%02x offset=%u code=%u\\n",
+                printf("[XTENSA-SSA-OPCODE-REJECT] func=%u opcode=0x%02x offset=%u code=%u\n",
                        (unsigned)func_idx, (unsigned)op,
                        (unsigned)in->offset, (unsigned)code_size);
                 XNS_RETURN_FALSE();
@@ -9939,7 +10012,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             }
             if (already_result) continue;
             if (in->decoded.result_count >= 2u) {
-                printf("[XTENSA-SSA-RESULT-LIMIT] func=%u opcode=0x%02x offset=%u rd=%u reg=%u count=%u written=0x%02x write_lo=0x%02x write_hi=0x%02x\\n",
+                printf("[XTENSA-SSA-RESULT-LIMIT] func=%u opcode=0x%02x offset=%u rd=%u reg=%u count=%u written=0x%02x write_lo=0x%02x write_hi=0x%02x\n",
                        (unsigned)func_idx, (unsigned)in->decoded.opcode,
                        (unsigned)in->offset, (unsigned)rd, (unsigned)vr,
                        (unsigned)in->decoded.result_count, (unsigned)written,
@@ -10266,6 +10339,24 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #undef XNS_VALID_REG
 #undef XNS_RETURN_FALSE
 
+}
+
+/*
+ * Decode with the declared register window first; when the only obstacle is
+ * a translator temporary reference (v16..v23 beyond the declared file),
+ * retry once with the widened window instead of rejecting native SSA.
+ */
+static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
+                                         const EspbFunctionBody* body,
+                                         XtensaNoSpillMap* out)
+{
+    if (!out) return false;
+    out->decode_temp_overflow = 0u;
+    if (xtensa_try_build_nospill_map_windowed(instance, body, out, false))
+        return true;
+    if (!out->decode_temp_overflow) return false;
+    out->decode_temp_overflow = 0u;
+    return xtensa_try_build_nospill_map_windowed(instance, body, out, true);
 }
 
 /* True when this HOT body can expose the register-only internal entry.
@@ -19965,8 +20056,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint16_t type_idx = (uint16_t)pc[0] | ((uint16_t)pc[1] << 8);
                 pc += 2;
 
-                JIT_LOGI(TAG, "[CALL_INDIRECT_PTR] Generating indirect ptr call via v_regs[%u], type_idx=%u at bc_off=%zu", 
+                JIT_LOGI(TAG, "[CALL_INDIRECT_PTR] Generating indirect ptr call via v_regs[%u], type_idx=%u at bc_off=%zu",
                          (unsigned)rptr, (unsigned)type_idx, (size_t)(pc - start - 4));
+
+                /*
+                 * The helper consumes the caller's arg slots and the target
+                 * pointer from Value[]. Sync every live mapped value into
+                 * Value[] first (same boundary contract as CALL_IMPORT), so
+                 * the helper and the indirect callee read the current SSA
+                 * generations, and restore the post-call map afterwards.
+                 */
+                const bool nospill_indirect =
+                    xtensa_nospill_fastpath && xtensa_nospill_map &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_insn_phys_maps;
+                if (nospill_indirect) {
+                    xtensa_ssa_barrier_save_to_vregs(
+                        &ctx, xtensa_nospill_map,
+                        xtensa_nospill_map->ssa_current_index);
+                }
 
                 // Call helper: espb_jit_call_indirect_ptr(instance, target_ptr, type_idx, v_regs, num_virtual_regs, func_ptr_reg)
                 // Windowed ABI: callee a2..a7 <= caller a10..a15
@@ -20007,6 +20115,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 emit_call_helper(&ctx, &litpool, (void*)&espb_jit_call_indirect_ptr);
+
+                if (nospill_indirect) {
+                    const uint16_t boundary_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    const uint16_t reload_index =
+                        (uint16_t)boundary_index + 1u;
+                    if (!xtensa_nospill_map->ssa_current_valid ||
+                        reload_index >= xtensa_nospill_map->ssa_insn_count) {
+                        ctx.error = true;
+                    } else {
+                        xtensa_ssa_barrier_reload_from_vregs(
+                            &ctx, xtensa_nospill_map,
+                            boundary_index, reload_index, false);
+                    }
+                }
 
                 // Restore a11 back to v_regs pointer
                 break;
