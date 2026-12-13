@@ -8973,6 +8973,43 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1;
                 break;
+            case 0x90: /* TRUNC.I64.I32 */
+            case 0x94: /* TRUNC.I32.I8 */
+            case 0xA0: /* SEXT.I16.I64 */
+            case 0xB2: /* CVT.I32.F32 */
+            case 0xBC: { /* PTRTOINT */
+                if ((size_t)(end - pc) < 2 ||
+                    !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]))
+                    XNS_RETURN_FALSE();
+                rd = *pc++;
+                r1 = *pc++;
+                const uint8_t operand_width = (op == 0x90u) ? 64u : 32u;
+                const uint8_t result_width = (op == 0xA0u) ? 64u : 32u;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_width[0] = operand_width;
+                in->decoded.operand_count = 1u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = result_width;
+                in->decoded.result_count = 1u;
+                if (r1 < 8u) {
+                    in->read_lo |= (uint8_t)(1u << r1);
+                    if (operand_width == 64u)
+                        in->read_hi |= (uint8_t)(1u << r1);
+                }
+                if (rd < 8u) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    if (op == 0x90u || op == 0xBCu)
+                        in->i32_write |= (uint8_t)(1u << rd);
+                }
+                /*
+                 * These emitters still operate through Value[]. Preserve
+                 * exact SSA generations at the compatibility boundary while
+                 * allowing the surrounding instructions to stay native.
+                 */
+                in->barrier = 1u;
+                break;
+            }
             case 0x93: /* TRUNC.I32.I16: machine result remains I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
@@ -8995,6 +9032,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0xCA: /* CMP.EQ.I64 */
             case 0xCB: /* CMP.NE.I64 */
+            case 0xCC: /* CMP.LT.I64S */
+            case 0xCD: /* CMP.GT.I64S */
+            case 0xCE: /* CMP.LE.I64S */
+            case 0xCF: /* CMP.GE.I64S */
+            case 0xD0: /* CMP.LT.I64U */
+            case 0xD1: /* CMP.GT.I64U */
+            case 0xD2: /* CMP.LE.I64U */
+            case 0xD3: /* CMP.GE.I64U */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
@@ -9005,7 +9050,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
                 break;
             case 0xE0: /* CMP.EQ.F32 */
             case 0xE1: /* CMP.NE.F32 */
