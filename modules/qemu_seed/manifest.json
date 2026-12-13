@@ -27,11 +27,11 @@
       "name": "03_float",
       "qemu_group": "float",
       "jit": "03_float.jit.espb",
-      "jit_git_blob_sha": "494e69b944d4dae9e4dd9a5dbe0f0cb3fe25b09d",
-      "jit_size_bytes": 2920,
+      "jit_git_blob_sha": "0509cd249127a67d8881006f2e51ffbfadadc98c",
+      "jit_size_bytes": 2953,
       "interpreter": "03_float.interpreter.espb",
-      "interpreter_git_blob_sha": "a8811c3b3dedaa6c728adddef6640802f17ba76d",
-      "interpreter_size_bytes": 2920
+      "interpreter_git_blob_sha": "f1c594de7e2520f840d74450ef6666f6007a5be4",
+      "interpreter_size_bytes": 2953
     },
     {
       "name": "04_control_flow",
