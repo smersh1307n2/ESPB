@@ -8516,6 +8516,20 @@ static inline uint8_t xtensa_jit_signature_value_width(EspbValueType type)
 }
 
 /*
+ * Translator-untyped scalar slots (ESPB_TYPE_UNKNOWN) appear in variadic C
+ * import signatures and in encoded variadic tails. The Value[] ABI bridge
+ * passes every argument as a full 32-bit slot — the same contract the
+ * compatibility JIT marshalling uses — so an UNKNOWN argument is admitted
+ * with I32 width instead of declining the whole native SSA map.
+ */
+static inline uint8_t xtensa_jit_call_arg_width(EspbValueType type)
+{
+    const uint8_t width = xtensa_jit_signature_value_width(type);
+    if (width != 0u) return width;
+    return type == ESPB_TYPE_UNKNOWN ? 32u : 0u;
+}
+
+/*
  * Opcodes whose inline lowering is proven to never emit a CALL8 and never
  * write a12-a15 outside the SSA allocation plan. A CALL8 callee may clobber
  * the whole caller a8-a15 window, and helper argument staging writes a10-a15,
@@ -9048,14 +9062,17 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     for (uint8_t a = 0; a < args; ++a) {
                         /*
                          * The extended CALL_IMPORT marker also appears on
-                         * fixed-arity imports. Fixed parameters must match
-                         * the declared signature exactly; variadic tail
-                         * arguments only need a scalar width.
+                         * fixed-arity imports. Typed fixed parameters must
+                         * match the declared signature exactly; a declared
+                         * UNKNOWN parameter carries no type contract, and
+                         * variadic tail arguments only need a scalar width.
                          */
                         if (has_varargs && a < sig->num_params &&
+                            (uint8_t)sig->param_types[a] !=
+                                (uint8_t)ESPB_TYPE_UNKNOWN &&
                             encoded_types[a] != (uint8_t)sig->param_types[a])
                             XNS_RETURN_FALSE();
-                        if (xtensa_jit_signature_value_width(
+                        if (xtensa_jit_call_arg_width(
                                 (EspbValueType)encoded_types[a]) == 0u) {
                             printf("[XTENSA-SSA-CALL-TYPE] kind=import func=%u target=%u arg=%u type=0x%02x varargs=%u\n",
                                    (unsigned)func_idx, (unsigned)import_idx,
@@ -9069,9 +9086,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     const uint8_t* encoded_types =
                         has_varargs ? (const uint8_t*)(pc - args)
                                     : (const uint8_t*)sig->param_types;
-                    const uint8_t width = xtensa_jit_signature_value_width(
+                    const uint8_t width = xtensa_jit_call_arg_width(
                         (EspbValueType)encoded_types[a]);
-                    if (width == 0u) XNS_RETURN_FALSE();
                     in->read_lo |= (uint8_t)(1u << a);
                     if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
                     in->decoded.operand_reg[a] = a;
@@ -9079,9 +9095,15 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 }
                 in->decoded.operand_count = args;
                 if (sig->num_returns > 0) {
-                    const uint8_t width =
-                        xtensa_jit_signature_value_width(sig->return_types[0]);
-                    if (width == 0u) XNS_RETURN_FALSE();
+                    const uint8_t width = xtensa_jit_call_arg_width(
+                        sig->return_types[0]);
+                    if (width == 0u) {
+                        printf("[XTENSA-SSA-CALL-TYPE] kind=import func=%u target=%u arg=ret type=0x%02x varargs=%u\n",
+                               (unsigned)func_idx, (unsigned)import_idx,
+                               (unsigned)sig->return_types[0],
+                               (unsigned)has_varargs);
+                        XNS_RETURN_FALSE();
+                    }
                     in->write_lo |= 0x01u;
                     if (width == 64u) in->write_hi |= 0x01u;
                     in->decoded.result_reg[0] = 0u;
@@ -9127,7 +9149,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 for (uint8_t a = 0; a < args; ++a) {
                     const uint8_t width =
                         xtensa_jit_signature_value_width(sig->param_types[a]);
-                    if (width == 0u) XNS_RETURN_FALSE();
+                    if (width == 0u) {
+                        printf("[XTENSA-SSA-CALL-TYPE] kind=local func=%u target=%u arg=%u type=0x%02x\n",
+                               (unsigned)func_idx, (unsigned)local_func_idx,
+                               (unsigned)a, (unsigned)sig->param_types[a]);
+                        XNS_RETURN_FALSE();
+                    }
                     in->read_lo |= (uint8_t)(1u << a);
                     if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
                     in->decoded.operand_reg[a] = a;
@@ -9137,7 +9164,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (sig->num_returns > 0) {
                     const uint8_t width =
                         xtensa_jit_signature_value_width(sig->return_types[0]);
-                    if (width == 0u) XNS_RETURN_FALSE();
+                    if (width == 0u) {
+                        printf("[XTENSA-SSA-CALL-TYPE] kind=local func=%u target=%u arg=ret type=0x%02x\n",
+                               (unsigned)func_idx, (unsigned)local_func_idx,
+                               (unsigned)sig->return_types[0]);
+                        XNS_RETURN_FALSE();
+                    }
                     /*
                      * Result width is explicit SSA metadata. The per-value
                      * allocator assigns the low/high pair and the CALL
@@ -9189,7 +9221,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 for (uint8_t a = 0; a < args; ++a) {
                     const uint8_t width =
                         xtensa_jit_signature_value_width(sig->param_types[a]);
-                    if (width == 0u) XNS_RETURN_FALSE();
+                    if (width == 0u) {
+                        printf("[XTENSA-SSA-CALL-TYPE] kind=indirect func=%u target=%u arg=%u type=0x%02x\n",
+                               (unsigned)func_idx, (unsigned)type_idx,
+                               (unsigned)a, (unsigned)sig->param_types[a]);
+                        XNS_RETURN_FALSE();
+                    }
                     in->decoded.operand_reg[a] = a;
                     in->decoded.operand_width[a] = width;
                 }
@@ -9717,6 +9754,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x97: /* ZEXT.I8.I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); in->i32_write |= (uint8_t)(1u << rd); }
                 break;
@@ -11991,6 +12031,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, result_lo, 6u, 0u);
                         if (function_return_width == 64u) {
                             if (result_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                                ESP_LOGE(TAG, "[SSA-END-REJECT] missing final v0 high half func=%u bc=%u lo=%u",
+                                         (unsigned)func_idx, (unsigned)last_off,
+                                         (unsigned)result_lo);
                                 ctx.error = true;
                             } else {
                                 emit_s32i(&ctx, result_hi, 6u, 4u);
@@ -13115,6 +13158,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     } else if (ps < 16u) {
                         emit_mov_n(&ctx, 8u, ps);
                     } else {
+                        ESP_LOGE(TAG, "[SSA-NOT-REJECT] missing source location func=%u bc=%u rs=%u ps=%u slot=%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)rs, (unsigned)ps,
+                                 (unsigned)src_slot);
                         ctx.error = true;
                         break;
                     }
@@ -13136,6 +13183,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                     } else {
+                        ESP_LOGE(TAG, "[SSA-NOT-REJECT] missing destination location func=%u bc=%u rd=%u pd=%u slot=%u",
+                                 (unsigned)func_idx, (unsigned)last_off,
+                                 (unsigned)rd, (unsigned)pd,
+                                 (unsigned)dst_slot);
                         ctx.error = true;
                     }
                     break;
@@ -20538,36 +20589,41 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs);
                     const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
-                    if (pd >= 16u || ps >= 16u) { ctx.error = true; break; }
-                    emit_extui(&ctx, pd, ps, 0, 8);
-                    if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                        emit_movi_n(&ctx, pd_hi, 0);
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
-                        emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                            emit_s32i(&ctx, pd_hi, 6,
-                                (uint16_t)(rd * 8u + 4u));
+                    if (pd < 16u && ps < 16u) {
+                        emit_extui(&ctx, pd, ps, 0, 8);
+                        if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS && pd_hi != pd)
+                            emit_movi_n(&ctx, pd_hi, 0);
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
+                            if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                                emit_s32i(&ctx, pd_hi, 6,
+                                    (uint16_t)(rd * 8u + 4u));
+                        }
+                        break;
                     }
-                    break;
+                    /* Non-resident operand or spilled definition: fall through
+                     * to the exact-SSA Value[] materialization below. */
                 }
 
                 // Inline zero-extend: v_regs[rd].i32 = (uint8_t)v_regs[rs].i32
                 // a6 = v_regs
-                
+
                 // Load v_regs[rs].i32 (low word) into a8
-                emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8));
-                
+                XTENSA_VALUE_LOAD(rs, 8);
+
                 // Zero-extend: AND with 0xFF using EXTUI instruction
                 // EXTUI at, as, shiftimm, maskimm - extract unsigned immediate
                 // EXTUI a8, a8, 0, 8 - extract bits [7:0] with zero-extension
                 emit_extui(&ctx, 8, 8, 0, 8);
-                
+
                 // Store result to v_regs[rd].i32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-                
-                // Store type = ESPB_TYPE_I32 (value 1)
-                emit_movi_n(&ctx, 9, 1);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                XTENSA_VALUE_STORE(rd, 8);
+
+                if (!xtensa_nospill_fastpath) {
+                    // Store type = ESPB_TYPE_I32 (value 1)
+                    emit_movi_n(&ctx, 9, 1);
+                    xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                }
                 break;
             }
 
@@ -21921,6 +21977,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const uint16_t reload_index =
                     (uint16_t)barrier_index + 1u;
                 if (reload_index >= xtensa_nospill_map->ssa_insn_count) {
+                    ESP_LOGE(TAG, "[SSA-BAR-RELOAD-REJECT] func=%u bc=%u op=0x%02X barrier=%u insn_count=%u",
+                             (unsigned)func_idx, (unsigned)last_off,
+                             (unsigned)op, (unsigned)barrier_index,
+                             (unsigned)xtensa_nospill_map->ssa_insn_count);
                     ctx.error = true;
                 } else {
                     if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
