@@ -16164,11 +16164,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_current_index, 0u);
                 }
 
-                // a10 = v_regs
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                // a10 = v_regs; materialize the exact SSA operand r1 for the helper.
+                XTENSA_VALUE_LOAD(r1, 8);
+                emit_s32i(&ctx, 8, 6, (uint16_t)(r1 * 8u));
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rd
