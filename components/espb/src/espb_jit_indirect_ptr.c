@@ -99,9 +99,9 @@ void espb_jit_call_indirect_ptr(EspbInstance* instance,
             // Call ESPB function by index
             EspbFuncSignature* sig = &module->signatures[actual_sig_idx];
             uint8_t num_args = sig->num_params;
-            if (num_args > 8) num_args = 8;
+            if (num_args > 16) num_args = 16;
 
-            Value args[8];
+            Value args[16];
             memset(args, 0, sizeof(args));
             for (uint8_t i = 0; i < num_args; ++i) {
                 // Arguments are in R0, R1, R2, ...

@@ -29,9 +29,16 @@ typedef struct {
 
 #define ESPB_JIT_IR_INSN_HAS_RESULT2 0x01u
 
+/*
+ * Maximum decoded operands per instruction. Sized for the largest bytecode
+ * call ABI (16 arguments) so imported/local calls travel through the same
+ * decoded contract as every other opcode.
+ */
+#define ESPB_JIT_IR_MAX_OPERANDS 16u
+
 typedef struct {
     uint16_t result;
-    uint16_t operand[5];
+    uint16_t operand[ESPB_JIT_IR_MAX_OPERANDS];
     uint8_t operand_count;
     uint8_t opcode;
     uint8_t flags;
@@ -130,7 +137,7 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if (owner == ESPB_JIT_IR_NO_BLOCK) continue;
 
         const EspbJitIRInsn *in = &ir->insns[i];
-        if (in->operand_count > 5u ||
+        if (in->operand_count > ESPB_JIT_IR_MAX_OPERANDS ||
             (in->result != ESPB_JIT_IR_NO_VALUE && in->result >= ir->value_count))
             return false;
         if (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2) return false;
@@ -834,9 +841,9 @@ typedef struct {
     uint8_t opcode;
     uint8_t operand_count;
     uint8_t result_count;
-    uint8_t operand_reg[5];
+    uint8_t operand_reg[ESPB_JIT_IR_MAX_OPERANDS];
     uint8_t result_reg[2];
-    uint8_t operand_width[5]; /* 32 or 64 bits */
+    uint8_t operand_width[ESPB_JIT_IR_MAX_OPERANDS]; /* 32 or 64 bits */
     uint8_t result_width[2];  /* 32 or 64 bits */
     uint8_t branch_kind;      /* 0=fallthrough, 1=BR, 2=BR_IF, 3=terminator */
     int16_t target_index;     /* instruction index, -1 when no explicit target */
@@ -1572,7 +1579,7 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
         uint64_t defined = 0u, use = 0u;
         for (uint32_t i = first; i < end; ++i) {
             const EspbJitIRInsn *in = &insns[i];
-            if (in->operand_count > 5u) return false;
+            if (in->operand_count > ESPB_JIT_IR_MAX_OPERANDS) return false;
             for (uint8_t op = 0; op < in->operand_count; ++op) {
                 const uint16_t reg = in->operand[op];
                 if (reg >= register_count) return false;
@@ -1819,7 +1826,7 @@ static inline bool espb_jit_ir_place_phis(
 
 
 typedef struct {
-    uint8_t operand_width[5];
+    uint8_t operand_width[ESPB_JIT_IR_MAX_OPERANDS];
     uint8_t result_width[2];
 } EspbJitIRInsnSemantics;
 
@@ -1845,15 +1852,12 @@ static inline bool espb_jit_ir_lower_decoded_insns_strided(
         (size_t)(index) * record_stride + decoded_offset))
     for (uint16_t i = 0; i < count; ++i) {
         const EspbJitIRDecodedInsn *src = ESPB_JIT_IR_DECODED_AT(i);
-        if (src->operand_count > 5u || src->result_count > 2u) return false;
+        if (src->operand_count > ESPB_JIT_IR_MAX_OPERANDS || src->result_count > 2u) return false;
 
         EspbJitIRInsn *dst = &insns[i];
         dst->result = ESPB_JIT_IR_NO_VALUE;
-        dst->operand[0] = ESPB_JIT_IR_NO_VALUE;
-        dst->operand[1] = ESPB_JIT_IR_NO_VALUE;
-        dst->operand[2] = ESPB_JIT_IR_NO_VALUE;
-        dst->operand[3] = ESPB_JIT_IR_NO_VALUE;
-        dst->operand[4] = ESPB_JIT_IR_NO_VALUE;
+        for (uint8_t op = 0; op < ESPB_JIT_IR_MAX_OPERANDS; ++op)
+            dst->operand[op] = ESPB_JIT_IR_NO_VALUE;
         dst->operand_count = src->operand_count;
         dst->opcode = src->opcode;
         dst->flags = 0;
@@ -2078,7 +2082,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
             for (uint16_t n = 0; n < block->insn_count; ++n) {
                 const uint16_t ii = (uint16_t)(block->first_insn + n);
                 EspbJitIRInsn *in = &insns[ii];
-                if (in->operand_count > 5u ||
+                if (in->operand_count > ESPB_JIT_IR_MAX_OPERANDS ||
                     (in->flags & (uint8_t)~ESPB_JIT_IR_INSN_HAS_RESULT2))
                     ESPB_JIT_IR_RENAME_FAIL(8u);
                 for (uint8_t op = 0; op < in->operand_count; ++op) {
