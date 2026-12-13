@@ -23475,10 +23475,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         
         uint32_t after_j = j_pos + 3u;
         int32_t delta = (int32_t)tgt_native - (int32_t)after_j;
-#if ESPB_JIT_DEBUG_OPTOCODES
-        JIT_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
+        ESP_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
                  (unsigned)j_pos, (unsigned)tgt_bc, (unsigned)tgt_native, (int)delta);
-#endif
         patch_j_at(&ctx, j_pos, delta);
     }
     // Ensure any buffered bytes are committed to memory
@@ -23661,8 +23659,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     heap_caps_free(bc_to_native);
     xtensa_free_nospill_map(xtensa_nospill_map);
 
-    ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u l32i=%u s32i=%u vcache_hits=%u vcache_spills=%u vcache_coalesced=%u",
-             (unsigned)func_idx, (unsigned)ctx.offset, (unsigned)ctx.emitted_loads,
+    ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u vcache_hits=%u vcache_spills=%u vcache_coalesced=%u",
+             (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
              (unsigned)ctx.emitted_stores, (unsigned)vcache_hits,
              (unsigned)vcache_spills, (unsigned)vcache_coalesced_writes);
 #if ESPB_JIT_DEBUG
