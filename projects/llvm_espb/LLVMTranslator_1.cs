@@ -2257,14 +2257,7 @@ namespace ESPB_Runtime
                 _logger.WriteLine($"[MOV-TRACE] {funcName}: MOV total={total}, identity={identity} (details hidden)");
         }
 
-        private static bool TryGetInstructionSize(byte[] code, int pc, out int size)
-        {
-            // Convenience wrapper for final opcode counting.
-            // This is not on a hot path, so we reuse the existing List<byte>-based decoder.
-            return TryGetInstructionSize(new List<byte>(code), pc, out size);
-        }
-
-        private static bool TryGetInstructionSize(List<byte> code, int pc, out int size)
+        private static bool TryGetInstructionSize(IReadOnlyList<byte> code, int pc, out int size)
         {
             size = 0;
             if (pc < 0 || pc >= code.Count) return false;
