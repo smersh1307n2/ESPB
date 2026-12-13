@@ -3927,6 +3927,68 @@ static void xtensa_ssa_emit_nonoperand_load(
     emit_l32i(ctx, dst, 6u, (uint16_t)(vreg * 8u));
 }
 
+/*
+ * Shared Value[] compatibility boundary. Keep operand lookup and location
+ * materialization out of the opcode switch: the old macro expanded this
+ * search loop at every load site, inflating the Xtensa JIT text even when
+ * the SSA path was selected. One out-of-line helper serves scalar and pair
+ * reads while preserving exact per-instruction SSA locations.
+ */
+static void xtensa_ssa_emit_value_load(
+    XtensaJitContext *ctx, const XtensaNoSpillMap *map,
+    bool fastpath, uint64_t *used_mask, uint8_t vreg,
+    uint8_t dst_lo, uint8_t dst_hi, bool require_operand)
+{
+    if (!ctx || dst_lo >= 16u) {
+        if (ctx) ctx->error = true;
+        return;
+    }
+    if (!fastpath || !map || !map->ssa_current_valid) {
+        emit_l32i(ctx, dst_lo, 6u, (uint16_t)(vreg * 8u));
+        if (dst_hi < 16u)
+            emit_l32i(ctx, dst_hi, 6u, (uint16_t)(vreg * 8u + 4u));
+        return;
+    }
+
+    const uint16_t index = map->ssa_current_index;
+    if (index >= map->ssa_insn_count || !used_mask) {
+        ctx->error = true;
+        return;
+    }
+    const uint8_t count = map->ssa_insn_operand_count[index];
+    uint8_t operand = 0xFFu;
+    for (uint8_t oi = 0; oi < count; ++oi) {
+        if (oi < 64u && ((*used_mask & (UINT64_C(1) << oi)) == 0u) &&
+            map->ssa_insn_operand_regs[index][oi] == vreg) {
+            operand = oi;
+            break;
+        }
+    }
+    if (operand == 0xFFu) {
+        for (uint8_t oi = 0; oi < count; ++oi) {
+            if (map->ssa_insn_operand_regs[index][oi] == vreg) {
+                operand = oi;
+                break;
+            }
+        }
+    }
+    if (operand == 0xFFu) {
+        if (require_operand) {
+            ctx->error = true;
+        } else {
+            xtensa_ssa_emit_nonoperand_load(ctx, map, index, vreg, dst_lo);
+        }
+        return;
+    }
+
+    *used_mask |= UINT64_C(1) << operand;
+    const uint8_t width = map->ssa_insn_operand_widths[index][operand];
+    const uint8_t high_dst = dst_hi < 16u ? dst_hi : (width == 64u ? 9u : 0xFFu);
+    if (!xtensa_ssa_emit_operand_to_reg(
+            ctx, map, index, operand, dst_lo, high_dst))
+        ctx->error = true;
+}
+
 /* Diagnostic materialization of a 0xFC helper argument from its exact SSA
    location; mirrors the XTENSA_VALUE_LOAD fast path with logging. */
 /* Materialize a 0xFC helper argument set from exact SSA locations. The
@@ -10390,68 +10452,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * the compatibility path, which reads/writes Value[] directly.
      */
 #define XTENSA_VALUE_LOAD(v, dst) do { \
-        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) { \
-            const uint16_t _si = xtensa_nospill_map->ssa_current_index; \
-            const uint8_t _count = xtensa_nospill_map->ssa_insn_operand_count[_si]; \
-            uint8_t _operand = 0xFFu; \
-            for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                if (_oi < 64u && (xtensa_ssa_operand_used & (UINT64_C(1) << _oi)) == 0u && \
-                    xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
-                    _operand = _oi; break; \
-                } \
-            } \
-            if (_operand == 0xFFu) { \
-                for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
-                        _operand = _oi; break; \
-                    } \
-                } \
-            } \
-            if (_operand != 0xFFu) { \
-                xtensa_ssa_operand_used |= (UINT64_C(1) << _operand); \
-                if (xtensa_nospill_map->ssa_insn_operand_widths[_si][_operand] == 64u) { \
-                    if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
-                                                        _operand, (dst), 9u)) ctx.error = true; \
-                } else if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
-                                                           _operand, (dst), 0xFFu)) ctx.error = true; \
-            } else { \
-                xtensa_ssa_emit_nonoperand_load( \
-                    &ctx, xtensa_nospill_map, _si, (v), (dst)); \
-            } \
-        } else { \
-            emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8u)); \
-        } \
+        xtensa_ssa_emit_value_load(&ctx, xtensa_nospill_map, \
+            xtensa_nospill_fastpath, &xtensa_ssa_operand_used, \
+            (uint8_t)(v), (uint8_t)(dst), 0xFFu, false); \
     } while (0)
 #define XTENSA_VALUE_LOAD_PAIR(v, dst_lo, dst_hi) do { \
-        if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) { \
-            const uint16_t _si = xtensa_nospill_map->ssa_current_index; \
-            const uint8_t _count = xtensa_nospill_map->ssa_insn_operand_count[_si]; \
-            uint8_t _operand = 0xFFu; \
-            for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                if (_oi < 64u && (xtensa_ssa_operand_used & (UINT64_C(1) << _oi)) == 0u && \
-                    xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
-                    _operand = _oi; break; \
-                } \
-            } \
-            if (_operand == 0xFFu) { \
-                for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
-                        _operand = _oi; break; \
-                    } \
-                } \
-            } \
-            if (_operand == 0xFFu) { \
-                ctx.error = true; \
-            } else { \
-                xtensa_ssa_operand_used |= (UINT64_C(1) << _operand); \
-                if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
-                                                    _operand, (dst_lo), (dst_hi))) \
-                    ctx.error = true; \
-            } \
-        } else { \
-            emit_l32i(&ctx, (dst_lo), 6, (uint16_t)((v) * 8u)); \
-            emit_l32i(&ctx, (dst_hi), 6, (uint16_t)((v) * 8u + 4u)); \
-        } \
+        xtensa_ssa_emit_value_load(&ctx, xtensa_nospill_map, \
+            xtensa_nospill_fastpath, &xtensa_ssa_operand_used, \
+            (uint8_t)(v), (uint8_t)(dst_lo), (uint8_t)(dst_hi), true); \
     } while (0)
 #define XTENSA_VALUE_STORE(v, src) do { \
         emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8u)); \
