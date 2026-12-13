@@ -12,6 +12,12 @@ on:
       - 'managed_components/**'
       - 'dependencies.lock'
       - '.github/workflows/espb-root-idf-build.yml'
+  workflow_call:
+    inputs:
+      source_ref:
+        description: "Branch or commit to build after paired module publication."
+        required: true
+        type: string
   workflow_dispatch:
 
 permissions:
@@ -36,7 +42,7 @@ jobs:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'workflow_call' && inputs.source_ref || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
