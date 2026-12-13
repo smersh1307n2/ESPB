@@ -8890,16 +8890,29 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                  * widths: the 8-byte Value slot does not make an I32 argument
                  * a 64-bit register pair.
                  */
-                if (args > 5u || has_varargs)
+                if (args > 5u || (has_varargs && args != sig->num_params))
                     printf("[XTENSA-SSA-CALL-ARGS] kind=import func=%u target=%u args=%u sig_args=%u varargs=%u returns=%u regs=%u\\n",
                            (unsigned)func_idx, (unsigned)import_idx, (unsigned)args,
                            (unsigned)sig->num_params, (unsigned)has_varargs,
                            (unsigned)sig->num_returns, (unsigned)num_regs);
-                if (has_varargs || args != sig->num_params ||
+                if (args != sig->num_params ||
                     args > 5u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
+                /*
+                 * The extended CALL_IMPORT marker also appears on fixed-arity
+                 * imports. It is safe for the native SSA bridge only when the
+                 * encoded argument types exactly match the declared signature;
+                 * variadic tail arguments remain on the compatibility path.
+                 */
+                if (has_varargs) {
+                    const uint8_t* encoded_types = pc - args;
+                    for (uint8_t a = 0; a < args; ++a) {
+                        if (encoded_types[a] != (uint8_t)sig->param_types[a])
+                            XNS_RETURN_FALSE();
+                    }
+                }
                 for (uint8_t a = 0; a < args; ++a) {
                     const uint8_t width =
                         xtensa_jit_signature_value_width(sig->param_types[a]);
