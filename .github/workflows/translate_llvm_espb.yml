@@ -20,6 +20,7 @@ on:
         default: ""
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -156,5 +157,23 @@ jobs:
             git commit -m "Refresh paired ESPB modules from LLVM_ESPB"
             git push origin HEAD:ESPB_WORK
           fi
+
+  validate-qemu:
+    needs: publish
+    uses: ./.github/workflows/espb-qemu.yml
+    with:
+      paired_run_id: ${{ github.run_id }}
+      source_sha: ${{ github.sha }}
+    permissions:
+      actions: read
+      contents: read
+
+  root-firmware-build:
+    needs: publish
+    uses: ./.github/workflows/espb-root-idf-build.yml
+    with:
+      source_ref: ESPB_WORK
+    permissions:
+      contents: read
 
 # Re-run LLVM_ESPB translation against the current ESPB_WORK sources.
