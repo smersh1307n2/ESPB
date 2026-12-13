@@ -2666,6 +2666,7 @@ static void emit_align4_with_nops(XtensaJitContext* ctx) {
     //   offset % 4 == 3: emit 3-byte NOP (to reach 6, mod 4 = 2), then 2-byte NOP.N
     //   offset % 4 == 0: already aligned
     uint32_t rem = ctx->offset & 3u;
+    ESP_LOGI(TAG, "[ALIGN4] off=%u rem=%u", (unsigned)ctx->offset, (unsigned)rem);
     if (rem == 0) {
         return;
     } else if (rem == 1) {
@@ -3065,7 +3066,7 @@ static void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_byte
 }
 
 static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
-    JIT_LOGI(TAG, "[litpool] flush at off=%u", (unsigned)ctx->offset);
+    ESP_LOGI(TAG, "[litpool] flush at off=%u", (unsigned)ctx->offset);
     // Emit only literals with offset unset.
     // IMPORTANT: literal pool is data and must NOT be executed.
     // We therefore emit a forward jump over the pool, then emit the pool bytes.
@@ -23481,6 +23482,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
     // Ensure any buffered bytes are committed to memory
     emit_flush_words(&ctx);
+
+    /* TEMP diagnostic: bc_to_native map and raw code words for crash triage. */
+    ESP_LOGI(TAG, "[BCTONATIVE] begin func=%u code_size=%u", (unsigned)func_idx, (unsigned)code_size);
+    for (uint32_t bc = 0; bc <= code_size; ++bc) {
+        if (bc_to_native[bc] != XTENSA_BC_UNSET)
+            ESP_LOGI(TAG, "[BCTONATIVE] bc=%u native=%u", (unsigned)bc, (unsigned)bc_to_native[bc]);
+    }
+    for (uint32_t w = 0; w + 3 < ctx.offset + 3u; w += 16) {
+        uint32_t a = 0, b = 0, c = 0, d = 0;
+        if (w + 3 < ctx.offset) a = ((const uint32_t*)(const void*)ctx.buffer)[w >> 2];
+        if (w + 7 < ctx.offset) b = ((const uint32_t*)(const void*)ctx.buffer)[(w + 4) >> 2];
+        if (w + 11 < ctx.offset) c = ((const uint32_t*)(const void*)ctx.buffer)[(w + 8) >> 2];
+        if (w + 15 < ctx.offset) d = ((const uint32_t*)(const void*)ctx.buffer)[(w + 12) >> 2];
+        ESP_LOGI(TAG, "[CODEWORD] off=%u: %08X %08X %08X %08X", (unsigned)w, a, b, c, d);
+    }
 
 #if ESPB_JIT_DEBUG_OPTOCODES
     // Debug (BR_TABLE): dump bc_to_native mapping for selected targets
