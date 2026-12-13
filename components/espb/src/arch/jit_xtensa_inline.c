@@ -3731,7 +3731,8 @@ static bool xtensa_ssa_barrier_mask_ensure(
     XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
 {
     if (!map || !out ||
-        (size_t)index >= sizeof(map->ssa_insn_barrier_ordinal))
+        (size_t)index >= (sizeof(map->ssa_insn_barrier_ordinal) /
+                             sizeof(map->ssa_insn_barrier_ordinal[0])))
         return false;
     uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
     if (ordinal == XTENSA_SSA_BARRIER_NONE) {
