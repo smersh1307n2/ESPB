@@ -6395,7 +6395,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint8_t input_reg = scratch->value_reg[input];
                     map->high_clear_mask |=
                         (UINT64_C(1) << result_reg) | (UINT64_C(1) << input_reg);
-
                 }
                 const uint8_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
