@@ -13655,14 +13655,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // SSL encodes its source in the low nibble and uses
                         // function 1; SSR uses function 0.
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, (uint8_t)((op == 0x2B ? 0x10u : 0x00u) | p2));
+                        emit_u8(&ctx, (uint8_t)(0x10u | p2));
                         emit_u8(&ctx, 0x40);
                         // SLL/SRA/SRL encode destination in the high nibble
                         // and source in the low nibble of the second byte.
+                        // byte2 = op1 | (op2 << 4): SLL 0x0A, SRA 0x0B, SRL 0x09.
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                        emit_u8(&ctx, op == 0x2B ? 0xA1u :
-                                         (op == 0x2C ? 0xB1u : 0x91u));
+                        emit_u8(&ctx, op == 0x2B ? 0x0Au :
+                                         (op == 0x2C ? 0x0Bu : 0x09u));
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi =
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -13713,23 +13714,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 emit_u8(&ctx, 0x40);
                                 emit_u8(&ctx, 0x00);
                                 emit_u8(&ctx, 0x88);
-                                emit_u8(&ctx, 0xA1);
+                                emit_u8(&ctx, 0x0A);
                                 break;
                             case 0x2C: /* SSR a9 + SRA a8 */
                                 emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x19);
                                 emit_u8(&ctx, 0x40);
                                 emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x80);
-                                emit_u8(&ctx, 0xB1);
+                                emit_u8(&ctx, 0x0B);
                                 break;
                             default: /* 0x2D: SSR a9 + SRL a8 */
                                 emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x19);
                                 emit_u8(&ctx, 0x40);
                                 emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x80);
-                                emit_u8(&ctx, 0x91);
+                                emit_u8(&ctx, 0x09);
                                 break;
                         }
                         const uint8_t pd = xtensa_ssa_result_phys(
@@ -13764,23 +13765,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x40);
                         emit_u8(&ctx, 0x00);
                         emit_u8(&ctx, 0x88);
-                        emit_u8(&ctx, 0xA1);
+                        emit_u8(&ctx, 0x0A);
                         break;
                     case 0x2C: // SHRS.I32
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x09);
+                        emit_u8(&ctx, 0x19);
                         emit_u8(&ctx, 0x40);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
-                        emit_u8(&ctx, 0xB1);
+                        emit_u8(&ctx, 0x0B);
                         break;
                     case 0x2D: // SHRU.I32
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x09);
+                        emit_u8(&ctx, 0x19);
                         emit_u8(&ctx, 0x40);
                         emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x80);
-                        emit_u8(&ctx, 0x91);
+                        emit_u8(&ctx, 0x09);
                         break;
                 }
 
