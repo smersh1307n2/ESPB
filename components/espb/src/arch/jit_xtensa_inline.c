@@ -21050,7 +21050,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a6 = v_regs (save for restore)
                 // a7 = base pointer from v_regs[ra] (use a7 to preserve across normalization)
-                emit_l32i(&ctx, 7, 6, (uint16_t)(ra * 8));
+                XTENSA_VALUE_LOAD(ra, 7);
 
                 // a7 += off16
                 if (off16 != 0) {
