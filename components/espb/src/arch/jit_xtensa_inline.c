@@ -5049,7 +5049,8 @@ static bool xtensa_ssa_emit_imm32_spill(
     uint8_t op, uint8_t rd, uint8_t r1, int8_t imm8)
 {
     if (!ctx || !map || !map->ssa_current_valid ||
-        !map->ssa_current_spill || !map->ssa_insn_phys_maps)
+        !map->ssa_current_spill || !map->ssa_insn_phys_maps ||
+        (op == 0x41u && imm8 == (-128)))
         return false;
     const uint16_t index = map->ssa_current_index;
     if (index >= map->ssa_insn_count ||
@@ -5078,7 +5079,6 @@ static bool xtensa_ssa_emit_imm32_spill(
         emit_addi(ctx, dst, dst, imm8);
         break;
     case 0x41u:
-        if (imm8 == (-128)) return false;
         emit_addi(ctx, dst, dst, (int8_t)(-imm8));
         break;
     case 0x42u:
