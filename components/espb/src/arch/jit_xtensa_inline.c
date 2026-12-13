@@ -4941,6 +4941,48 @@ static void xtensa_ssa_spill_stage_in(
 }
 
 /*
+ * Publish one helper-produced Value[] definition into its authoritative SSA
+ * location. Shared by the explicit-result bridge and the generic spill
+ * bridge so the firmware carries only one copy of this boundary sequence.
+ * This runs while emitting JIT code; it is not part of generated code.
+ */
+static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
+    XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
+    uint8_t phys_lo, uint8_t phys_hi, bool zero_value_hi_without_phys)
+{
+    if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+        const uint16_t off = (uint16_t)(64u + slot * 8u);
+        emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
+        emit_s32i(ctx, 2u, 1u, off);
+        if (width == 64u) {
+            emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u + 4u));
+            emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+        } else {
+            emit_movi_n(ctx, 2u, 0u);
+            emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+        }
+        return;
+    }
+    if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+        emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
+        emit_mov_n(ctx, phys_lo, 2u);
+    } else if (!zero_value_hi_without_phys) {
+        return;
+    }
+    if (width == 64u) {
+        if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+            emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u + 4u));
+            emit_mov_n(ctx, phys_hi, 2u);
+        }
+    } else {
+        emit_movi_n(ctx, 2u, 0u);
+        xtensa_ssa_emit_value_store_hi_raw(ctx, reg, 2u);
+        if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
+            emit_mov_n(ctx, phys_hi, 2u);
+    }
+}
+
+/*
  * Helpers that write an opcode result through Value[] do not update the
  * native SSA destination themselves. Publish only the explicit result
  * definitions after such a helper call; do not round-trip unrelated live
@@ -4958,36 +5000,13 @@ static void xtensa_ssa_result_stage_out(
     const uint8_t *result_map = &map->ssa_insn_phys_maps[result_off];
 
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
-        const uint8_t r = map->ssa_insn_result_regs[index][ri];
-        if (r >= 64u) continue;
-
-        const uint8_t width = map->ssa_insn_result_widths[index][ri];
-        const uint8_t phys_lo = result_map[(size_t)ri * 2u];
-        const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
-        const uint16_t slot = map->ssa_insn_result_spills[index][ri];
-
-        emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
-        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_s32i(ctx, 2u, 1u, off);
-            if (width == 64u) {
-                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            } else {
-                emit_movi_n(ctx, 2u, 0u);
-                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            }
-        } else if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS) {
-            emit_mov_n(ctx, phys_lo, 2u);
-            if (width == 64u) {
-                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
-                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                    emit_mov_n(ctx, phys_hi, 2u);
-                }
-            } else if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_movi_n(ctx, phys_hi, 0u);
-            }
-        }
+        const uint8_t reg = map->ssa_insn_result_regs[index][ri];
+        if (reg >= 64u) continue;
+        xtensa_ssa_publish_value_result(
+            ctx, reg, map->ssa_insn_result_widths[index][ri],
+            map->ssa_insn_result_spills[index][ri],
+            result_map[(size_t)ri * 2u],
+            result_map[(size_t)ri * 2u + 1u], false);
     }
 }
 
@@ -5392,39 +5411,10 @@ static void xtensa_ssa_spill_stage_out(
                      (unsigned)result_map[(size_t)ri * 2u],
                      (unsigned)result_map[(size_t)ri * 2u + 1u]);
         }
-        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
-            emit_s32i(ctx, 2u, 1u, off);
-            if (map->ssa_insn_result_widths[index][ri] == 64u) {
-                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            } else {
-                emit_movi_n(ctx, 2u, 0u);
-                emit_s32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            }
-        } else {
-            const uint8_t phys_lo = result_map[(size_t)ri * 2u];
-            const uint8_t phys_hi = result_map[(size_t)ri * 2u + 1u];
-            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS) {
-                emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
-                emit_mov_n(ctx, phys_lo, 2u);
-            }
-            if (map->ssa_insn_result_widths[index][ri] == 64u) {
-                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
-                    emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
-                    emit_mov_n(ctx, phys_hi, 2u);
-                }
-            } else {
-                /* A resident I32 definition has a zero upper word, just like
-                 * its spilled counterpart. Keep both the physical SSA pair
-                 * and the Value[] boundary mirror coherent. */
-                emit_movi_n(ctx, 2u, 0u);
-                xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
-                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                    emit_mov_n(ctx, phys_hi, 2u);
-            }
-        }
+        xtensa_ssa_publish_value_result(
+            ctx, r, map->ssa_insn_result_widths[index][ri], slot,
+            result_map[(size_t)ri * 2u],
+            result_map[(size_t)ri * 2u + 1u], true);
     }
 }
 
