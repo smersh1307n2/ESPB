@@ -9394,6 +9394,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         for (uint8_t vr = 0; vr < 8u; ++vr) {
             if (vr == rd || !(written & (uint8_t)(1u << vr))) continue;
+            bool already_result = false;
+            for (uint8_t di = 0; di < in->decoded.result_count; ++di) {
+                if (in->decoded.result_reg[di] == vr) {
+                    already_result = true;
+                    break;
+                }
+            }
+            if (already_result) continue;
             if (in->decoded.result_count >= 2u) {
                 printf("[XTENSA-SSA-RESULT-LIMIT] func=%u opcode=0x%02x offset=%u rd=%u reg=%u count=%u written=0x%02x write_lo=0x%02x write_hi=0x%02x\\n",
                        (unsigned)func_idx, (unsigned)in->decoded.opcode,
