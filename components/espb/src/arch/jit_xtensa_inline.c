@@ -7917,7 +7917,7 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(scratch);
             return true;
         }
-        printf("[XTENSA-SSA-REJECT] func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u\\n",
+        printf("[XTENSA-SSA-REJECT] func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u\n",
                  (unsigned)func_idx, (unsigned)per_value_failure,
                  (unsigned)instruction_count, (unsigned)block_count,
                  (unsigned)value_count, (unsigned)ir.phi_count,
