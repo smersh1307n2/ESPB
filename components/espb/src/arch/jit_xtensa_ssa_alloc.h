@@ -747,13 +747,14 @@ static inline bool espb_xtensa_ssa_build_pool(
     if (is_preserved) preserved |= UINT32_C(1) << r_; \
 } while (0)
     if (has_calls) {
-        /* CALL8 preserves the caller's a0-a7 window. Therefore a2-a7
-           are all preserved across helpers; a2 may be reserved as scratch. */
+        /* CALL8 preserves a2-a7 across helpers. Keep a2 in the pool and
+           mark it as branch scratch when requested, so only values that
+           actually cross a branch are prevented from using it. */
         ESPB_XTENSA_POOL_ADD(3, true);
         ESPB_XTENSA_POOL_ADD(4, true);
         ESPB_XTENSA_POOL_ADD(5, true);
         ESPB_XTENSA_POOL_ADD(7, true);
-        if (!reserve_a2) ESPB_XTENSA_POOL_ADD(2, true);
+        ESPB_XTENSA_POOL_ADD(2, true);
         if (!reserve_a8) ESPB_XTENSA_POOL_ADD(8, false);
         if (!reserve_a9) ESPB_XTENSA_POOL_ADD(9, false);
         for (uint8_t r = 10; r <= 15; ++r) {
@@ -766,6 +767,7 @@ static inline bool espb_xtensa_ssa_build_pool(
         ESPB_XTENSA_POOL_ADD(4, false);
         ESPB_XTENSA_POOL_ADD(5, false);
         ESPB_XTENSA_POOL_ADD(7, false);
+        ESPB_XTENSA_POOL_ADD(2, false);
         for (uint8_t r = 8; r <= 15; ++r) {
             /* a6 permanently owns Value[]; a11 is emitter barrier/call scratch. */
             if (r == 6u || r == 11u || (r == 8u && reserve_a8) ||
@@ -773,8 +775,8 @@ static inline bool espb_xtensa_ssa_build_pool(
             ESPB_XTENSA_POOL_ADD(r, false);
         }
     }
-    if (!reserve_a8 && !has_calls) branch_scratch |= UINT32_C(1) << 8;
-    if (!reserve_a8 && has_calls) branch_scratch |= UINT32_C(1) << 8;
+    if (reserve_a2) branch_scratch |= UINT32_C(1) << 2;
+    if (!reserve_a8) branch_scratch |= UINT32_C(1) << 8;
 #undef ESPB_XTENSA_POOL_ADD
     *out_pool_count = count;
     *out_call_preserved_mask = preserved;

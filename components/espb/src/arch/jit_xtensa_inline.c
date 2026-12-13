@@ -10234,25 +10234,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_candidate &&
         xtensa_nospill_map->ssa_insn_phys_maps != NULL &&
         xtensa_nospill_map->ssa_insn_count != 0u;
-    /*
-     * The per-value map remains correct for every admitted function, but very
-     * call-heavy maps with many live-through spills are slower than the compact
-     * Value[] path on Xtensa. Keep those shapes on the fallback until the
-     * call-boundary allocator can reduce their spill traffic.
-     */
-    const bool xtensa_ssa_spill_heavy_calls =
-        xtensa_nospill_has_full_ssa_map &&
-        xtensa_nospill_map->call_count >= 7u &&
-        xtensa_nospill_map->barrier_count >= 64u &&
-        xtensa_nospill_map->ssa_spill_count >= 12u;
-    const bool xtensa_nospill_fastpath =
-        xtensa_nospill_has_full_ssa_map && !xtensa_ssa_spill_heavy_calls;
-    if (xtensa_ssa_spill_heavy_calls) {
-        JIT_LOGI(TAG, "[SSA-COST-FALLBACK] func=%u calls=%u barriers=%u spills=%u",
-                 (unsigned)func_idx, (unsigned)xtensa_nospill_map->call_count,
-                 (unsigned)xtensa_nospill_map->barrier_count,
-                 (unsigned)xtensa_nospill_map->ssa_spill_count);
-    }
+    const bool xtensa_nospill_fastpath = xtensa_nospill_has_full_ssa_map;
 
     /*
      * END must materialize the declared function result width, not merely
@@ -10571,71 +10553,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
 
     /*
-     * SSA is the only physical-register allocator. The generic Value[] fallback
-     * keeps a compact four-slot write-back cache for straight-line I32 ALU runs.
-     * Every non-cacheable opcode (including every branch and call) flushes it,
-     * so no second CFG scanner or legacy allocation map is needed.
+     * The SSA physical map is the sole JIT register cache.  The former
+     * four-entry vreg cache duplicated allocation state in a12-a15 and
+     * forced extra flushes around control flow.  Unsupported functions keep
+     * the compatibility path, which reads/writes Value[] directly.
      */
-    typedef struct {
-        uint8_t vreg;
-        uint8_t phys;
-        uint8_t valid;
-        uint8_t dirty;
-    } XtensaValueFallbackSlot;
-    XtensaValueFallbackSlot xtensa_value_fallback_cache[4] = {
-        { 0u, 12u, 0u, 0u }, { 0u, 13u, 0u, 0u },
-        { 0u, 14u, 0u, 0u }, { 0u, 15u, 0u, 0u }
-    };
-    uint8_t xtensa_value_fallback_next = 0u;
-    bool xtensa_value_fallback_active = false;
-
-#define XTENSA_VALUE_CACHE_FIND(v, result) do { \
-        (result) = -1; \
-        for (int _i = 0; _i < 4; ++_i) { \
-            if (xtensa_value_fallback_cache[_i].valid && \
-                xtensa_value_fallback_cache[_i].vreg == (v)) { \
-                (result) = _i; break; \
-            } \
-        } \
-    } while (0)
-#define XTENSA_VALUE_CACHE_FLUSH() do { \
-        for (int _i = 0; _i < 4; ++_i) { \
-            XtensaValueFallbackSlot* _slot = &xtensa_value_fallback_cache[_i]; \
-            if (_slot->valid && _slot->dirty) \
-                emit_s32i(&ctx, _slot->phys, 6u, (uint16_t)(_slot->vreg * 8u)); \
-            _slot->valid = 0u; \
-            _slot->dirty = 0u; \
-        } \
-        xtensa_value_fallback_next = 0u; \
-    } while (0)
-#define XTENSA_VALUE_CACHE_LOAD(v, dst) do { \
-        int _slot; \
-        XTENSA_VALUE_CACHE_FIND((v), _slot); \
-        if (_slot >= 0) \
-            emit_mov_n(&ctx, (dst), xtensa_value_fallback_cache[_slot].phys); \
-        else \
-            emit_l32i(&ctx, (dst), 6u, (uint16_t)((v) * 8u)); \
-    } while (0)
-#define XTENSA_VALUE_CACHE_STORE(v, src) do { \
-        if ((src) >= 12u && (src) <= 15u) { \
-            XTENSA_VALUE_CACHE_FLUSH(); \
-            emit_s32i(&ctx, (src), 6u, (uint16_t)((v) * 8u)); \
-        } else { \
-            int _slot; \
-            XTENSA_VALUE_CACHE_FIND((v), _slot); \
-            if (_slot < 0) { \
-                _slot = (int)xtensa_value_fallback_next; \
-                xtensa_value_fallback_next = (uint8_t)((xtensa_value_fallback_next + 1u) & 3u); \
-                XtensaValueFallbackSlot* _victim = &xtensa_value_fallback_cache[_slot]; \
-                if (_victim->valid && _victim->dirty) \
-                    emit_s32i(&ctx, _victim->phys, 6u, (uint16_t)(_victim->vreg * 8u)); \
-                _victim->vreg = (uint8_t)(v); \
-                _victim->valid = 1u; \
-            } \
-            emit_mov_n(&ctx, xtensa_value_fallback_cache[_slot].phys, (src)); \
-            xtensa_value_fallback_cache[_slot].dirty = 1u; \
-        } \
-    } while (0)
 #define XTENSA_VALUE_LOAD(v, dst) do { \
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) { \
             const uint8_t _si = xtensa_nospill_map->ssa_current_index; \
@@ -10665,36 +10587,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_ssa_emit_nonoperand_load( \
                     &ctx, xtensa_nospill_map, _si, (v), (dst)); \
             } \
-        } else if (xtensa_value_fallback_active) { \
-            XTENSA_VALUE_CACHE_LOAD((v), (dst)); \
         } else { \
-            emit_l32i(&ctx, (dst), 6u, (uint16_t)((v) * 8u)); \
+            emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8u)); \
         } \
     } while (0)
 #define XTENSA_VALUE_STORE(v, src) do { \
-        if (xtensa_nospill_fastpath) { \
-            emit_s32i(&ctx, (src), 6u, (uint16_t)((v) * 8u)); \
-            xtensa_ssa_value_mirror_written = true; \
-        } else if (xtensa_value_fallback_active) { \
-            XTENSA_VALUE_CACHE_STORE((v), (src)); \
-        } else { \
-            emit_s32i(&ctx, (src), 6u, (uint16_t)((v) * 8u)); \
-        } \
+        emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8u)); \
+        if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
     } while (0)
 
     while (pc < end && !ctx.error) {
         last_op = *pc;
         last_off = (size_t)(pc - start);
         uint8_t op = *pc++;
-        xtensa_value_fallback_active =
-            !xtensa_nospill_fastpath &&
-            (op == 0x18u ||
-             (op >= 0x20u && op <= 0x22u) ||
-             (op >= 0x28u && op <= 0x2Eu) ||
-             (op >= 0x40u && op <= 0x42u) ||
-             (op >= 0x47u && op <= 0x4Bu) ||
-             (op >= 0xC0u && op <= 0xC9u));
-        if (!xtensa_value_fallback_active) XTENSA_VALUE_CACHE_FLUSH();
         uint64_t xtensa_ssa_operand_used = 0u;
         bool xtensa_ssa_value_mirror_written = false;
         // TEMP diagnostic: correlate ALLOCA helper return PCs with bytecode offsets.
@@ -22297,14 +22202,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
     }
 
-    // Publish the final fallback ALU block before epilogue/fixups.
-    XTENSA_VALUE_CACHE_FLUSH();
+    // Commit the final straight-line ALU block before the epilogue/fixups.
 #undef XTENSA_VALUE_STORE
 #undef XTENSA_VALUE_LOAD
-#undef XTENSA_VALUE_CACHE_STORE
-#undef XTENSA_VALUE_CACHE_LOAD
-#undef XTENSA_VALUE_CACHE_FLUSH
-#undef XTENSA_VALUE_CACHE_FIND
 
     // Ensure all bytes are committed before final fixups
     emit_flush_words(&ctx);
@@ -22313,7 +22213,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Epilogue: Windowed ABI - emit BEFORE patching fixups so we know epilogue address
     emit_align4_with_nops(&ctx);
     uint32_t epilogue_native = (uint32_t)ctx.offset;
-    /* Capture the internal result before restoring a12-a15: the SSA map may
+    /* Capture the internal result before restoring a12-a15: NO_SPILL may
        allocate v0 in any of those registers. */
     if (xtensa_internal_abi && xtensa_internal_num_returns > 0) {
         /*
