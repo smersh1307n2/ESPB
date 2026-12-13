@@ -1269,15 +1269,20 @@ int main(void)
         assert(espb_xtensa_ssa_build_pool(
             true, false, false, false, pool, 13, &pool_count,
             &preserved, &branch_scratch));
-        assert(pool_count == 11u);
-        assert((preserved & (UINT32_C(1) << 3)) != 0u);
-        bool saw_a2 = false;
+        assert(pool_count == 9u);
+        assert((preserved & (UINT32_C(1) << 3)) == 0u);
+        assert((preserved & (UINT32_C(1) << 4)) != 0u);
+        assert((preserved & (UINT32_C(1) << 5)) != 0u);
+        assert((preserved & (UINT32_C(1) << 7)) != 0u);
+        bool saw_a2 = false, saw_a3 = false;
         for (uint8_t i = 0; i < pool_count; ++i)
             if (pool[i] == 2u) saw_a2 = true;
-        assert(saw_a2);
+            if (pool[i] == 3u) saw_a3 = true;
+        assert(!saw_a2 && !saw_a3);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
         for (uint8_t p = 0; p < pool_count; ++p)
-            assert(pool[p] != 6u && pool[p] != 10u && pool[p] != 11u);
+            assert(pool[p] != 2u && pool[p] != 3u && pool[p] != 6u &&
+                   pool[p] != 10u && pool[p] != 11u);
 
         /* Leaf SSA allocation must also keep a6 reserved for Value[]. */
         assert(espb_xtensa_ssa_build_pool(
@@ -1307,14 +1312,14 @@ int main(void)
             preserved, branch_scratch, order, 2, active, 2, physical, 2,
             spill_slots, 2, &spill_count, &used_preserved));
         assert(spill_count == 0u);
-        assert(physical[0] == 3u && physical[1] == 9u);
-        assert(used_preserved == (UINT32_C(1) << 3));
+        assert(physical[0] == 4u && physical[1] == 9u);
+        assert(used_preserved == (UINT32_C(1) << 4));
 
         assert(espb_xtensa_ssa_build_pool(
             true, false, true, false, pool, 13, &pool_count,
             &preserved, &branch_scratch));
         assert((branch_scratch & (UINT32_C(1) << 8)) == 0u);
-        assert(pool_count == 10u);
+        assert(pool_count == 8u);
         for (uint8_t p = 0; p < pool_count; ++p)
             assert(pool[p] != 10u && pool[p] != 11u);
         {
@@ -1335,9 +1340,9 @@ int main(void)
                 pair_lo, pair_hi, 2, pair_spills, 2,
                 &pair_spill_count, &pair_preserved));
             assert(pair_spill_count == 0u);
-            assert(pair_lo[0] == 3u && pair_hi[0] == 4u);
+            assert(pair_lo[0] == 4u && pair_hi[0] == 5u);
             assert(pair_lo[1] == 12u && pair_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
-            assert(pair_preserved == ((UINT32_C(1) << 3) | (UINT32_C(1) << 4)));
+            assert(pair_preserved == ((UINT32_C(1) << 4) | (UINT32_C(1) << 5)));
             assert(espb_jit_ir_validate_allocation(
                 pair_ranges, 2, pair_lo, pair_hi, pair_spills,
                 ESPB_XTENSA_SSA_NO_PHYS, ESPB_XTENSA_SSA_NO_SPILL));
@@ -1350,22 +1355,22 @@ int main(void)
             };
             const uint8_t calls[] = {1u, 1u};
             const uint8_t branches[] = {0u, 0u};
-            const uint8_t small_pool[] = {3u, 10u};
+            const uint8_t small_pool[] = {4u, 10u};
             uint16_t order[2], active[2], spills[2], spill_count = 0u;
             uint8_t physical_lo[2], physical_hi[2];
             uint32_t used_preserved = 0u;
             assert(espb_xtensa_ssa_allocate_values(
                 ranges, 2u, calls, branches, small_pool, 2u,
-                UINT32_C(1) << 3, 0u, order, 2u, active, 2u,
+                UINT32_C(1) << 4, 0u, order, 2u, active, 2u,
                 physical_lo, physical_hi, 2u, spills, 2u,
                 &spill_count, &used_preserved));
             assert(spill_count == 1u);
-            assert(physical_lo[0] == 3u &&
+            assert(physical_lo[0] == 4u &&
                    physical_lo[1] == ESPB_XTENSA_SSA_NO_PHYS);
             assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
                    physical_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
             assert(spills[0] == ESPB_XTENSA_SSA_NO_SPILL && spills[1] == 0u);
-            assert(used_preserved == (UINT32_C(1) << 3));
+            assert(used_preserved == (UINT32_C(1) << 4));
         }
         {
             /* Distinct SSA versions of one bytecode register must coalesce. */
