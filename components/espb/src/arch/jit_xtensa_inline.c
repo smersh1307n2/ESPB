@@ -5156,7 +5156,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
             if (index > 0u) {
                 for (uint16_t j = index; j > 0u; ) {
                     --j;
-                    const uint8_t j_ordinal =
+                    const uint16_t j_ordinal =
                         map->ssa_insn_barrier_ordinal[j];
                     if (j_ordinal == XTENSA_SSA_BARRIER_NONE)
                         continue;
