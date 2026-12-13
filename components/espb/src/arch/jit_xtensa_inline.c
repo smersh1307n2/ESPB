@@ -14239,7 +14239,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            magnitude negate, so it parks in pd_hi (the
                            result high word is published as zero). */
                         if (cv_resident) {
-                            emit_extui(&ctx, pd_hi, q, 31u, 1u);
+                            /* pd_hi may be a8/a9 and is clobbered by the
+                               conversion sequence. Keep the sign flag in the
+                               Value[] high word until the result is published. */
+                            emit_extui(&ctx, 8u, q, 31u, 1u);
+                            emit_s32i(&ctx, 8u, 6u,
+                                      (uint16_t)(rd * 8u + 4u));
                         } else {
                             emit_extui(&ctx, 8u, q, 31u, 1u);
                             emit_s32i(&ctx, 8u, 1u,
@@ -14298,9 +14303,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_or(&ctx, q, q, 2u);
                     if (ae_signed) {
                         if (cv_resident) {
-                            emit_movi_n(&ctx, 8u, 1);
+                            emit_l32i(&ctx, 8u, 6u,
+                                      (uint16_t)(rd * 8u + 4u));
+                            emit_movi_n(&ctx, 2u, 1);
                             sg_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, pd_hi, 8u);
+                                &ctx, 0x9u, 8u, 2u);
                         } else {
                             emit_l32i(&ctx, 8u, 1u,
                                       (uint16_t)(64 + cv_slot * 8 + 4u));
