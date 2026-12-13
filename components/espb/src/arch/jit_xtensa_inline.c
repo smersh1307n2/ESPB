@@ -7801,7 +7801,7 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     if (!ready) {
-        JIT_LOGI(TAG, "[SSA-BUILD-REJECT] Xtensa func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x",
+        printf("[XTENSA-SSA-BUILD-REJECT] func=%u insns=%u regs=%u ws_stage=%u ws_detail=0x%04x\\n",
                  (unsigned)func_idx, (unsigned)instruction_count,
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
@@ -8124,7 +8124,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { JIT_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u func=%u code=%u", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     uint8_t* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
