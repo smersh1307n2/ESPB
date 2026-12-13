@@ -11767,12 +11767,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 uint16_t off = (uint16_t)(rd * 8);
 
-                // store low 32
-                emit_load_u32_to_a8(&ctx, &litpool, lo);
+                // Use immediate MOVI for zero/small halves; do not route
+                // a zero-extended I64 through the literal pool.
+                emit_load_imm32(&ctx, &litpool, 8u, lo);
                 emit_s32i(&ctx, 8, 6, off);
-
-                // store high 32
-                emit_load_u32_to_a8(&ctx, &litpool, hi);
+                emit_load_imm32(&ctx, &litpool, 8u, hi);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(off + 4));
 
                 break;
@@ -12883,12 +12882,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint32_t hi32 = pc[4] | (pc[5] << 8) | (pc[6] << 16) | (pc[7] << 24);
                 pc += 8;
                 
-                // Load lo32 into a8 via literal pool and store to v_regs[rd].lo
-                emit_load_u32_to_a8(&ctx, &litpool, lo32);
+                // Immediate lowering avoids unnecessary literal-pool reads,
+                // especially for the zero high word of common F64 values.
+                emit_load_imm32(&ctx, &litpool, 8u, lo32);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));
-                
-                // Load hi32 into a8 via literal pool and store to v_regs[rd].hi
-                emit_load_u32_to_a8(&ctx, &litpool, hi32);
+                emit_load_imm32(&ctx, &litpool, 8u, hi32);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));
                 
                 break;
