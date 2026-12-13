@@ -2476,29 +2476,37 @@ namespace ESPB_Runtime
                 int sizeAfterPrefix;
                 switch (op2)
                 {
+                    // Current ESPB extended-opcode encoding. Lengths include
+                    // the sub-opcode byte and all following operands.
                     case 0x00: sizeAfterPrefix = 1 + 4 + 3; break; // MEMORY.INIT
                     case 0x01: sizeAfterPrefix = 1 + 4; break;     // DATA.DROP
                     case 0x02: sizeAfterPrefix = 1 + 3; break;     // MEMORY.COPY
-                    case 0x03: sizeAfterPrefix = 1 + 2; break;     // MEMORY.FILL
-                    case 0x04: sizeAfterPrefix = 1 + 2; break;     // MEMORY.SIZE
-                    case 0x05: sizeAfterPrefix = 1 + 2; break;     // MEMORY.GROW
-                    
-                    case 0x10: sizeAfterPrefix = 1 + 2; break;     // TABLE.GET
-                    case 0x11: sizeAfterPrefix = 1 + 3; break;     // TABLE.SET
-                    case 0x12: sizeAfterPrefix = 1 + 4 + 2; break; // TABLE.INIT
-                    case 0x13: sizeAfterPrefix = 1 + 2; break;     // ELEM.DROP
-                    case 0x14: sizeAfterPrefix = 1 + 4; break;     // TABLE.COPY
-                    case 0x15: sizeAfterPrefix = 1 + 3; break;     // TABLE.GROW
-                    case 0x16: sizeAfterPrefix = 1 + 2; break;     // TABLE.SIZE
-                    case 0x17: sizeAfterPrefix = 1 + 3; break;     // TABLE.FILL
-                    
-                    case 0x18: sizeAfterPrefix = 1 + 4; break;     // REF.FUNC
-                    case 0x19: sizeAfterPrefix = 1 + 4; break;     // TABLE.GET variant / TABLE.SET variant
-                    
+                    case 0x03: sizeAfterPrefix = 1 + 3; break;     // MEMORY.FILL
+                    case 0x04: sizeAfterPrefix = 1 + 5 + 3; break; // TABLE.INIT
+                    case 0x05: sizeAfterPrefix = 1 + 4; break;     // ELEM.DROP
+                    case 0x06: sizeAfterPrefix = 1 + 3; break;     // HEAP_REALLOC
+                    case 0x07: sizeAfterPrefix = 1 + 1; break;     // HEAP_FREE
+                    case 0x08: sizeAfterPrefix = 1 + 2; break;     // TABLE.SIZE
+                    case 0x09: sizeAfterPrefix = 1 + 3; break;     // HEAP_CALLOC
+                    case 0x0B: sizeAfterPrefix = 1 + 2; break;     // HEAP_MALLOC
+
+                    // Legacy table forms retained for existing modules.
+                    case 0x10: sizeAfterPrefix = 1 + 2; break;
+                    case 0x11: sizeAfterPrefix = 1 + 3; break;
+                    case 0x12: sizeAfterPrefix = 1 + 4 + 2; break;
+                    case 0x13: sizeAfterPrefix = 1 + 2; break;
+                    case 0x14: sizeAfterPrefix = 1 + 4; break;
+                    case 0x15: sizeAfterPrefix = 1 + 3; break;
+
+                    case 0x16: sizeAfterPrefix = 1 + 2 + 3; break; // TABLE.COPY
+                    case 0x17: sizeAfterPrefix = 1 + 1 + 3; break; // TABLE.FILL
+                    case 0x18: sizeAfterPrefix = 1 + 3; break;     // TABLE.GET
+                    case 0x19: sizeAfterPrefix = 1 + 3; break;     // TABLE.SET
+
                     default:
                         return false; // Unknown extended opcode
                 }
-                
+
                 size = 1 + sizeAfterPrefix;
                 return pc + size <= code.Count;
             }
