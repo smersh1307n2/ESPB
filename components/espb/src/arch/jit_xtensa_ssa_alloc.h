@@ -758,8 +758,13 @@ static inline bool espb_xtensa_ssa_build_pool(
         if (!reserve_a8) ESPB_XTENSA_POOL_ADD(8, false);
         if (!reserve_a9) ESPB_XTENSA_POOL_ADD(9, false);
         for (uint8_t r = 10; r <= 15; ++r) {
-            /* a11 is reserved by the Xtensa inline emitter as a barrier/call scratch. */
-            if (r == 11u) continue;
+            /*
+             * a10 is used as a fixed temporary by compatibility opcode
+             * lowerings (including conversion, memory and compare paths).
+             * a11 is the barrier/call scratch. Neither may hold a live SSA
+             * value while an instruction takes one of those lowerings.
+             */
+            if (r == 10u || r == 11u) continue;
             ESPB_XTENSA_POOL_ADD(r, false);
         }
     } else {
@@ -769,9 +774,12 @@ static inline bool espb_xtensa_ssa_build_pool(
         ESPB_XTENSA_POOL_ADD(7, false);
         if (!reserve_a2) ESPB_XTENSA_POOL_ADD(2, false);
         for (uint8_t r = 8; r <= 15; ++r) {
-            /* a6 permanently owns Value[]; a11 is emitter barrier/call scratch. */
-            if (r == 6u || r == 11u || (r == 8u && reserve_a8) ||
-                (r == 9u && reserve_a9)) continue;
+            /*
+             * a6 owns Value[]; a10/a11 are fixed emitter temporaries.
+             * Keep them out of the allocation pool even for leaf functions.
+             */
+            if (r == 6u || r == 10u || r == 11u ||
+                (r == 8u && reserve_a8) || (r == 9u && reserve_a9)) continue;
             ESPB_XTENSA_POOL_ADD(r, false);
         }
     }
