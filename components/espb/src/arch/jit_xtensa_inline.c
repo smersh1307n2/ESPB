@@ -13652,18 +13652,30 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p2 =
                         xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false, rs2);
                     if (pd < 16u && p1 < 16u && p2 < 16u) {
-                        // SSL encodes its source in the low nibble and uses
-                        // function 1; SSR uses function 0.
-                        emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, (uint8_t)(0x10u | p2));
-                        emit_u8(&ctx, 0x40);
-                        // SLL/SRA/SRL encode destination in the high nibble
-                        // and source in the low nibble of the second byte.
-                        // byte2 = op1 | (op2 << 4): SLL 0x0A, SRA 0x0B, SRL 0x09.
-                        emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
-                        emit_u8(&ctx, op == 0x2B ? 0x0Au :
-                                         (op == 0x2C ? 0x0Bu : 0x09u));
+                        /*
+                         * Xtensa RRR field layout, assembler-verified:
+                         *   ssl a9 -> 00 19 40, ssr a9 -> 00 09 40
+                         *   sll a13,a7 -> 00 d7 a1 (src=s, dst=r, t=0)
+                         *   srl a14,a7 -> 70 e0 91 (src=t, dst=r, s=0)
+                         *   sra a14,a7 -> 70 e0 b1 (src=t, dst=r, s=0)
+                         * SSL feeds SLL; SSR feeds SRA/SRL. QEMU rejects
+                         * SRL/SRA with s!=0 as an illegal encoding.
+                         */
+                        if (op == 0x2B) {
+                            emit_u8(&ctx, 0x00);
+                            emit_u8(&ctx, (uint8_t)(0x10u | p2));
+                            emit_u8(&ctx, 0x40);
+                            emit_u8(&ctx, 0x00);
+                            emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
+                            emit_u8(&ctx, 0xA1u);
+                        } else {
+                            emit_u8(&ctx, 0x00);
+                            emit_u8(&ctx, (uint8_t)(0x00u | p2));
+                            emit_u8(&ctx, 0x40);
+                            emit_u8(&ctx, (uint8_t)((p1 << 4) | 0x00u));
+                            emit_u8(&ctx, (uint8_t)(pd << 4));
+                            emit_u8(&ctx, op == 0x2C ? 0xB1u : 0x91u);
+                        }
                         if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
                             const uint8_t pd_hi =
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
@@ -13708,29 +13720,29 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map, bridge_index,
                             1u, 9u, 0xFFu)) {
                         switch (op) {
-                            case 0x2B: /* SSL a9 + SLL a8 */
+                            case 0x2B: /* SSL a9 + SLL a8, a9 */
                                 emit_u8(&ctx, 0x00);
                                 emit_u8(&ctx, 0x19);
                                 emit_u8(&ctx, 0x40);
                                 emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x88);
-                                emit_u8(&ctx, 0x0A);
+                                emit_u8(&ctx, 0x89);
+                                emit_u8(&ctx, 0xA1);
                                 break;
-                            case 0x2C: /* SSR a9 + SRA a8 */
+                            case 0x2C: /* SSR a9 + SRA a8, a9 */
                                 emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x19);
-                                emit_u8(&ctx, 0x40);
-                                emit_u8(&ctx, 0x80);
-                                emit_u8(&ctx, 0x80);
-                                emit_u8(&ctx, 0x0B);
-                                break;
-                            default: /* 0x2D: SSR a9 + SRL a8 */
-                                emit_u8(&ctx, 0x00);
-                                emit_u8(&ctx, 0x19);
-                                emit_u8(&ctx, 0x40);
-                                emit_u8(&ctx, 0x80);
-                                emit_u8(&ctx, 0x80);
                                 emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x40);
+                                emit_u8(&ctx, 0x90);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0xB1);
+                                break;
+                            default: /* 0x2D: SSR a9 + SRL a8, a9 */
+                                emit_u8(&ctx, 0x00);
+                                emit_u8(&ctx, 0x09);
+                                emit_u8(&ctx, 0x40);
+                                emit_u8(&ctx, 0x90);
+                                emit_u8(&ctx, 0x80);
+                                emit_u8(&ctx, 0x91);
                                 break;
                         }
                         const uint8_t pd = xtensa_ssa_result_phys(
@@ -13764,24 +13776,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, 0x19);
                         emit_u8(&ctx, 0x40);
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x88);
-                        emit_u8(&ctx, 0x0A);
+                        emit_u8(&ctx, 0x89);
+                        emit_u8(&ctx, 0xA1);
                         break;
                     case 0x2C: // SHRS.I32
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x19);
+                        emit_u8(&ctx, 0x09);
                         emit_u8(&ctx, 0x40);
+                        emit_u8(&ctx, 0x90);
                         emit_u8(&ctx, 0x80);
-                        emit_u8(&ctx, 0x80);
-                        emit_u8(&ctx, 0x0B);
+                        emit_u8(&ctx, 0xB1);
                         break;
                     case 0x2D: // SHRU.I32
                         emit_u8(&ctx, 0x00);
-                        emit_u8(&ctx, 0x19);
-                        emit_u8(&ctx, 0x40);
-                        emit_u8(&ctx, 0x80);
-                        emit_u8(&ctx, 0x80);
                         emit_u8(&ctx, 0x09);
+                        emit_u8(&ctx, 0x40);
+                        emit_u8(&ctx, 0x90);
+                        emit_u8(&ctx, 0x80);
+                        emit_u8(&ctx, 0x91);
                         break;
                 }
 
