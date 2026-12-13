@@ -3688,6 +3688,7 @@ typedef struct {
     uint64_t ssa_entry_i64_mask;
     uint16_t ssa_spill_count;
     uint16_t ssa_frame_size;
+    uint16_t ssa_signed_cvt_scratch_offset;
     uint16_t ssa_block_count;
     uint16_t ssa_phi_count;
     uint16_t ssa_insn_offsets[512];
@@ -7604,9 +7605,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_spill_slots = insn_spills;
     map->ssa_spill_count = spill_count;
-    /* Layout: fixed ABI/context slots [0..63], SSA spills [64..64+spill_count*8),
-       CALL_IMPORT vararg scratch (32 bytes), then the CALL8 32-byte window-save area. */
-    map->ssa_frame_size = (uint16_t)((64u + (uint32_t)spill_count * 8u + 32u + 32u + 15u) & ~15u);
+    /*
+     * Layout: fixed ABI/context slots [0..63], SSA spills, CALL_IMPORT
+     * vararg scratch (32 bytes), CALL8 window-save area (32 bytes), then an
+     * optional signed-I32-to-F32 lowering scratch word. The latter is not
+     * borrowed from a physical register because a8/a9 are lowering scratch.
+     */
+    uint32_t frame_bytes = 64u + (uint32_t)spill_count * 8u + 32u + 32u;
+    map->ssa_signed_cvt_scratch_offset = ESPB_XTENSA_SSA_NO_SPILL;
+    bool needs_signed_cvt_scratch = false;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (legacy->insns[i].decoded.opcode == 0xB2u) {
+            needs_signed_cvt_scratch = true;
+            break;
+        }
+    }
+    if (needs_signed_cvt_scratch) {
+        map->ssa_signed_cvt_scratch_offset = (uint16_t)frame_bytes;
+        frame_bytes += 8u;
+    }
+    map->ssa_frame_size = (uint16_t)((frame_bytes + 15u) & ~15u);
     map->ssa_insn_count = (uint16_t)instruction_count;
     map->ssa_register_count = register_count;
     return true;
@@ -14197,7 +14215,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (q >= 16u ||
                         (cv_resident &&
                          (pd_lo >= 16u || pd_hi >= 16u)) ||
-                        (ae_signed && cv_resident && pd_hi == q)) {
+                        (ae_signed &&
+                         xtensa_nospill_map->ssa_signed_cvt_scratch_offset ==
+                             ESPB_XTENSA_SSA_NO_SPILL)) {
                         ESP_LOGE(TAG, "SSA-CVTI2F-SPILL-REJECT bc=%u op=0x%02x rd=%u slot=%u pd=%u/%u q=%u",
                                  (unsigned)last_off, (unsigned)op,
                                  (unsigned)rd, (unsigned)cv_slot,
@@ -14238,18 +14258,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* The sign flag must survive the in-place
                            magnitude negate, so it parks in pd_hi (the
                            result high word is published as zero). */
-                        if (cv_resident) {
-                            /* pd_hi may be a8/a9 and is clobbered by the
-                               conversion sequence. Keep the sign flag in the
-                               Value[] high word until the result is published. */
-                            emit_extui(&ctx, 8u, q, 31u, 1u);
-                            emit_s32i(&ctx, 8u, 6u,
-                                      (uint16_t)(rd * 8u + 4u));
-                        } else {
-                            emit_extui(&ctx, 8u, q, 31u, 1u);
-                            emit_s32i(&ctx, 8u, 1u,
-                                      (uint16_t)(64 + cv_slot * 8 + 4u));
-                        }
+                        emit_extui(&ctx, 8u, q, 31u, 1u);
+                        emit_s32i(&ctx, 8u, 1u,
+                                  xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
                         emit_u8(&ctx, (uint8_t)((q << 4) | q));
@@ -14302,19 +14313,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_slli(&ctx, 2u, 8u, 23u);
                     emit_or(&ctx, q, q, 2u);
                     if (ae_signed) {
-                        if (cv_resident) {
-                            emit_l32i(&ctx, 8u, 6u,
-                                      (uint16_t)(rd * 8u + 4u));
-                            emit_movi_n(&ctx, 2u, 1);
-                            sg_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, 8u, 2u);
-                        } else {
-                            emit_l32i(&ctx, 8u, 1u,
-                                      (uint16_t)(64 + cv_slot * 8 + 4u));
-                            emit_movi_n(&ctx, 2u, 1);
-                            sg_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, 8u, 2u);
-                        }
+                        emit_l32i(&ctx, 8u, 1u,
+                                  xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
+                        emit_movi_n(&ctx, 2u, 1);
+                        sg_br = emit_bcc_reg_placeholder(
+                            &ctx, 0x9u, 8u, 2u);
                         emit_load_u32_to_reg(&ctx, &litpool, 2u,
                                              0x80000000u);
                         emit_or(&ctx, q, q, 2u);
