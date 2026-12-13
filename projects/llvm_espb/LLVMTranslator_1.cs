@@ -1842,31 +1842,19 @@ namespace ESPB_Runtime
             // ��� ������ ������ ��� ������ � allocationResult ����� ���������.
             // if (EnableRegisterPatching && be != null) { be.ApplyRegisterMap(registerManager.GetRemappedReg); }
 
-            // Safety: ensure header matches actual bytecode.
-            // With compaction enabled, some instructions may still reference higher vreg numbers.
-            // In legacy mode we scan the emitted bytecode to find the maximum register operand.
-            // 
-            // �����: � ������ --patch-regs ������ ScanMaxRegisterOperand ����������� (�� ����� ������� ���� �������
-            // � ����� ������� ����� immediate/offset �� ������ ���������), ��� �������� � max_reg_used=122/146
-            // � �������� �� MCU. ������� � --patch-regs ������ �� �� ������ bytecode-scan.
-            if (!EnableRegisterPatching)
+            // Safety: the function header must describe the bytecode that was
+            // actually emitted, including remapped/temporary registers. Register
+            // allocation metadata is only a lower bound: late lowering and
+            // bytecode rewrites can still introduce a higher register operand.
+            // Scan in both modes; ScanMaxRegisterOperand decodes instruction
+            // boundaries and never treats immediate bytes as register operands.
+            byte maxRegInBytecode = ScanMaxRegisterOperand(output);
+            if (maxRegInBytecode > maxRegUsed)
             {
-                byte maxRegInBytecode = ScanMaxRegisterOperand(output);
-                if (maxRegInBytecode > maxRegUsed)
-                {
-                    _logger.WriteLine($"    [BYTECODE-SCAN] max_reg_used adjusted: allocation={maxRegUsed} -> bytecode={maxRegInBytecode}");
-                    maxRegUsed = maxRegInBytecode;
-                    numVirtualRegs = (ushort)(maxRegUsed + 1);
-                }
+                _logger.WriteLine($"    [BYTECODE-SCAN] max_reg_used adjusted: allocation={maxRegUsed} -> bytecode={maxRegInBytecode}");
+                maxRegUsed = maxRegInBytecode;
+                numVirtualRegs = (ushort)(maxRegUsed + 1);
             }
-            else
-            {
-                _logger.WriteLine("    [BYTECODE-SCAN] skipped in --patch-regs mode");
-            }
-
-            // �����: ��������� �������� R16-R23 ������������ ������������
-            const byte TEMP_REGS_START = 16;
-            const byte TEMP_REGS_END = 23;
 
             // Legacy behavior extends vreg count to cover full temp range.
             // In --patch-regs mode we expect temp regs to be compacted away, so do not force-extension.
