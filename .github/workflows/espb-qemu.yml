@@ -666,6 +666,7 @@ jobs:
           . "$IDF_PATH/export.sh"
           idf.py set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
           idf.py build 2>&1 | tee -a root-build.log
+          idf.py size-components 2>&1 | tee -a root-build.log
 
       - name: Upload root build log and firmware
         if: always()
