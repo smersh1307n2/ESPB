@@ -13910,16 +13910,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, 2u, 1);
                         s0_br = emit_bcc_reg_placeholder(
                             &ctx, 0x1u, 8u, 2u);
-                    } else if (cv_resident) {
-                        /* The sign flag must survive the in-place
-                           mantissa mask, so it parks in pd_lo. */
-                        emit_extui(&ctx, pd_lo, q_hi, 31u, 1u);
                     } else {
-                        /* Spilled: park the flag in the result slot's
-                           high word, which the publication overwrites. */
+                        /* Keep the sign outside a8/a9 and the result pair;
+                           both are used as scratch while building the mantissa. */
                         emit_extui(&ctx, 8u, q_hi, 31u, 1u);
                         emit_s32i(&ctx, 8u, 1u,
-                                  (uint16_t)(64 + cv_slot * 8 + 4u));
+                                  xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                     }
                     emit_extui(&ctx, 9u, q_hi, 20u, 11u);
                     /* Mask to the 53-bit mantissa in place (EXTUI tops
@@ -13992,17 +13988,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         rj_j = emit_j_placeholder(&ctx);
                     } else {
                         neg_pos = (uint32_t)ctx.offset;
-                        if (cv_resident) {
-                            emit_movi_n(&ctx, 8u, 1);
-                            neg_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, pd_lo, 8u);
-                        } else {
-                            emit_l32i(&ctx, 9u, 1u,
-                                      (uint16_t)(64 + cv_slot * 8 + 4u));
-                            emit_movi_n(&ctx, 2u, 1);
-                            neg_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, 9u, 2u);
-                        }
+                        emit_l32i(&ctx, 8u, 1u,
+                                  xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
+                        emit_movi_n(&ctx, 2u, 1);
+                        neg_br = emit_bcc_reg_placeholder(
+                            &ctx, 0x9u, 8u, 2u);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
                         emit_u8(&ctx, (uint8_t)((q_lo << 4) | q_lo));
@@ -14035,17 +14025,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         sj_j = emit_j_placeholder(&ctx);
                     } else {
                         sats_pos = (uint32_t)ctx.offset;
-                        if (cv_resident) {
-                            emit_movi_n(&ctx, 8u, 1);
-                            sbr_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, pd_lo, 8u);
-                        } else {
-                            emit_l32i(&ctx, 9u, 1u,
-                                      (uint16_t)(64 + cv_slot * 8 + 4u));
-                            emit_movi_n(&ctx, 2u, 1);
-                            sbr_br = emit_bcc_reg_placeholder(
-                                &ctx, 0x9u, 9u, 2u);
-                        }
+                        emit_l32i(&ctx, 8u, 1u,
+                                  xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
+                        emit_movi_n(&ctx, 2u, 1);
+                        sbr_br = emit_bcc_reg_placeholder(
+                            &ctx, 0x9u, 8u, 2u);
                         /* BNE flag,1: flag==0 (positive) branches to the
                            INT64_MAX arm; flag==1 falls through to the
                            INT64_MIN arm. */
