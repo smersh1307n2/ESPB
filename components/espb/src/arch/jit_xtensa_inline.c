@@ -3629,103 +3629,7 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
  * Operand sizes come from the shared authoritative table; 0xFF means unknown
  * and disables the optimization. */
 
-static bool xtensa_vcache_scan_blocks(const uint8_t *code, size_t code_size,
-                                       uint8_t *block_map, size_t *blocked_at,
-                                       uint8_t *blocked_opcode)
-{
-    size_t pc = 0, fail_offset = 0;
-    uint8_t fail_opcode = 0;
-    while (pc < code_size) {
-        const size_t source = pc;
-        const uint8_t op = code[pc++];
-        fail_offset = source;
-        fail_opcode = op;
-        block_map[source] |= 0x80u; /* instruction boundary */
-        if (op == 0x02 || op == 0x03) {
-            const size_t need = op == 0x02 ? 2u : 3u;
-            if (need > code_size - pc) goto undecodable;
-            if (op == 0x03) ++pc; /* condition vreg */
-            int16_t rel;
-            memcpy(&rel, code + pc, sizeof(rel));
-            pc += sizeof(rel);
-            const int32_t target = (int32_t)source + (int32_t)rel;
-            if (target < 0 || target > (int32_t)code_size) goto undecodable;
-            block_map[(size_t)target] |= 0x01u;
-            continue;
-        }
-        if (op == 0x04) { /* BR_TABLE: index, count, targets[], default */
-            if (code_size - pc < 3u) goto undecodable;
-            ++pc; /* index vreg */
-            uint16_t count;
-            memcpy(&count, code + pc, sizeof(count));
-            pc += sizeof(count);
-            const size_t target_count = (size_t)count + 1u;
-            if (target_count > (code_size - pc) / 2u) goto undecodable;
-            // BR_TABLE offsets are relative to the PC after the complete table,
-            // including its default target entry.
-            const size_t table_end = pc + target_count * sizeof(int16_t);
-            for (size_t i = 0; i < target_count; ++i) {
-                int16_t rel;
-                memcpy(&rel, code + pc + i * sizeof(int16_t), sizeof(rel));
-                const int32_t target = (int32_t)table_end + (int32_t)rel;
-                if (target < 0 || target > (int32_t)code_size) goto undecodable;
-                block_map[(size_t)target] |= 0x01u;
-            }
-            pc = table_end;
-            continue;
-        }
-        if (op == 0x09) { /* CALL_IMPORT with optional typed variadic tail */
-            if (code_size - pc < 2u) goto undecodable;
-            pc += 2;
-            if (pc < code_size && code[pc] == 0xAA) {
-                if (code_size - pc < 2u) goto undecodable;
-                const size_t tail_size = 2u + code[pc + 1];
-                if (tail_size > code_size - pc) goto undecodable;
-                pc += tail_size;
-            }
-            continue;
-        }
-        if (op == 0xFC) {
-            if (pc >= code_size) goto undecodable;
-            const uint8_t subop = code[pc++];
-            size_t operand_bytes;
-            switch (subop) {
-                case 0x00: operand_bytes = 7; break;
-                case 0x01: operand_bytes = 4; break;
-                case 0x05: operand_bytes = 4; break;
-                case 0x02: case 0x03: case 0x06: operand_bytes = 3; break;
-                case 0x04: operand_bytes = 8; break;
-                case 0x07: operand_bytes = 1; break;
-                case 0x08: case 0x0B: operand_bytes = 2; break;
-                case 0x09: operand_bytes = 3; break;
-                case 0x16: operand_bytes = 5; break;
-                case 0x17: operand_bytes = 4; break;
-                case 0x18: case 0x19: operand_bytes = 3; break;
-                default: goto undecodable;
-            }
-            if (operand_bytes > code_size - pc) goto undecodable;
-            pc += operand_bytes;
-            continue;
-        }
-        const uint8_t operand_bytes = espb_jit_opcode_operand_size(op);
-        if (operand_bytes == 0xFF || operand_bytes > code_size - pc) goto undecodable;
-        pc += operand_bytes;
-    }
-    block_map[code_size] |= 0x80u;
-    for (size_t i = 0; i <= code_size; ++i) {
-        if ((block_map[i] & 0x01u) && !(block_map[i] & 0x80u)) {
-            if (blocked_at) *blocked_at = i;
-            if (blocked_opcode) *blocked_opcode = code[i < code_size ? i : 0];
-            return false; /* a branch target must be an instruction boundary */
-        }
-    }
-    return true;
 
-undecodable:
-    if (blocked_at) *blocked_at = fail_offset;
-    if (blocked_opcode) *blocked_opcode = fail_opcode;
-    return false;
-}
 
 
 
@@ -4024,7 +3928,7 @@ static uint64_t xtensa_ssa_barrier_reload_union(const XtensaNoSpillMap *map)
 }
 
 /*
- * The XTENSA_VCACHE_LOAD fallback for a vreg that is not an SSA operand of
+ * The XTENSA_VALUE_LOAD fallback for a vreg that is not an SSA operand of
  * the current instruction. Resolve the location from the current
  * instruction's pre-map (spill slot or physical register) instead of the
  * Value[] mirror: the pre-map describes where every live vreg lives at
@@ -4061,7 +3965,7 @@ static void xtensa_ssa_emit_nonoperand_load(
 }
 
 /* Diagnostic materialization of a 0xFC helper argument from its exact SSA
-   location; mirrors the XTENSA_VCACHE_LOAD fast path with logging. */
+   location; mirrors the XTENSA_VALUE_LOAD fast path with logging. */
 /* Materialize a 0xFC helper argument set from exact SSA locations. The
    emission order is conflict-aware: an operand whose SSA physical location
    is another operand's ABI destination register is moved first (or through
@@ -11371,14 +11275,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_OUT_OF_MEMORY;
     }
     for (size_t i = 0; i <= code_size; i++) bc_to_native[i] = XTENSA_BC_UNSET;
-    uint8_t* vcache_block_map = (uint8_t*)heap_caps_malloc(code_size + 1u, MALLOC_CAP_8BIT);
-    if (!vcache_block_map) {
-        heap_caps_free(bc_to_native);
-        xtensa_free_nospill_map(xtensa_nospill_map);
-        espb_exec_free(buffer);
-        return ESPB_ERR_OUT_OF_MEMORY;
-    }
-    memset(vcache_block_map, 0, code_size + 1u);
     ctx.bc_to_native = bc_to_native;  // Set bc_to_native pointer in context after allocation
 
     typedef struct {
@@ -11390,7 +11286,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint32_t fixup_count = 0;
     uint32_t loop_fixup_pos = XTENSA_BC_UNSET;
     if (!fixups) {
-        heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
@@ -11409,7 +11304,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (!opcode_stats) {
         heap_caps_free(fixups);
         heap_caps_free(ctx.call_fixups);
-        heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
@@ -11420,43 +11314,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint16_t* opcode_stores = opcode_stats + 512u;
 #endif
 
-    // Four-entry I32 vreg cache, live only across adjacent branch-free native
-    // Xtensa ALU bytecodes. Every other opcode is a coherence/control-flow barrier.
-    // a12-a15 are saved by the prologue and restored by the epilogue.
-    typedef struct { uint8_t vreg, phys; bool valid, dirty; uint32_t stamp; } XtensaVregCacheSlot;
-    XtensaVregCacheSlot vcache[4] = {
-        { 0, 12, false, false, 0 }, { 0, 13, false, false, 0 },
-        { 0, 14, false, false, 0 }, { 0, 15, false, false, 0 }
-    };
-    uint32_t vcache_clock = 0, vcache_hits = 0, vcache_spills = 0, vcache_coalesced_writes = 0;
-
-    // Build basic-block entry map. The cache is flushed before every branch;
-    // block entries are independently marked so no branch can enter a live cache run.
-    size_t vcache_scan_blocked_at = code_size;
-    uint8_t vcache_scan_blocked_byte = 0;
-    const bool vcache_function_safe = xtensa_vcache_scan_blocks(
-        code, code_size, vcache_block_map, &vcache_scan_blocked_at, &vcache_scan_blocked_byte);
-
-    // Report the first conservative blocker after its state has been initialized.
-    if (!vcache_function_safe) {
-        ESP_LOGI(TAG, "[vcache-scan] disabled_at=%u byte=0x%02X code_bytes=%u",
-                 (unsigned)vcache_scan_blocked_at, (unsigned)vcache_scan_blocked_byte,
-                 (unsigned)code_size);
-    }
-#define XTENSA_VCACHE_FIND(v, result) do { \
-        (result) = -1; \
-        for (int _i = 0; _i < 4; ++_i) { \
-            if (vcache[_i].valid && vcache[_i].vreg == (v)) { (result) = _i; break; } \
-        } \
-    } while (0)
-#define XTENSA_VCACHE_LOAD(v, dst) do { \
+    /*
+     * The SSA physical map is the sole JIT register cache.  The former
+     * four-entry vreg cache duplicated allocation state in a12-a15 and
+     * forced extra flushes around control flow.  Unsupported functions keep
+     * the compatibility path, which reads/writes Value[] directly.
+     */
+#define XTENSA_VALUE_LOAD(v, dst) do { \
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_valid) { \
-            /* Resolve the exact reaching SSA operand, not the legacy vreg copy. */ \
             const uint8_t _si = xtensa_nospill_map->ssa_current_index; \
             const uint8_t _count = xtensa_nospill_map->ssa_insn_operand_count[_si]; \
             uint8_t _operand = 0xFFu; \
             for (uint8_t _oi = 0; _oi < _count; ++_oi) { \
-                if (_oi < 64u && (xtensa_ssa_vcache_operand_used & (UINT64_C(1) << _oi)) == 0u && \
+                if (_oi < 64u && (xtensa_ssa_operand_used & (UINT64_C(1) << _oi)) == 0u && \
                     xtensa_nospill_map->ssa_insn_operand_regs[_si][_oi] == (v)) { \
                     _operand = _oi; break; \
                 } \
@@ -11469,128 +11339,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 } \
             } \
             if (_operand != 0xFFu) { \
-                xtensa_ssa_vcache_operand_used |= (UINT64_C(1) << _operand); \
+                xtensa_ssa_operand_used |= (UINT64_C(1) << _operand); \
                 if (xtensa_nospill_map->ssa_insn_operand_widths[_si][_operand] == 64u) { \
                     if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
                                                         _operand, (dst), 9u)) ctx.error = true; \
                 } else if (!xtensa_ssa_emit_operand_to_reg(&ctx, xtensa_nospill_map, _si, \
                                                            _operand, (dst), 0xFFu)) ctx.error = true; \
             } else { \
-                /* \
-                 * v is not an SSA operand of this instruction: resolve it \
-                 * from the pre-map, never from the Value[] mirror (see \
-                 * xtensa_ssa_emit_nonoperand_load). \
-                 */ \
                 xtensa_ssa_emit_nonoperand_load( \
                     &ctx, xtensa_nospill_map, _si, (v), (dst)); \
             } \
-        } else if (xtensa_nospill_fastpath) { \
-            emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); \
         } else { \
-            int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-            if (_slot >= 0) { emit_mov_n(&ctx, (dst), vcache[_slot].phys); \
-                vcache[_slot].stamp = ++vcache_clock; ++vcache_hits; \
-            } else { emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8)); } \
+            emit_l32i(&ctx, (dst), 6, (uint16_t)((v) * 8u)); \
         } \
     } while (0)
-#define XTENSA_VCACHE_STORE(v, src) do { \
-        if (xtensa_nospill_fastpath) { \
-            /* Publish through Value[]; common tail commits the exact SSA def. */ \
-            emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8)); \
-            xtensa_ssa_vcache_wrote_value = true; \
-        } else { \
-            int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-            if (_slot < 0) { \
-                _slot = -1; \
-                for (int _i = 0; _i < 4; ++_i) if (!vcache[_i].valid) { _slot = _i; break; } \
-                if (_slot < 0) { _slot = (vcache[0].stamp <= vcache[1].stamp) ? 0 : 1; \
-                    for (int _i = 2; _i < 4; ++_i) if (vcache[_i].stamp < vcache[_slot].stamp) _slot = _i; } \
-                if (vcache[_slot].valid && vcache[_slot].dirty) { \
-                    emit_s32i(&ctx, vcache[_slot].phys, 6, (uint16_t)(vcache[_slot].vreg * 8)); \
-                    ++vcache_spills; \
-                } \
-                vcache[_slot].vreg = (v); vcache[_slot].valid = true; vcache[_slot].dirty = false; \
-            } else if (vcache[_slot].dirty) { ++vcache_coalesced_writes; } \
-            if (vcache[_slot].phys != (src)) emit_mov_n(&ctx, vcache[_slot].phys, (src)); \
-            vcache[_slot].dirty = true; vcache[_slot].stamp = ++vcache_clock; \
-        } \
-    } while (0)
-#define XTENSA_VCACHE_FLUSH() do { \
-        for (int _i = 0; _i < 4; ++_i) { \
-            if (vcache[_i].valid && vcache[_i].dirty) { \
-                emit_s32i(&ctx, vcache[_i].phys, 6, (uint16_t)(vcache[_i].vreg * 8)); \
-                ++vcache_spills; \
-            } \
-            vcache[_i].valid = false; vcache[_i].dirty = false; \
-        } \
-    } while (0)
-#define XTENSA_VCACHE_FINISH(v, src, keep) do { \
-        if (keep) { \
-            XTENSA_VCACHE_STORE((v), (src)); \
-        } else { \
-            int _slot; XTENSA_VCACHE_FIND((v), _slot); \
-            if (_slot >= 0) { \
-                if (vcache[_slot].dirty) ++vcache_coalesced_writes; \
-                vcache[_slot].valid = false; vcache[_slot].dirty = false; \
-            } \
-            XTENSA_VCACHE_FLUSH(); \
-            emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8)); \
-            if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true; \
-        } \
+#define XTENSA_VALUE_STORE(v, src) do { \
+        emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8u)); \
+        if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
     } while (0)
 
     while (pc < end && !ctx.error) {
         last_op = *pc;
         last_off = (size_t)(pc - start);
         uint8_t op = *pc++;
-        uint64_t xtensa_ssa_vcache_operand_used = 0u;
-        bool xtensa_ssa_vcache_wrote_value = false;
+        uint64_t xtensa_ssa_operand_used = 0u;
+        bool xtensa_ssa_value_mirror_written = false;
         // TEMP diagnostic: correlate ALLOCA helper return PCs with bytecode offsets.
-
-        // Flush before recording native-address mapping: every branch target enters
-        // with coherent v_regs. Helper/division opcodes never see a dirty cache.
-        const bool vcache_block_entry = (vcache_block_map[last_off] & 0x01u) != 0;
-        bool vcacheable = vcache_function_safe && !vcache_block_entry &&
-            ((op == 0x18) || (op >= 0x20 && op <= 0x22) || (op >= 0x28 && op <= 0x2E) || (op >= 0x40 && op <= 0x42) || (op >= 0x47 && op <= 0x4B) || (op >= 0xC0 && op <= 0xC9));
-        // BR_IF may consume a cached condition, but the cache is always written
-        // back immediately after reading it and before control can leave the block.
-        bool vcache_branch_consumer = vcache_function_safe && op == 0x03 && !vcache_block_entry;
-        // LDC.I32 has five operand bytes; NOT.I32 has two; the other cached ALU ops have three.
-        const size_t vcache_operand_bytes = (op == 0x18) ? 5u : ((op == 0x2E) ? 2u : 3u);
-        bool vcache_next = false;
-        if (vcacheable && (size_t)(end - pc) >= vcache_operand_bytes + 1u) {
-            const uint8_t next_op = pc[vcache_operand_bytes];
-            const size_t next_off = last_off + 1u + vcache_operand_bytes;
-            const bool next_block_entry = (vcache_block_map[next_off] & 0x01u) != 0;
-            const bool next_vcacheable =
-                (next_op == 0x18) ||
-                (next_op >= 0x20 && next_op <= 0x22) ||
-                (next_op >= 0x28 && next_op <= 0x2E) ||
-                (next_op >= 0x40 && next_op <= 0x42) ||
-                (next_op >= 0x47 && next_op <= 0x4B) ||
-                (next_op >= 0xC0 && next_op <= 0xC9);
-            bool next_branch_consumer = false;
-            if (next_op == 0x03 && !next_block_entry &&
-                (size_t)(end - pc) >= vcache_operand_bytes + 4u) {
-                const uint8_t next_cond = pc[vcache_operand_bytes + 1u];
-                int next_slot;
-                XTENSA_VCACHE_FIND(next_cond, next_slot);
-                if (next_slot >= 0) {
-                    vcache[next_slot].stamp = ++vcache_clock;
-                    next_branch_consumer = true;
-                } else if (next_cond == pc[0]) {
-                    next_branch_consumer = true;
-                }
-            }
-            vcache_next = (next_vcacheable || next_branch_consumer) && !next_block_entry;
-        }
-        if (xtensa_nospill_fastpath) {
-            /* NO_SPILL owns a8-a15; disable the overlapping local vcache. */
-            vcacheable = false;
-            vcache_branch_consumer = false;
-            vcache_next = false;
-        }
-        if (!vcacheable && !vcache_branch_consumer) XTENSA_VCACHE_FLUSH();
         bool xtensa_nospill_barrier = false;
         bool xtensa_ssa_spill_live_bridge = false;
         uint16_t xtensa_nospill_barrier_index = 0xFFFFu;
@@ -12166,7 +11940,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              * must not retain dirty or stale copies across that boundary:
              * flush it before importing the current SSA locations.
              */
-            XTENSA_VCACHE_FLUSH();
             /*
              * Instructions the exact-operand bridge executes fully in
              * registers read every operand from its spill slot or physical
@@ -12212,7 +11985,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             (xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge)) {
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_insn_phys_maps) {
-                XTENSA_VCACHE_FLUSH();
                 /* Native execution clobbers no live-through home, so the
                  * save half of the bridge is pure overhead; the reload half
                  * is replaced by direct location moves after the opcode. */
@@ -12348,7 +12120,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_PTR (value 5) to v_regs[rd].type
                 emit_movi_n(&ctx, 10, 5);  // ESPB_TYPE_PTR = 5
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -12616,15 +12388,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                              (unsigned)xtensa_nospill_map->ssa_current_spill,
                              (unsigned)xtensa_nospill_map->ssa_current_valid);
                 } else {
-                    int cond_slot;
-                    XTENSA_VCACHE_FIND(cond_reg, cond_slot);
-                    if (cond_slot >= 0) {
-                        branch_reg = vcache[cond_slot].phys;
-                        vcache_hits++;
-                    } else {
-                        emit_l32i(&ctx, 8, 6, (uint16_t)(cond_reg * 8));
-                    }
-                    XTENSA_VCACHE_FLUSH();
+                    emit_l32i(&ctx, 8, 6, (uint16_t)(cond_reg * 8));
                 }
 
                 // Lower BR_IF using BEQZ.N (2-byte) + J:
@@ -12974,9 +12738,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Load imm32 into a8, keeping it in vcache when the next op consumes it.
+                // Load imm32 into a8 for the following Value[] compatibility operation.
                 emit_load_imm32(&ctx, &litpool, 8, imm32);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -13281,9 +13045,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map, si, 1u, 9u, 0xFFu);
                 }
                 if (!ssa_helper_operands) {
-                    XTENSA_VCACHE_LOAD(rs1, 8);
+                    XTENSA_VALUE_LOAD(rs1, 8);
                     if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
-                    else XTENSA_VCACHE_LOAD(rs2, 9);
+                    else XTENSA_VALUE_LOAD(rs2, 9);
                 }
                 
                 switch (op) {
@@ -13390,7 +13154,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (pd < 16u && pd != 8u)
                             emit_mov_n(&ctx, pd, 8u);
                     }
-                    XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                    XTENSA_VALUE_STORE(rd, 8);
                     xtensa_ssa_publish_call_result_spill(
                         &ctx, xtensa_nospill_map, rd, 8u);
                     if (xtensa_nospill_fastpath &&
@@ -13524,9 +13288,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 // Resolve operands from the block-local vreg cache when possible.
-                XTENSA_VCACHE_LOAD(rs1, 8);
+                XTENSA_VALUE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
-                else XTENSA_VCACHE_LOAD(rs2, 9);
+                else XTENSA_VALUE_LOAD(rs2, 9);
                 
                 // Xtensa bitwise instructions (3 bytes each):
                 // Format: RST with op2 field
@@ -13558,7 +13322,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                 }
                 
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -13616,12 +13380,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                XTENSA_VCACHE_LOAD(rs, 8);
+                XTENSA_VALUE_LOAD(rs, 8);
                 emit_movi(&ctx, 9, -1);
                 emit_u8(&ctx, 0x90);
                 emit_u8(&ctx, 0x88);
                 emit_u8(&ctx, 0x30);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -13761,9 +13525,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 // Fallback: resolve shift operands from the block-local cache.
-                XTENSA_VCACHE_LOAD(rs1, 8);
+                XTENSA_VALUE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
-                else XTENSA_VCACHE_LOAD(rs2, 9);
+                else XTENSA_VALUE_LOAD(rs2, 9);
 
                 // Xtensa variable shift uses SSL/SSR followed by SLL/SRA/SRL.
                 switch (op) {
@@ -13793,7 +13557,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                 }
 
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -14224,7 +13988,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -14251,7 +14015,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -14281,7 +14045,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] using a6 as base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -14314,7 +14078,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -14730,7 +14494,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_srai(&ctx, 11, 10, 31);
                     emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                 }
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -15018,7 +14782,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_srai(&ctx, 11, 10, 31);
                     emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                 }
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -15338,7 +15102,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -15549,7 +15313,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_srai(&ctx, 11, 10, 31);
                     emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
                 }
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -15728,7 +15492,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // store result to v_regs[rd] low/high
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -15995,7 +15759,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
                 break;
@@ -16234,7 +15998,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Result is 64-bit in a10:a11
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 
                 // Restore v_regs pointer to a11
                 break;
@@ -17776,20 +17540,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x40 ADD.I32.IMM8 r1=%u imm=%d", (unsigned)last_off, (unsigned)r1, (int)imm8);
                 }
 
-                // If this is an in-place update, operate directly on the
-                // cached physical register: avoid cache->a8 and a8->cache moves.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_addi(&ctx, vcache_inplace_phys, vcache_inplace_phys, imm8);
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_addi(&ctx, 8, 8, imm8);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }            case 0x41: { // SUB.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
                 if (pc + 3 > end) { ctx.error = true; break; }
@@ -17875,19 +17628,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Same in-place fast path for subtraction by an immediate.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_addi(&ctx, vcache_inplace_phys, vcache_inplace_phys, (int8_t)(-imm8));
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_addi(&ctx, 8, 8, (int8_t)(-imm8));
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }            case 0x42: { // MUL.I32.IMM8 Rd(u8), R1(u8), imm8(i8)
                 if (pc + 3 > end) { ctx.error = true; break; }
@@ -18008,22 +17751,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // In-place multiply can update the cached register directly,
-                // avoiding both cache->a8 and a8->cache register moves.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    // MULL vcache_inplace_phys, vcache_inplace_phys, a9.
-                    emit_u8(&ctx, (uint8_t)(9u << 4));
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
-                    emit_u8(&ctx, 0x82u);
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
 
                 // a9 = sign-extended immediate; keep the multiply result in the
                 // block-local vreg cache instead of storing/reloading v_regs.
@@ -18034,7 +17762,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_u8(&ctx, 0x88u);  // (r << 4) | s
                 emit_u8(&ctx, 0x82u);  // MULL RRR opcode
 
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -18231,20 +17959,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // In-place shifts can update a cached value directly.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_srai(&ctx, vcache_inplace_phys, vcache_inplace_phys,
-                              (uint8_t)(imm8 & 0x1F));
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_srai(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -18330,20 +18047,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // In-place shifts can update a cached value directly.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_srli(&ctx, vcache_inplace_phys, vcache_inplace_phys,
-                              (uint8_t)(imm8 & 0x1F));
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_srli(&ctx, 8, 8, (uint8_t)(imm8 & 0x1F));
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -18435,25 +18141,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Reuse the cached source register for in-place updates.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
-                    emit_u8(&ctx, 0x10);
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
                 emit_u8(&ctx, 0x88);
                 emit_u8(&ctx, 0x10);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -18545,25 +18238,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Reuse the cached source register for in-place updates.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
-                    emit_u8(&ctx, 0x20);
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
                 emit_u8(&ctx, 0x88);
                 emit_u8(&ctx, 0x20);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -18655,25 +18335,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Reuse the cached source register for in-place updates.
-                int vcache_inplace_slot;
-                XTENSA_VCACHE_FIND(r1, vcache_inplace_slot);
-                if (rd == r1 && vcache_inplace_slot >= 0) {
-                    const uint8_t vcache_inplace_phys = vcache[vcache_inplace_slot].phys;
-                    emit_movi(&ctx, 9, (int16_t)imm8);
-                    emit_u8(&ctx, 0x90); /* immediate scratch a9 */
-                    emit_u8(&ctx, (uint8_t)((vcache_inplace_phys << 4) | vcache_inplace_phys));
-                    emit_u8(&ctx, 0x30);
-                    XTENSA_VCACHE_FINISH(rd, vcache_inplace_phys, vcache_next);
-                    break;
-                }
-
-                XTENSA_VCACHE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r1, 8);
                 emit_movi(&ctx, 9, (int16_t)imm8);
                 emit_u8(&ctx, 0x90);
                 emit_u8(&ctx, 0x88);
                 emit_u8(&ctx, 0x30);
-                XTENSA_VCACHE_FINISH(rd, 8, vcache_next);
+                XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
 
@@ -19038,8 +18705,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                     cmp_diag_si < xtensa_nospill_map->ssa_insn_count
                                         ? xtensa_nospill_map->ssa_insn_result_spills[cmp_diag_si][0]
                                         : 0u));
-                XTENSA_VCACHE_LOAD(r1, 8);
-                XTENSA_VCACHE_LOAD(r2, 9);
+                XTENSA_VALUE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r2, 9);
 
                 // Default result = 0; branch around setting 1 when not equal
                 emit_movi_n(&ctx, 10, 0);
@@ -19049,7 +18716,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Keep the comparison result in the vreg cache when the next
                 // instruction can consume it (including a BR_IF condition).
-                XTENSA_VCACHE_FINISH(rd, 10, vcache_next);
+                XTENSA_VALUE_STORE(rd, 10);
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
@@ -19230,8 +18897,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 uint16_t rd_off = (uint16_t)(rd * 8);
 
-                XTENSA_VCACHE_LOAD(r1, 8);
-                XTENSA_VCACHE_LOAD(r2, 9);
+                XTENSA_VALUE_LOAD(r1, 8);
+                XTENSA_VALUE_LOAD(r2, 9);
 
                 // Direct branch on a8/a9 (swapped operands handled via reg order, never clobbering a12).
                 const uint8_t lhs = swap ? 9u : 8u;
@@ -19243,7 +18910,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Keep the comparison result in the vreg cache when the next
                 // instruction can consume it (including a BR_IF condition).
-                XTENSA_VCACHE_FINISH(rd, 10, vcache_next);
+                XTENSA_VALUE_STORE(rd, 10);
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
 
@@ -19513,7 +19180,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type (high word = 0 for i32)
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19548,7 +19215,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19593,7 +19260,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19635,7 +19302,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I32
                 emit_movi_n(&ctx, 10, 1);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19795,7 +19462,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9, 6, (uint16_t)(rd_off + 4));
 
                     // restore v_regs pointer
-                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                    if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                     break;
                 }
 
@@ -19821,7 +19488,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19855,7 +19522,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9, 6, rd_off); // store to low32
                     emit_movi_n(&ctx, 9, 0);
                     emit_s32i(&ctx, 9, 6, (uint16_t)(rd_off + 4));
-                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                    if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                     break;
                 }
 
@@ -19874,7 +19541,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i32);
 
                 emit_l32i(&ctx, 11, 1, 36);
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19916,7 +19583,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 10, 6, (uint16_t)(rd_off + 4));
 
                     // restore v_regs pointer
-                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                    if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                     break;
                 }
 
@@ -19942,7 +19609,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -19977,7 +19644,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint16_t rd_off = (uint16_t)(rd * 8);
                     emit_s32i(&ctx, 9, 6, rd_off);
                     emit_s32i(&ctx, 10, 6, (uint16_t)(rd_off + 4));
-                    if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                    if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                     break;
                 }
 
@@ -19996,7 +19663,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i64);
 
                 emit_l32i(&ctx, 11, 1, 36);
-                if (xtensa_nospill_fastpath) xtensa_ssa_vcache_wrote_value = true;
+                if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20566,7 +20233,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20803,7 +20470,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 10, 0);
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20974,7 +20641,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * helper observes the frame. Flush again after the call
                      * to discard any cached pre-SELECT copy of rd.
                      */
-                    XTENSA_VCACHE_FLUSH();
                     // a10 = stable v_regs base (a6), including frameless NO_SPILL leaves.
                     emit_mov_n(&ctx, 10, 6);
 
@@ -21001,7 +20667,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // Restore the conventional v_regs alias from the stable base.
                     emit_mov_n(&ctx, 11, 6);
-                    XTENSA_VCACHE_FLUSH();
                     break;
                 }
 
@@ -21125,8 +20790,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  * after the call, discard cached copies so the returned v0
                  * and any live-through values are reloaded from the frame.
                  */
-                XTENSA_VCACHE_FLUSH();
-
                 JIT_LOGI(TAG, "[CALL] Generating call to local_func_idx=%u at bc_off=%zu", 
                          (unsigned)local_func_idx, (size_t)(pc - start - 3));
 
@@ -21481,7 +21144,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
                 xtensa_free_nospill_map(direct_callee_map);
-                XTENSA_VCACHE_FLUSH();
                 break;
             }
 
@@ -22036,7 +21698,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                  (unsigned)xtensa_nospill_map->ssa_insn_result_spills[bi][0],
                                  (unsigned)xtensa_nospill_map->ssa_insn_result_widths[bi][0]);
                     }
-                    XTENSA_VCACHE_FLUSH();
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
@@ -22109,7 +21770,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             boundary_index, reload_index, false);
                     }
                 }
-                XTENSA_VCACHE_FLUSH();
                 break;
             }
 
@@ -22179,7 +21839,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store result (a10:a11) to rd using a6 as v_regs base
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));       // v_regs[rd].lo = a10
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));   // v_regs[rd].hi = a11
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 
                 // Restore a11 after CALLX8 (a6 is pinned across the windowed call).
                 emit_mov_n(&ctx, 11, 6);
@@ -22244,7 +21904,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -22293,7 +21953,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 
                 break;
             }
@@ -22321,7 +21981,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_s32i(&ctx, 11, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
                 break;
             }
@@ -22469,12 +22129,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rs, rn };
                             const uint8_t fc_dsts[3] = { 12u, 13u, 14u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 12);
-                            XTENSA_VCACHE_LOAD(rs, 13);
-                            XTENSA_VCACHE_LOAD(rn, 14);
+                            XTENSA_VALUE_LOAD(rd, 12);
+                            XTENSA_VALUE_LOAD(rs, 13);
+                            XTENSA_VALUE_LOAD(rn, 14);
                         }
 
                         // a10 = instance
@@ -22525,12 +22185,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rs, rn };
                             const uint8_t fc_dsts[3] = { 13u, 14u, 15u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 13);
-                            XTENSA_VCACHE_LOAD(rs, 14);
-                            XTENSA_VCACHE_LOAD(rn, 15);
+                            XTENSA_VALUE_LOAD(rd, 13);
+                            XTENSA_VALUE_LOAD(rs, 14);
+                            XTENSA_VALUE_LOAD(rn, 15);
                         }
 
                         emit_l32i(&ctx, 10, 1, 32); // a10 = instance
@@ -22554,12 +22214,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rval, rn };
                             const uint8_t fc_dsts[3] = { 10u, 11u, 12u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 10);
-                            XTENSA_VCACHE_LOAD(rval, 11);
-                            XTENSA_VCACHE_LOAD(rn, 12);
+                            XTENSA_VALUE_LOAD(rd, 10);
+                            XTENSA_VALUE_LOAD(rval, 11);
+                            XTENSA_VALUE_LOAD(rn, 12);
                         }
 
                         emit_call_helper(&ctx, &litpool, (void*)&memset);
@@ -22577,12 +22237,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rs, rn };
                             const uint8_t fc_dsts[3] = { 10u, 11u, 12u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 10);
-                            XTENSA_VCACHE_LOAD(rs, 11);
-                            XTENSA_VCACHE_LOAD(rn, 12);
+                            XTENSA_VALUE_LOAD(rd, 10);
+                            XTENSA_VALUE_LOAD(rs, 11);
+                            XTENSA_VALUE_LOAD(rn, 12);
                         }
 
                         emit_call_helper(&ctx, &litpool, (void*)&memmove);
@@ -22600,11 +22260,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[2] = { rptr, rsize };
                             const uint8_t fc_dsts[2] = { 11u, 12u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 2u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rptr, 11);
-                            XTENSA_VCACHE_LOAD(rsize, 12);
+                            XTENSA_VALUE_LOAD(rptr, 11);
+                            XTENSA_VALUE_LOAD(rsize, 12);
                         }
 
                         /* Load the instance only after the SSA arg loader ran:
@@ -22617,7 +22277,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, 10u);
-                        xtensa_ssa_vcache_wrote_value = true;
+                        xtensa_ssa_value_mirror_written = true;
                         break;
                     }
 
@@ -22637,11 +22297,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[2] = { rcount, rsize };
                             const uint8_t fc_dsts[2] = { 11u, 12u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 2u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rcount, 11);
-                            XTENSA_VCACHE_LOAD(rsize, 12);
+                            XTENSA_VALUE_LOAD(rcount, 11);
+                            XTENSA_VALUE_LOAD(rsize, 12);
                         }
                         emit_load_u32_to_a8(&ctx, &litpool,
                                             (uint32_t)(uintptr_t)&espb_jit_heap_calloc);
@@ -22655,7 +22315,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, 10u);
-                        xtensa_ssa_vcache_wrote_value = true;
+                        xtensa_ssa_value_mirror_written = true;
                         break;
                     }
 
@@ -22672,12 +22332,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rs, rn };
                             const uint8_t fc_dsts[3] = { 13u, 14u, 15u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 13);
-                            XTENSA_VCACHE_LOAD(rs, 14);
-                            XTENSA_VCACHE_LOAD(rn, 15);
+                            XTENSA_VALUE_LOAD(rd, 13);
+                            XTENSA_VALUE_LOAD(rs, 14);
+                            XTENSA_VALUE_LOAD(rn, 15);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, dst_table_idx);
@@ -22701,12 +22361,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[3] = { rd, rval, rn };
                             const uint8_t fc_dsts[3] = { 12u, 13u, 14u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 3u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 12);
-                            XTENSA_VCACHE_LOAD(rval, 13);
-                            XTENSA_VCACHE_LOAD(rn, 14);
+                            XTENSA_VALUE_LOAD(rd, 12);
+                            XTENSA_VALUE_LOAD(rval, 13);
+                            XTENSA_VALUE_LOAD(rn, 14);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
@@ -22727,7 +22387,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, 10u);
-                        xtensa_ssa_vcache_wrote_value = true;
+                        xtensa_ssa_value_mirror_written = true;
                         (void)table_idx;
                         break;
                     }
@@ -22745,10 +22405,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[1] = { rp };
                             const uint8_t fc_dsts[1] = { 11u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 1u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rp, 11);
+                            XTENSA_VALUE_LOAD(rp, 11);
                         }
                         emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&jit_helper_heap_free);
                         emit_mov_n(&ctx, 7, 8);              // a7 = helper address (preserve)
@@ -22775,10 +22435,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[1] = { rs };
                             const uint8_t fc_dsts[1] = { 12u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 1u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rs, 12);
+                            XTENSA_VALUE_LOAD(rs, 12);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
@@ -22789,7 +22449,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, 10u);
-                        xtensa_ssa_vcache_wrote_value = true;
+                        xtensa_ssa_value_mirror_written = true;
                         break;
                     }
 
@@ -22804,11 +22464,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[2] = { rd, rval };
                             const uint8_t fc_dsts[2] = { 12u, 13u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 2u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rd, 12);
-                            XTENSA_VCACHE_LOAD(rval, 13);
+                            XTENSA_VALUE_LOAD(rd, 12);
+                            XTENSA_VALUE_LOAD(rval, 13);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_load_u32_to_a8(&ctx, &litpool, table_idx);
@@ -22826,10 +22486,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             const uint8_t fc_vregs[1] = { rs };
                             const uint8_t fc_dsts[1] = { 11u };
                             xtensa_ssa_load_fc_args(&ctx, xtensa_nospill_map,
-                                &xtensa_ssa_vcache_operand_used,
+                                &xtensa_ssa_operand_used,
                                 fc_vregs, fc_dsts, 1u, fc_tags);
                         } else {
-                            XTENSA_VCACHE_LOAD(rs, 11);
+                            XTENSA_VALUE_LOAD(rs, 11);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
                         emit_call_helper(&ctx, &litpool, (void*)&espb_heap_malloc);
@@ -22839,7 +22499,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 0, 6, (uint16_t)(rd * 8 + 4));
                         xtensa_ssa_publish_call_result_spill(
                             &ctx, xtensa_nospill_map, rd, 10u);
-                        xtensa_ssa_vcache_wrote_value = true;
+                        xtensa_ssa_value_mirror_written = true;
                         break;
                     }
 
@@ -22905,7 +22565,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));  // Clear high word
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
 
                 // Restore v_regs
                 break;
@@ -22960,7 +22620,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 10, 6, (uint16_t)(rd * 8));
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8 + 4));
-                xtensa_ssa_vcache_wrote_value = true;
+                xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -23217,13 +22877,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 
         /*
-         * Legacy VCACHE lowerings publish their result through Value[]. Commit
+         * Compatibility lowerings publish their result through Value[]. Commit
          * that definition to its exact SSA physical/spill location before the
          * next instruction can consume it. This keeps the compatibility map
          * separate from the reaching-value map even when the same vreg is
          * redefined in-place.
          */
-        if (xtensa_nospill_fastpath && xtensa_ssa_vcache_wrote_value &&
+        if (xtensa_nospill_fastpath && xtensa_ssa_value_mirror_written &&
             xtensa_nospill_map->ssa_current_valid) {
             xtensa_ssa_result_stage_out(
                 &ctx, xtensa_nospill_map,
@@ -23270,14 +22930,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              * path coalesces writes. Publish those writes before copying
              * Value[] results back into the SSA spill/native locations.
              */
-            XTENSA_VCACHE_FLUSH();
             xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
                                        xtensa_nospill_map->ssa_current_index);
         }
 
         if ((xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge) &&
             !ctx.error) {
-            XTENSA_VCACHE_FLUSH();
             emit_mov_n(&ctx, 11, 6);
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_insn_phys_maps) {
@@ -23360,12 +23018,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     // Commit the final straight-line ALU block before the epilogue/fixups.
-    XTENSA_VCACHE_FLUSH();
-#undef XTENSA_VCACHE_FINISH
-#undef XTENSA_VCACHE_FLUSH
-#undef XTENSA_VCACHE_STORE
-#undef XTENSA_VCACHE_LOAD
-#undef XTENSA_VCACHE_FIND
+#undef XTENSA_VALUE_STORE
+#undef XTENSA_VALUE_LOAD
 
     // Ensure all bytes are committed before final fixups
     emit_flush_words(&ctx);
@@ -23566,7 +23220,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
         heap_caps_free(fixups);
         heap_caps_free(ctx.call_fixups);
-        heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
@@ -23623,7 +23276,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
         heap_caps_free(fixups);
         heap_caps_free(ctx.call_fixups);
-        heap_caps_free(vcache_block_map);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
@@ -23689,14 +23341,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
     heap_caps_free(fixups);
     heap_caps_free(ctx.call_fixups);
-    heap_caps_free(vcache_block_map);
     heap_caps_free(bc_to_native);
     xtensa_free_nospill_map(xtensa_nospill_map);
 
-    ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u vcache_hits=%u vcache_spills=%u vcache_coalesced=%u",
+    ESP_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
-             (unsigned)ctx.emitted_stores, (unsigned)vcache_hits,
-             (unsigned)vcache_spills, (unsigned)vcache_coalesced_writes);
+             (unsigned)ctx.emitted_stores);
 #if ESPB_JIT_DEBUG
     for (uint32_t opcode = 0; opcode < 256; ++opcode) {
         if (opcode_count[opcode] != 0 &&
