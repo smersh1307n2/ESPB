@@ -13,13 +13,6 @@ on:
       - ".github/workflows/espb-jit-bench.yml"
       - "components/espb/**"
       - "projects/llvm_espb/**"
-  workflow_run:
-    workflows:
-      - Translate opcode groups with LLVM_ESPB
-    types:
-      - completed
-    branches:
-      - ESPB_WORK
   workflow_dispatch:
 
 permissions:
