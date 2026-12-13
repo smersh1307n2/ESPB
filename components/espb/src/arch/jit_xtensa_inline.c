@@ -22141,7 +22141,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * barrier and CALL coverage. */
     printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u spill=%u\n",
            (unsigned)func_idx,
-           xtensa_nospill_fastpath ? "ssa_nospill" : "legacy",
+           xtensa_nospill_fastpath ? "ssa_native" : "legacy",
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u),
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
            (unsigned)ctx.offset,
