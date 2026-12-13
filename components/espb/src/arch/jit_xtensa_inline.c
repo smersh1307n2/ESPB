@@ -21587,10 +21587,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  */
                 bool ssa_atomic_operands = false;
                 if (func_idx <= 6u) {
-                    const uint8_t si = xtensa_nospill_map &&
+                    const uint16_t si = xtensa_nospill_map &&
                         xtensa_nospill_map->ssa_current_valid
-                        ? xtensa_nospill_map->ssa_current_index : 0xFFu;
-                    const size_t res_map_off = (si != 0xFFu)
+                        ? xtensa_nospill_map->ssa_current_index : 0xFFFFu;
+                    const size_t res_map_off = (si != 0xFFFFu)
                         ? (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE +
                           XTENSA_SSA_INSN_RESULT_OFFSET : 0u;
                     ESP_LOGI(TAG, "[SSA-ATOMIC-OPERANDS] func=%u bc=%u fast=%u valid=%u index=%u count=%u ra=%u rv=%u op0=%u op1=%u res0=%u/%u res0w=%u res0slot=%u",
@@ -21599,20 +21599,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                              (unsigned)(xtensa_nospill_map &&
                                  xtensa_nospill_map->ssa_current_valid),
                              (unsigned)si,
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_operand_count[si] : 0u),
                              (unsigned)ra, (unsigned)rv,
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_operand_regs[si][0] : 0xFFu),
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_operand_regs[si][1] : 0xFFu),
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_phys_maps[res_map_off] : 0xFFu),
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_phys_maps[res_map_off + 1u] : 0xFFu),
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_result_widths[si][0] : 0u),
-                             (unsigned)(si != 0xFFu
+                             (unsigned)(si != 0xFFFFu
                                  ? xtensa_nospill_map->ssa_insn_result_spills[si][0] : 0xFFFFu));
                 }
                 if (xtensa_nospill_fastpath &&
