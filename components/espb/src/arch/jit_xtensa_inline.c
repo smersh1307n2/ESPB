@@ -9276,6 +9276,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x86: /* LOAD.F32 */
             case 0x87: /* LOAD.F64 */
             case 0x88: /* LOAD.PTR */
+            case 0x89: { /* LOAD.BOOL */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++;
@@ -9310,6 +9311,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                      op == 0x86u || op == 0x87u))
                     in->barrier = 1;
                 break;
+            }
             case 0x8F: /* ALLOCA: Rd = helper(Value[] size, align) -> 32-bit pointer */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++;
