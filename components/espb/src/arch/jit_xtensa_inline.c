@@ -5816,15 +5816,29 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
-             * A value whose first use is at the barrier can still be live
-             * through it. Exclude only a value defined by this instruction
-             * (notably a CALL result); include pre-existing values with
-             * first == pos so they are assigned a call-preserved GPR or spill.
+             * The interval's first point is its first USE, not its
+             * definition. A value defined before this barrier can have its
+             * first use only after the barrier and still must survive it.
+             * Determine whether the SSA definition reaches this instruction
+             * through the CFG, then use the last-use point to decide whether
+             * it remains live afterwards. This applies to both CALL clobbers
+             * and branch scratch registers.
              */
+            const EspbJitIRValue *value = &ir->values[v];
+            bool defined_before = false;
+            if (value->def_block < ir->block_count) {
+                if (value->def_block == block) {
+                    defined_before =
+                        value->def_insn == ESPB_JIT_IR_NO_VALUE ||
+                        value->def_insn < i;
+                } else {
+                    defined_before = xtensa_ssa_block_dominates(
+                        value->def_block, block, scratch->idom,
+                        ir->block_count);
+                }
+            }
             const bool live_through =
-                scratch->intervals[v].first <= pos &&
-                scratch->intervals[v].last > pos &&
-                ir->values[v].def_insn != i;
+                defined_before && scratch->intervals[v].last > pos;
             if (live_through) {
                 if (branch) scratch->crosses_branch[v] = 1u;
                 if (call_or_barrier) scratch->crosses_call[v] = 1u;
