@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   translate:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Build paired benchmark bytecode
     timeout-minutes: 25
     runs-on: ubuntu-22.04
