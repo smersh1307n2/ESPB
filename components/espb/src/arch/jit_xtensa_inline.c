@@ -5283,7 +5283,7 @@ static inline __attribute__((always_inline)) bool xtensa_ssa_emit_i64_imm_spill(
 static bool xtensa_ssa_emit_cmp32_spill(
     XtensaJitContext *ctx, XtensaNoSpillMap *map,
     uint8_t rd, uint8_t r1, uint8_t r2,
-    uint8_t false_cond, bool swap, uint8_t op)
+    uint8_t false_cond, bool swap, uint8_t op, bool sync_value)
 {
     if (!ctx || !map || !map->ssa_current_valid ||
         !map->ssa_current_spill)
@@ -5320,9 +5320,11 @@ static bool xtensa_ssa_emit_cmp32_spill(
     const uint32_t done = (uint32_t)ctx->offset;
     emit_flush_words(ctx);
     patch_bcc_reg_at(ctx, branch, (int32_t)done);
-    emit_s32i(ctx, dst, 6u, (uint16_t)(rd * 8u));
-    emit_movi_n(ctx, 2u, 0u);
-    xtensa_ssa_emit_value_store_hi_raw(ctx, rd, 2u);
+    if (sync_value) {
+        emit_s32i(ctx, dst, 6u, (uint16_t)(rd * 8u));
+        emit_movi_n(ctx, 2u, 0u);
+        xtensa_ssa_emit_value_store_hi_raw(ctx, rd, 2u);
+    }
     const uint8_t dst_hi = xtensa_ssa_result_phys(map, 0u, true, rd);
     if (dst_hi < 16u) emit_movi_n(ctx, dst_hi, 0u);
     return true;
@@ -17388,7 +17390,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_ssa_emit_cmp32_spill(
                         &ctx, xtensa_nospill_map,
-                        rd, r1, r2, 0x9u, false, op))
+                        rd, r1, r2, 0x9u, false, op,
+                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)) != 0u))
                     break;
 
                 if (rd == 0) {
@@ -17560,7 +17563,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_ssa_emit_cmp32_spill(
                         &ctx, xtensa_nospill_map,
-                        rd, r1, r2, false_cond, swap, op))
+                        rd, r1, r2, false_cond, swap, op,
+                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)) != 0u))
                     break;
 
                 uint16_t rd_off = (uint16_t)(rd * 8);
