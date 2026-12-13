@@ -3928,6 +3928,19 @@ static void xtensa_ssa_emit_nonoperand_load(
 }
 
 /*
+ * Shared Value[] write boundary. The opcode switch used to inline this store
+ * sequence at every legacy result site. Keep the compatibility mirror in one
+ * out-of-line emitter helper so the binary contains one copy.
+ */
+static __attribute__((noinline)) void xtensa_ssa_emit_value_store(
+    XtensaJitContext *ctx, bool fastpath, bool *mirror_written,
+    uint8_t vreg, uint8_t src)
+{
+    emit_s32i(ctx, src, 6u, (uint16_t)(vreg * 8u));
+    if (fastpath && mirror_written) *mirror_written = true;
+}
+
+/*
  * Shared Value[] compatibility boundary. Keep operand lookup and location
  * materialization out of the opcode switch: the old macro expanded this
  * search loop at every load site, inflating the Xtensa JIT text even when
@@ -10726,8 +10739,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             (uint8_t)(v), (uint8_t)(dst_lo), (uint8_t)(dst_hi), true); \
     } while (0)
 #define XTENSA_VALUE_STORE(v, src) do { \
-        emit_s32i(&ctx, (src), 6, (uint16_t)((v) * 8u)); \
-        if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
+        xtensa_ssa_emit_value_store(&ctx, xtensa_nospill_fastpath, \
+            &xtensa_ssa_value_mirror_written, (uint8_t)(v), (uint8_t)(src)); \
     } while (0)
 
     while (pc < end && !ctx.error) {
