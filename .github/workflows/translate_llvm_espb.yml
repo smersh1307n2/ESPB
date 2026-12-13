@@ -11,6 +11,7 @@ on:
       - "components/espb/src/**"
       - "components/espb/include/**"
       - ".github/workflows/translate_llvm_espb.yml"
+      - ".github/workflows/espb-qemu.yml"
   workflow_dispatch:
     inputs:
       groups:
