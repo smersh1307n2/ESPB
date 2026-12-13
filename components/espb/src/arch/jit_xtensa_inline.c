@@ -4886,9 +4886,9 @@ static void xtensa_ssa_spill_stage_in(
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
-            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+            xtensa_ssa_emit_value_store_raw(ctx, r, 2u);
             emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+            xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
         } else {
             if ((reads_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
@@ -4916,9 +4916,9 @@ static void xtensa_ssa_spill_stage_in(
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 1u, off);
-            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
+            xtensa_ssa_emit_value_store_raw(ctx, r, 2u);
             emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+            xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
         } else {
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
@@ -5018,7 +5018,7 @@ static void xtensa_ssa_operand_stage_in(
         ctx->error = true;
         return;
     }
-    emit_s32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
+    xtensa_ssa_emit_value_store_raw(ctx, reg, 2u);
 
     if (width == 64u) {
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -5032,7 +5032,7 @@ static void xtensa_ssa_operand_stage_in(
     } else {
         emit_movi_n(ctx, 2u, 0u);
     }
-    emit_s32i(ctx, 2u, 6u, (uint16_t)(reg * 8u + 4u));
+    xtensa_ssa_emit_value_store_hi_raw(ctx, reg, 2u);
 }
 
 /*
@@ -5408,7 +5408,7 @@ static void xtensa_ssa_spill_stage_out(
                  * its spilled counterpart. Keep both the physical SSA pair
                  * and the Value[] boundary mirror coherent. */
                 emit_movi_n(ctx, 2u, 0u);
-                emit_s32i(ctx, 2u, 6u, (uint16_t)(r * 8u + 4u));
+                xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
                 if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                     emit_mov_n(ctx, phys_hi, 2u);
             }
@@ -16432,7 +16432,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a10 = v_regs; materialize the exact SSA operand r1 for the helper.
                 XTENSA_VALUE_LOAD(r1, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(r1 * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, r1, 8u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rd
@@ -17632,9 +17632,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 XTENSA_VALUE_LOAD(rs, 9);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, rs, 9u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rs
@@ -17694,9 +17694,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Unaligned -> same helper as STORE.I32
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 XTENSA_VALUE_LOAD(rs, 9);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, rs, 9u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
@@ -17755,10 +17755,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Fallback to memcpy semantics via store_i64 helper
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rs * 8u + 4u));
+                xtensa_ssa_emit_value_store_raw(&ctx, rs, 9u);
+                xtensa_ssa_emit_value_store_hi_raw(&ctx, rs, 10u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
@@ -18086,10 +18086,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rs * 8u + 4u));
+                xtensa_ssa_emit_value_store_raw(&ctx, rs, 9u);
+                xtensa_ssa_emit_value_store_hi_raw(&ctx, rs, 10u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rs
@@ -18160,7 +18160,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rd
@@ -18221,7 +18221,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Unaligned => reuse the same helper as LOAD.I32
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
@@ -18289,7 +18289,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rd
@@ -18351,7 +18351,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Unaligned -> reuse load_i64 helper (memcpy 8 bytes)
                 XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
+                xtensa_ssa_emit_value_store_raw(&ctx, ra, 8u);
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
@@ -21330,9 +21330,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_compare_exchange_4);
 
                 // Return value in a10 is success; write it to Rexp.
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rexp * 8));
+                xtensa_ssa_emit_value_store_raw(&ctx, rexp, 10u);
                 emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rexp * 8 + 4));
+                xtensa_ssa_emit_value_store_hi_raw(&ctx, rexp, 8u);
                 // Load the old/current value from stack to store in rd.
                 emit_l32i(&ctx, 8, 1, 0);
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 8u, 8u);
@@ -21579,9 +21579,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Result: expected value (possibly updated) is on stack, return value in a10 is success/fail.
                 // Store success in Rexp, then copy the old/current value to Rd.
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rexp * 8));
+                xtensa_ssa_emit_value_store_raw(&ctx, rexp, 10u);
                 emit_movi_n(&ctx, 8, 0);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rexp * 8 + 4));
+                xtensa_ssa_emit_value_store_hi_raw(&ctx, rexp, 8u);
                 emit_l32i(&ctx, 8, 1, 0);   // old/current low
                 emit_l32i(&ctx, 9, 1, 4);   // old/current high
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
