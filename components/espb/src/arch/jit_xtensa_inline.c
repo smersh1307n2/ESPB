@@ -5697,19 +5697,6 @@ static bool xtensa_ssa_block_dominates(
  * results and helper boundaries retain their own exact locations. Instructions
  * that need simultaneous source/result views use the SSA Value[] bridge.
  */
-static bool xtensa_ssa_function_needs_a2_reservation(
-    const XtensaNoSpillScratch* legacy, uint16_t instruction_count,
-    bool has_calls_or_barriers)
-{
-    if (!legacy || has_calls_or_barriers) return true;
-    for (uint16_t i = 0; i < instruction_count; ++i) {
-        const uint8_t kind = legacy->insns[i].decoded.branch_kind;
-        /* kind 3 is END/return, not a control-flow branch. */
-        if (kind == 1u || kind == 2u) return true;
-    }
-    return false;
-}
-
 static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count,
@@ -5924,7 +5911,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t call_preserved = 0u, branch_scratch = 0u;
     const bool has_calls = map->call_count != 0u || map->barrier_count != 0u;
     if (!espb_xtensa_ssa_build_pool(
-            has_calls, xtensa_ssa_function_needs_a2_reservation(legacy, instruction_count, has_calls),
+            has_calls, true, /* a2 remains reserved until all emitter scratch uses are modeled. */
             map->reserve_a8 != 0u, true,
             pool, 13u, &pool_count, &call_preserved, &branch_scratch)) {
         if (out_failure_detail) *out_failure_detail = 0x4000u;
@@ -7879,7 +7866,7 @@ static bool xtensa_try_ssa_allocate_map(
     uint32_t used_preserved = 0u;
     if (ready) ready = espb_xtensa_ssa_build_pool(
         (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u),
-        xtensa_ssa_function_needs_a2_reservation(legacy, instruction_count, (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u)),
+        true, /* a2 remains reserved until all emitter scratch uses are modeled. */
         legacy_map->reserve_a8 != 0u, true,
         pool, 13u, &pool_count, &call_preserved, &branch_scratch);
     (void)position_count;
