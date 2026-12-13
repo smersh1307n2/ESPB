@@ -3881,9 +3881,9 @@ static uint64_t xtensa_ssa_barrier_reload_union(const XtensaNoSpillMap *map)
     if (!map || !map->ssa_insn_phys_maps) return ~UINT64_C(0);
     for (uint16_t ii = 0; ii < map->ssa_insn_count; ++ii) {
         mask |= xtensa_ssa_barrier_mask_get(
-            map, (uint8_t)ii, XTENSA_SSA_BARRIER_MASK_RELOAD);
+            map, ii, XTENSA_SSA_BARRIER_MASK_RELOAD);
         mask |= xtensa_ssa_barrier_mask_get(
-            map, (uint8_t)ii, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+            map, ii, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
     }
     return mask;
 }
@@ -7332,7 +7332,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         bridge_i64_mask |= bit;
                 }
                 uint64_t *barrier_masks = NULL;
-                if (!xtensa_ssa_barrier_mask_ensure(map, (uint8_t)i,
+                if (!xtensa_ssa_barrier_mask_ensure(map, i,
                                                     &barrier_masks)) {
                     valid = false;
                 } else {
@@ -7354,7 +7354,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * a spill bridge coincides with a helper boundary.
              */
             uint64_t *barrier_masks = NULL;
-            if (!xtensa_ssa_barrier_mask_ensure(map, (uint8_t)i,
+            if (!xtensa_ssa_barrier_mask_ensure(map, i,
                                                 &barrier_masks)) {
                 valid = false;
             } else {
