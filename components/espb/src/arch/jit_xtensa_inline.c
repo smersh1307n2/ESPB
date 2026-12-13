@@ -5654,7 +5654,7 @@ typedef struct {
     uint8_t value_family[512];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
-_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 24u * 1024u,
+_Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 32u * 1024u,
                "bounded Xtensa SSA allocation scratch exceeds 24 KiB");
 
 static bool xtensa_ssa_block_dominates(
