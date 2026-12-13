@@ -16341,7 +16341,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
 
-                if (xtensa_ssa_emit_i64_imm_spill(
+                if (op >= 0x52u && op <= 0x56u &&
+                    xtensa_ssa_emit_i64_imm_spill(
                         &ctx, &litpool, xtensa_nospill_map,
                         op, rd, r1, imm_u8))
                     break;
