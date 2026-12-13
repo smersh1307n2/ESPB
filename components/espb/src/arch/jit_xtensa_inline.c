@@ -8056,11 +8056,18 @@ static bool xtensa_try_ssa_allocate_map(
      * consumed up to 64 KiB on long functions.
      */
     const size_t out_value_count = 64u * (size_t)register_count;
+    /*
+     * IR instruction/semantics arrays are sized by the actual instruction
+     * count: reserving 512 entries of the 16-operand records would add
+     * ~33 KiB of transient peak even for small functions and exceeded the
+     * QEMU heap budget on the largest smoke functions.
+     */
+    const size_t ir_insn_capacity = (size_t)instruction_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
-                512u * (sizeof(EspbJitIRInsn) +
-                        sizeof(EspbJitIRInsnSemantics)),
+                ir_insn_capacity * (sizeof(EspbJitIRInsn) +
+                                    sizeof(EspbJitIRInsnSemantics)),
             MALLOC_CAP_8BIT);
     if (!scratch) return false;
     scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
@@ -8068,7 +8075,7 @@ static bool xtensa_try_ssa_allocate_map(
         sizeof(*scratch) + out_value_count * sizeof(uint16_t));
     scratch->semantics = (EspbJitIRInsnSemantics *)((uint8_t *)scratch +
         sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
-        512u * sizeof(EspbJitIRInsn));
+        ir_insn_capacity * sizeof(EspbJitIRInsn));
     for (uint8_t r = 0; r < register_count; ++r) {
         scratch->register_types[r] = 1u;
         scratch->register_widths[r] = 32u;
@@ -8106,7 +8113,7 @@ static bool xtensa_try_ssa_allocate_map(
 
     scratch->ws = (EspbJitIRBuildWorkspace){
         .blocks = scratch->blocks, .block_capacity = 64u,
-        .instruction_capacity = 512u,
+        .instruction_capacity = instruction_count,
         .reachable_insns_byte_capacity = 64u, .leaders_byte_capacity = 64u,
         .queue_capacity = 512u,
         .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
