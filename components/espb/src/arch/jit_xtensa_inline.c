@@ -8419,6 +8419,7 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
         case 0x47: case 0x48: case 0x49:             /* I32 imm shifts */
         case 0x4A: case 0x4B:                        /* I32 imm or/xor */
         case 0x58:                                   /* SHRU.I64.IMM8 (inline) */
+        case 0x70: case 0x71: case 0x72: case 0x73: /* inline byte/halfword stores */
         case 0x7A:                                   /* STORE.PTR (inline) */
         case 0x80: case 0x81: case 0x82: case 0x83:  /* LOAD.I8/I16 */
         case 0x88: case 0x89:                        /* LOAD.PTR / LOAD.BOOL */
