@@ -4395,7 +4395,12 @@ namespace ESPB_Runtime
             while (pc < bytecode.Count)
             {
                 if (!TryGetInstructionSize(bytecode, pc, out int size))
-                    break;
+                {
+                    byte invalidOpcode = bytecode[pc];
+                    throw new InvalidDataException(
+                        $"Cannot validate register metadata for bytecode at offset {pc}: unsupported or truncated opcode 0x{invalidOpcode:X2}. " +
+                        "Refusing to publish a function header from a partial register scan.");
+                }
                 byte op = bytecode[pc];
 
                 if (op == 0x03 || op == 0x04 || op == 0x08 || op == 0x0C || op == 0x0D ||
