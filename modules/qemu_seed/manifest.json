@@ -57,11 +57,11 @@
       "name": "06_memory",
       "qemu_group": "memory",
       "jit": "06_memory.jit.espb",
-      "jit_git_blob_sha": "032418836aa746b2b5f37b66607b4343018da38b",
-      "jit_size_bytes": 2203,
+      "jit_git_blob_sha": "bcac29289835281d1fea4c950a9090f26baa5795",
+      "jit_size_bytes": 2200,
       "interpreter": "06_memory.interpreter.espb",
-      "interpreter_git_blob_sha": "2e07e8e8081335eb82d06c0a65f7c585e3c246dd",
-      "interpreter_size_bytes": 2203
+      "interpreter_git_blob_sha": "d7c4c2279c7df800ee6ddd1dcfb2bbbf45bc00f6",
+      "interpreter_size_bytes": 2200
     },
     {
       "name": "07_calls_callbacks",
