@@ -17723,18 +17723,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 9, 8);  // preserve base in reserved a9
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
-                            emit_mov_n(&ctx, 8, 9);     // base -> ADD.N register
-                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // value = v_regs[rs].lo
                     XTENSA_VALUE_LOAD(rs, 9);
@@ -17792,18 +17781,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 9, 8);  // preserve base in reserved a9
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
-                            emit_mov_n(&ctx, 8, 9);     // base -> ADD.N register
-                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // f32 is stored in low 32 bits of v_regs[rs]
                     XTENSA_VALUE_LOAD(rs, 9);
@@ -17850,18 +17828,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 9, 8);  // preserve base in reserved a9
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
-                            emit_mov_n(&ctx, 8, 9);     // base -> ADD.N register
-                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // load raw f64 bits (lo/hi)
                     XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
@@ -18115,18 +18082,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            // FIX: save base address before loading offset
-                            emit_mov_n(&ctx, 9, 8);  // preserve base in reserved a9
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
-                            emit_mov_n(&ctx, 8, 9);     // base -> ADD.N register
-                            emit_add_n(&ctx, 8, 8, 10); // a8 = base + offset
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // load value lo/hi from v_regs[rs]
                     XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
