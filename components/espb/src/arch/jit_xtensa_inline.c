@@ -6538,6 +6538,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             const uint8_t lo = scratch->physical_map[return_value];
             const uint8_t hi = scratch->physical_hi[return_value];
             const uint16_t spill = scratch->spill_slots[return_value];
+            if (instruction_count > 100u) {
+                const EspbJitIRValue *rv = &ir->values[return_value];
+                const uint8_t def_op = rv->def_insn < instruction_count
+                    ? legacy->insns[rv->def_insn].decoded.opcode : 0xFFu;
+                ESP_LOGI(TAG, "[SSA-END-VALUE] func=%u end=%u value=%u reg=%u width=%u def_insn=%u def_op=%02x block=%u lo=%u hi=%u spill=%u",
+                         (unsigned)func_idx, (unsigned)i, (unsigned)return_value,
+                         (unsigned)return_reg, (unsigned)d->operand_width[0],
+                         (unsigned)rv->def_insn, (unsigned)def_op,
+                         (unsigned)rv->def_block, (unsigned)lo, (unsigned)hi,
+                         (unsigned)spill);
+            }
             if ((lo == ESPB_XTENSA_SSA_NO_PHYS &&
                  spill == ESPB_XTENSA_SSA_NO_SPILL) ||
                 (d->operand_count != 0u && d->operand_width[0] == 64u &&
@@ -9293,8 +9304,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             }
             default:
-                if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] opcode=0x%02x offset=%u",
-                                              (unsigned)op, (unsigned)in->offset);
+                JIT_LOGI(TAG, "[NO_SPILL-REJECT] opcode=0x%02x offset=%u code=%u func=%u",
+                         (unsigned)op, (unsigned)in->offset,
+                         (unsigned)code_size, (unsigned)func_idx);
                 XNS_RETURN_FALSE();
         }
         if (!xtensa_opcode_is_call8_free(op))
