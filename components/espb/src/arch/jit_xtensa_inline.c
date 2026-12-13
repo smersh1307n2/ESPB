@@ -7947,7 +7947,7 @@ static bool xtensa_try_ssa_allocate_map(
             if (failed_insn < instruction_count) {
                 const XtensaNoSpillInsn *failed = &legacy->insns[failed_insn];
                 const EspbJitIRInsn *failed_ir = &ir.insns[failed_insn];
-                JIT_LOGI(TAG, "[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u",
+                printf("[SSA-REJECT-INSN] func=%u detail=0x%04x insn=%u offset=%u opcode=0x%02x results=%u r0=%u w0=%u v0=%u r1=%u w1=%u v1=%u operands=%u op0=%u op1=%u op2=%u\\n",
                          (unsigned)func_idx, (unsigned)per_value_failure,
                          (unsigned)failed_insn, (unsigned)failed->offset,
                          (unsigned)failed->decoded.opcode,
