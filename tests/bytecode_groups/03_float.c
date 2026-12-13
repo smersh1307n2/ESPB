@@ -52,18 +52,37 @@ JIT_PROBE static uint32_t double_compare_probe(double a, double b)
            ((uint32_t)(a >= b) << 5);
 }
 
-JIT_PROBE static int32_t float_conversion_probe(
-    float f, double d, int32_t signed_value, uint32_t unsigned_value)
+/* Keep each scalar conversion in its own HOT function. This makes the
+ * generated native path independently observable and prevents one failing
+ * conversion from being hidden by arithmetic in a combined probe. */
+JIT_PROBE static int32_t probe_f64_to_i32(double value)
 {
-    int32_t from_f64 = (int32_t)d;
-    uint32_t from_f32_unsigned = (uint32_t)f;
-    float from_i32 = (float)signed_value;
-    float from_u32 = (float)unsigned_value;
-    double promoted = (double)f;
-    float narrowed = (float)d;
-    return from_f64 + (int32_t)from_f32_unsigned +
-           (int32_t)from_i32 + (int32_t)from_u32 +
-           (int32_t)promoted + (int32_t)narrowed;
+    return (int32_t)value;
+}
+
+JIT_PROBE static uint32_t probe_f32_to_u32(float value)
+{
+    return (uint32_t)value;
+}
+
+JIT_PROBE static int32_t probe_i32_to_f32(int32_t value)
+{
+    return (int32_t)(float)value;
+}
+
+JIT_PROBE static int32_t probe_u32_to_f32(uint32_t value)
+{
+    return (int32_t)(float)value;
+}
+
+JIT_PROBE static int32_t probe_f32_to_f64(float value)
+{
+    return (int32_t)(double)value;
+}
+
+JIT_PROBE static int32_t probe_f64_to_f32(double value)
+{
+    return (int32_t)(float)value;
 }
 
 JIT_HOT static int32_t float_convert(float value)
@@ -88,7 +107,15 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 
     uint32_t fcmp = float_compare_probe(-3.0f, 4.0f);
     uint32_t dcmp = double_compare_probe(5.0, 2.0);
-    int32_t conversions = float_conversion_probe(6.75f, -12.5, -17, 19u);
+    int32_t cvt_f64_i32 = probe_f64_to_i32(-12.5);
+    uint32_t cvt_f32_u32 = probe_f32_to_u32(6.75f);
+    int32_t cvt_i32_f32 = probe_i32_to_f32(-17);
+    int32_t cvt_u32_f32 = probe_u32_to_f32(19u);
+    int32_t cvt_f32_f64 = probe_f32_to_f64(6.75f);
+    int32_t cvt_f64_f32 = probe_f64_to_f32(-12.5);
+    int32_t conversions = cvt_f64_i32 + (int32_t)cvt_f32_u32 +
+                          cvt_i32_f32 + cvt_u32_f32 +
+                          cvt_f32_f64 + cvt_f64_f32;
 
     const int ok_math = (f == 8.5f) && (d == 10.5);
     const int ok_convert = (converted == 13);
@@ -100,13 +127,20 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_dmax = dops[3] == 2.0;
     const int ok_dops = ok_dabs && ok_dsqrt && ok_dmin && ok_dmax;
     const int ok_compare = fcmp == 22u && dcmp == 42u;
-    const int ok_conversion_probe = conversions == -10;
+    const int ok_conversion_probe = conversions == -10 &&
+        cvt_f64_i32 == -12 && cvt_f32_u32 == 6u &&
+        cvt_i32_f32 == -17 && cvt_u32_f32 == 19 &&
+        cvt_f32_f64 == 6 && cvt_f64_f32 == -12;
     const int ok_order = (a > b) && (x != y);
     const int ok = ok_math && ok_convert && ok_fops && ok_dops &&
                    ok_compare && ok_conversion_probe && ok_order;
     printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d conversions=%ld expected=-10 order=%d\\n",
            ok_math, ok_convert, ok_fops, ok_dops, ok_compare,
            ok_conversion_probe, (long)conversions, ok_order);
+    printf("[ESPB_CVT] f64_i32=%ld f32_u32=%lu i32_f32=%ld u32_f32=%ld f32_f64=%ld f64_f32=%ld\\n",
+           (long)cvt_f64_i32, (unsigned long)cvt_f32_u32,
+           (long)cvt_i32_f32, (long)cvt_u32_f32,
+           (long)cvt_f32_f64, (long)cvt_f64_f32);
     printf("[ESPB_DETAIL] dops_x100=%ld,%ld,%ld,%ld\\n",
            (long)(dops[0] * 100.0), (long)(dops[1] * 100.0),
            (long)(dops[2] * 100.0), (long)(dops[3] * 100.0));
