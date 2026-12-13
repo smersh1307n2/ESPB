@@ -4453,18 +4453,71 @@ namespace ESPB_Runtime
                 else if (op == 0xFC && pc + 1 < bytecode.Count)
                 {
                     byte op2 = bytecode[pc + 1];
-                    if (op2 == 0x00 && pc + 8 < bytecode.Count)
+                    // Register-bearing operands are described by the runtime
+                    // decoder. Immediates/table indices are deliberately skipped.
+                    switch (op2)
                     {
-                        CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
-                    }
-                    else if ((op2 == 0x02 || op2 == 0x03) && pc + (op2 == 0x02 ? 4 : 3) < bytecode.Count)
-                    {
-                        CheckReg(pc + 2); CheckReg(pc + 3);
-                        if (op2 == 0x02) CheckReg(pc + 4);
-                    }
-                    else if ((op2 == 0x04 || op2 == 0x05) && pc + 2 < bytecode.Count)
-                    {
-                        CheckReg(pc + 2);
+                        case 0x00: // MEMORY.INIT: data_idx:u32, Rd, Rs, Rn
+                        case 0x06: // HEAP_REALLOC: Rd, Rptr, Rsize
+                        case 0x09: // HEAP_CALLOC: Rd, Rcount, Rsize
+                            if (pc + 9 < bytecode.Count && op2 == 0x00)
+                            {
+                                CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
+                            }
+                            else if (op2 != 0x00 && pc + 4 < bytecode.Count)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x02: // MEMORY.COPY: Rd, Rs, Rn
+                        case 0x03: // MEMORY.FILL: Rd, Rval, Rn
+                            if (pc + 4 < bytecode.Count)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x04: // TABLE.INIT: table, elem_idx:u32, Rd, Rs, Rn
+                            if (pc + 9 < bytecode.Count)
+                            {
+                                CheckReg(pc + 7); CheckReg(pc + 8); CheckReg(pc + 9);
+                            }
+                            break;
+                        case 0x07: // HEAP_FREE: Rp
+                            if (pc + 2 < bytecode.Count) CheckReg(pc + 2);
+                            break;
+                        case 0x08: // TABLE.SIZE: Rd, table
+                            if (pc + 2 < bytecode.Count) CheckReg(pc + 2);
+                            break;
+                        case 0x0B: // HEAP_MALLOC: Rd, Rsize
+                            if (pc + 3 < bytecode.Count)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3);
+                            }
+                            break;
+                        case 0x16: // TABLE.COPY: tableD, tableS, Rd, Rs, Rn
+                            if (pc + 6 < bytecode.Count)
+                            {
+                                CheckReg(pc + 4); CheckReg(pc + 5); CheckReg(pc + 6);
+                            }
+                            break;
+                        case 0x17: // TABLE.FILL: table, Rd, Rval, Rn
+                            if (pc + 5 < bytecode.Count)
+                            {
+                                CheckReg(pc + 3); CheckReg(pc + 4); CheckReg(pc + 5);
+                            }
+                            break;
+                        case 0x18: // TABLE.GET: Rd, table, Rs
+                            if (pc + 4 < bytecode.Count)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x19: // TABLE.SET: table, Rd, Rval
+                            if (pc + 4 < bytecode.Count)
+                            {
+                                CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
                     }
                 }
 
