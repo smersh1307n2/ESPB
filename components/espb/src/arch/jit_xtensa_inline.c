@@ -10183,8 +10183,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0xE0u && op <= 0xEBu) || op == 0xB1u || op == 0xB5u ||
             op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
             op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
-            op == 0x1Cu) {
-            /* The compatibility bridge uses a8/a9 for Value[] operands. */
+            op == 0x1Cu ||
+            (op >= 0x70u && op <= 0x74u) || op == 0x76u ||
+            op == 0x78u || op == 0x79u || op == 0x7Au ||
+            (op >= 0x80u && op <= 0x89u)) {
+            /* Inline memory lowerings and the Value[] bridge use a8-a10. */
             out->reserve_a8 = 1u;
         }
     }
