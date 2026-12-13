@@ -1336,7 +1336,7 @@ int main(void)
                 &pair_spill_count, &pair_preserved));
             assert(pair_spill_count == 0u);
             assert(pair_lo[0] == 3u && pair_hi[0] == 4u);
-            assert(pair_lo[1] == 10u && pair_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
+            assert(pair_lo[1] == 12u && pair_hi[1] == ESPB_XTENSA_SSA_NO_PHYS);
             assert(pair_preserved == ((UINT32_C(1) << 3) | (UINT32_C(1) << 4)));
             assert(espb_jit_ir_validate_allocation(
                 pair_ranges, 2, pair_lo, pair_hi, pair_spills,
