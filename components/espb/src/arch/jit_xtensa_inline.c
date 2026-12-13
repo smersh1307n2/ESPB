@@ -5718,7 +5718,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t position_count = 0u;
     if (!espb_jit_ir_build_rpo_subslot_intervals(
             ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 256u, &position_count)) {
+            scratch->intervals, 512u, &position_count)) {
         if (out_failure_detail) *out_failure_detail = 0x2000u;
         return false;
     }
@@ -5948,21 +5948,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
     }
-    /*
-     * Diagnostic only: force every value live across the four integer32
-     * helper calls to spill. If this changes the result, the remaining defect
-     * is in call-boundary physical preservation rather than opcode lowering.
-     */
-    if (func_idx == 6u && instruction_count == 279u) {
-        pool[0] = 4u;
-        pool[1] = 5u;
-        pool_count = 2u;
-        call_preserved = (UINT32_C(1) << 4) | (UINT32_C(1) << 5);
-        branch_scratch = 0u;
-        ESP_LOGW(TAG, "[SSA-TWO-REG-DIAG] func=%u allowing only a4/a5 physical values",
-                 (unsigned)func_idx);
-    }
-
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
     bool allocated_with_group_graph = false;
@@ -5971,29 +5956,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->intervals, ir->value_count,
                 scratch->crosses_call, scratch->crosses_branch,
                 pool, pool_count, call_preserved, branch_scratch,
-                scratch->order, 256u, scratch->active, 256u,
-                scratch->physical_map, scratch->physical_hi, 256u,
-                scratch->spill_slots, 256u, &spill_count, &used_preserved)) {
+                scratch->order, 512u, scratch->active, 512u,
+                scratch->physical_map, scratch->physical_hi, 512u,
+                scratch->spill_slots, 512u, &spill_count, &used_preserved)) {
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
-        }
-        if (func_idx == 6u && instruction_count == 279u) {
-            for (uint16_t v = 0; v < ir->value_count; ++v) {
-                const uint8_t phys = scratch->physical_map[v];
-                if (phys == 12u || phys == 13u ||
-                    (ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) {
-                    ESP_LOGI(TAG, "[SSA-VALUE-LOC] v=%u reg=%u flags=%02x def=%u/%u first=%u last=%u cross=%u phys=%u/%u spill=%u",
-                             (unsigned)v, (unsigned)scratch->value_reg[v],
-                             (unsigned)ir->values[v].flags,
-                             (unsigned)ir->values[v].def_block,
-                             (unsigned)ir->values[v].def_insn,
-                             (unsigned)scratch->intervals[v].first,
-                             (unsigned)scratch->intervals[v].last,
-                             (unsigned)scratch->crosses_call[v],
-                             (unsigned)phys, (unsigned)scratch->physical_hi[v],
-                             (unsigned)scratch->spill_slots[v]);
-                }
-            }
         }
         if (ir->value_count >= 80u) {
             uint32_t max_pos = 0u;
@@ -6235,7 +6202,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
-            scratch->order, 256u,
+            scratch->order, 512u,
             group_physical_lo, group_physical_hi, group_count,
             group_spill_slots, group_count, &group_spill_count,
             &used_preserved);
@@ -9727,11 +9694,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             /* The compatibility bridge uses a8/a9 for Value[] operands. */
             out->reserve_a8 = 1u;
         }
-    }
-    if (count > 128u) {
-        ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=insn_limit insns=%u max_reg=%u code_bytes=%u",
-                 (unsigned)func_idx, (unsigned)count, (unsigned)max_reg,
-                 (unsigned)code_size);
     }
     if (count <= 512u && max_reg <= 63u) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
