@@ -214,3 +214,12 @@ set_source_files_properties(
     "${ESPB_REPO_ROOT}/tests/jit_bench/10_i64_call_live_through.c"
     PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_i64_call_live_through"
 )
+
+# Native baselines must use the same -Og optimization level as the LLVM
+# bitcode pipeline. Otherwise -Os native code makes JIT/Native ratios
+# systematically misleading, especially on short leaf probes.
+file(GLOB ESPB_NATIVE_BENCH_SOURCES "${ESPB_REPO_ROOT}/tests/jit_bench/*.c")
+set_source_files_properties(
+    ${ESPB_NATIVE_BENCH_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-Og"
+)
