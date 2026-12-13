@@ -5021,14 +5021,13 @@ static void xtensa_ssa_operand_stage_in(
     const uint8_t phys_hi = map->ssa_insn_phys_maps[map_off + 1u];
 
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-    } else if (phys_lo < 16u) {
+        xtensa_ssa_emit_spill_value(ctx, reg, slot, width);
+        return;
+    }
+    if (phys_lo < 16u) {
         if (phys_lo != 2u) emit_mov_n(ctx, 2u, phys_lo);
     } else {
         ctx->error = true;
-        return;
-    }
-    if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-        xtensa_ssa_emit_spill_value(ctx, reg, slot, width);
         return;
     }
     xtensa_ssa_emit_value_store_raw(ctx, reg, 2u);
