@@ -27,6 +27,16 @@ on:
       - completed
     branches:
       - ESPB_WORK
+  workflow_call:
+    inputs:
+      paired_run_id:
+        description: "Translator workflow run that produced the paired corpus artifact."
+        required: true
+        type: string
+      source_sha:
+        description: "Source commit SHA used by the translator workflow."
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       paired_run_id:
@@ -69,8 +79,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUESTED_RUN_ID: ${{ inputs.paired_run_id }}
-          TRIGGERING_TRANSLATION_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
-          EXPECTED_SOURCE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          TRIGGERING_TRANSLATION_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || (github.event_name == 'workflow_call' && inputs.paired_run_id) || '' }}
+          ALLOW_IN_PROGRESS_TRANSLATION_RUN_ID: ${{ github.event_name == 'workflow_call' && inputs.paired_run_id || '' }}
+          EXPECTED_SOURCE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || (github.event_name == 'workflow_call' && inputs.source_sha) || github.sha }}
         run: |
           python - <<'PY'
           import json
@@ -114,12 +125,16 @@ jobs:
               )
               candidates = payload.get("workflow_runs", [])
 
+          allow_in_progress = os.environ.get("ALLOW_IN_PROGRESS_TRANSLATION_RUN_ID", "").strip()
           candidates = [
               run for run in candidates
               if run.get("path") == ".github/workflows/translate_llvm_espb.yml"
               and run.get("head_branch") == "ESPB_WORK"
-              and run.get("status") == "completed"
-              and run.get("conclusion") == "success"
+              and (
+                  (run.get("status") == "completed" and run.get("conclusion") == "success")
+                  or (allow_in_progress and str(run.get("id")) == allow_in_progress
+                      and run.get("status") == "in_progress")
+              )
               and run.get("repository", {}).get("full_name", repository) == repository
           ]
           candidates.sort(key=lambda run: run.get("created_at", ""), reverse=True)
