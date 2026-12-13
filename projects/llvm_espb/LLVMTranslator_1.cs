@@ -1858,10 +1858,12 @@ namespace ESPB_Runtime
 
             // Legacy behavior extends vreg count to cover full temp range.
             // In --patch-regs mode we expect temp regs to be compacted away, so do not force-extension.
-            if (!EnableRegisterPatching && maxRegUsed >= TEMP_REGS_START && maxRegUsed <= TEMP_REGS_END)
+            const byte legacyTempRegsStart = 16;
+            const byte legacyTempRegsEnd = 23;
+            if (!EnableRegisterPatching && maxRegUsed >= legacyTempRegsStart && maxRegUsed <= legacyTempRegsEnd)
             {
-                maxRegUsed = TEMP_REGS_END;
-                numVirtualRegs = (ushort)(TEMP_REGS_END + 1);
+                maxRegUsed = legacyTempRegsEnd;
+                numVirtualRegs = (ushort)(legacyTempRegsEnd + 1);
                 _logger.WriteLine($"    [TEMP-REGS] Extended for temporary registers: max_reg_used={maxRegUsed}, num_virtual_regs={numVirtualRegs}");
             }
             else
