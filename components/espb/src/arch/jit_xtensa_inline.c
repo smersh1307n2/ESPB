@@ -19930,43 +19930,85 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 abi_args_ssa = false;
                         }
                         if (abi_args_ssa) {
-                            const uint8_t *abi_arg_map =
-                                &xtensa_nospill_map->ssa_insn_phys_maps[
-                                    (size_t)abi_call_idx *
-                                    XTENSA_SSA_INSN_MAP_STRIDE +
-                                    XTENSA_SSA_INSN_OPERAND_OFFSET];
-                            for (uint8_t a = 0; a < direct_num_args; ++a) {
-                                const uint8_t abi_lo =
-                                    (uint8_t)(10u + a * 2u);
-                                const uint8_t abi_hi =
-                                    (uint8_t)(11u + a * 2u);
-                                const uint16_t arg_slot =
-                                    xtensa_nospill_map->ssa_insn_operand_spills[
-                                        abi_call_idx][a];
-                                if (arg_slot != ESPB_XTENSA_SSA_NO_SPILL) {
-                                    emit_l32i(&ctx, abi_lo, 1,
-                                              (uint16_t)(64 + arg_slot * 8));
-                                    emit_l32i(&ctx, abi_hi, 1,
-                                              (uint16_t)(64 + arg_slot * 8 + 4u));
-                                    continue;
+                            /*
+                             * This is a parallel register move, not a sequence
+                             * of independent MOVs: an earlier ABI destination
+                             * may be a later argument's SSA source. Stage every
+                             * argument into the caller's reserved scratch area
+                             * first, then populate a10-a15 from that snapshot.
+                             * The area is disjoint from SSA spills and CALL8's
+                             * top-of-frame window-save area.
+                             */
+                            const uint16_t scratch_off = (uint16_t)(
+                                64u + (uint32_t)xtensa_nospill_map->ssa_spill_count * 8u);
+                            const uint32_t scratch_end =
+                                (uint32_t)scratch_off +
+                                (uint32_t)direct_num_args * 8u;
+                            if (scratch_end > 1020u) {
+                                abi_args_ssa = false;
+                            } else {
+                                const uint8_t *abi_arg_map =
+                                    &xtensa_nospill_map->ssa_insn_phys_maps[
+                                        (size_t)abi_call_idx *
+                                        XTENSA_SSA_INSN_MAP_STRIDE +
+                                        XTENSA_SSA_INSN_OPERAND_OFFSET];
+                                for (uint8_t a = 0; a < direct_num_args; ++a) {
+                                    const uint16_t arg_slot =
+                                        xtensa_nospill_map->ssa_insn_operand_spills[
+                                            abi_call_idx][a];
+                                    const uint16_t stage =
+                                        (uint16_t)(scratch_off + a * 8u);
+                                    const bool arg_wide =
+                                        xtensa_nospill_map->ssa_insn_operand_widths[
+                                            abi_call_idx][a] == 64u;
+                                    if (arg_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                                        const uint16_t src =
+                                            (uint16_t)(64u + arg_slot * 8u);
+                                        emit_l32i(&ctx, 2u, 1u, src);
+                                        emit_s32i(&ctx, 2u, 1u, stage);
+                                        if (arg_wide) {
+                                            emit_l32i(&ctx, 2u, 1u,
+                                                      (uint16_t)(src + 4u));
+                                            emit_s32i(&ctx, 2u, 1u,
+                                                      (uint16_t)(stage + 4u));
+                                        } else {
+                                            emit_movi_n(&ctx, 2u, 0u);
+                                            emit_s32i(&ctx, 2u, 1u,
+                                                      (uint16_t)(stage + 4u));
+                                        }
+                                        continue;
+                                    }
+                                    const uint8_t arg_plo =
+                                        abi_arg_map[(size_t)a * 2u];
+                                    const uint8_t arg_phi =
+                                        abi_arg_map[(size_t)a * 2u + 1u];
+                                    if (arg_plo >= 16u ||
+                                        (arg_wide && arg_phi >= 16u)) {
+                                        abi_args_ssa = false;
+                                        break;
+                                    }
+                                    emit_s32i(&ctx, arg_plo, 1u, stage);
+                                    if (arg_wide) {
+                                        emit_s32i(&ctx, arg_phi, 1u,
+                                                  (uint16_t)(stage + 4u));
+                                    } else {
+                                        emit_movi_n(&ctx, 2u, 0u);
+                                        emit_s32i(&ctx, 2u, 1u,
+                                                  (uint16_t)(stage + 4u));
+                                    }
                                 }
-                                const uint8_t arg_plo = abi_arg_map[
-                                    (size_t)a * 2u];
-                                const uint8_t arg_phi = abi_arg_map[
-                                    (size_t)a * 2u + 1u];
-                                const bool arg_wide =
-                                    xtensa_nospill_map->ssa_insn_operand_widths[
-                                        abi_call_idx][a] == 64u;
-                                if (arg_plo >= 16u ||
-                                    (arg_wide && arg_phi >= 16u)) {
-                                    abi_args_ssa = false;
-                                    break;
+                                if (abi_args_ssa && !ctx.error) {
+                                    for (uint8_t a = 0; a < direct_num_args; ++a) {
+                                        const uint16_t stage =
+                                            (uint16_t)(scratch_off + a * 8u);
+                                        emit_l32i(&ctx,
+                                            (uint8_t)(10u + a * 2u),
+                                            1u, stage);
+                                        emit_l32i(&ctx,
+                                            (uint8_t)(11u + a * 2u),
+                                            1u, (uint16_t)(stage + 4u));
+                                    }
                                 }
-                                emit_mov_n(&ctx, abi_lo, arg_plo);
-                                if (arg_wide)
-                                    emit_mov_n(&ctx, abi_hi, arg_phi);
-                                else
-                                    emit_movi_n(&ctx, abi_hi, 0);
                             }
                         }
                         if (!abi_args_ssa) {
