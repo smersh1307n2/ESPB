@@ -12040,7 +12040,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
                     else XTENSA_VALUE_LOAD(rs2, 9);
                 }
-                
+                if (code_size > 800u && op >= 0x23u && op <= 0x27u) {
+                    const uint16_t debug_si =
+                        xtensa_nospill_map->ssa_current_index;
+                    ESP_LOGI(TAG, "[SSA-DIV-OPERANDS] func=%u bc=%u idx=%u op=%02x rd=%u rs1=%u rs2=%u count=%u regs=%u/%u phys=%u/%u spill=%u/%u exact=%u",
+                             (unsigned)func_idx, (unsigned)(pc - body->code),
+                             (unsigned)debug_si, (unsigned)op,
+                             (unsigned)rd, (unsigned)rs1, (unsigned)rs2,
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_count[debug_si],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[debug_si][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[debug_si][1],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_phys[debug_si][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_phys[debug_si][1],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[debug_si][0],
+                             (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[debug_si][1],
+                             (unsigned)ssa_helper_operands);
+                }
+
                 switch (op) {
                     case 0x20: // ADD.I32: a8 = a8 + a9
                         // add.n a8, a8, a9: destination in byte1 bits [7:4] (r).
