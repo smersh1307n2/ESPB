@@ -9249,7 +9249,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x74: /* STORE.I32 */
             case 0x76: /* STORE.I64 */
             case 0x79: /* STORE.F64 */
-            case 0x7A: /* STORE.PTR */
+            case 0x7A: { /* STORE.PTR */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 r1 = *pc++;
@@ -9279,6 +9279,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                      op == 0x78u || op == 0x79u))
                     in->barrier = 1;
                 break;
+            }
             case 0x80: /* LOAD.I8S */
             case 0x81: /* LOAD.I8U */
             case 0x82: /* LOAD.I16S */
