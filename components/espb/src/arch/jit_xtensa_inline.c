@@ -5953,8 +5953,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * is in call-boundary physical preservation rather than opcode lowering.
      */
     if (func_idx == 6u && instruction_count == 279u) {
+        pool_count = 0u;
         call_preserved = 0u;
-        ESP_LOGW(TAG, "[SSA-CALL-SPILL-DIAG] func=%u forcing all call-live values to spill",
+        ESP_LOGW(TAG, "[SSA-ALL-SPILL-DIAG] func=%u forcing all SSA values to spill",
                  (unsigned)func_idx);
     }
 
