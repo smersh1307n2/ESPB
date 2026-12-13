@@ -5906,6 +5906,40 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             scratch->intervals[v].width = 64u;
     }
 
+    if (func_idx == 6u && instruction_count == 279u) {
+        uint16_t total_cross = 0u;
+        for (uint16_t v = 0; v < ir->value_count; ++v)
+            if (scratch->crosses_call[v]) ++total_cross;
+        ESP_LOGI(TAG, "[SSA-CROSS-COUNT] func=%u insns=%u values=%u call_live=%u",
+                 (unsigned)func_idx, (unsigned)instruction_count,
+                 (unsigned)ir->value_count, (unsigned)total_cross);
+        for (uint16_t i = 0; i < instruction_count; ++i) {
+            const uint16_t block = scratch->insn_to_block[i];
+            if (block == ESPB_JIT_IR_NO_BLOCK || block >= ir->block_count) continue;
+            const XtensaNoSpillInsn *in = &legacy->insns[i];
+            if (in->call_index == UINT8_MAX) continue;
+            const EspbJitIRBlock *bb = &ir->blocks[block];
+            const uint32_t pos =
+                (scratch->block_positions[block] + 1u +
+                 (uint32_t)(i - bb->first_insn)) * 2u;
+            uint16_t after = 0u, unmarked = 0u;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                const EspbJitIRValue *value = &ir->values[v];
+                const bool def_before = value->def_block == block
+                    ? (value->def_insn == ESPB_JIT_IR_NO_VALUE || value->def_insn < i)
+                    : xtensa_ssa_block_dominates(value->def_block, block,
+                                                 scratch->idom, ir->block_count);
+                if (def_before && scratch->intervals[v].last > pos) {
+                    ++after;
+                    if (!scratch->crosses_call[v]) ++unmarked;
+                }
+            }
+            ESP_LOGI(TAG, "[SSA-CALL-LIVE] idx=%u op=%02x pos=%u live_after=%u unmarked=%u",
+                     (unsigned)i, (unsigned)in->decoded.opcode,
+                     (unsigned)pos, (unsigned)after, (unsigned)unmarked);
+        }
+    }
+
     uint8_t pool[13], pool_count = 0u;
     uint32_t call_preserved = 0u, branch_scratch = 0u;
     const bool has_calls = map->call_count != 0u || map->barrier_count != 0u;
@@ -5930,6 +5964,24 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->spill_slots, 256u, &spill_count, &used_preserved)) {
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
+        }
+        if (func_idx == 6u && instruction_count == 279u) {
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                const uint8_t phys = scratch->physical_map[v];
+                if (phys == 12u || phys == 13u ||
+                    (ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) {
+                    ESP_LOGI(TAG, "[SSA-VALUE-LOC] v=%u reg=%u flags=%02x def=%u/%u first=%u last=%u cross=%u phys=%u/%u spill=%u",
+                             (unsigned)v, (unsigned)scratch->value_reg[v],
+                             (unsigned)ir->values[v].flags,
+                             (unsigned)ir->values[v].def_block,
+                             (unsigned)ir->values[v].def_insn,
+                             (unsigned)scratch->intervals[v].first,
+                             (unsigned)scratch->intervals[v].last,
+                             (unsigned)scratch->crosses_call[v],
+                             (unsigned)phys, (unsigned)scratch->physical_hi[v],
+                             (unsigned)scratch->spill_slots[v]);
+                }
+            }
         }
         if (ir->value_count >= 80u) {
             uint32_t max_pos = 0u;
