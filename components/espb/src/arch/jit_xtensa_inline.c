@@ -2733,7 +2733,7 @@ static void patch_beqz_n_a8_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t d
     xtensa_patch_u16_at(ctx, br_pos, ins);
 }
 
-// BEQZ.N with a selectable register (a8..a15), including vcache GPRs a12..a15.
+// BEQZ.N with a selectable register (a8..a15), including scratch GPRs a12..a15.
 static uint32_t emit_beqz_n_reg_placeholder(XtensaJitContext* ctx, uint8_t reg) {
     if (reg < 8u || reg > 15u) { ctx->error = true; return (uint32_t)ctx->offset; }
     const uint32_t pos = (uint32_t)ctx->offset;
@@ -3625,13 +3625,6 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 
 // ===== Main compile function =====
 
-/* Conservative bytecode decoder for the Xtensa vreg-cache eligibility scan.
- * Operand sizes come from the shared authoritative table; 0xFF means unknown
- * and disables the optimization. */
-
-
-
-
 
 typedef struct {
     uint16_t offset;
@@ -3685,11 +3678,11 @@ typedef struct {
     uint8_t reserve_a8;
     XtensaNoSpillCallSite calls[32];
     uint16_t barrier_count;
-    uint16_t barrier_offsets[192];
-    uint8_t barrier_save_lo[192];
-    uint8_t barrier_save_hi[192];
-    uint8_t barrier_reload_lo[192];
-    uint8_t barrier_reload_hi[192];
+    uint16_t barrier_offsets[256];
+    uint8_t barrier_save_lo[256];
+    uint8_t barrier_save_hi[256];
+    uint8_t barrier_reload_lo[256];
+    uint8_t barrier_reload_hi[256];
     /* Bytecode-offset bitmap: CMP result is dead after an immediately following BR_IF. */
     uint8_t fused_cmp_bits[256];
     /*
@@ -3958,7 +3951,7 @@ static void xtensa_ssa_emit_nonoperand_load(
         if (plo != dst) emit_mov_n(ctx, dst, plo);
         return;
     }
-    JIT_LOGI(TAG, "[VCACHE-VALUEREAD] bc=%u v=%u ocount=%u",
+    JIT_LOGI(TAG, "[SSA-VALUEREAD] bc=%u v=%u ocount=%u",
              (unsigned)ctx->current_bc_off, (unsigned)vreg,
              (unsigned)map->ssa_insn_operand_count[index]);
     emit_l32i(ctx, dst, 6u, (uint16_t)(vreg * 8u));
@@ -8266,7 +8259,7 @@ static bool xtensa_try_ssa_allocate_map(
          * instruction entries; call sites have their own bounded table.
          */
         const bool per_value_barriers_supported =
-            legacy_map->barrier_count <= 192u;
+            legacy_map->barrier_count <= 256u;
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
@@ -9628,11 +9621,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                     }
                 }
                 /*
-                 * The compatibility emitter writes SELECT results through
-                 * Value[] while the legacy register cache may still hold an
-                 * older version of rd (or its sources). Treat SELECT as a
-                 * synchronization boundary unless the validated per-value
-                 * SSA native lowering explicitly suppresses this bridge.
+                 * The compatibility emitter writes SELECT results through Value[], while
+                 * SSA values may be newer than their Value[] mirrors. Treat SELECT
+                 * as a synchronization boundary unless the validated per-value
+                 * native lowering explicitly suppresses this bridge.
                  */
                 in->barrier = 1u;
                 break;
@@ -9972,7 +9964,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             in->target_offset = (uint16_t)target;
         }
         if (in->barrier) {
-            if (out->barrier_count >= 192) XNS_RETURN_FALSE();
+            if (out->barrier_count >= 256) XNS_RETURN_FALSE();
             out->barrier_offsets[out->barrier_count++] = in->offset;
         }
     }
@@ -10371,7 +10363,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
             op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
             op == 0x1Cu) {
-            /* VCACHE bridges materialize through a8/a9 and spill stage-out uses a2. */
+            /* Value[] compatibility bridges materialize through a8/a9; spill stage-out uses a2. */
             reserve_a2_scratch = true;
             reserve_a8_scratch = true;
             reserve_a9_scratch = true;
@@ -10836,7 +10828,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     XtensaLiteralPool litpool = {0};
 
-    /* The map contains 192-entry barrier tables and a 256-byte bitmap.
+    /* The map contains 256-entry barrier tables and a 256-byte bitmap.
        Keep it off the ESP32 task stack (the JIT compiler is stack-intensive). */
     XtensaNoSpillMap* xtensa_nospill_map =
         (XtensaNoSpillMap*)heap_caps_calloc(1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
@@ -10950,7 +10942,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_has_full_ssa_map &&
         ((!xtensa_nospill_has_calls && !xtensa_nospill_has_barriers) ||
          (xtensa_nospill_map->call_count <= 32u &&
-          xtensa_nospill_map->barrier_count <= 192u));
+          xtensa_nospill_map->barrier_count <= 256u));
     /*
      * The legacy family-map barrier audit is only a fallback proof. When a
      * complete per-instruction SSA map exists, it has already validated each
@@ -13287,7 +13279,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Resolve operands from the block-local vreg cache when possible.
+                // Resolve operands from Value[] in the compatibility path.
                 XTENSA_VALUE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
                 else XTENSA_VALUE_LOAD(rs2, 9);
@@ -13335,7 +13327,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 /*
                  * Native SSA remains authoritative even when either endpoint
                  * is spilled. Materialize only this operand, compute in a8,
-                 * then publish only this definition; never enter legacy vcache.
+                 * then publish only this definition; never enter the Value[] compatibility path.
                  */
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid) {
@@ -13524,7 +13516,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
 
-                // Fallback: resolve shift operands from the block-local cache.
+                // Fallback: resolve shift operands from Value[] compatibility storage.
                 XTENSA_VALUE_LOAD(rs1, 8);
                 if (rs1 == rs2) emit_mov_n(&ctx, 9, 8);
                 else XTENSA_VALUE_LOAD(rs2, 9);
@@ -17753,8 +17745,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 XTENSA_VALUE_LOAD(r1, 8);
 
-                // a9 = sign-extended immediate; keep the multiply result in the
-                // block-local vreg cache instead of storing/reloading v_regs.
+                // a9 = sign-extended immediate; publish the multiply result through Value[].
                 emit_movi(&ctx, 9, (int16_t)imm8);
 
                 // MULL a8, a8, a9 (r=a8, s=a8, t=a9).
@@ -18714,8 +18705,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_movi_n(&ctx, 10, 1);
                 uint32_t end_pos = (uint32_t)ctx.offset;
 
-                // Keep the comparison result in the vreg cache when the next
-                // instruction can consume it (including a BR_IF condition).
+                // Publish the comparison result to Value[] for the compatibility path.
                 XTENSA_VALUE_STORE(rd, 10);
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
@@ -18908,8 +18898,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_movi_n(&ctx, 10, 1);
                 uint32_t end_pos = (uint32_t)ctx.offset;
 
-                // Keep the comparison result in the vreg cache when the next
-                // instruction can consume it (including a BR_IF condition).
+                // Publish the comparison result to Value[] for the compatibility path.
                 XTENSA_VALUE_STORE(rd, 10);
                 emit_movi_n(&ctx, 8, 0);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rd_off + 4));
@@ -20637,9 +20626,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     /*
                      * The helper consumes Value[] directly. A non-SSA
                      * compatibility function may still have dirty operands
-                     * in the local Xtensa vcache, so commit them before the
-                     * helper observes the frame. Flush again after the call
-                     * to discard any cached pre-SELECT copy of rd.
+                     * in the Value[] frame, so materialize them before the
+                     * helper observes the frame. The helper writes the complete
+                     * result slot directly back to Value[].
                      */
                     // a10 = stable v_regs base (a6), including frameless NO_SPILL leaves.
                     emit_mov_n(&ctx, 10, 6);
@@ -20785,10 +20774,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 pc += 2;
 
                 /*
-                 * Local-call helpers copy arguments from Value[]. Commit any
-                 * dirty legacy vcache entries before exposing that frame;
-                 * after the call, discard cached copies so the returned v0
-                 * and any live-through values are reloaded from the frame.
+                 * Local-call helpers copy arguments from Value[]. The compatibility path
+                 * writes results to Value[] immediately, so no separate cache
+                 * commit or invalidation is required around this call.
                  */
                 JIT_LOGI(TAG, "[CALL] Generating call to local_func_idx=%u at bc_off=%zu", 
                          (unsigned)local_func_idx, (size_t)(pc - start - 3));
@@ -20836,12 +20824,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 const EspbModule* call_module = instance ? instance->module : NULL;
                 /*
                  * The register-only callee ABI is safe only when the caller
-                 * has an SSA CALL-boundary map too. A legacy caller may keep
-                 * dirty values in its vcache; although the generic cache is
-                 * flushed above, its Value[] lifetime and the internal
-                 * register-return contract are not jointly modelled there.
-                 * Keep legacy callers on the dispatcher ABI. SSA callers
-                 * still use the direct physical-register path.
+                 * has an SSA CALL-boundary map too. A legacy caller has no
+                 * per-instruction SSA boundary map, so its Value[] lifetime
+                 * and the internal register-return contract are not jointly
+                 * modelled. Keep legacy callers on the dispatcher ABI; SSA
+                 * callers still use the direct physical-register path.
                  */
                 if (xtensa_nospill_fastpath && no_spill_call != NULL && call_module &&
                     local_func_idx < call_module->num_functions &&
@@ -22926,9 +22913,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill &&
             !xtensa_ssa_native_spill_exec && !ctx.error) {
             /*
-             * VCACHE_FINISH may leave a result dirty when the legacy opcode
-             * path coalesces writes. Publish those writes before copying
-             * Value[] results back into the SSA spill/native locations.
+             * Compatibility opcode lowerings publish results through Value[].
+             * Copy that mirror to the exact SSA spill/native location before
+             * the next instruction consumes the definition.
              */
             xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
                                        xtensa_nospill_map->ssa_current_index);
