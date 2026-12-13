@@ -1275,9 +1275,10 @@ int main(void)
         assert((preserved & (UINT32_C(1) << 5)) != 0u);
         assert((preserved & (UINT32_C(1) << 7)) != 0u);
         bool saw_a2 = false, saw_a3 = false;
-        for (uint8_t i = 0; i < pool_count; ++i)
+        for (uint8_t i = 0; i < pool_count; ++i) {
             if (pool[i] == 2u) saw_a2 = true;
             if (pool[i] == 3u) saw_a3 = true;
+        }
         assert(!saw_a2 && !saw_a3);
         assert((branch_scratch & (UINT32_C(1) << 8)) != 0u);
         for (uint8_t p = 0; p < pool_count; ++p)
