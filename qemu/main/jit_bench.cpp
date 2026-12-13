@@ -94,6 +94,7 @@ bool measure_native(const BenchCase &test, uint64_t *result, uint32_t *cycles)
     const uint64_t expected = test.native(kIterations, kSeed);
     uint32_t samples[kSamples] = {};
 
+    /* Same one-call workload and sample count as interpreter/JIT below. */
     /* One untimed warm-up before collecting the median. */
     if (test.native(kIterations, kSeed) != expected) {
         return false;
@@ -293,9 +294,6 @@ extern "C" bool espb_jit_bench_run(void)
         printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u native_cpi=%u interpreter_cpi=%u jit_cpi=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\n",
                test.name, (unsigned long long)native_result,
                (unsigned)native_cycles, (unsigned)interpreter_cycles, (unsigned)jit_cycles,
-               (unsigned)(native_cycles / kIterations),
-               (unsigned)(interpreter_cycles / kIterations),
-               (unsigned)(jit_cycles / kIterations),
                (unsigned long long)interpreter_load_us,
                (unsigned long long)jit_load_us,
                (unsigned long long)jit_compile_us,
