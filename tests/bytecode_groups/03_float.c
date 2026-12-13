@@ -104,9 +104,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_order = (a > b) && (x != y);
     const int ok = ok_math && ok_convert && ok_fops && ok_dops &&
                    ok_compare && ok_conversion_probe && ok_order;
-    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d order=%d\\n",
+    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d conversions=%ld expected=-10 order=%d\\n",
            ok_math, ok_convert, ok_fops, ok_dops, ok_compare,
-           ok_conversion_probe, ok_order);
+           ok_conversion_probe, (long)conversions, ok_order);
     printf("[ESPB_DETAIL] dops_x100=%ld,%ld,%ld,%ld\\n",
            (long)(dops[0] * 100.0), (long)(dops[1] * 100.0),
            (long)(dops[2] * 100.0), (long)(dops[3] * 100.0));
