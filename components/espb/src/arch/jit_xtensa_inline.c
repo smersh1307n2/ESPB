@@ -8595,6 +8595,20 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 }
                 break;
             }
+            case 0x1C: { /* LDC.PTR.IMM: 32-bit pointer payload */
+                if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0]))
+                    XNS_RETURN_FALSE();
+                rd = *pc++;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
+                pc += 4;
+                if (rd < 8)
+                    in->write_lo |= (uint8_t)(1u << rd);
+                else
+                    in->barrier = 1;
+                break;
+            }
             case 0x19: { /* LDC.I64 */
                 if ((size_t)(end - pc) < 9 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++;
@@ -12133,7 +12147,34 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 JIT_LOGD(TAG, "LDC.PTR rd=%u imm32=0x%08X", rd, imm32);
 
-                // Load imm32 into a8, then store to v_regs[rd]
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    !xtensa_nospill_barrier &&
+                    !xtensa_ssa_spill_live_bridge) {
+                    const uint16_t ptr_si = xtensa_nospill_map->ssa_current_index;
+                    const uint16_t ptr_spill =
+                        (ptr_si < xtensa_nospill_map->ssa_insn_count)
+                            ? xtensa_nospill_map->ssa_insn_result_spills[ptr_si][0]
+                            : ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t pd = xtensa_ssa_result_phys(
+                        xtensa_nospill_map, 0u, false, rd);
+                    if (pd < 16u &&
+                        ptr_spill == ESPB_XTENSA_SSA_NO_SPILL) {
+                        emit_load_imm32(&ctx, &litpool, pd, imm32);
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
+                        break;
+                    }
+                    if (ptr_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                        emit_load_imm32(&ctx, &litpool, 8u, imm32);
+                        emit_s32i(&ctx, 8u, 1u,
+                                  (uint16_t)(64u + (uint32_t)ptr_spill * 8u));
+                        xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
+                        break;
+                    }
+                }
+
+                // Compatibility fallback for functions outside the native SSA map.
                 emit_load_imm32(&ctx, &litpool, 8, imm32);
                 emit_store_vreg(&ctx, 8, rd);
                 break;
