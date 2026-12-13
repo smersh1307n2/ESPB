@@ -10328,10 +10328,10 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
      * SSA allocator until their two boundary protocols are unified.
      */
 
-    /* END returns v0 as a full Value. Keep functions whose high return half
-       is not an entry live-in on the general path until all implicit ABI
-       definitions of that half are represented by the bytecode liveness map. */
-    if (saw_end && max_reg <= 2u && (out->livein_hi & 0x01u) == 0) XNS_RETURN_FALSE();
+    /* END's implicit v0 read is already represented above using the declared
+       return width. The dataflow pass therefore distinguishes a true high-half
+       live-in from a value defined inside the function; a second blanket gate
+       here incorrectly forced small-register functions back to the legacy path. */
 
     /*
      * SSA is the primary allocator for its supported bounded region. Try it
