@@ -34,7 +34,7 @@ typedef struct {
  * call ABI (16 arguments) so imported/local calls travel through the same
  * decoded contract as every other opcode.
  */
-#define ESPB_JIT_IR_MAX_OPERANDS 16u
+#define ESPB_JIT_IR_MAX_OPERANDS 8u
 
 typedef struct {
     uint16_t result;

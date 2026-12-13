@@ -3717,7 +3717,7 @@ typedef struct {
     /*
      * Per-instruction SSA locations:
      * [0..63] vreg lo, [64..127] vreg hi,
-     * [128..159] operand0..15 lo/hi, [160..163] result0..1 lo/hi.
+     * [128..143] operand0..7 lo/hi, [144..147] result0..1 lo/hi.
      */
     uint8_t *ssa_insn_phys_maps; /* [ssa_insn_count][XTENSA_SSA_INSN_MAP_STRIDE] */
     /* [ssa_insn_count][ssa_spill_stride], NO_SPILL if resident */
@@ -3748,9 +3748,9 @@ typedef struct {
     uint8_t ssa_spill_stride;
 } XtensaNoSpillMap;
 
-#define XTENSA_SSA_INSN_MAP_STRIDE 164u
+#define XTENSA_SSA_INSN_MAP_STRIDE 148u
 #define XTENSA_SSA_INSN_OPERAND_OFFSET 128u
-#define XTENSA_SSA_INSN_RESULT_OFFSET 160u
+#define XTENSA_SSA_INSN_RESULT_OFFSET 144u
 
 #define XTENSA_SSA_BARRIER_NONE 0xFFFFu
 #define XTENSA_SSA_BARRIER_MASK_SAVE 0u
@@ -6026,7 +6026,7 @@ typedef struct {
     uint64_t use_masks[64], live_in_masks[64];
     /*
      * IR instruction/semantics arrays live in the heap tail behind this
-     * struct: with ESPB_JIT_IR_MAX_OPERANDS = 16 the fixed 512-entry arrays
+     * struct: with wide ESPB_JIT_IR_MAX_OPERANDS the fixed 512-entry arrays
      * would push the bounded scratch past its 48 KiB budget.
      */
     EspbJitIRInsn *ir_insns;
@@ -8079,7 +8079,15 @@ static bool xtensa_try_ssa_allocate_map(
                 ir_insn_capacity * (sizeof(EspbJitIRInsn) +
                                     sizeof(EspbJitIRInsnSemantics)),
             MALLOC_CAP_8BIT);
-    if (!scratch) return false;
+    if (!scratch) {
+        printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u out_values=%u ir_insns=%u\n",
+               (unsigned)func_idx,
+               (unsigned)(sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
+                          ir_insn_capacity * (sizeof(EspbJitIRInsn) +
+                                              sizeof(EspbJitIRInsnSemantics))),
+               (unsigned)out_value_count, (unsigned)ir_insn_capacity);
+        return false;
+    }
     scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
     scratch->ir_insns = (EspbJitIRInsn *)((uint8_t *)scratch +
         sizeof(*scratch) + out_value_count * sizeof(uint16_t));
@@ -8264,7 +8272,13 @@ static bool xtensa_try_ssa_allocate_map(
             while (arg_value < value_count &&
                    !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
                 ++arg_value;
-            if (arg_value >= value_count) { ready = false; break; }
+            if (arg_value >= value_count) {
+                printf("[XTENSA-SSA-ARGMAP-REJECT] func=%u reg=%u arg_value=%u values=%u\n",
+                       (unsigned)func_idx, (unsigned)r,
+                       (unsigned)arg_value, (unsigned)value_count);
+                ready = false;
+                break;
+            }
             scratch->value_reg[arg_value++] = r;
         }
     }
@@ -8273,7 +8287,12 @@ static bool xtensa_try_ssa_allocate_map(
             if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
             const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
             const uint8_t defs = decoded->result_count;
-            if (defs > 2u) { ready = false; break; }
+            if (defs > 2u) {
+                printf("[XTENSA-SSA-DEFMAP-REJECT] func=%u insn=%u defs=%u\n",
+                       (unsigned)func_idx, (unsigned)i, (unsigned)defs);
+                ready = false;
+                break;
+            }
             for (uint8_t d = 0; d < defs; ++d) {
                 const uint16_t value = d == 0u ? ir.insns[i].result :
                     ((ir.insns[i].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
@@ -8281,6 +8300,12 @@ static bool xtensa_try_ssa_allocate_map(
                 const uint8_t reg = decoded->result_reg[d];
                 if (value >= value_count || reg >= register_count ||
                     scratch->value_reg[value] != 0xFFu) {
+                    printf("[XTENSA-SSA-DEFMAP-REJECT] func=%u insn=%u def=%u value=%u reg=%u values=%u regs=%u mapped=%u\n",
+                           (unsigned)func_idx, (unsigned)i, (unsigned)d,
+                           (unsigned)value, (unsigned)reg,
+                           (unsigned)value_count, (unsigned)register_count,
+                           (unsigned)(value < 512u ?
+                               scratch->value_reg[value] : 0xFFFFu));
                     ready = false;
                     break;
                 }
@@ -8295,6 +8320,12 @@ static bool xtensa_try_ssa_allocate_map(
             const uint16_t reg = scratch->phi_regs[p];
             if (value >= value_count || reg >= register_count ||
                 scratch->value_reg[value] != 0xFFu) {
+                printf("[XTENSA-SSA-PHIMAP-REJECT] func=%u phi=%u value=%u reg=%u values=%u regs=%u mapped=%u\n",
+                       (unsigned)func_idx, (unsigned)p, (unsigned)value,
+                       (unsigned)reg, (unsigned)value_count,
+                       (unsigned)register_count,
+                       (unsigned)(value < 512u ?
+                           scratch->value_reg[value] : 0xFFFFu));
                 ready = false;
                 break;
             }
@@ -8308,10 +8339,22 @@ static bool xtensa_try_ssa_allocate_map(
                 !(ir.values[phi->result].flags & ESPB_JIT_IR_VALUE_WIDTH64))
                 continue;
             const uint8_t reg = scratch->value_reg[phi->result];
-            if (reg >= register_count) { ready = false; break; }
+            if (reg >= register_count) {
+                printf("[XTENSA-SSA-PHI64-REJECT] func=%u phi=%u reg=%u regs=%u\n",
+                       (unsigned)func_idx, (unsigned)p, (unsigned)reg,
+                       (unsigned)register_count);
+                ready = false;
+                break;
+            }
             for (uint16_t k = 0; k < phi->input_count; ++k) {
                 const uint16_t input = ir.phi_inputs[phi->first_input + k].value;
-                if (input >= value_count) { ready = false; break; }
+                if (input >= value_count) {
+                    printf("[XTENSA-SSA-PHI64-REJECT] func=%u phi=%u input=%u values=%u\n",
+                           (unsigned)func_idx, (unsigned)p, (unsigned)input,
+                           (unsigned)value_count);
+                    ready = false;
+                    break;
+                }
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
                 if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
                 /*
@@ -8988,7 +9031,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  * encoded tail; only the fixed prefix must match the
                  * declared signature types.
                  */
-                if (args > 16u || args < sig->num_params || args > num_regs ||
+                if (args > 8u || args < sig->num_params || args > num_regs ||
                     sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types)) {
@@ -9013,8 +9056,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                             encoded_types[a] != (uint8_t)sig->param_types[a])
                             XNS_RETURN_FALSE();
                         if (xtensa_jit_signature_value_width(
-                                (EspbValueType)encoded_types[a]) == 0u)
+                                (EspbValueType)encoded_types[a]) == 0u) {
+                            printf("[XTENSA-SSA-CALL-TYPE] kind=import func=%u target=%u arg=%u type=0x%02x varargs=%u\n",
+                                   (unsigned)func_idx, (unsigned)import_idx,
+                                   (unsigned)a, (unsigned)encoded_types[a],
+                                   (unsigned)has_varargs);
                             XNS_RETURN_FALSE();
+                        }
                     }
                 }
                 for (uint8_t a = 0; a < args; ++a) {
@@ -9060,12 +9108,19 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
-                if (args > 16u || args > num_regs)
+                /*
+                 * The SSA decode read/write masks are uint8_t: call
+                 * arguments occupy v0..args-1, so more than eight arguments
+                 * would silently lose mask bits 8..15. Wider arities stay on
+                 * the Value[] compatibility path until the mask layer is
+                 * widened to u16/u64.
+                 */
+                if (args > 8u || args > num_regs)
                     printf("[XTENSA-SSA-CALL-ARGS] kind=local func=%u target=%u args=%u returns=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)local_func_idx,
                            (unsigned)args, (unsigned)sig->num_returns,
                            (unsigned)num_regs);
-                if (args > 16u || args > num_regs || sig->num_returns > 1u ||
+                if (args > 8u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
@@ -9123,8 +9178,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  */
                 if (args > 15u || rptr < args || args + 1u > ESPB_JIT_IR_MAX_OPERANDS ||
                     args > num_regs || !XNS_VALID_REG(rptr) ||
-                    (args != 0u && !sig->param_types))
+                    (args != 0u && !sig->param_types)) {
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=indirect func=%u args=%u rptr=%u regs=%u max_ops=%u\n",
+                           (unsigned)func_idx, (unsigned)args, (unsigned)rptr,
+                           (unsigned)num_regs,
+                           (unsigned)ESPB_JIT_IR_MAX_OPERANDS);
                     XNS_RETURN_FALSE();
+                }
                 pc += 3;
                 for (uint8_t a = 0; a < args; ++a) {
                     const uint8_t width =
@@ -10400,6 +10460,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
         }
         JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; use Value[] compatibility JIT",
                  (unsigned)func_idx);
+    } else {
+        printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u\n",
+               (unsigned)func_idx, (unsigned)count, (unsigned)max_reg);
     }
     JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA physical map unavailable; use Value[] compatibility JIT",
              (unsigned)func_idx);
@@ -19705,7 +19768,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 /* Callee analysis has large barrier tables; keep this temporary map off-stack.
                    Allocation failure only disables the direct-call fast path. */
                 XtensaNoSpillMap* direct_callee_map = NULL;
-                bool direct_callee_nospill = false;
                 uint16_t direct_needed_regs = 0;
                 uint16_t direct_frame_bytes = 0;
                 uint8_t direct_num_args = 0;
@@ -19755,14 +19817,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             direct_entry = direct_callee->jit_code_internal;
                             direct_register_abi = true;
                         }
-                        /* A compact outgoing frame is safe only when the callee's
-                           NO_SPILL analysis proves every virtual-register live-in.
-                           Then slots never read before a write need not be cleared. */
-                        direct_callee_map = (XtensaNoSpillMap*)heap_caps_calloc(
-                            1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
-                        direct_callee_nospill = direct_callee_map &&
-                            xtensa_try_build_nospill_map(instance, direct_callee, direct_callee_map) &&
-                            direct_callee_map->barrier_count == 0;
                         /* A self-recursive function can target its own code buffer
                            before jit_code is published in the module. The buffer
                            address is stable for the lifetime of this compilation. */
@@ -19792,6 +19846,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
+                        /*
+                         * The callee NO_SPILL probe runs a full decode plus a
+                         * per-instruction map build (tens of KiB transient on
+                         * top of the caller's own compilation). Run it only
+                         * when the direct path is otherwise taken: its sole
+                         * consumer is the outgoing-frame live-in clearing in
+                         * the direct-call emission below.
+                         */
+                        if (direct_candidate) {
+                            direct_callee_map = (XtensaNoSpillMap*)heap_caps_calloc(
+                                1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
+                            if (direct_callee_map)
+                                xtensa_try_build_nospill_map(
+                                    instance, direct_callee, direct_callee_map);
+                        }
                     }
                 }
                 if (direct_candidate) {
@@ -19980,7 +20049,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, 9, 0);
                     /* Clear only NO_SPILL live-ins not supplied as arguments.
                        All other slots are provably overwritten before use. */
-                    if (direct_callee_map->ssa_insn_phys_maps) {
+                    if (direct_callee_map && direct_callee_map->ssa_insn_phys_maps) {
                         for (uint16_t r = direct_num_args;
                              r < direct_needed_regs && r < 64u; ++r) {
                             const uint64_t bit = UINT64_C(1) << r;
