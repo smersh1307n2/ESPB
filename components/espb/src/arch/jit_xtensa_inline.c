@@ -17913,11 +17913,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 XTENSA_VALUE_LOAD(rs, 9);
                 emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
-                XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
-                emit_s32i(&ctx, 10, 6, (uint16_t)(rs * 8u + 4u));
                 emit_l32i(&ctx, 10, 1, 36);
 
                 // a11 = rs
@@ -18028,8 +18023,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
 
                     // load raw f64 bits (lo/hi)
-                    XTENSA_VALUE_LOAD(rs, 9);
-                    emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8 + 4));
+                    XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
 
                     // store two words
                     emit_s32i(&ctx, 9, 8, 0);
@@ -18040,8 +18034,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Fallback to memcpy semantics via store_i64 helper
                 XTENSA_VALUE_LOAD(ra, 8);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
-                XTENSA_VALUE_LOAD(rs, 9);
+                XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
                 emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
+                emit_s32i(&ctx, 10, 6, (uint16_t)(rs * 8u + 4u));
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
@@ -18354,8 +18349,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
 
                     // load value lo/hi from v_regs[rs]
-                    XTENSA_VALUE_LOAD(rs, 9);
-                    emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8 + 4));
+                    XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
 
                     // store to *(uint64_t*)a8 as two words
                     emit_s32i(&ctx, 9, 8, 0);
@@ -18369,10 +18363,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Call helper: espb_jit_xtensa_store_i64(v_regs, rs, ra, offset)
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
-                XTENSA_VALUE_LOAD(rs, 9);
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rs * 8u));
                 XTENSA_VALUE_LOAD(ra, 8);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
@@ -18447,8 +18437,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Call helper: espb_jit_xtensa_load_i32(v_regs, rd, ra, offset)
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 XTENSA_VALUE_LOAD(ra, 8);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 emit_l32i(&ctx, 10, 1, 36);
@@ -18578,8 +18566,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Call helper: espb_jit_xtensa_load_i64(v_regs, rd, ra, offset)
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
                 // a10 = v_regs
-                XTENSA_VALUE_LOAD(ra, 8);
-                emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 XTENSA_VALUE_LOAD(ra, 8);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(ra * 8u));
                 emit_l32i(&ctx, 10, 1, 36);
@@ -22013,6 +21999,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Commit the final straight-line ALU block before the epilogue/fixups.
 #undef XTENSA_VALUE_STORE
+#undef XTENSA_VALUE_LOAD_PAIR
 #undef XTENSA_VALUE_LOAD
 
     // Ensure all bytes are committed before final fixups
