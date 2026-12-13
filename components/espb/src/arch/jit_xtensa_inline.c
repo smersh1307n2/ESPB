@@ -7866,6 +7866,7 @@ static bool xtensa_try_ssa_allocate_map(
                          (unsigned)failed_insn);
             }
         }
+    }
     heap_caps_free(scratch);
     return false;
 }
