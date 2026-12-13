@@ -609,11 +609,11 @@ jobs:
               exit 1
             fi
           else
-            xtensa_ssa="$(grep -c '^\[XTENSA-SSA-USE\] .*path=ssa_nospill' qemu.log || true)"
-            xtensa_spill_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_nospill' qemu.log | grep -cE 'spill=[1-9]' || true)"
-            xtensa_call_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_nospill' qemu.log | grep -cE 'calls=[1-9]' || true)"
+            xtensa_ssa="$(grep -c '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log || true)"
+            xtensa_spill_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'spill=[1-9]' || true)"
+            xtensa_call_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'calls=[1-9]' || true)"
             ssa_use_total="$xtensa_ssa"
-            echo "Xtensa native SSA usage: ssa_nospill=$xtensa_ssa spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs"
+            echo "Xtensa native SSA usage: ssa_native=$xtensa_ssa spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs"
             if [ "$xtensa_ssa" -lt 20 ]; then
               echo "Native SSA gate: expected at least 20 ssa_nospill functions, found $xtensa_ssa"
               exit 1
