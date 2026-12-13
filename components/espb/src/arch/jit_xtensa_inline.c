@@ -9089,14 +9089,24 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x1A: /* LDC.F32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++; pc += 4;
-                if (rd < 8) in->write_lo |= (uint8_t)(1u << rd);
-                in->barrier = 1; /* low-word store; preserve a live high word across Value[] */
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->i32_write |= (uint8_t)(1u << rd);
+                }
                 break;
             case 0x1B: /* LDC.F64 */
                 if ((size_t)(end - pc) < 9 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++; pc += 8;
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->barrier = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 64u;
+                in->decoded.result_count = 1u;
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                }
                 break;
             case 0x1E: /* LD_GLOBAL */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
@@ -10205,7 +10215,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             (op >= 0xE0u && op <= 0xEBu) || op == 0xB1u || op == 0xB5u ||
             op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
             op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
-            op == 0x1Cu ||
+            op == 0x1Au || op == 0x1Bu || op == 0x1Cu ||
             (op >= 0x70u && op <= 0x74u) || op == 0x76u ||
             op == 0x78u || op == 0x79u || op == 0x7Au ||
             (op >= 0x80u && op <= 0x89u)) {
@@ -13405,6 +13415,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store to low 32 bits of v_regs[rd]
                 emit_load_u32_to_a8(&ctx, &litpool, imm32);
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -13424,7 +13436,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
                 emit_load_imm32(&ctx, &litpool, 8u, hi32);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
-                
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
+
                 break;
             }
 
