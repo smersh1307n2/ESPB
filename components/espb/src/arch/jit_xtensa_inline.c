@@ -6139,48 +6139,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
     /*
-     * Keep only single-backedge natural loops on the native path for now.
-     * PHI families are coalesced into one no-copy location group, so every
-     * version of a loop-carried bytecode register keeps the same physical
-     * location across the header and the backedge and no edge-specific PHI
-     * moves are required regardless of the loop body size. Loops with
-     * several backedges would need per-edge location agreement checks at
-     * each pred of the header; route those to the compatibility allocator
-     * until that lowering is implemented.
+     * Multiple natural-loop backedges are supported by the CFG allocator.
+     * PHI-connected values are coalesced into one no-copy location group;
+     * loop-invariant values are extended across every dominated backedge
+     * below. Thus each predecessor supplies the PHI in the same assigned
+     * location and no edge-specific move sequence is required.
      */
-    uint8_t backedge_count = 0u;
-    uint16_t first_backedge_from = ESPB_JIT_IR_NO_BLOCK;
-    uint16_t first_backedge_to = ESPB_JIT_IR_NO_BLOCK;
-    for (uint16_t b = 0; b < ir->block_count; ++b) {
-        const uint16_t succ[2] = {
-            ir->blocks[b].succ0, ir->blocks[b].succ1
-        };
-        for (uint8_t e = 0; e < 2u; ++e) {
-            const uint16_t header = succ[e];
-            if (header == ESPB_JIT_IR_NO_BLOCK || header >= ir->block_count)
-                continue;
-            if (scratch->rpo_index[header] > scratch->rpo_index[b] ||
-                !xtensa_ssa_block_dominates(header, b, scratch->idom,
-                                            ir->block_count))
-                continue;
-
-            ++backedge_count;
-            if (first_backedge_from == ESPB_JIT_IR_NO_BLOCK) {
-                first_backedge_from = b;
-                first_backedge_to = header;
-            }
-        }
-    }
-    if (backedge_count > 1u) {
-        if (out_failure_detail)
-            *out_failure_detail =
-                (uint16_t)(0x1400u | (first_backedge_from & 0xFFu));
-        ESP_LOGI(TAG, "[SSA-PER-VALUE-REJECT] Xtensa complex loop requires edge-specific PHI lowering from=%u to=%u backedges=%u",
-                 (unsigned)first_backedge_from,
-                 (unsigned)first_backedge_to, (unsigned)backedge_count);
-        return false;
-    }
-
     /*
      * The RPO subslot intervals account for ordinary and PHI edge uses.
      * Extend loop-invariant values across every backedge without allocating
