@@ -42,7 +42,7 @@ jobs:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_call' && inputs.source_ref || github.sha }}
+          ref: ${{ inputs.source_ref || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
