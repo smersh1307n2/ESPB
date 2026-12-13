@@ -5581,15 +5581,6 @@ typedef struct {
     uint8_t call_hi_live_out[256];
 } XtensaNoSpillScratch;
 
-typedef struct {
-    uint16_t start;
-    uint16_t end;
-    uint8_t vreg;
-    uint8_t high;
-    uint8_t crosses_call;
-    uint8_t crosses_branch;
-} XtensaNoSpillInterval;
-
 /*
  * Helper calls in the 0xFC family (HEAP_REALLOC, HEAP_CALLOC, ...) publish
  * their returned Value[] payload only into the compatibility slot. When the
@@ -5660,13 +5651,7 @@ typedef struct {
     uint16_t order[256], active[256], spill_slots[256];
     uint8_t physical_map[256], physical_hi[256];
     uint8_t crosses_call[256], crosses_branch[256], value_reg[256];
-    uint8_t reg_phys_lo[64], reg_phys_hi[64];
-    /* One physical pair per bytecode vreg, colored from exact SSA interference. */
-    EspbJitIRLiveInterval family_intervals[8];
-    uint16_t family_order[8];
-    uint8_t reg_family[8], value_family[256], family_conflicts[8];
-    uint8_t family_crosses_call[8], family_crosses_branch[8];
-    uint8_t family_phys_lo[8], family_phys_hi[8];
+    uint8_t value_family[256];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 24u * 1024u,
@@ -7596,12 +7581,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 }
 
 /*
- * Incremental production bridge: SSA values drive the Xtensa physical map
- * when every version of a bytecode register can be coalesced to one GPR pair.
- * PHI nodes are accepted only when the allocator coalesces the PHI result and
- * every incoming version to the same GPR pair, so no edge copy is required.
- * Mixed-width PHIs require a proven high-word clear on every narrow definition.
- * Functions needing spills or edge copies still use the legacy fallback.
+ * Production SSA bridge: build exact per-instruction physical/spill maps.
+ * Unsupported shapes use the generic Value[] compatibility JIT.
  */
 static bool xtensa_try_ssa_allocate_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
@@ -7609,11 +7590,8 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
-    /*
-     * Mixed local CALL/helper functions are admitted below only when the
-     * per-instruction allocator can prove the straight-line boundary map.
-     * Imports remain excluded because their ABI differs.
-     */
+    /* All supported CALL/import and barrier shapes are validated by the
+     * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 256u || max_reg > 63u) {
         ESP_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
                  (unsigned)instruction_count, (unsigned)max_reg,
@@ -7796,163 +7774,6 @@ static bool xtensa_try_ssa_allocate_map(
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
     }
-    uint8_t reject_stage = ready ? 1u : 0u;
-    uint32_t position_count = 0u;
-    if (ready) {
-        ready = espb_jit_ir_build_rpo_live_intervals(
-            &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 256u, &position_count);
-        if (!ready) {
-            ESP_LOGI(TAG, "[SSA-INTERVAL-FAIL] Xtensa blocks=%u values=%u",
-                     (unsigned)block_count, (unsigned)value_count);
-            for (uint16_t b = 0; b < block_count; ++b) {
-                const EspbJitIRBlock *block = &scratch->blocks[b];
-                ESP_LOGI(TAG, "[SSA-INTERVAL-BLOCK] b=%u rpo=%u first=%u count=%u phis=%u+%u",
-                         (unsigned)b, (unsigned)scratch->rpo_index[b],
-                         (unsigned)block->first_insn, (unsigned)block->insn_count,
-                         (unsigned)block->first_phi, (unsigned)block->phi_count);
-            }
-            for (uint16_t p = 0; p < ir.phi_count; ++p) {
-                const EspbJitIRPhi *phi = &ir.phis[p];
-                for (uint16_t k = 0; k < phi->input_count; ++k) {
-                    const EspbJitIRPhiInput *input =
-                        &ir.phi_inputs[phi->first_input + k];
-                    const EspbJitIRValue *value = &ir.values[input->value];
-                    ESP_LOGI(TAG, "[SSA-INTERVAL-PHI] p=%u pred=%u value=%u defb=%u defi=%u",
-                             (unsigned)p, (unsigned)input->pred,
-                             (unsigned)input->value, (unsigned)value->def_block,
-                             (unsigned)value->def_insn);
-                }
-            }
-        }
-    }
-    if (ready) reject_stage = 2u;
-    if (ready) {
-        for (uint16_t b = 0; b < block_count && ready; ++b) {
-            const EspbJitIRBlock *block = &scratch->blocks[b];
-            for (uint16_t n = 0; n < block->insn_count; ++n) {
-                const uint16_t index = (uint16_t)(block->first_insn + n);
-                const uint32_t pos =
-                    (scratch->block_positions[b] + 1u + n) * 2u;
-                const XtensaNoSpillInsn *in = &legacy->insns[index];
-                const bool branch = in->decoded.branch_kind != 0u;
-                for (uint16_t v = 0; v < value_count; ++v) {
-                    if (scratch->intervals[v].first <= pos &&
-                        scratch->intervals[v].last > pos &&
-                        ir.values[v].def_insn != index) {
-                        const uint8_t opcode = in->decoded.opcode;
-                        if (opcode == 0x09u || opcode == 0x0Au || in->barrier)
-                            scratch->crosses_call[v] = 1u;
-                        if (branch) scratch->crosses_branch[v] = 1u;
-                    }
-                }
-                /* The branch condition itself must not occupy a8: it is the
-                   backend's branch-expansion scratch even when it dies here. */
-                if (branch) {
-                    for (uint8_t op = 0; op < ir.insns[index].operand_count; ++op) {
-                        const uint16_t value = ir.insns[index].operand[op];
-                        if (value >= value_count) { ready = false; break; }
-                        scratch->crosses_branch[value] = 1u;
-                    }
-                }
-                if (!ready) break;
-            }
-        }
-    }
-
-    uint8_t pool[13], pool_count = 0u;
-    uint32_t call_preserved = 0u, branch_scratch = 0u;
-    uint16_t spill_count = 0u;
-    uint32_t used_preserved = 0u;
-    if (ready) ready = espb_xtensa_ssa_build_pool(
-        (legacy_map->call_count != 0u || legacy_map->barrier_count != 0u),
-        true, /* a2 remains reserved until all emitter scratch uses are modeled. */
-        legacy_map->reserve_a8 != 0u, true,
-        pool, 13u, &pool_count, &call_preserved, &branch_scratch);
-    (void)position_count;
-    (void)used_preserved;
-
-    /*
-     * The current Xtensa emitter indexes its physical map by bytecode register.
-     * Coalescing all SSA versions of that register to the same pair is the
-     * correctness condition that lets this map become a true SSA allocation
-     * without inserting PHI edge moves into machine code.
-     */
-
-    if (ready && (64u + (uint32_t)spill_count * 8u) > 1008u)
-        ready = false;
-    memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
-    uint16_t arg_value = 0u;
-    if (ready) {
-        for (uint8_t r = 0; r < register_count; ++r) {
-            if (!(argument_mask & (UINT64_C(1) << r))) continue;
-            while (arg_value < value_count &&
-                   !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
-                ++arg_value;
-            if (arg_value >= value_count) { ready = false; break; }
-            scratch->value_reg[arg_value++] = r;
-        }
-    }
-    if (ready) {
-        for (uint16_t i = 0; i < instruction_count; ++i) {
-            if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
-            const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
-            const uint8_t defs = decoded->result_count;
-            if (defs > 2u) { ready = false; break; }
-            for (uint8_t d = 0; d < defs; ++d) {
-                const uint16_t value = d == 0u ? ir.insns[i].result :
-                    ((ir.insns[i].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
-                        ir.insns[i].result2 : ESPB_JIT_IR_NO_VALUE);
-                const uint8_t reg = decoded->result_reg[d];
-                if (value >= value_count || reg >= register_count ||
-                    scratch->value_reg[value] != 0xFFu) {
-                    ready = false;
-                    break;
-                }
-                scratch->value_reg[value] = reg;
-            }
-            if (!ready) break;
-        }
-    }
-    if (ready) {
-        for (uint16_t p = 0; p < ir.phi_count; ++p) {
-            const uint16_t value = ir.phis[p].result;
-            const uint16_t reg = scratch->phi_regs[p];
-            if (value >= value_count || reg >= register_count ||
-                scratch->value_reg[value] != 0xFFu) {
-                ready = false;
-                break;
-            }
-            scratch->value_reg[value] = (uint8_t)reg;
-        }
-    }
-    if (ready) {
-        for (uint16_t p = 0; p < ir.phi_count; ++p) {
-            const EspbJitIRPhi *phi = &ir.phis[p];
-            if (phi->result >= value_count ||
-                !(ir.values[phi->result].flags & ESPB_JIT_IR_VALUE_WIDTH64))
-                continue;
-            const uint8_t reg = scratch->value_reg[phi->result];
-            if (reg >= register_count) { ready = false; break; }
-            for (uint16_t k = 0; k < phi->input_count; ++k) {
-                const uint16_t input = ir.phi_inputs[phi->first_input + k].value;
-                if (input >= value_count) { ready = false; break; }
-                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
-                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
-                /*
-                 * An I32 predecessor entering an I64 PHI must contribute a
-                 * zero-extended pair. Force the bytecode register's high half
-                 * to be allocated and cleared after every I32 definition;
-                 * relying on an unrelated pre-existing high_clear analysis
-                 * incorrectly rejected otherwise valid mixed-width PHIs.
-                 */
-                legacy_map->high_clear_mask |= UINT64_C(1) << reg;
-            }
-            if (!ready) break;
-        }
-    }
-    if (ready) reject_stage = 3u;
-
     /*
      * Per-value SSA lowering is CFG-aware: it uses dominators, PHI-family
      * coalescing and block liveness, and supports local/imported scalar calls.
@@ -8045,212 +7866,8 @@ static bool xtensa_try_ssa_allocate_map(
                          (unsigned)failed_insn);
             }
         }
-        if ((per_value_failure & 0xFF00u) == 0x1400u) {
-            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa loop CFG stays on compatibility allocator func=%u",
-                     (unsigned)func_idx);
-            heap_caps_free(scratch);
-            return false;
-        }
-        /*
-         * The family map still has no proven synchronization for helper
-         * barriers. A single physical location per bytecode register is not
-         * sufficient when the value can be clobbered/reloaded across a
-         * barrier and different SSA versions reach the continuation.
-         * Keep barrier-bearing functions on the compatibility allocator
-         * until the native boundary bridge is implemented and tested.
-         */
-        if (legacy_map->barrier_count != 0u) {
-            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] Xtensa barrier family map not yet safe func=%u barriers=%u; use compatibility allocator",
-                     (unsigned)func_idx, (unsigned)legacy_map->barrier_count);
-            heap_caps_free(scratch);
-            return false;
-        }
-        if (max_reg > 7u) {
-            ESP_LOGI(TAG, "[SSA-NATIVE-REJECT] skip 8-vreg family fallback func=%u max_reg=%u",
-                     (unsigned)func_idx, (unsigned)max_reg);
-            heap_caps_free(scratch);
-            return false;
-        }
-        /* The family allocator below consumes coarse RPO intervals. */
-        ready = espb_jit_ir_build_rpo_live_intervals(
-            &ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 256u, &position_count);
-        if (!ready) reject_stage = 4u;
-    }
-
-    /*
-     * The current Xtensa emitter has one physical mapping per bytecode vreg.
-     * Allocate each vreg's complete SSA-version family as one conservative
-     * live interval. This deliberately sacrifices some reuse across disjoint
-     * branches, but guarantees that PHI inputs/results need no edge copies.
-     */
-    uint8_t family_count = 0u;
-    memset(scratch->reg_family, 0xFF, sizeof(scratch->reg_family));
-    memset(scratch->family_phys_lo, ESPB_XTENSA_SSA_NO_PHYS,
-           sizeof(scratch->family_phys_lo));
-    memset(scratch->family_phys_hi, ESPB_XTENSA_SSA_NO_PHYS,
-           sizeof(scratch->family_phys_hi));
-    if (ready) {
-        for (uint16_t v = 0; v < value_count; ++v) {
-            const uint8_t reg = scratch->value_reg[v];
-            if (reg >= register_count) { ready = false; break; }
-            uint8_t family = scratch->reg_family[reg];
-            if (family == 0xFFu) {
-                if (family_count >= register_count) { ready = false; break; }
-                family = family_count++;
-                scratch->reg_family[reg] = family;
-                scratch->family_intervals[family] = scratch->intervals[v];
-                /*
-                 * The bytecode-register map also has to represent ABI live-in
-                 * high halves and explicit I32 high-word clears. They may not
-                 * have a separate 64-bit SSA definition, but the emitter still
-                 * needs a physical high register for the boundary operation.
-                 */
-                if ((legacy_map->livein_hi | legacy_map->high_clear_mask) &
-                    (UINT64_C(1) << reg))
-                    scratch->family_intervals[family].width = 64u;
-                /*
-                 * Mark a family when any SSA version crosses a call/helper
-                 * barrier. Allocation prefers ABI-preserved GPRs for it, but
-                 * may fall back to caller-clobbered registers because explicit
-                 * Value[] synchronization remains in place at every boundary.
-                 */
-                scratch->family_crosses_call[family] = scratch->crosses_call[v];
-                scratch->family_crosses_branch[family] = scratch->crosses_branch[v];
-            } else {
-                EspbJitIRLiveInterval *family_interval =
-                    &scratch->family_intervals[family];
-                if (scratch->intervals[v].first < family_interval->first)
-                    family_interval->first = scratch->intervals[v].first;
-                if (scratch->intervals[v].last > family_interval->last)
-                    family_interval->last = scratch->intervals[v].last;
-                if (scratch->intervals[v].width == 64u ||
-                    ((legacy_map->livein_hi | legacy_map->high_clear_mask) &
-                     (UINT64_C(1) << reg)))
-                    family_interval->width = 64u;
-                /* Any version crossing a helper barrier keeps the whole
-                   bytecode-register family in ABI-preserved GPRs. */
-                scratch->family_crosses_call[family] |= scratch->crosses_call[v];
-                scratch->family_crosses_branch[family] |= scratch->crosses_branch[v];
-            }
-        }
-    }
-    if (ready) {
-        for (uint16_t v = 0; v < value_count; ++v) {
-            const uint8_t reg = scratch->value_reg[v];
-            if (reg >= register_count) { ready = false; break; }
-            const uint8_t family = scratch->reg_family[reg];
-            if (family >= family_count) { ready = false; break; }
-            scratch->value_family[v] = family;
-        }
-    }
-    if (ready) ready = espb_xtensa_ssa_allocate_families(
-        scratch->intervals, value_count, scratch->value_family,
-        scratch->family_intervals, family_count,
-        scratch->family_crosses_call, scratch->family_crosses_branch,
-        pool, pool_count, call_preserved, branch_scratch,
-        scratch->family_order, 8u,
-        scratch->family_phys_lo, scratch->family_phys_hi, 8u,
-        scratch->family_conflicts, 8u, &used_preserved);
-    if (ready) {
-        for (uint16_t v = 0; v < value_count; ++v) {
-            const uint8_t family = scratch->value_family[v];
-            scratch->physical_map[v] = scratch->family_phys_lo[family];
-            scratch->physical_hi[v] = scratch->family_phys_hi[family];
-            scratch->spill_slots[v] = ESPB_XTENSA_SSA_NO_SPILL;
-        }
-    }
-    /* The family allocator validates all exact interval-interference edges. */
-    if (ready) reject_stage = 5u;
-    if (ready) ready = espb_xtensa_ssa_coalesce_register_versions(
-        scratch->value_reg, scratch->physical_map, scratch->physical_hi,
-        scratch->spill_slots, value_count, register_count,
-        scratch->reg_phys_lo, scratch->reg_phys_hi, 8u);
-    if (ready) reject_stage = 6u;
-    if (ready) {
-        for (uint8_t r = 0; r < register_count; ++r) {
-            const uint64_t bit = UINT64_C(1) << r;
-            if ((legacy_map->livein_lo & bit) &&
-                scratch->reg_phys_lo[r] == 0xFFu) {
-                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=livein_lo reg=%u family=%u",
-                         (unsigned)func_idx, (unsigned)r,
-                         (unsigned)scratch->reg_family[r]);
-                ready = false;
-                break;
-            }
-            if ((legacy_map->livein_hi & bit) &&
-                scratch->reg_phys_hi[r] == 0xFFu) {
-                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=livein_hi reg=%u family=%u",
-                         (unsigned)func_idx, (unsigned)r,
-                         (unsigned)scratch->reg_family[r]);
-                ready = false;
-                break;
-            }
-            if ((legacy_map->high_clear_mask & bit) &&
-                scratch->reg_phys_hi[r] == 0xFFu) {
-                ESP_LOGI(TAG, "[SSA-ADMIT-REJECT] Xtensa func=%u reason=high_clear reg=%u family=%u",
-                         (unsigned)func_idx, (unsigned)r,
-                         (unsigned)scratch->reg_family[r]);
-                ready = false;
-                break;
-            }
-        }
-    }
-    if (ready) {
-        bool livein_phys[16] = {false};
-        uint16_t used_mask = 0u;
-        uint8_t phys_count = 0u;
-        for (uint8_t r = 0; r < register_count; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (scratch->reg_phys_lo[r] != 0xFFu) {
-                const uint8_t p = scratch->reg_phys_lo[r];
-                used_mask |= (uint16_t)(1u << p);
-                if ((legacy_map->livein_lo & bit) &&
-                    (p < 3u || p > 15u || livein_phys[p])) {
-                    ready = false;
-                    break;
-                }
-                if (legacy_map->livein_lo & bit) livein_phys[p] = true;
-            }
-            if (scratch->reg_phys_hi[r] != 0xFFu) {
-                const uint8_t p = scratch->reg_phys_hi[r];
-                used_mask |= (uint16_t)(1u << p);
-                if ((legacy_map->livein_hi & bit) &&
-                    (p < 3u || p > 15u || livein_phys[p])) {
-                    ready = false;
-                    break;
-                }
-                if (legacy_map->livein_hi & bit) livein_phys[p] = true;
-            }
-        }
-        if (ready) {
-            for (uint8_t p = 3u; p <= 15u; ++p)
-                if (used_mask & (uint16_t)(1u << p)) ++phys_count;
-            memcpy(legacy_map->phys_lo, scratch->reg_phys_lo,
-                   sizeof(legacy_map->phys_lo));
-            memcpy(legacy_map->phys_hi, scratch->reg_phys_hi,
-                   sizeof(legacy_map->phys_hi));
-            legacy_map->used_phys_mask = used_mask;
-            legacy_map->phys_count = phys_count;
-            ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=0 phys=%u preserved=0x%04x",
-                     (unsigned)func_idx, (unsigned)instruction_count,
-                     (unsigned)block_count, (unsigned)value_count,
-                     (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
-                     (unsigned)legacy_map->barrier_count, (unsigned)phys_count,
-                     (unsigned)used_preserved);
-        }
-    }
-    if (!ready) {
-        ESP_LOGI(TAG, "[SSA-REJECT] Xtensa func=%u stage=%u ir_stage=%u ir_detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u",
-                 (unsigned)func_idx, (unsigned)reject_stage,
-                 (unsigned)scratch->ws.failure_stage,
-                 (unsigned)scratch->ws.failure_detail, (unsigned)instruction_count,
-                 (unsigned)block_count, (unsigned)value_count,
-                 (unsigned)ir.phi_count, (unsigned)legacy_map->call_count,
-                 (unsigned)legacy_map->barrier_count, (unsigned)spill_count);
-    }
     heap_caps_free(scratch);
-    return ready;
+    return false;
 }
 
 /*
