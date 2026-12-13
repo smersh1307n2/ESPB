@@ -6386,7 +6386,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      */
                     if ((result_width != 32u && result_width != 64u) ||
                         (input_width != 32u && input_width != 64u)) {
-                            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4311u | p);
+                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4311u | p);
                         return false;
                     }
                     scratch->intervals[phi->result].width = 64u;
