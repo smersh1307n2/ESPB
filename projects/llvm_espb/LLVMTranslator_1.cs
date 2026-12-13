@@ -2470,8 +2470,10 @@ namespace ESPB_Runtime
             // ==== PREFIX/EXTENDED OPCODES (0xFC) ====
             if (op == 0xFC)
             {
-                if (pc + 2 > code.Count) return false;
-                byte op2 = code[pc + 1];
+                // pc already points immediately after the 0xFC prefix.
+                // The sub-opcode is therefore at pc, not pc+1.
+                if (pc + 1 > code.Count) return false;
+                byte op2 = code[pc];
                 
                 int sizeAfterPrefix;
                 switch (op2)
