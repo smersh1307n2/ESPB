@@ -5947,6 +5947,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
     }
+    /*
+     * Diagnostic only: force every value live across the four integer32
+     * helper calls to spill. If this changes the result, the remaining defect
+     * is in call-boundary physical preservation rather than opcode lowering.
+     */
+    if (func_idx == 6u && instruction_count == 279u) {
+        call_preserved = 0u;
+        ESP_LOGW(TAG, "[SSA-CALL-SPILL-DIAG] func=%u forcing all call-live values to spill",
+                 (unsigned)func_idx);
+    }
 
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
