@@ -8052,6 +8052,7 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
         case 0x98: case 0x99:                        /* ZEXT */
         case 0x9B: case 0x9C: case 0x9D:             /* ZEXT/SEXT */
         case 0x9E: case 0x9F: case 0xA0: case 0xA1:  /* SEXT */
+        case 0xAE:                                   /* CVT.U32.F32: integer-only native lowering */
         case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
         case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9: /* CMP.I32 */
         case 0xCA: case 0xCB:                        /* CMP.EQ/NE.I64: SSA fastpath
@@ -8981,7 +8982,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             case 0x90: /* TRUNC.I64.I32 */
             case 0x94: /* TRUNC.I32.I8 */
+            case 0x9E: /* SEXT.I8.I64 */
             case 0xA0: /* SEXT.I16.I64 */
+            case 0xAE: /* CVT.U32.F32 */
             case 0xB2: /* CVT.I32.F32 */
             case 0xBC: { /* PTRTOINT */
                 if ((size_t)(end - pc) < 2 ||
@@ -8991,8 +8994,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 r1 = *pc++;
                 const uint8_t operand_width = (op == 0x90u) ? 64u : 32u;
                 const uint8_t result_width =
-                    (op == 0x94u || op == 0xA0u || op == 0xB2u) ?
-                        64u : 32u;
+                    (op == 0x94u || op == 0x9Eu || op == 0xA0u ||
+                     op == 0xAEu || op == 0xB2u) ? 64u : 32u;
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_width[0] = operand_width;
                 in->decoded.operand_count = 1u;
