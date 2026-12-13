@@ -7774,6 +7774,76 @@ static bool xtensa_try_ssa_allocate_map(
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
     }
+    memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
+    uint16_t arg_value = 0u;
+    if (ready) {
+        for (uint8_t r = 0; r < register_count; ++r) {
+            if (!(argument_mask & (UINT64_C(1) << r))) continue;
+            while (arg_value < value_count &&
+                   !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
+                ++arg_value;
+            if (arg_value >= value_count) { ready = false; break; }
+            scratch->value_reg[arg_value++] = r;
+        }
+    }
+    if (ready) {
+        for (uint16_t i = 0; i < instruction_count; ++i) {
+            if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
+            const EspbJitIRDecodedInsn *decoded = &legacy->insns[i].decoded;
+            const uint8_t defs = decoded->result_count;
+            if (defs > 2u) { ready = false; break; }
+            for (uint8_t d = 0; d < defs; ++d) {
+                const uint16_t value = d == 0u ? ir.insns[i].result :
+                    ((ir.insns[i].flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                        ir.insns[i].result2 : ESPB_JIT_IR_NO_VALUE);
+                const uint8_t reg = decoded->result_reg[d];
+                if (value >= value_count || reg >= register_count ||
+                    scratch->value_reg[value] != 0xFFu) {
+                    ready = false;
+                    break;
+                }
+                scratch->value_reg[value] = reg;
+            }
+            if (!ready) break;
+        }
+    }
+    if (ready) {
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const uint16_t value = ir.phis[p].result;
+            const uint16_t reg = scratch->phi_regs[p];
+            if (value >= value_count || reg >= register_count ||
+                scratch->value_reg[value] != 0xFFu) {
+                ready = false;
+                break;
+            }
+            scratch->value_reg[value] = (uint8_t)reg;
+        }
+    }
+    if (ready) {
+        for (uint16_t p = 0; p < ir.phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir.phis[p];
+            if (phi->result >= value_count ||
+                !(ir.values[phi->result].flags & ESPB_JIT_IR_VALUE_WIDTH64))
+                continue;
+            const uint8_t reg = scratch->value_reg[phi->result];
+            if (reg >= register_count) { ready = false; break; }
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const uint16_t input = ir.phi_inputs[phi->first_input + k].value;
+                if (input >= value_count) { ready = false; break; }
+                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_WIDTH64) continue;
+                if (ir.values[input].flags & ESPB_JIT_IR_VALUE_ARGUMENT) continue;
+                /*
+                 * An I32 predecessor entering an I64 PHI must contribute a
+                 * zero-extended pair. Force the bytecode register's high half
+                 * to be allocated and cleared after every I32 definition;
+                 * relying on an unrelated pre-existing high_clear analysis
+                 * incorrectly rejected otherwise valid mixed-width PHIs.
+                 */
+                legacy_map->high_clear_mask |= UINT64_C(1) << reg;
+            }
+            if (!ready) break;
+        }
+    }
     /*
      * Per-value SSA lowering is CFG-aware: it uses dominators, PHI-family
      * coalescing and block liveness, and supports local/imported scalar calls.
