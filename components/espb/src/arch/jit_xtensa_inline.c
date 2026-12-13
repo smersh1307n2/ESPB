@@ -6451,15 +6451,21 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             uint16_t return_value = ESPB_JIT_IR_NO_VALUE;
             /*
-             * The SSA builder has already renamed END's explicit return
-             * operand to the exact reaching definition (including a PHI at a
-             * join). Use that identity directly instead of reconstructing it
-             * from bytecode-register definitions and dominators.
+             * END is an ABI observation and is deliberately excluded from
+             * the IR instruction stream. Therefore its original bytecode
+             * index is NOT a valid index into ir->insns[] (which is packed
+             * from executable block instructions only). The SSA renamer's
+             * block-out state is the authoritative reaching definition for
+             * the return register, including any PHI at a CFG join.
              */
-            const EspbJitIRInsn *end_ir = &ir->insns[i];
-            if (end_ir->operand_count == 1u &&
-                end_ir->operand[0] < ir->value_count) {
-                return_value = end_ir->operand[0];
+            const size_t return_state_index =
+                (size_t)return_block * register_count + return_reg;
+            if (return_state_index <
+                    (size_t)ir->block_count * register_count) {
+                const uint16_t reaching =
+                    scratch->out_values[return_state_index];
+                if (reaching < ir->value_count)
+                    return_value = reaching;
             }
             /*
              * Some legacy END encodings omit an explicit operand. Resolve
@@ -6518,10 +6524,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ESP_LOGI(TAG, "[SSA-END-DIAG] func=%u i=%u return_reg=%u register_count=%u end_operands=%u end_op0=%u values=%u",
                          (unsigned)func_idx, (unsigned)i,
                          (unsigned)return_reg, (unsigned)register_count,
-                         (unsigned)end_ir->operand_count,
-                         (unsigned)(end_ir->operand_count == 1u
-                                        ? end_ir->operand[0]
-                                        : 0xFFFFu),
+                         (unsigned)(return_state_index <
+                             (size_t)ir->block_count * register_count),
+                         (unsigned)(return_state_index <
+                             (size_t)ir->block_count * register_count
+                                 ? scratch->out_values[return_state_index]
+                                 : ESPB_JIT_IR_NO_VALUE),
                          (unsigned)ir->value_count);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
                 valid = false;
