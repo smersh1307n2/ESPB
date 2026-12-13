@@ -7625,9 +7625,9 @@ static bool xtensa_try_ssa_allocate_map(
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
-        JIT_LOGI(TAG, "[SSA-REJECT] Xtensa size gate insns=%u max_reg=%u calls=%u barriers=%u",
-                 (unsigned)instruction_count, (unsigned)max_reg,
-                 (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
+        printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\\n",
+               (unsigned)func_idx, (unsigned)instruction_count, (unsigned)max_reg,
+               (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
@@ -8190,7 +8190,13 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.branch_kind = 2;
                 break;
             case 0x18: { /* LDC.I32 */
-                if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) {
+                    printf("[XTENSA-SSA-LDC32-REJECT] func=%u offset=%u remain=%u reg=%u max_reg=%u regs=%u\\n",
+                           (unsigned)func_idx, (unsigned)in->offset,
+                           (unsigned)(end - pc), (unsigned)(pc < end ? pc[0] : 0xFFu),
+                           (unsigned)max_reg, (unsigned)num_regs);
+                    XNS_RETURN_FALSE();
+                }
                 rd = *pc++;
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] = 32u;
@@ -8461,6 +8467,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                  * widths: the 8-byte Value slot does not make an I32 argument
                  * a 64-bit register pair.
                  */
+                if (args > 3u || has_varargs)
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=import func=%u target=%u args=%u sig_args=%u varargs=%u returns=%u regs=%u\\n",
+                           (unsigned)func_idx, (unsigned)import_idx, (unsigned)args,
+                           (unsigned)sig->num_params, (unsigned)has_varargs,
+                           (unsigned)sig->num_returns, (unsigned)num_regs);
                 if (has_varargs || args != sig->num_params ||
                     args > 3u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
@@ -8506,6 +8517,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
                 const uint8_t args = sig->num_params;
+                if (args > 3u)
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=local func=%u target=%u args=%u returns=%u regs=%u\\n",
+                           (unsigned)func_idx, (unsigned)local_func_idx,
+                           (unsigned)args, (unsigned)sig->num_returns,
+                           (unsigned)num_regs);
                 if (args > 3u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
@@ -9327,9 +9343,9 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 break;
             }
             default:
-                JIT_LOGI(TAG, "[NO_SPILL-REJECT] opcode=0x%02x offset=%u code=%u func=%u",
-                         (unsigned)op, (unsigned)in->offset,
-                         (unsigned)code_size, (unsigned)func_idx);
+                printf("[XTENSA-SSA-OPCODE-REJECT] func=%u opcode=0x%02x offset=%u code=%u\\n",
+                       (unsigned)func_idx, (unsigned)op,
+                       (unsigned)in->offset, (unsigned)code_size);
                 XNS_RETURN_FALSE();
         }
         if (!xtensa_opcode_is_call8_free(op))
@@ -9378,7 +9394,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         for (uint8_t vr = 0; vr < 8u; ++vr) {
             if (vr == rd || !(written & (uint8_t)(1u << vr))) continue;
-            if (in->decoded.result_count >= 2u) XNS_RETURN_FALSE();
+            if (in->decoded.result_count >= 2u) {
+                printf("[XTENSA-SSA-RESULT-LIMIT] func=%u opcode=0x%02x offset=%u rd=%u reg=%u count=%u written=0x%02x write_lo=0x%02x write_hi=0x%02x\\n",
+                       (unsigned)func_idx, (unsigned)in->decoded.opcode,
+                       (unsigned)in->offset, (unsigned)rd, (unsigned)vr,
+                       (unsigned)in->decoded.result_count, (unsigned)written,
+                       (unsigned)in->write_lo, (unsigned)in->write_hi);
+                XNS_RETURN_FALSE();
+            }
             const uint8_t di = in->decoded.result_count++;
             in->decoded.result_reg[di] = vr;
             in->decoded.result_width[di] = (uint8_t)(
