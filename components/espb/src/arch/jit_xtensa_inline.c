@@ -12254,6 +12254,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         ctx.current_bc_off = last_off;
         if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
             bc_to_native[last_off] = (uint32_t)ctx.offset;
+            /* TEMP diagnostic: per-bc emit trace for the crashing 334-byte module. */
+            if (body->code_size == 334u) {
+                ESP_LOGI(TAG, "[EMIT-BC] bc=%u op=0x%02X start=%u b=%02x %02x %02x %02x",
+                         (unsigned)last_off, (unsigned)op, (unsigned)ctx.offset,
+                         (last_off + 0u < body->code_size) ? body->code[last_off + 0u] : 0u,
+                         (last_off + 1u < body->code_size) ? body->code[last_off + 1u] : 0u,
+                         (last_off + 2u < body->code_size) ? body->code[last_off + 2u] : 0u,
+                         (last_off + 3u < body->code_size) ? body->code[last_off + 3u] : 0u);
+            }
             // Debug: log bc offset mapping (only around problem area)
             if (last_off >= 320 && last_off <= 350) {
                 JIT_LOGI(TAG, "[bc_map_debug] bc=%u -> native=%u (op=0x%02X)",
