@@ -8612,6 +8612,15 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
+                } else {
+                    /*
+                     * A def into a vreg outside the physical tracking window
+                     * is invisible to SSA versioning: later native readers
+                     * would consume a stale generation. The compat write path
+                     * (Value[]) requires a boundary until high-vreg defs get
+                     * an explicit spill representation in the map.
+                     */
+                    in->barrier = 1;
                 }
                 break;
             }
@@ -8626,6 +8635,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
+                } else {
+                    in->barrier = 1; /* high-vreg def is invisible to SSA versioning */
                 }
                 break;
             }
@@ -8636,6 +8647,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.result_width[0] = 64u;
                 in->decoded.result_count = 1u;
                 pc += 8;
+                if (rd >= 8) in->barrier = 1; /* high-vreg def is invisible to SSA versioning */
                 if (rd < 8) {
                     in->write_lo |= (uint8_t)(1u << rd);
                     in->write_hi |= (uint8_t)(1u << rd);
