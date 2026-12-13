@@ -6020,8 +6020,13 @@ typedef struct {
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[512], frontier_marks[64];
     uint64_t use_masks[64], live_in_masks[64];
-    EspbJitIRInsn ir_insns[512];
-    EspbJitIRInsnSemantics semantics[512];
+    /*
+     * IR instruction/semantics arrays live in the heap tail behind this
+     * struct: with ESPB_JIT_IR_MAX_OPERANDS = 16 the fixed 512-entry arrays
+     * would push the bounded scratch past its 48 KiB budget.
+     */
+    EspbJitIRInsn *ir_insns;
+    EspbJitIRInsnSemantics *semantics;
     EspbJitIRPhi phis[512];
     EspbJitIRPhiInput phi_inputs[1024];
     EspbJitIRValue values[512];
@@ -8053,10 +8058,17 @@ static bool xtensa_try_ssa_allocate_map(
     const size_t out_value_count = 64u * (size_t)register_count;
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
-            1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t),
+            1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
+                512u * (sizeof(EspbJitIRInsn) +
+                        sizeof(EspbJitIRInsnSemantics)),
             MALLOC_CAP_8BIT);
     if (!scratch) return false;
     scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
+    scratch->ir_insns = (EspbJitIRInsn *)((uint8_t *)scratch +
+        sizeof(*scratch) + out_value_count * sizeof(uint16_t));
+    scratch->semantics = (EspbJitIRInsnSemantics *)((uint8_t *)scratch +
+        sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
+        512u * sizeof(EspbJitIRInsn));
     for (uint8_t r = 0; r < register_count; ++r) {
         scratch->register_types[r] = 1u;
         scratch->register_widths[r] = 32u;
