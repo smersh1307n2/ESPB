@@ -21689,35 +21689,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  * previous generation stored in the merged vreg slot.
                  */
                 bool ssa_atomic_operands = false;
-                if (func_idx <= 6u) {
-                    const uint16_t si = xtensa_nospill_map &&
-                        xtensa_nospill_map->ssa_current_valid
-                        ? xtensa_nospill_map->ssa_current_index : 0xFFFFu;
-                    const size_t res_map_off = (si != 0xFFFFu)
-                        ? (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE +
-                          XTENSA_SSA_INSN_RESULT_OFFSET : 0u;
-                    ESP_LOGI(TAG, "[SSA-ATOMIC-OPERANDS] func=%u bc=%u fast=%u valid=%u index=%u count=%u ra=%u rv=%u op0=%u op1=%u res0=%u/%u res0w=%u res0slot=%u",
-                             (unsigned)func_idx, (unsigned)last_off,
-                             (unsigned)xtensa_nospill_fastpath,
-                             (unsigned)(xtensa_nospill_map &&
-                                 xtensa_nospill_map->ssa_current_valid),
-                             (unsigned)si,
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_count[si] : 0u),
-                             (unsigned)ra, (unsigned)rv,
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][0] : 0xFFu),
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_operand_regs[si][1] : 0xFFu),
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_phys_maps[res_map_off] : 0xFFu),
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_phys_maps[res_map_off + 1u] : 0xFFu),
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_result_widths[si][0] : 0u),
-                             (unsigned)(si != 0xFFFFu
-                                 ? xtensa_nospill_map->ssa_insn_result_spills[si][0] : 0xFFFFu));
-                }
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_operand_count[
@@ -21726,61 +21697,74 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_current_index][0] == ra &&
                     xtensa_nospill_map->ssa_insn_operand_regs[
                         xtensa_nospill_map->ssa_current_index][1] == rv) {
-                    const uint16_t si = xtensa_nospill_map->ssa_current_index;
                     /*
-                     * The staging destinations (a10 for the pointer,
-                     * a12/a13 for the I64 value) may alias the other
-                     * operand's resident source: atomic_i64 lost its I64
-                     * operand exactly this way, when the pointer staging
-                     * overwrote a10 and the value was then copied from the
-                     * clobbered register pair. Park a clobbered pointer
-                     * source in a15 and materialize the I64 value before
-                     * the pointer whenever a10 holds one of its halves.
+                     * Stage exact SSA inputs through the reserved CALL_IMPORT
+                     * scratch area. Do not use a15 (or any other allocatable
+                     * GPR) as a temporary: either half of the I64 value may
+                     * live there. Writing each source directly to the stack
+                     * also makes all source/destination register overlap
+                     * cases harmless.
+                     *
+                     * Frame layout: [64..64+spill_count*8) are SSA spills;
+                     * the following 32 bytes are CALL_IMPORT scratch and are
+                     * not live during this atomic helper call.
                      */
+                    const uint16_t si = xtensa_nospill_map->ssa_current_index;
                     const size_t operand_base =
                         (size_t)si * XTENSA_SSA_INSN_MAP_STRIDE +
                         XTENSA_SSA_INSN_OPERAND_OFFSET;
-                    const uint8_t ptr_src =
+                    const uint16_t scratch_off = (uint16_t)(
+                        64u + (uint32_t)xtensa_nospill_map->ssa_spill_count * 8u);
+                    const uint16_t ptr_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][0];
+                    const uint16_t val_spill =
+                        xtensa_nospill_map->ssa_insn_operand_spills[si][1];
+                    const uint8_t ptr_phys =
                         xtensa_nospill_map->ssa_insn_phys_maps[operand_base];
                     const uint8_t val_lo =
                         xtensa_nospill_map->ssa_insn_phys_maps[operand_base + 2u];
                     const uint8_t val_hi =
                         xtensa_nospill_map->ssa_insn_phys_maps[operand_base + 3u];
-                    const bool ptr_resident =
-                        xtensa_nospill_map->ssa_insn_operand_spills[si][0] ==
-                            ESPB_XTENSA_SSA_NO_SPILL && ptr_src < 16u;
-                    const bool val_resident =
-                        xtensa_nospill_map->ssa_insn_operand_spills[si][1] ==
-                            ESPB_XTENSA_SSA_NO_SPILL && val_lo < 16u;
-                    const bool value_uses_a10 =
-                        val_resident && (val_lo == 10u || val_hi == 10u);
-                    const bool ptr_in_value_dst =
-                        ptr_resident && (ptr_src == 12u || ptr_src == 13u);
-                    bool staged = true;
-                    if (ptr_in_value_dst) {
-                        emit_mov_n(&ctx, 15u, ptr_src);
-                        if (value_uses_a10) {
-                            staged = xtensa_ssa_emit_operand_to_reg(
-                                &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
-                            if (staged) emit_mov_n(&ctx, 10u, 15u);
+                    bool staged = scratch_off <= 1020u;
+                    if (staged) {
+                        if (ptr_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, 2u, 1u,
+                                (uint16_t)(64u + ptr_spill * 8u));
+                            emit_s32i(&ctx, 2u, 1u, scratch_off);
+                        } else if (ptr_phys < 16u) {
+                            emit_s32i(&ctx, ptr_phys, 1u, scratch_off);
                         } else {
-                            staged = xtensa_ssa_emit_operand_to_reg(
-                                &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
-                                xtensa_ssa_emit_operand_to_reg(
-                                &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
+                            staged = false;
                         }
-                    } else if (value_uses_a10) {
-                        staged = xtensa_ssa_emit_operand_to_reg(
-                            &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
-                        if (staged) staged = xtensa_ssa_emit_operand_to_reg(
-                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu);
-                    } else {
-                        staged = xtensa_ssa_emit_operand_to_reg(
-                            &ctx, xtensa_nospill_map, si, 0u, 10u, 0xFFu) &&
-                            xtensa_ssa_emit_operand_to_reg(
-                            &ctx, xtensa_nospill_map, si, 1u, 12u, 13u);
                     }
-                    ssa_atomic_operands = staged;
+                    if (staged) {
+                        if (val_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            const uint16_t val_off =
+                                (uint16_t)(64u + val_spill * 8u);
+                            emit_l32i(&ctx, 2u, 1u, val_off);
+                            emit_s32i(&ctx, 2u, 1u,
+                                      (uint16_t)(scratch_off + 4u));
+                            emit_l32i(&ctx, 2u, 1u,
+                                      (uint16_t)(val_off + 4u));
+                            emit_s32i(&ctx, 2u, 1u,
+                                      (uint16_t)(scratch_off + 8u));
+                        } else if (val_lo < 16u && val_hi < 16u) {
+                            emit_s32i(&ctx, val_lo, 1u,
+                                      (uint16_t)(scratch_off + 4u));
+                            emit_s32i(&ctx, val_hi, 1u,
+                                      (uint16_t)(scratch_off + 8u));
+                        } else {
+                            staged = false;
+                        }
+                    }
+                    if (staged && !ctx.error) {
+                        emit_l32i(&ctx, 10u, 1u, scratch_off);
+                        emit_l32i(&ctx, 12u, 1u,
+                                  (uint16_t)(scratch_off + 4u));
+                        emit_l32i(&ctx, 13u, 1u,
+                                  (uint16_t)(scratch_off + 8u));
+                        ssa_atomic_operands = !ctx.error;
+                    }
                 }
                 if (!ssa_atomic_operands) {
                     emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
