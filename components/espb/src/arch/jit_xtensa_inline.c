@@ -2681,26 +2681,9 @@ static void emit_align4_with_nops(XtensaJitContext* ctx) {
 
 /* Xtensa zero-overhead LOOP.  LOOP starts at 2 mod 4; LEND is
    encoded as (target - (loop_pc + 4)) in byte 2. */
-static void emit_align_loop_start(XtensaJitContext* ctx) {
-    const uint32_t rem = ctx->offset & 3u;
-    if (rem == 0u) {
-        emit_nop_n(ctx);
-    } else if (rem == 1u) {
-        emit_nop3(ctx);
-        emit_nop_n(ctx);
-    } else if (rem == 3u) {
-        emit_nop3(ctx);
-    }
-}
 
-static uint32_t emit_loop_placeholder(XtensaJitContext* ctx, uint8_t ar) {
-    if (ar > 15u) { ctx->error = true; return (uint32_t)ctx->offset; }
-    const uint32_t pos = (uint32_t)ctx->offset;
-    emit_u8(ctx, 0x76u);
-    emit_u8(ctx, (uint8_t)(0x80u | ar));
-    emit_u8(ctx, 0u);
-    return pos;
-}
+
+
 
 // JX a8 (absolute jump via register) (3-byte)
 static void emit_jx_a8(XtensaJitContext* ctx) {
@@ -3648,21 +3631,6 @@ typedef struct {
 } XtensaNoSpillCallSite;
 
 typedef struct {
-    uint16_t header_off;
-    uint16_t end_off;
-    uint16_t init_off;
-    uint16_t cmp_off;
-    uint16_t br_if_off;
-    uint16_t inc_off;
-    uint16_t backedge_off;
-    uint16_t exit_stub_off;
-    uint8_t counter_reg;
-    uint8_t bound_reg;
-    int8_t count_adjust;
-    uint8_t enabled;
-} XtensaNoSpillLoop;
-
-typedef struct {
     uint8_t phys_lo[64];
     uint8_t phys_hi[64];
     uint8_t livein_lo;
@@ -3675,6 +3643,7 @@ typedef struct {
     /* 1 while every decoded opcode's lowering is proven free of CALL8
        emission and free of a12-a15 writes outside the allocation plan. */
     uint8_t call8_free_lowering;
+    uint8_t decode_complete;
     uint8_t reserve_a8;
     XtensaNoSpillCallSite calls[32];
     uint16_t barrier_count;
@@ -3698,7 +3667,6 @@ typedef struct {
     uint64_t *ssa_barrier_masks;
     uint16_t ssa_barrier_mask_count;
     uint16_t ssa_barrier_mask_capacity;
-    XtensaNoSpillLoop loop;
     /*
      * Per-instruction SSA locations:
      * [0..63] vreg lo, [64..127] vreg hi,
@@ -5661,264 +5629,13 @@ static void xtensa_ssa_publish_call_result_spill(
     }
 }
 
-static void xtensa_try_detect_hardware_loop(const EspbFunctionBody* body,
-                                             uint16_t count,
-                                             const XtensaNoSpillInsn* insns,
-                                             const uint8_t* low_live_in,
-                                             const uint8_t* low_live_out,
-                                             const uint8_t* high_out,
-                                             XtensaNoSpillMap* out)
-{
-    if (!body || !body->code || !insns || !out ||
-        count < 8u || count > 64u || body->code_size > 256u)
-        return;
 
-    int16_t back_idx = -1;
-    uint8_t backedge_count = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (insns[i].decoded.branch_kind == 1u && insns[i].decoded.target_index >= 0 &&
-            insns[i].decoded.target_index < (int16_t)i) {
-            back_idx = (int16_t)i;
-            ++backedge_count;
-        }
-    }
-    if (backedge_count != 1u || back_idx < 0 || (uint16_t)(back_idx + 2) >= count)
-        return;
-
-    const uint16_t back = (uint16_t)back_idx;
-    const uint16_t header = (uint16_t)insns[back].decoded.target_index;
-    const uint16_t stub = (uint16_t)(back + 1u);
-    const uint16_t exit_idx = (uint16_t)(stub + 1u);
-    if (header >= back || insns[stub].decoded.branch_kind != 1u ||
-        insns[stub].decoded.target_index != (int16_t)exit_idx ||
-        insns[stub].target_offset != insns[exit_idx].offset)
-        return;
-
-    /*
-     * Hardware LOOP state is not preserved across C helpers/local CALLs.
-     * Keep counted-loop lowering on the normal branch path whenever the loop
-     * body crosses a helper or call boundary; otherwise the LOOP setup can
-     * misidentify a reused LDC.I32 as its counter initialization.
-     */
-    for (uint16_t i = header; i <= back; ++i) {
-        if (insns[i].call_index != 0xFFu || insns[i].barrier)
-            return;
-    }
-
-    int16_t exit_branch_idx = -1;
-    for (uint16_t i = (uint16_t)(header + 1u); i < back; ++i) {
-        if (insns[i].decoded.branch_kind == 2u && insns[i].decoded.target_index == (int16_t)stub) {
-            if (exit_branch_idx >= 0) return;
-            exit_branch_idx = (int16_t)i;
-        }
-    }
-    if (exit_branch_idx <= 0) return;
-
-    const uint16_t br = (uint16_t)exit_branch_idx;
-    const uint16_t cmp = (uint16_t)(br - 1u);
-    const uint16_t cmp_off = insns[cmp].offset;
-    const uint16_t br_off = insns[br].offset;
-    if (body->code[cmp_off] != 0xC0u || body->code[br_off] != 0x03u ||
-        br_off != (uint16_t)(cmp_off + 4u))
-        return;
-
-    const uint8_t cmp_rd = body->code[cmp_off + 1u];
-    const uint8_t cmp_r1 = body->code[cmp_off + 2u];
-    const uint8_t cmp_r2 = body->code[cmp_off + 3u];
-    if (cmp_rd >= 8u || body->code[br_off + 1u] != cmp_rd ||
-        ((low_live_out[br] | high_out[br]) & (uint8_t)(1u << cmp_rd)))
-        return;
-
-    for (uint16_t i = 0; i < count; ++i) {
-        if (insns[i].decoded.target_index == (int16_t)cmp ||
-            insns[i].decoded.target_index == (int16_t)br ||
-            (insns[i].decoded.target_index == (int16_t)stub && i != br))
-            return;
-    }
-
-    int16_t inc_idx = -1;
-    uint8_t counter_reg = 0xFFu;
-    for (uint16_t i = (uint16_t)(br + 1u); i < back; ++i) {
-        const uint16_t off = insns[i].offset;
-        if (body->code[off] != 0x40u) continue;
-        const uint8_t rd = body->code[off + 1u];
-        const uint8_t rs = body->code[off + 2u];
-        const int8_t imm = (int8_t)body->code[off + 3u];
-        if (rd == rs && imm == 1) {
-            if (inc_idx >= 0) return;
-            inc_idx = (int16_t)i;
-            counter_reg = rd;
-        }
-    }
-    if (inc_idx < 0 || counter_reg >= 8u) return;
-
-    uint8_t bound_reg;
-    if (cmp_r1 == counter_reg && cmp_r2 < 8u && cmp_r2 != counter_reg) {
-        bound_reg = cmp_r2;
-    } else if (cmp_r2 == counter_reg && cmp_r1 < 8u && cmp_r1 != counter_reg) {
-        bound_reg = cmp_r1;
-    } else {
-        return;
-    }
-
-    const uint8_t counter_bit = (uint8_t)(1u << counter_reg);
-    const uint8_t bound_bit = (uint8_t)(1u << bound_reg);
-    int16_t init_idx = -1;
-    int32_t start_value = 0;
-    for (uint16_t i = 0; i < header; ++i) {
-        if (insns[i].write_lo & counter_bit) {
-            const uint16_t off = insns[i].offset;
-            if (body->code[off] == 0x18u && body->code[off + 1u] == counter_reg) {
-                init_idx = (int16_t)i;
-                memcpy(&start_value, body->code + off + 2u, sizeof(start_value));
-            } else {
-                init_idx = -1;
-            }
-        }
-    }
-    if (init_idx < 0 || start_value < 1 || start_value > 128)
-        return;
-    for (uint16_t i = (uint16_t)(init_idx + 1); i < header; ++i) {
-        if ((insns[i].read_lo | insns[i].read_hi |
-             insns[i].write_lo | insns[i].write_hi) & counter_bit)
-            return;
-    }
-
-    for (uint16_t i = header; i <= back; ++i) {
-        if (insns[i].barrier || insns[i].call_index != 0xFFu) return;
-        if (insns[i].write_lo & counter_bit) {
-            if (i != (uint16_t)inc_idx) return;
-        }
-        if ((insns[i].read_lo & counter_bit) && i != cmp && i != (uint16_t)inc_idx)
-            return;
-        if (insns[i].read_hi & counter_bit) return;
-        if ((insns[i].write_hi & counter_bit) && i != (uint16_t)inc_idx)
-            return;
-        if (insns[i].decoded.branch_kind == 1u || insns[i].decoded.branch_kind == 2u) {
-            if (i != back && i != br) return;
-        }
-    }
-    if (low_live_in[exit_idx] & counter_bit) return;
-    for (uint16_t i = exit_idx; i < count; ++i) {
-        if (insns[i].read_hi & counter_bit) return;
-    }
-
-    int16_t guard_cmp_idx = -1;
-    int16_t guard_br_idx = -1;
-    for (uint16_t g = 0; g + 1u < (uint16_t)init_idx; ++g) {
-        const uint16_t off = insns[g].offset;
-        if (body->code[off] != 0xC2u || insns[g + 1u].decoded.branch_kind != 2u)
-            continue;
-        const uint8_t guard_rd = body->code[off + 1u];
-        const uint8_t guard_r1 = body->code[off + 2u];
-        const uint8_t guard_r2 = body->code[off + 3u];
-        const uint16_t guard_br_off = insns[g + 1u].offset;
-        if (guard_r1 != bound_reg || guard_r2 >= 8u ||
-            body->code[guard_br_off] != 0x03u ||
-            body->code[guard_br_off + 1u] != guard_rd ||
-            insns[g + 1u].decoded.target_index < 0 ||
-            insns[g + 1u].decoded.target_index >= (int16_t)header)
-            continue;
-
-        int32_t guard_constant = 0;
-        bool constant_loaded = false;
-        const uint8_t guard_const_bit = (uint8_t)(1u << guard_r2);
-        for (uint16_t k = 0; k < g; ++k) {
-            if (insns[k].write_lo & guard_const_bit) {
-                const uint16_t k_off = insns[k].offset;
-                if (body->code[k_off] == 0x18u && body->code[k_off + 1u] == guard_r2) {
-                    memcpy(&guard_constant, body->code + k_off + 2u, sizeof(guard_constant));
-                    constant_loaded = (guard_constant == start_value);
-                } else {
-                    constant_loaded = false;
-                }
-            }
-        }
-        if (constant_loaded) {
-            guard_cmp_idx = (int16_t)g;
-            guard_br_idx = (int16_t)(g + 1u);
-            break;
-        }
-    }
-    if (guard_cmp_idx < 0 || guard_br_idx < 0) return;
-    for (uint16_t i = (uint16_t)guard_cmp_idx; i <= back; ++i) {
-        if (insns[i].write_lo & bound_bit) return;
-    }
-
-    int16_t preheader_idx = -1;
-    uint8_t header_pred_count = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (insns[i].decoded.target_index == (int16_t)header) {
-            if (i == back) continue;
-            if (i < header && insns[i].decoded.branch_kind == 1u && i > (uint16_t)init_idx) {
-                preheader_idx = (int16_t)i;
-                ++header_pred_count;
-            } else {
-                return;
-            }
-        }
-    }
-    if (header_pred_count != 1u || preheader_idx < 0 ||
-        preheader_idx <= guard_br_idx)
-        return;
-
-    for (uint16_t i = 0; i < count; ++i) {
-        const int16_t target = insns[i].decoded.target_index;
-        if (target >= (int16_t)(guard_br_idx + 1) && target <= preheader_idx)
-            return;
-    }
-
-    /*
-     * The current hardware-LOOP rewrite replaces the explicit compare/branch
-     * and increment with LCOUNT updates. Keep it away from loops carrying
-     * 64-bit values until the Xtensa loop lowering has been validated against
-     * pair-valued live ranges and the scratch-register contract of I64 ops.
-     * Ordinary branch lowering remains available for these loops.
-     */
-    for (uint16_t i = header; i <= back; ++i) {
-        const EspbJitIRDecodedInsn *decoded = &insns[i].decoded;
-        for (uint8_t op = 0; op < decoded->operand_count; ++op) {
-            if (decoded->operand_width[op] == 64u) {
-                ESP_LOGI(TAG, "[XTENSA-HWLOOP-REJECT] I64 operand in loop header=%u insn=%u",
-                         (unsigned)header, (unsigned)i);
-                return;
-            }
-        }
-        for (uint8_t def = 0; def < decoded->result_count; ++def) {
-            if (decoded->result_width[def] == 64u) {
-                ESP_LOGI(TAG, "[XTENSA-HWLOOP-REJECT] I64 result in loop header=%u insn=%u",
-                         (unsigned)header, (unsigned)i);
-                return;
-            }
-        }
-    }
-
-    const int32_t count_adjust = 1 - start_value;
-    if (count_adjust < -128 || count_adjust > 127) return;
-    const uint16_t header_off = insns[header].offset;
-    const uint16_t end_off = insns[exit_idx].offset;
-    if (end_off <= header_off || (uint16_t)(end_off - header_off) > 64u)
-        return;
-
-    out->loop.header_off = header_off;
-    out->loop.end_off = end_off;
-    out->loop.init_off = insns[(uint16_t)init_idx].offset;
-    out->loop.cmp_off = cmp_off;
-    out->loop.br_if_off = br_off;
-    out->loop.inc_off = insns[(uint16_t)inc_idx].offset;
-    out->loop.backedge_off = insns[back].offset;
-    out->loop.exit_stub_off = insns[stub].offset;
-    out->loop.counter_reg = counter_reg;
-    out->loop.bound_reg = bound_reg;
-    out->loop.count_adjust = (int8_t)count_adjust;
-    out->loop.enabled = 1u;
-}
 
 /*
  * Bounded Xtensa SSA allocation path. It produces per-instruction physical
- * maps consumed directly by the native emitter; unsupported shapes retain
- * the conservative legacy fallback. Scratch is heap-backed and freed after
- * each function's compilation.
+ * maps consumed directly by the native emitter; unsupported shapes return
+ * to the generic Value[] compatibility JIT. Scratch is heap-backed and freed
+ * after each function's compilation.
  */
 typedef struct {
     EspbJitIRBuildWorkspace ws;
@@ -8265,17 +7982,6 @@ static bool xtensa_try_ssa_allocate_map(
             xtensa_try_ssa_allocate_per_insn_map(
                 func_idx, legacy, instruction_count, register_count, &ir,
                 scratch, legacy_map, &per_value_failure)) {
-            /*
-             * The old hardware LOOP rewrite is tied to bytecode-vreg entry
-             * mappings and skips several bytecodes. Per-instruction SSA maps
-             * deliberately change locations at every instruction, so keep
-             * the CFG's ordinary BR/BR_IF and counter operations on this path.
-             */
-            if (legacy_map->loop.enabled) {
-                ESP_LOGI(TAG, "[SSA-NATIVE] disable legacy hardware-loop rewrite for per-value map func=%u",
-                         (unsigned)func_idx);
-                legacy_map->loop.enabled = 0u;
-            }
             ESP_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
@@ -10163,19 +9869,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         out->fused_cmp_bits[cmp_off >> 3] |= (uint8_t)(1u << (cmp_off & 7u));
     }
 
-    xtensa_try_detect_hardware_loop(body, count, insns,
-                                    low_live_in, low_live_out, call_hi_live_out, out);
-    bool unsupported_backedge = false;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (!XNS_BIT_TEST(reachable, i)) continue;
-        const XtensaNoSpillInsn *in = &insns[i];
-        if ((in->decoded.branch_kind == 1u || in->decoded.branch_kind == 2u) &&
-            in->target_offset <= in->offset &&
-            (!out->loop.enabled || in->offset != out->loop.backedge_off)) {
-            unsupported_backedge = true;
-            break;
-        }
-    }
     /* Barriers round-trip only values read by the operation or live across it. */
     for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
         bool found = false;
@@ -10198,11 +9891,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     for (uint16_t i = 0; i < count; ++i) {
         if (!XNS_BIT_TEST(reachable, i) || insns[i].call_index == 0xFFu) continue;
         XtensaNoSpillCallSite* call = &out->calls[insns[i].call_index];
-        /*
-         * The SSA bridge replaces the legacy physical map after analysis.
-         * Call preservation is therefore deliberately conservative: do not
-         * elide synchronization based on legacy a3-a7 assignments.
-         */
+        /* The SSA bridge owns the physical map; keep call preservation conservative. */
         /* Arguments still need materializing in Value[]. Only live-through
            values in the call-preserved window can skip both save and reload. */
         call->save_lo = (uint8_t)(insns[i].read_lo |
@@ -10225,11 +9914,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
        live-in from a value defined inside the function; a second blanket gate
        here incorrectly forced small-register functions back to the legacy path. */
 
+    out->decode_complete = 1u;
+
     /*
      * SSA is the primary allocator for its supported bounded region. Try it
-     * immediately after semantic/liveness analysis, before legacy graph
-     * coloring can reject a function for bytecode-register pressure. The
-     * legacy allocator below remains a compatibility fallback only.
+     * immediately after semantic/liveness analysis. This is the only
+     * physical-register allocator; unsupported shapes use the generic JIT.
      */
     for (uint16_t ci = 0; ci < count; ++ci) {
         if (!XNS_BIT_TEST(reachable, ci)) continue;
@@ -10267,337 +9957,17 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 #endif
             return true;
         }
-        ESP_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; using legacy compatibility allocator",
+        ESP_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA allocator declined; use Value[] compatibility JIT",
                  (unsigned)func_idx);
     }
-    if (unsupported_backedge) {
-        ESP_LOGI(TAG, "[NO_SPILL-REJECT] Xtensa unrecognized loop backedge func=%u",
-                 (unsigned)func_idx);
-        XNS_RETURN_FALSE();
-    }
-
-    /* CFG interference is more accurate than one first-to-last interval per
-       vreg half: values in disjoint branches/regions can reuse the same GPR. */
-    uint16_t interference[16] = {0};
-    uint16_t present_mask = 0;
-    uint8_t crosses_call[16] = {0}, crosses_branch[16] = {0};
-    uint8_t interval_count = 0;
-#define XNS_ADD_CLIQUE(mv) do { \
-        const uint16_t _m = (uint16_t)(mv); \
-        for (uint8_t _a = 0; _a < 16u; ++_a) if (_m & (uint16_t)(1u << _a)) { \
-            present_mask |= (uint16_t)(1u << _a); \
-            for (uint8_t _b = (uint8_t)(_a + 1u); _b < 16u; ++_b) if (_m & (uint16_t)(1u << _b)) { \
-                interference[_a] |= (uint16_t)(1u << _b); \
-                interference[_b] |= (uint16_t)(1u << _a); \
-            } \
-        } \
-    } while (0)
-#define XNS_ADD_EDGE(av, bv) do { \
-        const uint8_t _a = (uint8_t)(av), _b = (uint8_t)(bv); \
-        if (_a != _b) { interference[_a] |= (uint16_t)(1u << _b); interference[_b] |= (uint16_t)(1u << _a); } \
-    } while (0)
-
-    uint16_t entry_live = 0;
-    for (uint8_t r = 0; r < 8u; ++r) {
-        const uint8_t bit = (uint8_t)(1u << r);
-        if (out->livein_lo & bit) entry_live |= (uint16_t)(1u << (r * 2u));
-        if (out->livein_hi & bit) entry_live |= (uint16_t)(1u << (r * 2u + 1u));
-    }
-    XNS_ADD_CLIQUE(entry_live);
-
-    uint8_t peak_pressure = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        if (!XNS_BIT_TEST(reachable, i)) continue;
-        uint16_t li = 0, lo = 0, defs = 0;
-        for (uint8_t r = 0; r < 8u; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (low_live_in[i] & bit) li |= (uint16_t)(1u << (r * 2u));
-            if (high_in[i] & bit) li |= (uint16_t)(1u << (r * 2u + 1u));
-            if (low_live_out[i] & bit) lo |= (uint16_t)(1u << (r * 2u));
-            if (call_hi_live_out[i] & bit) lo |= (uint16_t)(1u << (r * 2u + 1u));
-            if (insns[i].write_lo & bit) defs |= (uint16_t)(1u << (r * 2u));
-            if (insns[i].write_hi & bit) defs |= (uint16_t)(1u << (r * 2u + 1u));
-        }
-        XNS_ADD_CLIQUE(li);
-        XNS_ADD_CLIQUE(lo);
-        XNS_ADD_CLIQUE(defs);
-        /* Standard interference is def-vs-live-out. A source whose old value
-           dies at this instruction may share the destination register; native
-           ALU instructions consume their inputs before committing the result.
-           Values needed after the instruction are already protected by lo. */
-        for (uint8_t d = 0; d < 16u; ++d) if (defs & (uint16_t)(1u << d))
-            for (uint8_t v = 0; v < 16u; ++v) if (lo & (uint16_t)(1u << v)) XNS_ADD_EDGE(d, v);
-
-        const uint16_t pressure_sets[3] = {li, lo, (uint16_t)(defs | lo)};
-        for (uint8_t ps = 0; ps < 3u; ++ps) {
-            uint8_t pressure = 0;
-            for (uint8_t v = 0; v < 16u; ++v) if (pressure_sets[ps] & (uint16_t)(1u << v)) ++pressure;
-            if (pressure > peak_pressure) peak_pressure = pressure;
-        }
-        if (insns[i].call_index != 0xFFu || insns[i].barrier) {
-            for (uint8_t r = 0; r < 8u; ++r) {
-                const uint8_t bit = (uint8_t)(1u << r);
-                if ((low_live_out[i] & bit) && !(insns[i].write_lo & bit)) crosses_call[r * 2u] = 1u;
-                if ((call_hi_live_out[i] & bit) && !(insns[i].write_hi & bit)) crosses_call[r * 2u + 1u] = 1u;
-            }
-        }
-        if (insns[i].decoded.branch_kind != 0u)
-            for (uint8_t v = 0; v < 16u; ++v) if (li & (uint16_t)(1u << v)) crosses_branch[v] = 1u;
-    }
-    for (uint8_t v = 0; v < 16u; ++v) if (present_mask & (uint16_t)(1u << v)) ++interval_count;
-    if (interval_count == 0u) XNS_RETURN_FALSE();
-
-    bool reserve_a2_scratch = false, reserve_a8_scratch = false, reserve_a9_scratch = false;
-    for (uint16_t ci = 0; ci < count; ++ci) {
-        if (!XNS_BIT_TEST(reachable, ci)) continue;
-        const uint16_t off = insns[ci].offset;
-        const uint8_t op = body->code[off];
-        if (op == 0x18u || (op >= 0x20u && op <= 0x22u) ||
-            (op >= 0x28u && op <= 0x2Eu) ||
-            (op >= 0x40u && op <= 0x42u) ||
-            (op >= 0x47u && op <= 0x4Bu) ||
-            op == 0x50u || op == 0x51u || op == 0x58u ||
-            (op >= 0xBEu && op <= 0xBFu) || op == 0xD4u || op == 0xD5u ||
-            (op >= 0xC0u && op <= 0xD3u) || op == 0xD6u ||
-            (op >= 0xE0u && op <= 0xEBu) || op == 0xB1u || op == 0xB5u ||
-            op == 0xA6u || op == 0xA7u || op == 0xA8u || op == 0xA9u ||
-            op == 0xAAu || op == 0xABu || op == 0xACu || op == 0xADu ||
-            op == 0x1Cu) {
-            /* Value[] compatibility bridges materialize through a8/a9; spill stage-out uses a2. */
-            reserve_a2_scratch = true;
-            reserve_a8_scratch = true;
-            reserve_a9_scratch = true;
-        }
-        if (op == 0x30 || op == 0x31 || op == 0x50 || op == 0x51 || op == 0xBE || op == 0xBF)
-            reserve_a2_scratch = true;
-        if (op == 0x31) {
-            /* The SUB.I64 borrow sequence preserves both low operands in
-               a8/a9; a9 is covered by the rule below, a8 needs its own
-               reservation so the SSA allocator never assigns it. */
-            reserve_a8_scratch = true;
-        }
-        if (op == 0x2E || op == 0x31 || op == 0x3E || op == 0x50 ||
-            op == 0x51 || op == 0xCA || op == 0xCB)
-            reserve_a9_scratch = true;
-        if (op == 0x49 || op == 0x4A || op == 0x4B) {
-            /* Immediate bitwise lowering materializes its constant in a9. */
-            reserve_a9_scratch = true;
-        }
-        if (op >= 0xC0 && op <= 0xC9) {
-            /* Spilled compare operands are materialized in a2/a8. */
-            reserve_a2_scratch = true;
-            reserve_a8_scratch = true;
-        }
-        if (op == 0x42 && off + 3u < code_size) {
-            const int8_t imm8 = (int8_t)body->code[off + 3u];
-            /* The emitter uses a9 for every non-power-of-two constant except 0, 1 and -1.
-               Do not let the SSA allocator assign a9 in those cases. */
-            const bool fast_mul = (imm8 == 0 || imm8 == 1 || imm8 == -1 ||
-                                   (imm8 > 1 && (((uint8_t)imm8 & ((uint8_t)imm8 - 1u)) == 0u)));
-            if (!fast_mul) reserve_a9_scratch = true;
-        }
-    }
-    /* Barrier staging/save/reload emits through a2. It must never alias
-       a live SSA value, even when the guest opcode itself does not use a2. */
-    if (out->barrier_count != 0u) reserve_a2_scratch = true;
-
-    /* SELECT.I32/I64 uses a8 as an internal branch temporary even in leaf
-       functions. Reserve it independently of the call-aware ABI path. */
-    if (reserve_a8_scratch) out->reserve_a8 = 1u;
-
-    uint8_t phys_pool[13], alloc_count = 0, callee_saved_count = 0;
-    if (out->call_count != 0 || out->barrier_count != 0) {
-        out->reserve_a8 = 1u;
-        /* CALL8 rotates caller a8-a15 into callee a0-a7. The caller's
-           a2-a7 remain intact; a6 is reserved for the Value[] base. */
-        for (uint8_t p = 3; p <= 7; ++p) if (p != 6u) phys_pool[alloc_count++] = p;
-        if (!reserve_a2_scratch) phys_pool[alloc_count++] = 2;
-        callee_saved_count = alloc_count;
-        if (!reserve_a8_scratch) phys_pool[alloc_count++] = 8;
-        if (!reserve_a9_scratch) phys_pool[alloc_count++] = 9;
-        for (uint8_t p = 10; p <= 15; ++p) phys_pool[alloc_count++] = p;
-    } else {
-        /* Leaf code has already copied the incoming Value[] pointer to a6.
-           With no guest CALL sites, a3-a5 and a7 become ordinary caller-saved
-           temporaries. Barrier operations spill/reload live values around
-           helpers, so these registers are available between barriers too.
-           Keep a2 reserved for helper ABI/scratch and a6 for Value[]. */
-        for (uint8_t p = 3; p <= 7; ++p) {
-            if (p == 6u) continue;
-            phys_pool[alloc_count++] = p;
-        }
-        for (uint8_t p = 8; p <= 15; ++p) {
-            if (p == 8u && out->reserve_a8) continue;
-            if (p == 9u && reserve_a9_scratch) continue;
-            phys_pool[alloc_count++] = p;
-        }
-    }
-
-    /* DSATUR-style greedy coloring: constrained and highly connected values first. */
-    uint8_t assigned[16];
-    memset(assigned, 0xFF, sizeof(assigned));
-    uint16_t remaining = present_mask;
-    while (remaining != 0u) {
-        int best = -1;
-        uint8_t best_allowed = 0xFFu, best_sat = 0, best_degree = 0;
-        for (uint8_t v = 0; v < 16u; ++v) {
-            if (!(remaining & (uint16_t)(1u << v))) continue;
-            uint8_t allowed = alloc_count;
-            if (crosses_branch[v]) for (uint8_t p = 0; p < alloc_count; ++p)
-                if (phys_pool[p] == 8u) { --allowed; break; }
-            uint16_t colors = 0;
-            uint8_t degree = 0;
-            for (uint8_t n = 0; n < 16u; ++n) if (interference[v] & (uint16_t)(1u << n)) {
-                if (present_mask & (uint16_t)(1u << n)) ++degree;
-                if (assigned[n] != 0xFFu) colors |= (uint16_t)(1u << assigned[n]);
-            }
-            uint8_t sat = 0;
-            for (uint8_t p = 0; p < 16u; ++p) if (colors & (uint16_t)(1u << p)) ++sat;
-            if (best < 0 || allowed < best_allowed ||
-                (allowed == best_allowed && sat > best_sat) ||
-                (allowed == best_allowed && sat == best_sat && degree > best_degree)) {
-                best = (int)v; best_allowed = allowed; best_sat = sat; best_degree = degree;
-            }
-        }
-        if (best < 0) XNS_RETURN_FALSE();
-        const uint8_t v = (uint8_t)best;
-        uint8_t order[13], order_count = 0;
-        if (out->call_count != 0) {
-            const uint8_t pb = crosses_call[v] ? 0u : callee_saved_count;
-            const uint8_t pe = crosses_call[v] ? callee_saved_count : alloc_count;
-            for (uint8_t p = pb; p < pe; ++p) order[order_count++] = p;
-            const uint8_t fb = crosses_call[v] ? callee_saved_count : 0u;
-            const uint8_t fe = crosses_call[v] ? alloc_count : callee_saved_count;
-            for (uint8_t p = fb; p < fe; ++p) order[order_count++] = p;
-        } else for (uint8_t p = 0; p < alloc_count; ++p) order[order_count++] = p;
-
-        int chosen = -1;
-        for (uint8_t oi = 0; oi < order_count; ++oi) {
-            const uint8_t phys = phys_pool[order[oi]];
-            if (phys == 8u && crosses_branch[v]) continue;
-            bool conflict = false;
-            for (uint8_t n = 0; n < 16u; ++n)
-                if ((interference[v] & (uint16_t)(1u << n)) && assigned[n] == phys) { conflict = true; break; }
-            if (!conflict) { chosen = (int)order[oi]; break; }
-        }
-        if (chosen < 0) {
-            if (code_size > 300u)
-                ESP_LOGI(TAG, "[NO_SPILL-REJECT] graph-color bytes=%u calls=%u barriers=%u values=%u pool=%u vreg=%u high=%u degree=%u allowed=%u",
-                         (unsigned)code_size, (unsigned)out->call_count, (unsigned)out->barrier_count,
-                         (unsigned)interval_count, (unsigned)alloc_count, (unsigned)(v / 2u),
-                         (unsigned)(v & 1u), (unsigned)best_degree, (unsigned)best_allowed);
-            XNS_RETURN_FALSE();
-        }
-        const uint8_t phys = phys_pool[chosen];
-        assigned[v] = phys;
-        remaining &= (uint16_t)~(1u << v);
-        if (v & 1u) out->phys_hi[v / 2u] = phys;
-        else out->phys_lo[v / 2u] = phys;
-        out->used_phys_mask |= (uint16_t)(1u << phys);
-    }
-    out->max_pressure = peak_pressure;
-#undef XNS_ADD_EDGE
-#undef XNS_ADD_CLIQUE
-
-    /* Now that physical assignments are final, elide round-trips for
-       live-through values resident in call-preserved a3-a7. */
-    for (uint16_t i = 0; i < count; ++i) {
-        if (!XNS_BIT_TEST(reachable, i) || insns[i].call_index == 0xFFu) continue;
-        XtensaNoSpillCallSite* call = &out->calls[insns[i].call_index];
-        uint8_t preserved_lo = 0, preserved_hi = 0;
-        for (uint8_t r = 0; r < 8; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (out->phys_lo[r] >= 3u && out->phys_lo[r] <= 7u &&
-                (low_live_out[i] & bit) && !(insns[i].write_lo & bit)) preserved_lo |= bit;
-            if (out->phys_hi[r] >= 3u && out->phys_hi[r] <= 7u &&
-                (call_hi_live_out[i] & bit) && !(insns[i].write_hi & bit)) preserved_hi |= bit;
-        }
-        call->save_lo = (uint8_t)(insns[i].read_lo |
-            ((low_live_out[i] & (uint8_t)~insns[i].write_lo) & (uint8_t)~preserved_lo));
-        call->save_hi = (uint8_t)(insns[i].read_hi |
-            ((call_hi_live_out[i] & (uint8_t)~insns[i].write_hi) & (uint8_t)~preserved_hi));
-        call->reload_lo = (uint8_t)(low_live_out[i] & (uint8_t)~preserved_lo);
-        call->reload_hi = (uint8_t)(call_hi_live_out[i] & (uint8_t)~preserved_hi);
-    }
-
-    /*
-     * Barriers use the same call-preserved a3-a7 window as helper calls.
-     * Once SSA assignments are final, avoid round-tripping live-through
-     * halves that are already resident in that preserved window.
-     */
-    for (uint16_t bi = 0; bi < out->barrier_count; ++bi) {
-        uint16_t index = UINT16_MAX;
-        for (uint16_t i = 0; i < count; ++i) {
-            if (insns[i].offset == out->barrier_offsets[bi]) {
-                index = i;
-                break;
-            }
-        }
-        if (index == UINT16_MAX || !XNS_BIT_TEST(reachable, index))
-            XNS_RETURN_FALSE();
-        uint8_t preserved_lo = 0u, preserved_hi = 0u;
-        for (uint8_t r = 0; r < 8u; ++r) {
-            const uint8_t bit = (uint8_t)(1u << r);
-            if (out->phys_lo[r] >= 3u && out->phys_lo[r] <= 7u &&
-                (low_live_out[index] & bit) &&
-                !(insns[index].write_lo & bit))
-                preserved_lo |= bit;
-            if (out->phys_hi[r] >= 3u && out->phys_hi[r] <= 7u &&
-                (call_hi_live_out[index] & bit) &&
-                !(insns[index].write_hi & bit))
-                preserved_hi |= bit;
-        }
-        out->barrier_save_lo[bi] = (uint8_t)(
-            insns[index].read_lo |
-            ((low_live_out[index] & (uint8_t)~insns[index].write_lo) &
-             (uint8_t)~preserved_lo));
-        out->barrier_save_hi[bi] = (uint8_t)(
-            insns[index].read_hi |
-            ((call_hi_live_out[index] & (uint8_t)~insns[index].write_hi) &
-             (uint8_t)~preserved_hi));
-        out->barrier_reload_lo[bi] = (uint8_t)(
-            low_live_out[index] & (uint8_t)~preserved_lo);
-        out->barrier_reload_hi[bi] = (uint8_t)(
-            call_hi_live_out[index] & (uint8_t)~preserved_hi);
-    }
-
-    bool livein_phys[16] = {false};
-    /* Validate all physical registers used by live-ins, including the
-       call-preserved a3-a7 window. */
-    for (uint8_t r = 0; r < 64u && r <= max_reg; ++r) {
-        if (out->livein_lo & (uint8_t)(1u << r)) {
-            const uint8_t p = out->phys_lo[r];
-            if (p < 3 || p > 15 || livein_phys[p]) XNS_RETURN_FALSE();
-            livein_phys[p] = true;
-        }
-        if (out->livein_hi & (uint8_t)(1u << r)) {
-            const uint8_t p = out->phys_hi[r];
-            if (p < 3 || p > 15 || livein_phys[p]) XNS_RETURN_FALSE();
-            livein_phys[p] = true;
-        }
-        if ((out->high_clear_mask & (UINT64_C(1) << r)) && out->phys_hi[r] == 0xFF)
-            XNS_RETURN_FALSE();
-    }
-    for (uint8_t p = 3; p <= 15; ++p) if (out->used_phys_mask & (uint16_t)(1u << p)) ++out->phys_count;
-
+    JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA physical map unavailable; use Value[] compatibility JIT",
+             (unsigned)func_idx);
+    XNS_RETURN_FALSE();
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
 #undef XNS_VALID_REG
-    if (count > 128u || max_reg >= 64u) {
-        ESP_LOGI(TAG, "[SSA-GATE-REJECT] Xtensa func=%u reason=%s insns=%u max_reg=%u",
-                 (unsigned)func_idx, count > 128u ? "insn_limit" : "vreg_limit",
-                 (unsigned)count, (unsigned)max_reg);
-    }
-    heap_caps_free(scratch);
-#if ESPB_JIT_DEBUG
-    if (code_size > 300u) {
-        const bool heap_ok = heap_caps_check_integrity_all(true);
-        ESP_LOGI(TAG, "[NO_SPILL_HEAP] phase=after_scratch_free func_code=%u heap_ok=%u",
-                 (unsigned)code_size, (unsigned)heap_ok);
-    }
-#endif
-    return true;
 #undef XNS_RETURN_FALSE
+
 }
 
 /* True when this HOT body can expose the register-only internal entry.
@@ -10645,7 +10015,8 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     *out_count = 0;
     XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
     if (!map) return false;
-    if (!xtensa_try_build_nospill_map(instance, body, map) || map->call_count == 0) {
+    const bool ssa_ready = xtensa_try_build_nospill_map(instance, body, map);
+    if ((!ssa_ready && !map->decode_complete) || map->call_count == 0) {
         xtensa_free_nospill_map(map);
         return false;
     }
@@ -11276,7 +10647,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     XtensaBranchFixup* fixups = (XtensaBranchFixup*)heap_caps_malloc((code_size + 1) * sizeof(XtensaBranchFixup), MALLOC_CAP_8BIT);
     uint32_t fixup_count = 0;
-    uint32_t loop_fixup_pos = XTENSA_BC_UNSET;
     if (!fixups) {
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
@@ -12041,13 +11411,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
 #endif /* ESPB_JIT_DEBUG */
 
-        if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
-            last_off == xtensa_nospill_map->loop.header_off) {
-            emit_align_loop_start(&ctx);
-            bc_to_native[last_off] = (uint32_t)ctx.offset;
-            loop_fixup_pos = emit_loop_placeholder(
-                &ctx, xtensa_nospill_map->phys_lo[xtensa_nospill_map->loop.counter_reg]);
-        }
+        
 
         // (runtime trace disabled)
 
@@ -12448,11 +11812,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 memcpy(&off16, pc, sizeof(off16));
                 pc += sizeof(off16);
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
-                    (last_off == xtensa_nospill_map->loop.backedge_off ||
-                     last_off == xtensa_nospill_map->loop.exit_stub_off)) {
-                    break;
-                }
+                
 
                 // IMPORTANT: BR offset is relative to the start of the BR instruction (opcode byte),
                 // like in the interpreter and jit_riscv:
@@ -12649,22 +12009,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 memcpy(&imm32, pc, 4);
                 pc += 4;
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
-                    last_off == xtensa_nospill_map->loop.init_off) {
-                    const uint8_t counter = xtensa_nospill_map->loop.counter_reg;
-                    const uint8_t bound = xtensa_nospill_map->loop.bound_reg;
-                    if (rd != counter ||
-                        (int32_t)imm32 != (1 - (int32_t)xtensa_nospill_map->loop.count_adjust)) {
-                        ctx.error = true;
-                        break;
-                    }
-                    emit_addi(&ctx, xtensa_nospill_map->phys_lo[counter],
-                              xtensa_nospill_map->phys_lo[bound],
-                              xtensa_nospill_map->loop.count_adjust);
-                    if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << counter)))
-                        emit_movi_n(&ctx, xtensa_nospill_map->phys_hi[counter], 0);
-                    break;
-                }
+                
 
                 if (rd == 0) {
                     JIT_LOGW(TAG, "[wr0] bc_off=%u op=0x18 LDC.I32 imm32=%u", (unsigned)last_off, (unsigned)imm32);
@@ -17438,13 +16783,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t r1 = *pc++;
                 int8_t imm8 = *(int8_t*)pc; pc++;
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
-                    last_off == xtensa_nospill_map->loop.inc_off) {
-                    if (rd != xtensa_nospill_map->loop.counter_reg ||
-                        r1 != xtensa_nospill_map->loop.counter_reg || imm8 != 1)
-                        ctx.error = true;
-                    break;
-                }
+                
 
                 /*
                  * Mixed SSA location case: the exact input generation may be
@@ -18486,18 +17825,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t r1 = *pc++;
                 uint8_t r2 = *pc++;
 
-                if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled &&
-                    last_off == xtensa_nospill_map->loop.cmp_off) {
-                    const uint16_t br_off = xtensa_nospill_map->loop.br_if_off;
-                    if (pc + 4u > end || pc[0] != 0x03u || pc[1] != rd ||
-                        br_off != (uint16_t)(last_off + 4u)) {
-                        ctx.error = true;
-                        break;
-                    }
-                    pc += 4u;
-                    bc_to_native[br_off] = (uint32_t)ctx.offset;
-                    break;
-                }
+                
 
                 if (xtensa_nospill_fastpath && last_off < code_size &&
                     (xtensa_nospill_map->fused_cmp_bits[last_off >> 3] &
@@ -23075,23 +22403,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // Also record epilogue address in bc_to_native for target_bc == code_size
     bc_to_native[code_size] = epilogue_native;
 
-    if (xtensa_nospill_fastpath && xtensa_nospill_map->loop.enabled && !ctx.error) {
-        const uint32_t loop_end_native = bc_to_native[xtensa_nospill_map->loop.end_off];
-        if (loop_fixup_pos == XTENSA_BC_UNSET || loop_end_native == XTENSA_BC_UNSET) {
-            ESP_LOGE(TAG, "[XTENSA-HWLOOP] unresolved LEND mapping func=%u end_bc=%u",
-                     (unsigned)func_idx, (unsigned)xtensa_nospill_map->loop.end_off);
-            ctx.error = true;
-        } else {
-            const int32_t delta = (int32_t)loop_end_native - (int32_t)(loop_fixup_pos + 4u);
-            if (delta < 0 || delta > 255) {
-                ESP_LOGE(TAG, "[XTENSA-HWLOOP] LEND out of range func=%u delta=%d",
-                         (unsigned)func_idx, (int)delta);
-                ctx.error = true;
-            } else {
-                xtensa_patch_byte_at(&ctx, loop_fixup_pos + 2u, (uint8_t)delta);
-            }
-        }
-    }
+    
 
     // Patch forward branch fixups
     emit_flush_words(&ctx);
