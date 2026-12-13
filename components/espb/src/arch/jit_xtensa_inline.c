@@ -8529,7 +8529,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                            (unsigned)func_idx, (unsigned)local_func_idx,
                            (unsigned)args, (unsigned)sig->num_returns,
                            (unsigned)num_regs);
-                if (args > 3u || args > num_regs || sig->num_returns > 1u ||
+                if (args > 5u || args > num_regs || sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types))
                     XNS_RETURN_FALSE();
