@@ -2166,6 +2166,14 @@ static __attribute__((noinline)) void xtensa_ssa_emit_value_store_hi_raw(
     emit_s32i(ctx, src, 6u, (uint16_t)(vreg * 8u + 4u));
 }
 
+static __attribute__((noinline)) void xtensa_ssa_emit_value_store_i32(
+    XtensaJitContext *ctx, uint8_t vreg, uint8_t src, uint8_t zero_src)
+{
+    emit_s32i(ctx, src, 6u, (uint16_t)(vreg * 8u));
+    emit_movi_n(ctx, zero_src, 0u);
+    emit_s32i(ctx, zero_src, 6u, (uint16_t)(vreg * 8u + 4u));
+}
+
 // S8I aT, aS, off (store byte)
 // Verified by objdump:
 //   s8i a8,a1,16 => 104182 (82 41 10)
@@ -13355,9 +13363,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 6, 1, 36);
 
                 // store result (a10) to rd.lo and clear rd.hi
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
                 break;
             }
@@ -13382,9 +13388,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
                 break;
             }
@@ -13445,9 +13449,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 6, 1, 36);
 
                 // store result to v_regs[rd] low32 and clear high32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
@@ -14614,9 +14616,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // F32 occupies the low 32 bits of Value; clear the high half
                 // for both signed and unsigned integer-to-float conversions.
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
@@ -15009,9 +15009,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, 8u, 1u,
                                   (uint16_t)(64 + cv_slot * 8 + 4u));
                     }
-                    xtensa_ssa_emit_value_store_raw(&ctx, rd, 2u);
-                    emit_movi_n(&ctx, 8u, 0);
-                    xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
+                    xtensa_ssa_emit_value_store_i32(&ctx, rd, 2u, 8u);
                     emit_flush_words(&ctx);
                     patch_bcc_reg_at(&ctx, z_br,
                                      (int32_t)store_pos);
@@ -15058,9 +15056,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 6, 1, 36);
 
                 // store result to v_regs[rd] low32 and clear high32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
 
                 // restore v_regs pointer
@@ -18937,9 +18933,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 emit_call_helper(&ctx, &litpool, helper);
 
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
                 break;
             }
@@ -19174,9 +19168,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 emit_call_helper(&ctx, &litpool, helper);
 
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 10, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
                 break;
             }
@@ -20231,10 +20223,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // In practice: take low32 and clear high32 for cleanliness.
 
                 emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8)); // low32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-
-                emit_movi_n(&ctx, 9, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 8u, 9u);
                 break;
             }
 
@@ -21310,9 +21299,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, helper);
 
                 // Store result (old value in a10) to v_regs[rd].i32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 8, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);  // Clear high word
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 8u);  // Clear high word
                 xtensa_ssa_value_mirror_written = true;
 
                 // Restore v_regs
@@ -21348,9 +21335,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_s32i(&ctx, 8, 6, (uint16_t)(rexp * 8 + 4));
                 // Load the old/current value from stack to store in rd.
                 emit_l32i(&ctx, 8, 1, 0);
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-                emit_movi_n(&ctx, 8, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 8u, 8u);
                 break;
             }
 
@@ -21365,9 +21350,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_load_4);
 
                 // Store result to v_regs[rd].i32
-                xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
-                emit_movi_n(&ctx, 8, 0);
-                xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
+                xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 8u);
                 xtensa_ssa_value_mirror_written = true;
                 break;
             }
