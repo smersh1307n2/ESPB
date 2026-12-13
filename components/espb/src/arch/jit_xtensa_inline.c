@@ -11512,20 +11512,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         ctx.current_bc_off = last_off;
         if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
             bc_to_native[last_off] = (uint32_t)ctx.offset;
-            /* TEMP diagnostic: per-bc emit trace for the crashing 334-byte module. */
-            if (body->code_size == 334u) {
-                JIT_LOGI(TAG, "[EMIT-BC] bc=%u op=0x%02X start=%u b=%02x %02x %02x %02x",
-                         (unsigned)last_off, (unsigned)op, (unsigned)ctx.offset,
-                         (last_off + 0u < body->code_size) ? body->code[last_off + 0u] : 0u,
-                         (last_off + 1u < body->code_size) ? body->code[last_off + 1u] : 0u,
-                         (last_off + 2u < body->code_size) ? body->code[last_off + 2u] : 0u,
-                         (last_off + 3u < body->code_size) ? body->code[last_off + 3u] : 0u);
-            }
-            // Debug: log bc offset mapping (only around problem area)
-            if (last_off >= 320 && last_off <= 350) {
-                JIT_LOGI(TAG, "[bc_map_debug] bc=%u -> native=%u (op=0x%02X)",
-                         (unsigned)last_off, (unsigned)ctx.offset, (unsigned)op);
-            }
         }
         /* TEMP DIAGNOSTIC: dump the raw bytecode stream for the crashing
            0xFC mem.fill region so the SSA operand map can be compared
@@ -21830,27 +21816,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         
         uint32_t after_j = j_pos + 3u;
         int32_t delta = (int32_t)tgt_native - (int32_t)after_j;
-        JIT_LOGI(TAG, "[FIXUP] j_pos=%u tgt_bc=%u tgt_native=%u delta=%d",
-                 (unsigned)j_pos, (unsigned)tgt_bc, (unsigned)tgt_native, (int)delta);
         patch_j_at(&ctx, j_pos, delta);
     }
     // Ensure any buffered bytes are committed to memory
     emit_flush_words(&ctx);
-
-    /* TEMP diagnostic: bc_to_native map and raw code words for crash triage. */
-    JIT_LOGI(TAG, "[BCTONATIVE] begin func=%u code_size=%u", (unsigned)func_idx, (unsigned)code_size);
-    for (uint32_t bc = 0; bc <= code_size; ++bc) {
-        if (bc_to_native[bc] != XTENSA_BC_UNSET)
-            JIT_LOGI(TAG, "[BCTONATIVE] bc=%u native=%u", (unsigned)bc, (unsigned)bc_to_native[bc]);
-    }
-    for (uint32_t w = 0; w + 3 < ctx.offset + 3u; w += 16) {
-        uint32_t a = 0, b = 0, c = 0, d = 0;
-        if (w + 3 < ctx.offset) a = ((const uint32_t*)(const void*)ctx.buffer)[w >> 2];
-        if (w + 7 < ctx.offset) b = ((const uint32_t*)(const void*)ctx.buffer)[(w + 4) >> 2];
-        if (w + 11 < ctx.offset) c = ((const uint32_t*)(const void*)ctx.buffer)[(w + 8) >> 2];
-        if (w + 15 < ctx.offset) d = ((const uint32_t*)(const void*)ctx.buffer)[(w + 12) >> 2];
-        JIT_LOGI(TAG, "[CODEWORD] off=%u: %08X %08X %08X %08X", (unsigned)w, a, b, c, d);
-    }
 
 #if ESPB_JIT_DEBUG_OPTOCODES
     // Debug (BR_TABLE): dump bc_to_native mapping for selected targets
