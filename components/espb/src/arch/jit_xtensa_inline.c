@@ -10274,10 +10274,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
     }
-    if (xtensa_nospill_candidate && !xtensa_nospill_wide_map_safe) {
-        ESP_LOGI(TAG, "[NO_SPILL-REJECT] wide mixed map func=%u max_reg=%u: no full per-value map",
-                 (unsigned)func_idx, (unsigned)body->header.max_reg_used);
-    }
     if (xtensa_nospill_fastpath) {
         ESP_LOGI(TAG, "[JIT-OPT] Xtensa NO_SPILL enabled func=%u max_reg=%u phys=%u pressure=%u livein_lo=0x%02x livein_hi=0x%02x",
                  (unsigned)func_idx, (unsigned)body->header.max_reg_used,
