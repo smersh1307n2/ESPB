@@ -291,7 +291,7 @@ extern "C" bool espb_jit_bench_run(void)
             continue;
         }
 
-        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u native_cpi=%u interpreter_cpi=%u jit_cpi=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\n",
+        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\\n",
                test.name, (unsigned long long)native_result,
                (unsigned)native_cycles, (unsigned)interpreter_cycles, (unsigned)jit_cycles,
                (unsigned long long)interpreter_load_us,
