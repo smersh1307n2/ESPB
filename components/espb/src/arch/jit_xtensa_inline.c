@@ -17065,7 +17065,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_ssa_emit_imm32_spill(
                         &ctx, xtensa_nospill_map, op, rd, r1, imm8))
-                    break;                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
+                    break;
+
+                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && ps < 16u) {
@@ -17113,7 +17115,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_ssa_emit_imm32_spill(
                         &ctx, xtensa_nospill_map, op, rd, r1, imm8))
-                    break;                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
+                    break;
+
+                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && ps < 16u) {
@@ -17161,7 +17165,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (xtensa_ssa_emit_imm32_spill(
                         &ctx, xtensa_nospill_map, op, rd, r1, imm8))
-                    break;                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
+                    break;
+
+                if (xtensa_nospill_fastpath && xtensa_nospill_reg_valid(xtensa_nospill_map, rd) && xtensa_nospill_reg_valid(xtensa_nospill_map, r1)) {
                     const uint8_t pd = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd);
                     const uint8_t ps = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && ps < 16u) {
