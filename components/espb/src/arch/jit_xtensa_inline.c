@@ -9276,24 +9276,39 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x86: /* LOAD.F32 */
             case 0x87: /* LOAD.F64 */
             case 0x88: /* LOAD.PTR */
-                if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; pc += 2;
+                if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                rd = *pc++;
+                r1 = *pc++;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_width[0] = 32u;
+                in->decoded.operand_count = 1u;
+                int16_t load_off;
+                memcpy(&load_off, pc, sizeof(load_off));
+                pc += sizeof(load_off);
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                if (rd < 8) {
+                    in->write_lo |= (uint8_t)(1u << rd);
+                    in->write_hi |= (uint8_t)(1u << rd);
+                    if (op != 0x85u && op != 0x87u)
+                        in->i32_write |= (uint8_t)(1u << rd);
+                }
                 /*
-                 * Loads define their destination like any other opcode. The
-                 * inline lowerings write Value[] directly, so the generic
-                 * tail needs an explicit result record to commit the new
-                 * generation to its SSA spill slot or physical register;
-                 * without it consumers read the previous generation that is
-                 * still resident there (atomics i64 returned a stale alloca
-                 * pointer through exactly this gap).
+                 * Loads publish their Value[] mirror and the common tail
+                 * commits that definition to its exact SSA location. The
+                 * inline byte/word paths are safe without a barrier because
+                 * XTENSA_VALUE_LOAD resolves the reaching SSA generation.
+                 * Only the unaligned I32/I64/F32/F64 fallbacks call helpers;
+                 * retain the barrier for those paths to protect live GPRs.
                  */
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] =
                     (op == 0x85u || op == 0x87u) ? 64u : 32u;
                 in->decoded.result_count = 1u;
-                in->barrier = 1;
+                if ((load_off & 3) != 0 &&
+                    (op == 0x84u || op == 0x85u ||
+                     op == 0x86u || op == 0x87u))
+                    in->barrier = 1;
                 break;
             case 0x8F: /* ALLOCA: Rd = helper(Value[] size, align) -> 32-bit pointer */
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
