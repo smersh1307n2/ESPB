@@ -4883,6 +4883,25 @@ static __attribute__((noinline)) void xtensa_ssa_emit_spill_value(
     xtensa_ssa_emit_value_store_hi_raw(ctx, vreg, 2u);
 }
 
+/*
+ * Store an SSA physical value into its Value[] compatibility home. The
+ * direct S32I form avoids routing already-resident values through a2 and is
+ * shared by the generic spill bridge and exact-operand bridge.
+ */
+static __attribute__((noinline)) void xtensa_ssa_emit_phys_value_to_value(
+    XtensaJitContext *ctx, uint8_t reg, uint8_t phys_lo, uint8_t phys_hi,
+    bool write_lo, bool write_hi, bool clear_hi)
+{
+    if (write_lo && phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
+        emit_s32i(ctx, phys_lo, 6u, (uint16_t)(reg * 8u));
+    if (clear_hi) {
+        emit_movi_n(ctx, 2u, 0u);
+        emit_s32i(ctx, 2u, 6u, (uint16_t)(reg * 8u + 4u));
+    } else if (write_hi && phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+        emit_s32i(ctx, phys_hi, 6u, (uint16_t)(reg * 8u + 4u));
+    }
+}
+
 static void xtensa_ssa_spill_stage_in(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
@@ -4905,10 +4924,9 @@ static void xtensa_ssa_spill_stage_in(
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             xtensa_ssa_emit_spill_value(ctx, r, slot, 64u);
         } else {
-            if ((reads_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
-            if ((reads_hi & bit) && map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, map->phys_hi[r], 6u, (uint16_t)(r * 8u + 4u));
+            xtensa_ssa_emit_phys_value_to_value(
+                ctx, r, map->phys_lo[r], map->phys_hi[r],
+                (reads_lo & bit) != 0u, (reads_hi & bit) != 0u, false);
         }
     }
     const uint8_t *insn_map =
@@ -4931,11 +4949,9 @@ static void xtensa_ssa_spill_stage_in(
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             xtensa_ssa_emit_spill_value(ctx, r, slot, 64u);
         } else {
-            if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            if (map->ssa_insn_operand_widths[index][oi] == 64u &&
-                phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
-                emit_s32i(ctx, phys_hi, 6u, (uint16_t)(r * 8u + 4u));
+            xtensa_ssa_emit_phys_value_to_value(
+                ctx, r, phys_lo, phys_hi, true,
+                map->ssa_insn_operand_widths[index][oi] == 64u, false);
         }
     }
 }
@@ -5043,25 +5059,12 @@ static void xtensa_ssa_operand_stage_in(
         xtensa_ssa_emit_spill_value(ctx, reg, slot, width);
         return;
     }
-    if (phys_lo < 16u) {
-        if (phys_lo != 2u) emit_mov_n(ctx, 2u, phys_lo);
-    } else {
+    if (phys_lo >= 16u || (width == 64u && phys_hi >= 16u)) {
         ctx->error = true;
         return;
     }
-    xtensa_ssa_emit_value_store_raw(ctx, reg, 2u);
-
-    if (width == 64u) {
-        if (phys_hi < 16u) {
-            if (phys_hi != 2u) emit_mov_n(ctx, 2u, phys_hi);
-        } else {
-            ctx->error = true;
-            return;
-        }
-    } else {
-        emit_movi_n(ctx, 2u, 0u);
-    }
-    xtensa_ssa_emit_value_store_hi_raw(ctx, reg, 2u);
+    xtensa_ssa_emit_phys_value_to_value(
+        ctx, reg, phys_lo, phys_hi, true, width == 64u, width != 64u);
 }
 
 /*
