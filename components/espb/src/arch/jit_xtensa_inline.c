@@ -5816,13 +5816,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (!branch && !call_or_barrier) continue;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             /*
-             * The interval's first point is its first USE, not its
-             * definition. A value defined before this barrier can have its
-             * first use only after the barrier and still must survive it.
-             * Determine whether the SSA definition reaches this instruction
-             * through the CFG, then use the last-use point to decide whether
-             * it remains live afterwards. This applies to both CALL clobbers
-             * and branch scratch registers.
+             * The interval starts at the SSA definition. Use CFG dominance
+             * to ensure that definition reaches this instruction, then use
+             * the last-use point to determine whether the value remains live
+             * after this CALL or branch-scratch boundary.
              */
             const EspbJitIRValue *value = &ir->values[v];
             bool defined_before = false;

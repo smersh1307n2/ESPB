@@ -746,14 +746,15 @@ static inline bool espb_xtensa_ssa_build_pool(
     if (is_preserved) preserved |= UINT32_C(1) << r_; \
 } while (0)
     if (has_calls) {
-        /* CALL8 preserves the caller's a0-a7 window. Therefore a2-a7
-           are all preserved across helpers; a2 is excluded when branch
-           lowering may need it as an unmapped-condition scratch. */
-        ESPB_XTENSA_POOL_ADD(3, true);
+        /*
+         * CALL8 rotates the window so caller a2/a3 become callee a10/a11;
+         * both are caller-clobbered. Caller a4-a7 become callee a12-a15,
+         * which are callee-saved. a6 is pinned as the Value[] base, leaving
+         * only a4, a5 and a7 as allocatable call-preserved registers.
+         */
         ESPB_XTENSA_POOL_ADD(4, true);
         ESPB_XTENSA_POOL_ADD(5, true);
         ESPB_XTENSA_POOL_ADD(7, true);
-        if (!reserve_a2) ESPB_XTENSA_POOL_ADD(2, true);
         if (!reserve_a8) ESPB_XTENSA_POOL_ADD(8, false);
         if (!reserve_a9) ESPB_XTENSA_POOL_ADD(9, false);
         for (uint8_t r = 10; r <= 15; ++r) {
