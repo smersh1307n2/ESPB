@@ -168,12 +168,4 @@ jobs:
       actions: read
       contents: read
 
-  root-firmware-build:
-    needs: publish
-    uses: ./.github/workflows/espb-root-idf-build.yml
-    with:
-      source_ref: ESPB_WORK
-    permissions:
-      contents: read
-
 # Re-run LLVM_ESPB translation against the current ESPB_WORK sources.
