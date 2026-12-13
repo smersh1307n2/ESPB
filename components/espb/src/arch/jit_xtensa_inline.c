@@ -7865,11 +7865,11 @@ static bool xtensa_try_ssa_allocate_map(
          * Local and imported scalar CALLs share the per-instruction Value[]
          * boundary bridge. The bytecode analyzer validates each signature
          * (at most three scalar arguments and one scalar result) and records
-         * exact I32/I64 widths. The bridge metadata is bounded to 256
+         * exact I32/I64 widths. The bridge metadata is bounded to 512
          * instruction entries; call sites have their own bounded table.
          */
         const bool per_value_barriers_supported =
-            legacy_map->barrier_count <= 256u;
+            legacy_map->barrier_count <= 512u;
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
@@ -9360,7 +9360,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             in->target_offset = (uint16_t)target;
         }
         if (in->barrier) {
-            if (out->barrier_count >= 256) XNS_RETURN_FALSE();
+            if (out->barrier_count >= 512) XNS_RETURN_FALSE();
             out->barrier_offsets[out->barrier_count++] = in->offset;
         }
     }
@@ -9889,7 +9889,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     XtensaLiteralPool litpool = {0};
 
-    /* The map contains 256-entry barrier tables and a 256-byte bitmap.
+    /* The map contains 512-entry barrier tables and a 512-byte bitmap.
        Keep it off the ESP32 task stack (the JIT compiler is stack-intensive). */
     XtensaNoSpillMap* xtensa_nospill_map =
         (XtensaNoSpillMap*)heap_caps_calloc(1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
