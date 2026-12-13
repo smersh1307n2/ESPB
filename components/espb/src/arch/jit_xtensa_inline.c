@@ -9250,7 +9250,8 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x76: /* STORE.I64 */
             case 0x79: /* STORE.F64 */
             case 0x7A: /* STORE.PTR */
-                if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
+                    !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 r1 = *pc++;
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_width[0] =
@@ -9260,12 +9261,23 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_width[1] = 32u; /* address/base pointer */
                 in->decoded.operand_count = 2u;
-                pc += 2;
+                int16_t store_off;
+                memcpy(&store_off, pc, sizeof(store_off));
+                pc += sizeof(store_off);
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
                 if ((op == 0x76u || op == 0x79u) && r1 < 8)
                     in->read_hi |= (uint8_t)(1u << r1);
-                in->barrier = 1;
+                /*
+                 * Byte/halfword stores and STORE.PTR are entirely inline.
+                 * The I32/I64/F32/F64 handlers also have inline aligned
+                 * sequences; only their unaligned memcpy fallbacks call
+                 * helpers and therefore need the full barrier save/restore.
+                 */
+                if ((store_off & 3) != 0 &&
+                    (op == 0x74u || op == 0x76u ||
+                     op == 0x78u || op == 0x79u))
+                    in->barrier = 1;
                 break;
             case 0x80: /* LOAD.I8S */
             case 0x81: /* LOAD.I8U */
