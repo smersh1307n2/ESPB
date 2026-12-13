@@ -8305,13 +8305,12 @@ static bool xtensa_try_ssa_allocate_map(
     if (ready) reject_stage = 3u;
 
     /*
-     * Per-value SSA maps may cross only a bounded set of audited barriers in
-     * one straight-line block: literal materialization, scalar memory/ALLOCA,
-     * alias-safe CMP.EQ.I32, and SELECT.PTR. The IR marks helper operations as
-     * call-clobber points so live values are spilled/reloaded around them.
-     * The per-value bridge now carries 64-bit vreg masks and uses the current
-     * instruction's SSA spill/physical map. Keep admission to one block, no
-     * local CALLs, and at most 32 audited barriers until CFG/call joins are proven.
+     * Per-value SSA lowering is CFG-aware: it uses dominators, PHI-family
+     * coalescing and block liveness, and supports local/imported scalar calls.
+     * Helper barriers are explicit clobber points; live values are preserved
+     * through the per-instruction spill/physical map. Admission is bounded by
+     * the decoder/IR limits and the audited barrier budget below, not by a
+     * single-block or call-free restriction.
      */
     if (ready) {
         /*
