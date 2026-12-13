@@ -11928,15 +11928,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
         if (xtensa_nospill_fastpath && xtensa_nospill_map->ssa_current_spill) {
             /*
-             * Spill bridges synchronize through Value[]. The legacy vcache
-             * must not retain dirty or stale copies across that boundary:
-             * flush it before importing the current SSA locations.
-             */
-            /*
-             * Instructions the exact-operand bridge executes fully in
-             * registers read every operand from its spill slot or physical
-             * register; no consumer sees the skipped Value[] publish, so
-             * only the vcache flush is needed for them.
+             * Spill bridges use Value[] as their compatibility handoff.
+             * The separate vreg cache has been retired; materialize Value[]
+             * only when the opcode is not handled by the native spill path.
              */
             if (!xtensa_ssa_native_spill_exec)
                 xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
@@ -12340,8 +12334,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
                 uint32_t target_bc = (uint32_t)target_bc_signed;
-                // Prefer a whole-function NO_SPILL mapping; otherwise use the
-                // existing block-local vreg cache and memory-backed fallback.
+                // Prefer a whole-function SSA mapping; otherwise use the
+                // direct Value[] compatibility fallback.
                 uint8_t branch_reg = 8u;
                 if (xtensa_nospill_fastpath) {
                     /*
@@ -12692,8 +12686,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd < 16u && ldc_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         /*
                          * L32R writes directly to the assigned destination GPR.
-                         * Do not route large literals through the legacy a8/vcache
-                         * path: that path is not coherent with per-value SSA maps.
+                         * Do not route large literals through the legacy a8/Value[]
+                         * compatibility path: it is not coherent with per-value SSA maps.
                          * The exact SSA result location is authoritative even when
                          * an unrelated live value is spilled at this instruction;
                          * gating on the whole-instruction spill state here desyncs
