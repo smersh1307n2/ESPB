@@ -13,6 +13,13 @@ on:
       - ".github/workflows/espb-jit-bench.yml"
       - "components/espb/**"
       - "projects/llvm_espb/**"
+  workflow_run:
+    workflows:
+      - Translate opcode groups with LLVM_ESPB
+    types:
+      - completed
+    branches:
+      - ESPB_WORK
   workflow_dispatch:
 
 permissions:
@@ -33,7 +40,7 @@ jobs:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           submodules: recursive
           fetch-depth: 0
 
