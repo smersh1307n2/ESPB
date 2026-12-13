@@ -18132,10 +18132,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_movi_n(&ctx, 9, 1);       // a9 = 1 (assume non-zero)
                 // Now need to check if original byte was 0
                 // Reload byte and check
-                emit_l8ui(&ctx, 7, 8, 0);      // a7 = original byte
-                // MOVNEZ: if (a7 != 0) a9 = a9 (stays 1), else need to set to 0
-                // Actually use MOVEQZ: if (a7 == 0) a9 = a10 (which is 0)
-                emit_moveqz(&ctx, 9, 10, 7);   // if (a7 == 0) a9 = a10 (0)
+                emit_l8ui(&ctx, 2, 8, 0);      // a2 = original byte (reserved scratch)
+                // MOVEQZ: if original byte is zero, publish zero; otherwise keep one.
+                emit_moveqz(&ctx, 9, 10, 2);
 
                 // Store result to v_regs[rd].i32
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 9u);
@@ -20847,11 +20846,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (off16 >= -128 && off16 <= 127) {
                         emit_addi(&ctx, 8, 8, (int8_t)off16);
                     } else {
-                        // Preserve the base and keep ADD.N operands in a8-a15.
-                        emit_mov_n(&ctx, 7, 8);  // a7 = base address
+                        // a9 is reserved from SSA allocation and safely holds the base.
+                        emit_mov_n(&ctx, 9, 8);
                         emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8); // offset -> a10
-                        emit_mov_n(&ctx, 8, 7);  // base -> a8
+                        emit_mov_n(&ctx, 10, 8);
+                        emit_mov_n(&ctx, 8, 9);
                         emit_add_n(&ctx, 8, 8, 10);
                     }
                 }
