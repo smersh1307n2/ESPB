@@ -1842,13 +1842,15 @@ namespace ESPB_Runtime
             // ��� ������ ������ ��� ������ � allocationResult ����� ���������.
             // if (EnableRegisterPatching && be != null) { be.ApplyRegisterMap(registerManager.GetRemappedReg); }
 
-            // Safety: the function header must describe the bytecode that was
-            // actually emitted, including remapped/temporary registers. Register
-            // allocation metadata is only a lower bound: late lowering and
-            // bytecode rewrites can still introduce a higher register operand.
-            // Scan in both modes; ScanMaxRegisterOperand decodes instruction
-            // boundaries and never treats immediate bytes as register operands.
-            byte maxRegInBytecode = ScanMaxRegisterOperand(output);
+            // Peephole cleanup can rewrite register operands. Scan the exact
+            // bytecode that will be serialized, not the pre-cleanup buffer.
+            byte[] finalBytecode = CleanupBytecodeSafe(
+                output, func.Name, codeRelocations, 0);
+
+            // The function header must cover every register in the final stream.
+            // Decode instruction boundaries so immediate bytes are never mistaken
+            // for register operands.
+            byte maxRegInBytecode = ScanMaxRegisterOperand(finalBytecode);
             if (maxRegInBytecode > maxRegUsed)
             {
                 _logger.WriteLine($"    [BYTECODE-SCAN] max_reg_used adjusted: allocation={maxRegUsed} -> bytecode={maxRegInBytecode}");
@@ -1898,7 +1900,7 @@ namespace ESPB_Runtime
                 Reserved = 0,
                 
                 // Bytecode
-                Instructions = CleanupBytecodeSafe(output, func.Name, codeRelocations, 0)
+                Instructions = finalBytecode
             };
         }
         
@@ -4381,7 +4383,7 @@ namespace ESPB_Runtime
         /// ��������� ����� ������� ��� JIT-�����������.
         /// �������� ���� NO_SPILL (0x04) �������� JIT, ��� ������� �� ���������� stack spilling.
         /// </summary>
-        private static byte ScanMaxRegisterOperand(List<byte> bytecode)
+        private static byte ScanMaxRegisterOperand(byte[] bytecode)
         {
             byte maxReg = 0;
             int pc = 0;
@@ -4390,7 +4392,7 @@ namespace ESPB_Runtime
                 byte r = bytecode[idx];
                 if (r > maxReg) maxReg = r;
             }
-            while (pc < bytecode.Count)
+            while (pc < bytecode.Length)
             {
                 if (!TryGetInstructionSize(bytecode, pc, out int size))
                 {
@@ -4404,7 +4406,7 @@ namespace ESPB_Runtime
                 if (op == 0x03 || op == 0x04 || op == 0x08 || op == 0x0C || op == 0x0D ||
                     (op >= 0x18 && op <= 0x1F) || op == 0x8F)
                 {
-                    if (pc + 1 < bytecode.Count) CheckReg(pc + 1);
+                    if (pc + 1 < bytecode.Length) CheckReg(pc + 1);
                 }
                 else if (op == 0x0B || (op >= 0x10 && op <= 0x17) ||
                          op == 0x2E || op == 0x2F || op == 0x3E || op == 0x3F ||
@@ -4413,7 +4415,7 @@ namespace ESPB_Runtime
                          (op >= 0x90 && op <= 0xBD) ||
                          op == 0xDE || op == 0xDF || op == 0xEC || op == 0xED)
                 {
-                    if (pc + 2 < bytecode.Count)
+                    if (pc + 2 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4422,7 +4424,7 @@ namespace ESPB_Runtime
                 else if (op >= 0x40 && op <= 0x5F)
                 {
                     // I32/I64 with imm8: [op][Rd][R1][imm8]
-                    if (pc + 2 < bytecode.Count)
+                    if (pc + 2 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4433,7 +4435,7 @@ namespace ESPB_Runtime
                          (op >= 0xC0 && op <= 0xD3) || (op >= 0xD7 && op <= 0xDC) ||
                          (op >= 0xE0 && op <= 0xEB) || (op >= 0xF0 && op <= 0xF5))
                 {
-                    if (pc + 3 < bytecode.Count)
+                    if (pc + 3 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4442,7 +4444,7 @@ namespace ESPB_Runtime
                 }
                 else if (op == 0xBE || op == 0xBF || (op >= 0xD4 && op <= 0xD6) || op == 0xDD || op == 0xF6)
                 {
-                    if (pc + 4 < bytecode.Count)
+                    if (pc + 4 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4450,7 +4452,7 @@ namespace ESPB_Runtime
                         CheckReg(pc + 4);
                     }
                 }
-                else if (op == 0xFC && pc + 1 < bytecode.Count)
+                else if (op == 0xFC && pc + 1 < bytecode.Length)
                 {
                     byte op2 = bytecode[pc + 1];
                     // Register-bearing operands are described by the runtime
@@ -4460,60 +4462,60 @@ namespace ESPB_Runtime
                         case 0x00: // MEMORY.INIT: data_idx:u32, Rd, Rs, Rn
                         case 0x06: // HEAP_REALLOC: Rd, Rptr, Rsize
                         case 0x09: // HEAP_CALLOC: Rd, Rcount, Rsize
-                            if (pc + 8 < bytecode.Count && op2 == 0x00)
+                            if (pc + 8 < bytecode.Length && op2 == 0x00)
                             {
                                 CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
                             }
-                            else if (op2 != 0x00 && pc + 4 < bytecode.Count)
+                            else if (op2 != 0x00 && pc + 4 < bytecode.Length)
                             {
                                 CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
                             }
                             break;
                         case 0x02: // MEMORY.COPY: Rd, Rs, Rn
                         case 0x03: // MEMORY.FILL: Rd, Rval, Rn
-                            if (pc + 4 < bytecode.Count)
+                            if (pc + 4 < bytecode.Length)
                             {
                                 CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
                             }
                             break;
                         case 0x04: // TABLE.INIT: table, elem_idx:u32, Rd, Rs, Rn
-                            if (pc + 9 < bytecode.Count)
+                            if (pc + 9 < bytecode.Length)
                             {
                                 CheckReg(pc + 7); CheckReg(pc + 8); CheckReg(pc + 9);
                             }
                             break;
                         case 0x07: // HEAP_FREE: Rp
-                            if (pc + 2 < bytecode.Count) CheckReg(pc + 2);
+                            if (pc + 2 < bytecode.Length) CheckReg(pc + 2);
                             break;
                         case 0x08: // TABLE.SIZE: Rd, table
-                            if (pc + 2 < bytecode.Count) CheckReg(pc + 2);
+                            if (pc + 2 < bytecode.Length) CheckReg(pc + 2);
                             break;
                         case 0x0B: // HEAP_MALLOC: Rd, Rsize
-                            if (pc + 3 < bytecode.Count)
+                            if (pc + 3 < bytecode.Length)
                             {
                                 CheckReg(pc + 2); CheckReg(pc + 3);
                             }
                             break;
                         case 0x16: // TABLE.COPY: tableD, tableS, Rd, Rs, Rn
-                            if (pc + 6 < bytecode.Count)
+                            if (pc + 6 < bytecode.Length)
                             {
                                 CheckReg(pc + 4); CheckReg(pc + 5); CheckReg(pc + 6);
                             }
                             break;
                         case 0x17: // TABLE.FILL: table, Rd, Rval, Rn
-                            if (pc + 5 < bytecode.Count)
+                            if (pc + 5 < bytecode.Length)
                             {
                                 CheckReg(pc + 3); CheckReg(pc + 4); CheckReg(pc + 5);
                             }
                             break;
                         case 0x18: // TABLE.GET: Rd, table, Rs
-                            if (pc + 4 < bytecode.Count)
+                            if (pc + 4 < bytecode.Length)
                             {
                                 CheckReg(pc + 2); CheckReg(pc + 4);
                             }
                             break;
                         case 0x19: // TABLE.SET: table, Rd, Rval
-                            if (pc + 4 < bytecode.Count)
+                            if (pc + 4 < bytecode.Length)
                             {
                                 CheckReg(pc + 3); CheckReg(pc + 4);
                             }
