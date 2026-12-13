@@ -12053,8 +12053,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_count[debug_si],
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[debug_si][0],
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[debug_si][1],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_phys[debug_si][0],
-                             (unsigned)xtensa_nospill_map->ssa_insn_operand_phys[debug_si][1],
+                             (unsigned)xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false,
+                                                      xtensa_nospill_map->ssa_insn_operand_regs[debug_si][0]),
+                             (unsigned)xtensa_ssa_operand_phys(xtensa_nospill_map, 1u, false,
+                                                      xtensa_nospill_map->ssa_insn_operand_regs[debug_si][1]),
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[debug_si][0],
                              (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[debug_si][1],
                              (unsigned)ssa_helper_operands);
