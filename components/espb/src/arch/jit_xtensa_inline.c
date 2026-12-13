@@ -6386,11 +6386,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      */
                     if ((result_width != 32u && result_width != 64u) ||
                         (input_width != 32u && input_width != 64u)) {
-                        ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u result_width=%u input=%u input_width=%u reason=unexpected_width",
-                                 (unsigned)func_idx, (unsigned)p,
-                                 (unsigned)phi->result, (unsigned)result_width,
-                                 (unsigned)input, (unsigned)input_width);
-                        if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4311u | p);
+                            if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4311u | p);
                         return false;
                     }
                     scratch->intervals[phi->result].width = 64u;
@@ -6399,10 +6395,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint8_t input_reg = scratch->value_reg[input];
                     map->high_clear_mask |=
                         (UINT64_C(1) << result_reg) | (UINT64_C(1) << input_reg);
-                    ESP_LOGI(TAG, "[SSA-PHI-WIDTH-DIAG] func=%u phi=%u result=%u input=%u widened=64 reg=%u",
-                             (unsigned)func_idx, (unsigned)p,
-                             (unsigned)phi->result, (unsigned)input,
-                             (unsigned)result_reg);
+
                 }
                 const uint8_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
@@ -6411,6 +6404,47 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                             scratch->value_family[v] = result_root;
                 }
             }
+        }
+
+        /*
+         * A PHI-connected family has one physical home. Its allocation width
+         * must therefore be the maximum width of every SSA generation in the
+         * transitive family, not merely the endpoints of each directly mixed
+         * PHI edge. Keep exact SSA widths for decoding, then widen the
+         * allocation intervals and force high-word clearing for every narrow
+         * definition in a 64-bit family.
+         */
+        uint8_t family_width[256] = {0};
+        bool family_widths_valid = true;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            const uint8_t root = scratch->value_family[v];
+            const uint8_t width = scratch->intervals[v].width;
+            if ((width != 32u && width != 64u) ||
+                (family_width[root] != 0u &&
+                 family_width[root] != 32u && family_width[root] != 64u)) {
+                family_widths_valid = false;
+                break;
+            }
+            if (width > family_width[root]) family_width[root] = width;
+        }
+        if (family_widths_valid) {
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                const uint8_t root = scratch->value_family[v];
+                if (family_width[root] != 64u ||
+                    scratch->intervals[v].width == 64u)
+                    continue;
+                const uint8_t reg = scratch->value_reg[v];
+                if (reg >= 64u) {
+                    family_widths_valid = false;
+                    break;
+                }
+                map->high_clear_mask |= UINT64_C(1) << reg;
+                scratch->intervals[v].width = 64u;
+            }
+        }
+        if (!family_widths_valid) {
+            if (out_failure_detail) *out_failure_detail = 0x4312u;
+            return false;
         }
 
         uint8_t root_to_group[256];
