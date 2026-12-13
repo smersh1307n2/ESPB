@@ -3357,6 +3357,27 @@ static void emit_load_u32_to_a8(XtensaJitContext* ctx, XtensaLiteralPool* pool,
     emit_load_u32_to_reg(ctx, pool, 8u, value);
 }
 
+/*
+ * Shared emitter-time address calculation for inline memory operations.
+ * The base is preserved in reserved a9 while the literal pool loads a large
+ * signed offset through a8; a10 carries the offset into ADD.N.
+ */
+static __attribute__((noinline)) void xtensa_emit_memory_base_offset(
+    XtensaJitContext *ctx, XtensaLiteralPool *pool, uint8_t base,
+    int16_t offset, uint8_t saved_base, uint8_t offset_reg)
+{
+    if (!ctx || ctx->error || offset == 0) return;
+    if (offset >= -128 && offset <= 127) {
+        emit_addi(ctx, base, base, (int8_t)offset);
+        return;
+    }
+    emit_mov_n(ctx, saved_base, base);
+    emit_load_u32_to_a8(ctx, pool, (uint32_t)(int32_t)offset);
+    emit_mov_n(ctx, offset_reg, 8u);
+    emit_mov_n(ctx, base, saved_base);
+    emit_add_n(ctx, base, base, offset_reg);
+}
+
 static void emit_jump_to_target(XtensaJitContext* ctx, XtensaLiteralPool* lp, uint32_t target_off, bool prefer_abs) {
     (void)lp;
     (void)prefer_abs;
@@ -11524,17 +11545,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // Load 32-bit pointer value
                 // Check alignment for optimal code path
@@ -17900,17 +17911,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // a9 = v_regs[rs].ptr (value to store)
                 XTENSA_VALUE_LOAD(rs, 9);
@@ -17983,17 +17984,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load unsigned byte (no sign-extend needed)
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned byte (already zero-extended by L8UI)
                 emit_l8ui(&ctx, 9, 8, 0);  // a9 = *(uint8_t*)(a8)
@@ -18019,17 +18010,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load signed 16-bit
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // Load signed 16-bit using byte loads (unaligned-safe)
                 // l8ui a9, a8, 0   - load low byte (unsigned)
@@ -18065,17 +18046,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load unsigned 16-bit
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned 16-bit using byte loads (unaligned-safe)
                 // l8ui a9, a8, 0   - load low byte (unsigned)
@@ -18235,18 +18206,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 = a8 + off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            // a10 = (int32)off16
-                            emit_mov_n(&ctx, 9, 8);
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);
-                            emit_mov_n(&ctx, 8, 9);
-                            emit_add_n(&ctx, 8, 8, 10);
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // a9 = *(int32_t*)a8
                     emit_l32i(&ctx, 9, 8, 0);
@@ -18304,17 +18264,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if ((off16 & 3) == 0) {
                     XTENSA_VALUE_LOAD(ra, 8); // a8 = base pointer
 
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            emit_mov_n(&ctx, 9, 8);
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);
-                            emit_mov_n(&ctx, 8, 9);
-                            emit_add_n(&ctx, 8, 8, 10);
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     emit_l32i(&ctx, 9, 8, 0); // raw bits
 
@@ -18365,17 +18315,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            emit_mov_n(&ctx, 9, 8);
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);
-                            emit_mov_n(&ctx, 8, 9);
-                            emit_add_n(&ctx, 8, 8, 10);
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     // load lo/hi
                     emit_l32i(&ctx, 9, 8, 0);
@@ -18434,17 +18374,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     XTENSA_VALUE_LOAD(ra, 8);
 
-                    if (off16 != 0) {
-                        if (off16 >= -128 && off16 <= 127) {
-                            emit_addi(&ctx, 8, 8, (int8_t)off16);
-                        } else {
-                            emit_mov_n(&ctx, 9, 8);
-                            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                            emit_mov_n(&ctx, 10, 8);
-                            emit_mov_n(&ctx, 8, 9);
-                            emit_add_n(&ctx, 8, 8, 10);
-                        }
-                    }
+                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                     emit_l32i(&ctx, 9, 8, 0);
                     emit_l32i(&ctx, 10, 8, 4);
@@ -20843,18 +20773,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        // a9 is reserved from SSA allocation and safely holds the base.
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // a9 = value from v_regs[rs]
                 XTENSA_VALUE_LOAD(rs, 9);
@@ -20878,18 +20797,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                if (off16 != 0) {
-                    if (off16 >= -128 && off16 <= 127) {
-                        emit_addi(&ctx, 8, 8, (int8_t)off16);
-                    } else {
-                        // Save base address before loading offset
-                        emit_mov_n(&ctx, 9, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_mov_n(&ctx, 8, 9);
-                        emit_add_n(&ctx, 8, 8, 10);
-                    }
-                }
+                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
 
                 // a9 = value from v_regs[rs]
                 XTENSA_VALUE_LOAD(rs, 9);
