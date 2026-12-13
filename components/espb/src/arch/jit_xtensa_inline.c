@@ -4864,6 +4864,25 @@ static bool xtensa_ssa_native_spill_alu_exec(
     return true;
 }
 
+/*
+ * Shared spill-to-Value bridge used by implicit live-through reads and
+ * explicit legacy-helper operands. Keep the emitted load/store sequence in
+ * one firmware helper; the generated JIT instruction stream is unchanged.
+ */
+static __attribute__((noinline)) void xtensa_ssa_emit_spill_value(
+    XtensaJitContext *ctx, uint8_t vreg, uint16_t slot, uint8_t width)
+{
+    const uint16_t off = (uint16_t)(64u + slot * 8u);
+    emit_l32i(ctx, 2u, 1u, off);
+    xtensa_ssa_emit_value_store_raw(ctx, vreg, 2u);
+    if (width == 64u) {
+        emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
+    } else {
+        emit_movi_n(ctx, 2u, 0u);
+    }
+    xtensa_ssa_emit_value_store_hi_raw(ctx, vreg, 2u);
+}
+
 static void xtensa_ssa_spill_stage_in(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
@@ -4884,11 +4903,7 @@ static void xtensa_ssa_spill_stage_in(
         if (explicit_operand) continue;
         const uint16_t slot = slots[r];
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 2u, 1u, off);
-            xtensa_ssa_emit_value_store_raw(ctx, r, 2u);
-            emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
+            xtensa_ssa_emit_spill_value(ctx, r, slot, 64u);
         } else {
             if ((reads_lo & bit) && map->phys_lo[r] != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, map->phys_lo[r], 6u, (uint16_t)(r * 8u));
@@ -4914,11 +4929,7 @@ static void xtensa_ssa_spill_stage_in(
                      (unsigned)slot, (unsigned)phys_lo, (unsigned)phys_hi);
         }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            const uint16_t off = (uint16_t)(64u + slot * 8u);
-            emit_l32i(ctx, 2u, 1u, off);
-            xtensa_ssa_emit_value_store_raw(ctx, r, 2u);
-            emit_l32i(ctx, 2u, 1u, (uint16_t)(off + 4u));
-            xtensa_ssa_emit_value_store_hi_raw(ctx, r, 2u);
+            xtensa_ssa_emit_spill_value(ctx, r, slot, 64u);
         } else {
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
@@ -5010,20 +5021,20 @@ static void xtensa_ssa_operand_stage_in(
     const uint8_t phys_hi = map->ssa_insn_phys_maps[map_off + 1u];
 
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-        const uint16_t spill_off = (uint16_t)(64u + slot * 8u);
-        emit_l32i(ctx, 2u, 1u, spill_off);
     } else if (phys_lo < 16u) {
         if (phys_lo != 2u) emit_mov_n(ctx, 2u, phys_lo);
     } else {
         ctx->error = true;
         return;
     }
+    if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
+        xtensa_ssa_emit_spill_value(ctx, reg, slot, width);
+        return;
+    }
     xtensa_ssa_emit_value_store_raw(ctx, reg, 2u);
 
     if (width == 64u) {
-        if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
-            emit_l32i(ctx, 2u, 1u, (uint16_t)(64u + slot * 8u + 4u));
-        } else if (phys_hi < 16u) {
+        if (phys_hi < 16u) {
             if (phys_hi != 2u) emit_mov_n(ctx, 2u, phys_hi);
         } else {
             ctx->error = true;
