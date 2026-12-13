@@ -8834,10 +8834,20 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
             case 0x79: /* STORE.F64 */
             case 0x7A: /* STORE.PTR */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2; pc += 2;
+                r1 = *pc++;
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_width[0] =
+                    (op == 0x76u || op == 0x79u) ? 64u : 32u;
+                in->decoded.operand_count = 1u;
+                r2 = *pc++;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_width[1] = 32u; /* address/base pointer */
+                in->decoded.operand_count = 2u;
+                pc += 2;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (r2 < 8) in->read_lo |= (uint8_t)(1u << r2);
-                if ((op == 0x76 || op == 0x79) && r1 < 8) in->read_hi |= (uint8_t)(1u << r1);
+                if ((op == 0x76u || op == 0x79u) && r1 < 8)
+                    in->read_hi |= (uint8_t)(1u << r1);
                 in->barrier = 1;
                 break;
             case 0x80: /* LOAD.I8S */
