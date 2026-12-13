@@ -4460,7 +4460,7 @@ namespace ESPB_Runtime
                         case 0x00: // MEMORY.INIT: data_idx:u32, Rd, Rs, Rn
                         case 0x06: // HEAP_REALLOC: Rd, Rptr, Rsize
                         case 0x09: // HEAP_CALLOC: Rd, Rcount, Rsize
-                            if (pc + 9 < bytecode.Count && op2 == 0x00)
+                            if (pc + 8 < bytecode.Count && op2 == 0x00)
                             {
                                 CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
                             }
