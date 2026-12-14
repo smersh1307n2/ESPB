@@ -468,7 +468,7 @@ int main(void)
         EspbJitIRInsnSemantics semantics[3];
         assert(espb_jit_ir_lower_decoded_insns_strided(
             stream, sizeof(stream[0]), offsetof(StridedDecodedInsn, decoded),
-            3, 2, lowered, semantics));
+            3, 2, lowered, semantics, NULL));
         assert(lowered[0].operand_count == 1 && lowered[0].operand[0] == 0);
         assert(lowered[1].result == 1 && semantics[1].result_width[0] == 32);
     }
@@ -971,7 +971,7 @@ int main(void)
         EspbJitIR ir;
         assert(espb_jit_ir_lower_decoded_insns_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, insns, semantics));
+            6, 2, insns, semantics, NULL));
         assert(espb_jit_ir_validate_register_widths(
             insns, semantics, 6, 2, reg_widths));
         {
