@@ -20643,32 +20643,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_phys_maps;
                 if (nospill_indirect) {
-                    const uint16_t cip_index =
-                        xtensa_nospill_map->ssa_current_index;
-                    if (cip_index < xtensa_nospill_map->ssa_insn_count) {
-                        printf("[SSA-CIP-BOUNDARY] func=%u insn=%u offset=%u ops=%u results=%u rptr=%u\n",
-                               (unsigned)func_idx, (unsigned)cip_index,
-                               (unsigned)last_off,
-                               (unsigned)xtensa_nospill_map->ssa_insn_operand_count[cip_index],
-                               (unsigned)xtensa_nospill_map->ssa_insn_result_count[cip_index],
-                               (unsigned)rptr);
-                        for (uint8_t oi = 0;
-                             oi < xtensa_nospill_map->ssa_insn_operand_count[cip_index];
-                             ++oi) {
-                            const size_t b_off =
-                                (size_t)cip_index *
-                                XTENSA_SSA_INSN_MAP_STRIDE +
-                                XTENSA_SSA_INSN_OPERAND_OFFSET +
-                                (size_t)oi * 2u;
-                            printf("[SSA-CIP-OP] op=%u reg=%u width=%u phys=%u/%u spill=%u\n",
-                                   (unsigned)oi,
-                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cip_index][oi],
-                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_widths[cip_index][oi],
-                                   (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[b_off],
-                                   (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[b_off + 1u],
-                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[cip_index][oi]);
-                        }
-                    }
                     xtensa_ssa_barrier_stage_call_args(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
