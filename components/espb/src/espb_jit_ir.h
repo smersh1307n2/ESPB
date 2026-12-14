@@ -1838,21 +1838,32 @@ static inline bool espb_jit_ir_lower_decoded_insns_strided(
     const void *records, size_t record_stride, size_t decoded_offset,
     uint16_t count,
     uint8_t register_count, EspbJitIRInsn *insns,
-    EspbJitIRInsnSemantics *semantics)
+    EspbJitIRInsnSemantics *semantics,
+    uint16_t *failure_detail)
 {
+    if (failure_detail) *failure_detail = 0u;
     if (!records || !insns || !semantics || count == 0 ||
         record_stride < sizeof(EspbJitIRDecodedInsn) ||
         decoded_offset > record_stride - sizeof(EspbJitIRDecodedInsn) ||
         (count > 1u && (size_t)(count - 1u) >
             (SIZE_MAX - decoded_offset - sizeof(EspbJitIRDecodedInsn)) / record_stride) ||
-        register_count == 0 || register_count > 64u) return false;
+        register_count == 0 || register_count > 64u) {
+        if (failure_detail) *failure_detail = 0x9F00u;
+        return false;
+    }
 
 #define ESPB_JIT_IR_DECODED_AT(index) \
     ((const EspbJitIRDecodedInsn *)((const uint8_t *)records + \
         (size_t)(index) * record_stride + decoded_offset))
     for (uint16_t i = 0; i < count; ++i) {
         const EspbJitIRDecodedInsn *src = ESPB_JIT_IR_DECODED_AT(i);
-        if (src->operand_count > ESPB_JIT_IR_MAX_OPERANDS || src->result_count > 2u) return false;
+        if (src->operand_count > ESPB_JIT_IR_MAX_OPERANDS ||
+            src->result_count > 2u) {
+            if (failure_detail)
+                *failure_detail = (uint16_t)(0x9000u |
+                    ((i & 0x1FFu) << 4) | 0x1u);
+            return false;
+        }
 
         EspbJitIRInsn *dst = &insns[i];
         dst->result = ESPB_JIT_IR_NO_VALUE;
@@ -1868,7 +1879,12 @@ static inline bool espb_jit_ir_lower_decoded_insns_strided(
         for (uint8_t op = 0; op < src->operand_count; ++op) {
             if (src->operand_reg[op] >= register_count ||
                 (src->operand_width[op] != 32u &&
-                 src->operand_width[op] != 64u)) return false;
+                 src->operand_width[op] != 64u)) {
+                if (failure_detail)
+                    *failure_detail = (uint16_t)(0x9000u |
+                        ((i & 0x1FFu) << 4) | 0x3u);
+                return false;
+            }
             dst->operand[op] = src->operand_reg[op];
             semantics[i].operand_width[op] = src->operand_width[op];
         }
@@ -1877,7 +1893,12 @@ static inline bool espb_jit_ir_lower_decoded_insns_strided(
             if (reg >= register_count ||
                 (src->result_width[result] != 32u &&
                  src->result_width[result] != 64u) ||
-                (result != 0u && reg == src->result_reg[0])) return false;
+                (result != 0u && reg == src->result_reg[0])) {
+                if (failure_detail)
+                    *failure_detail = (uint16_t)(0x9000u |
+                        ((i & 0x1FFu) << 4) | 0x4u);
+                return false;
+            }
             if (result == 0u) dst->result = reg;
             else {
                 dst->flags = ESPB_JIT_IR_INSN_HAS_RESULT2;
@@ -1896,7 +1917,8 @@ static inline bool espb_jit_ir_lower_decoded_insns(
     EspbJitIRInsnSemantics *semantics)
 {
     return espb_jit_ir_lower_decoded_insns_strided(
-        decoded, sizeof(*decoded), 0u, count, register_count, insns, semantics);
+        decoded, sizeof(*decoded), 0u, count, register_count, insns, semantics,
+        NULL);
 }
 
 /* Collect per-block definitions from register-number instruction records. */
@@ -2422,9 +2444,11 @@ static inline bool espb_jit_ir_build_ssa_strided_ex(
 
     uint16_t block_count = 0;
     ws->failure_stage = 1u;
+    ws->failure_detail = 0u;
     if (!espb_jit_ir_lower_decoded_insns_strided(
             records, record_stride, decoded_offset, instruction_count,
-            register_count, ws->insns, ws->semantics)) return false;
+            register_count, ws->insns, ws->semantics, &ws->failure_detail))
+        return false;
     ws->failure_stage = 2u;
     if (!espb_jit_ir_validate_register_widths_ex(
             ws->insns, ws->semantics, instruction_count,

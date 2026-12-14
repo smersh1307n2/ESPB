@@ -7374,7 +7374,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 continue;
             if (call->arg_count > register_count || call->arg_count > 16u) {
                 if (out_failure_detail)
-                    *out_failure_detail = (uint16_t)(0x7240u | i);
+                    *out_failure_detail = (uint16_t)(0x7D00u | i);
                 valid = false;
                 break;
             }
@@ -7410,7 +7410,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     continue;
                 if (call->arg_count != legacy_insn->decoded.operand_count) {
                     if (out_failure_detail)
-                        *out_failure_detail = (uint16_t)(0x7240u | i);
+                        *out_failure_detail = (uint16_t)(0x7D00u | i);
                     valid = false;
                     break;
                 }
@@ -7418,7 +7418,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     const uint8_t reg = legacy_insn->decoded.operand_reg[a];
                     if (reg >= register_count || reg >= 64u) {
                         if (out_failure_detail)
-                            *out_failure_detail = (uint16_t)(0x7240u | i);
+                            *out_failure_detail = (uint16_t)(0x7D00u | i);
                         valid = false;
                         break;
                     }
@@ -7548,7 +7548,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                            (unsigned)d->opcode, (unsigned)oi,
                            (unsigned)reg, (unsigned)register_count);
                     if (out_failure_detail)
-                        *out_failure_detail = (uint16_t)(0x7220u | i);
+                        *out_failure_detail = (uint16_t)(0x7B00u | i);
                     valid = false;
                     break;
                 }
@@ -7568,7 +7568,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                            (unsigned)d->opcode, (unsigned)ri,
                            (unsigned)reg, (unsigned)register_count);
                     if (out_failure_detail)
-                        *out_failure_detail = (uint16_t)(0x7230u | i);
+                        *out_failure_detail = (uint16_t)(0x7C00u | i);
                     valid = false;
                     break;
                 }
@@ -7912,8 +7912,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
-                    JIT_LOGI(TAG, "[SSA-BOUNDARY-VALUE-REJECT] insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx",
-                             (unsigned)i, (unsigned)r, (unsigned)boundary_block,
+                    printf("[SSA-BOUNDARY-VALUE-REJECT] func=%u insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx\n",
+                             (unsigned)func_idx, (unsigned)i, (unsigned)r, (unsigned)boundary_block,
                              (unsigned)current_value, (unsigned)ambiguous,
                              (unsigned long long)boundary_save_mask,
                              (unsigned long long)boundary_reload_mask);
@@ -7932,7 +7932,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                                  (unsigned)scratch->spill_slots[cv]);
                     }
                     if (out_failure_detail)
-                        *out_failure_detail = (uint16_t)(0x7210u | i);
+                        *out_failure_detail = (uint16_t)(0x7A00u | i);
                     valid = false;
                     break;
                 }
@@ -7942,11 +7942,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const uint16_t spill = scratch->spill_slots[current_value];
                 if (lo == ESPB_XTENSA_SSA_NO_PHYS) {
                     if (spill == ESPB_XTENSA_SSA_NO_SPILL) {
-                        JIT_LOGI(TAG, "[SSA-BOUNDARY-SPILL-REJECT] insn=%u reg=%u value=%u spill=%u",
-                                 (unsigned)i, (unsigned)r, (unsigned)current_value,
+                        printf("[SSA-BOUNDARY-SPILL-REJECT] func=%u insn=%u reg=%u value=%u spill=%u\n",
+                                 (unsigned)func_idx, (unsigned)i, (unsigned)r, (unsigned)current_value,
                                  (unsigned)spill);
                         if (out_failure_detail)
-                            *out_failure_detail = (uint16_t)(0x7210u | i);
+                            *out_failure_detail = (uint16_t)(0x7A00u | i);
                         valid = false;
                         break;
                     }
@@ -7957,12 +7957,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     continue;
                 }
                 if (needs_hi && hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    JIT_LOGI(TAG, "[SSA-BOUNDARY-LOCATION-REJECT] insn=%u reg=%u value=%u need_hi=%u phys=%u/%u spill=%u",
-                             (unsigned)i, (unsigned)r, (unsigned)current_value,
+                    printf("[SSA-BOUNDARY-LOCATION-REJECT] func=%u insn=%u reg=%u value=%u need_hi=%u phys=%u/%u spill=%u\n",
+                             (unsigned)func_idx, (unsigned)i, (unsigned)r, (unsigned)current_value,
                              (unsigned)needs_hi, (unsigned)lo, (unsigned)hi,
                              (unsigned)spill);
                     if (out_failure_detail)
-                        *out_failure_detail = (uint16_t)(0x7210u | i);
+                        *out_failure_detail = (uint16_t)(0x7A00u | i);
                     valid = false;
                     break;
                 }
@@ -8363,6 +8363,23 @@ static bool xtensa_try_ssa_allocate_map(
                  (unsigned)func_idx, (unsigned)instruction_count,
                  (unsigned)register_count, (unsigned)scratch->ws.failure_stage,
                  (unsigned)scratch->ws.failure_detail);
+        if (scratch->ws.failure_stage == 1u &&
+            (scratch->ws.failure_detail & 0xF000u) == 0x9000u) {
+            const uint16_t bad_insn =
+                (uint16_t)((scratch->ws.failure_detail >> 4) & 0x1FFu);
+            const uint8_t reason =
+                (uint8_t)(scratch->ws.failure_detail & 0xFu);
+            const char *reason_name =
+                reason == 0x1u ? "operand-count" :
+                reason == 0x3u ? "operand-reg-width" :
+                reason == 0x4u ? "result-reg-width" : "guard";
+            printf("[XTENSA-SSA-STAGE1-REJECT] func=%u insn=%u/%u opcode=0x%02x reason=%s\n",
+                     (unsigned)func_idx, (unsigned)bad_insn,
+                     (unsigned)instruction_count,
+                     (unsigned)(bad_insn < instruction_count ?
+                         legacy->insns[bad_insn].decoded.opcode : 0xFFu),
+                     reason_name);
+        }
     }
     memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
     uint16_t arg_value = 0u;
@@ -8525,7 +8542,7 @@ static bool xtensa_try_ssa_allocate_map(
          * where the local diagnostic may not have enough context.
          */
         if ((per_value_failure & 0xFF00u) >= 0x6200u &&
-            (per_value_failure & 0xFF00u) <= 0x7200u) {
+            (per_value_failure & 0xFF00u) <= 0x7D00u) {
             const uint16_t failure_class = (uint16_t)(per_value_failure & 0xFF00u);
             /*
              * The failure detail is (class | insn), so the instruction index
@@ -8534,22 +8551,19 @@ static bool xtensa_try_ssa_allocate_map(
              * decoded 0x6335 as insn 53 instead of the true insn 21.
              */
             /*
-             * Sub-bases with a nonzero low nibble (0x62F0, 0x6310, 0x6320,
-             * 0x6340, 0x7210, 0x7220, 0x7230, 0x7240) keep the instruction
-             * index only in the low nibble; full-low-byte bases (0x6200,
-             * 0x6300, 0x6400, 0x7000, 0x7100, 0x7200, 0x7300) keep it in the
-             * whole low byte. The raw detail is printed alongside, so any
-             * residual i>=16 ambiguity stays auditable.
+             * Classes 0x6400, 0x7000, 0x7100, 0x7200 and the boundary
+             * classes 0x7A00..0x7D00 keep the instruction index in the
+             * whole low byte. Only 0x6200 and its sub-bases (0x62F0,
+             * 0x6310, 0x6320, 0x6340) keep it in the low nibble; the raw
+             * detail is printed alongside, so any residual ambiguity
+             * stays auditable.
              */
             const uint16_t low_nibble =
                 (uint16_t)(per_value_failure & 0x000Fu);
             const uint16_t low_byte =
                 (uint16_t)(per_value_failure & 0x00FFu);
             uint16_t failed_insn = low_byte;
-            if (failure_class == 0x7200u)
-                failed_insn = ((per_value_failure & 0x00F0u) != 0u)
-                                  ? low_nibble : low_byte;
-            else if (failure_class == 0x6200u)
+            if (failure_class == 0x6200u)
                 failed_insn = ((per_value_failure & 0x00F0u) == 0x00F0u)
                                   ? low_nibble : low_byte;
             else if (failure_class == 0x6300u)
@@ -8779,7 +8793,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { if (!out->decode_temp_overflow) printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     uint8_t* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
@@ -8846,7 +8860,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 break;
             case 0x18: { /* LDC.I32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) {
-                    printf("[XTENSA-SSA-LDC32-REJECT] func=%u offset=%u remain=%u reg=%u max_reg=%u regs=%u\n",
+                    if (!out->decode_temp_overflow)
+                        printf("[XTENSA-SSA-LDC32-REJECT] func=%u offset=%u remain=%u reg=%u max_reg=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)in->offset,
                            (unsigned)(end - pc), (unsigned)(pc < end ? pc[0] : 0xFFu),
                            (unsigned)max_reg, (unsigned)num_regs);
@@ -9142,12 +9157,14 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 /*
                  * The per-instruction SSA bridge materializes call arguments
                  * through the u64 barrier masks and the Value[] ABI frame
-                 * (at least 24 slots), so any verifier-bounded arity is
-                 * storable. Variadic calls pass fixed parameters plus the
-                 * encoded tail; only the fixed prefix must match the
-                 * declared signature types.
+                 * (at least 24 slots). The SSA-side bound is eight arguments:
+                 * EspbJitIRDecodedInsn carries eight operand slots and the
+                 * u8 read masks cover v0..v7, so wider arities stay on the
+                 * Value[] compatibility path. Variadic calls pass fixed
+                 * parameters plus the encoded tail; only the fixed prefix
+                 * must match the declared signature types.
                  */
-                if (args > 16u || args < sig->num_params || args > num_regs ||
+                if (args > 8u || args < sig->num_params || args > num_regs ||
                     sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types)) {
