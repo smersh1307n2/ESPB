@@ -3824,9 +3824,11 @@ static bool xtensa_ssa_barrier_mask_ensure(
     uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
     if (ordinal == XTENSA_SSA_BARRIER_NONE) {
         if (map->ssa_barrier_mask_count >= map->ssa_barrier_mask_capacity) {
+            /* Grow by a bounded step: doubling asked for a 16 KiB block on
+               a 14 KiB heap hole after the per-insn maps were placed. */
             const uint16_t new_cap = (uint16_t)(
                 map->ssa_barrier_mask_capacity != 0u ?
-                map->ssa_barrier_mask_capacity * 2u : 8u);
+                map->ssa_barrier_mask_capacity + 64u : 8u);
             const size_t grown_bytes = (size_t)new_cap *
                 XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t);
             uint64_t *grown = (uint64_t *)heap_caps_realloc(
@@ -7502,7 +7504,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 valid = false;
                 break;
             }
-            for (uint8_t a = 0; a < call->arg_count; ++a) {
+            for (uint8_t a = 0; a < legacy_insn->decoded.operand_count; ++a) {
                 const uint8_t arg_reg = legacy_insn->decoded.operand_reg[a];
                 if (arg_reg >= register_count || arg_reg >= 64u) {
                     if (out_failure_detail)
@@ -7538,13 +7540,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      legacy_insn->decoded.opcode != 0x0Au &&
                      legacy_insn->decoded.opcode != 0x0Du))
                     continue;
-                if (call->arg_count != legacy_insn->decoded.operand_count) {
+                /*
+                 * Import calls wider than the decoded operand record keep
+                 * their tail arguments in v_regs (defs into v8..v15 are
+                 * barriers), so only the SSA-described prefix participates
+                 * in the boundary save/reload masks.
+                 */
+                if (call->arg_count <= ESPB_JIT_IR_MAX_OPERANDS
+                        ? call->arg_count != legacy_insn->decoded.operand_count
+                        : legacy_insn->decoded.operand_count !=
+                              ESPB_JIT_IR_MAX_OPERANDS) {
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7D00u | i);
                     valid = false;
                     break;
                 }
-                for (uint8_t a = 0; a < call->arg_count; ++a) {
+                for (uint8_t a = 0; a < legacy_insn->decoded.operand_count; ++a) {
                     const uint8_t reg = legacy_insn->decoded.operand_reg[a];
                     if (reg >= register_count || reg >= 64u) {
                         if (out_failure_detail)
@@ -9323,14 +9334,18 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 /*
                  * The per-instruction SSA bridge materializes call arguments
                  * through the u64 barrier masks and the Value[] ABI frame
-                 * (at least 24 slots). The SSA-side bound is eight arguments:
-                 * EspbJitIRDecodedInsn carries eight operand slots and the
-                 * u8 read masks cover v0..v7, so wider arities stay on the
-                 * Value[] compatibility path. Variadic calls pass fixed
-                 * parameters plus the encoded tail; only the fixed prefix
-                 * must match the declared signature types.
+                 * (at least 24 slots). The SSA-side decoded record carries
+                 * eight operand slots and the u8 read masks cover v0..v7,
+                 * so only the first eight arguments travel through exact
+                 * SSA locations. Arguments beyond eight are described by
+                 * the call site (arg_count up to 16) and are read by the
+                 * import helper directly from v_regs: every definition into
+                 * v8..v15 is a barrier instruction, so their v_regs slots
+                 * stay coherent without SSA tracking. Variadic calls pass
+                 * fixed parameters plus the encoded tail; only the fixed
+                 * prefix must match the declared signature types.
                  */
-                if (args > 8u || args < sig->num_params || args > num_regs ||
+                if (args > 16u || args < sig->num_params || args > num_regs ||
                     sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types)) {
@@ -9373,12 +9388,16 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                                     : (const uint8_t*)sig->param_types;
                     const uint8_t width = xtensa_jit_call_arg_width(
                         (EspbValueType)encoded_types[a]);
+                    if (a >= ESPB_JIT_IR_MAX_OPERANDS) continue;
                     in->read_lo |= (uint8_t)(1u << a);
                     if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
                     in->decoded.operand_reg[a] = a;
                     in->decoded.operand_width[a] = width;
                 }
-                in->decoded.operand_count = args;
+                in->decoded.operand_count =
+                    (uint8_t)(args > ESPB_JIT_IR_MAX_OPERANDS
+                                  ? ESPB_JIT_IR_MAX_OPERANDS
+                                  : args);
                 if (sig->num_returns > 0) {
                     const uint8_t width = xtensa_jit_call_arg_width(
                         sig->return_types[0]);
@@ -9522,7 +9541,10 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->decoded.operand_reg[a] = a;
                     in->decoded.operand_width[a] = width;
                 }
-                if (args > 8u || sig->num_returns > 1u) {
+                /* The pointer register occupies one decoded operand slot
+                   beyond the argument slots, so at most seven arguments fit
+                   the eight-slot record. */
+                if (args >= ESPB_JIT_IR_MAX_OPERANDS || sig->num_returns > 1u) {
                     printf("[XTENSA-SSA-CALL-ARGS] kind=indirect func=%u args=%u rptr=%u regs=%u max_ops=%u\n",
                            (unsigned)func_idx, (unsigned)args, (unsigned)rptr,
                            (unsigned)num_regs,
