@@ -5234,6 +5234,10 @@ static void xtensa_ssa_emit_phi_copies_at(
         const uint16_t src_slot = map->ssa_phi_copy_src_slot[e];
         const uint8_t width = map->ssa_phi_copy_width[e];
         const uint16_t off = (uint16_t)(64u + (uint32_t)dst_slot * 8u);
+        printf("[SSA-PHI-EMIT-MEM] site=%u after=%u e=%u srclo=%u srchi=%u dslot=%u sslot=%u w=%u\n",
+               (unsigned)site_index, (unsigned)emit_after, (unsigned)e,
+               (unsigned)eff_lo, (unsigned)eff_hi, (unsigned)dst_slot,
+               (unsigned)src_slot, (unsigned)width);
         if (eff_lo == ESPB_XTENSA_SSA_NO_PHYS) {
             if (src_slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
             emit_l32i(ctx, 10u, 1u, (uint16_t)(64u + (uint32_t)src_slot * 8u));
@@ -5304,6 +5308,11 @@ static void xtensa_ssa_emit_phi_copies_at(
         }
         const uint8_t dst_lo = (uint8_t)map->ssa_phi_copy_dst_lo[e];
         const uint8_t dst_hi = (uint8_t)map->ssa_phi_copy_dst_hi[e];
+        printf("[SSA-PHI-EMIT-REG] site=%u after=%u e=%u efflo=%u effhi=%u dstlo=%u dsthi=%u sslot=%u w=%u snaps=%u\n",
+               (unsigned)site_index, (unsigned)emit_after, (unsigned)e,
+               (unsigned)eff_lo, (unsigned)eff_hi, (unsigned)dst_lo,
+               (unsigned)dst_hi, (unsigned)src_slot, (unsigned)width,
+               (unsigned)snap_count);
         if (dst_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
         if (eff_lo == ESPB_XTENSA_SSA_NO_PHYS) {
             if (src_slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
@@ -7288,6 +7297,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
             if (dst_hazard) {
+                printf("[SSA-PHI-DSTHAZ] func=%u e=%u rv=%u iv=%u pos=%u\n",
+                       (unsigned)func_idx, (unsigned)e, (unsigned)rv,
+                       (unsigned)iv, (unsigned)pos);
                 const uint8_t g = scratch->value_family[rv];
                 if (group_spill_slots[g] == ESPB_XTENSA_SSA_NO_SPILL) {
                     if (group_spill_count == ESPB_XTENSA_SSA_NO_SPILL) {
@@ -7340,6 +7352,63 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             map->ssa_phi_copy_dst_slot[r] = dst_slot;
             map->ssa_phi_copy_width[r] =
                 scratch->intervals[rv].width == 64u ? 64u : 32u;
+        }
+        if (recorded > 0u && ir->insn_count <= 128u &&
+            ir->value_count <= 128u) {
+            for (uint16_t b = 0; b < ir->block_count; ++b) {
+                const EspbJitIRBlock *blk = &ir->blocks[b];
+                uint8_t kind = 0u;
+                int16_t target = -1;
+                if (blk->insn_count != 0u) {
+                    const uint16_t term = (uint16_t)(blk->first_insn +
+                                                     blk->insn_count - 1u);
+                    kind = legacy->insns[term].decoded.branch_kind;
+                    target = legacy->insns[term].decoded.target_index;
+                }
+                printf("[SSA-PHI-BLK] func=%u b=%u first=%u count=%u kind=%u target=%d s0=%u s1=%u\n",
+                       (unsigned)func_idx, (unsigned)b,
+                       (unsigned)blk->first_insn, (unsigned)blk->insn_count,
+                       (unsigned)kind, (int)target,
+                       (unsigned)blk->succ0, (unsigned)blk->succ1);
+            }
+            for (uint16_t p = 0; p < ir->phi_count; ++p) {
+                const EspbJitIRPhi *phi = &ir->phis[p];
+                printf("[SSA-PHI-P] func=%u p=%u result=%u inputs=%u fi=%u\n",
+                       (unsigned)func_idx, (unsigned)p,
+                       (unsigned)phi->result, (unsigned)phi->input_count,
+                       (unsigned)phi->first_input);
+                for (uint16_t k = 0; k < phi->input_count; ++k) {
+                    const EspbJitIRPhiInput *edge =
+                        &ir->phi_inputs[phi->first_input + k];
+                    printf("[SSA-PHI-IN] func=%u p=%u k=%u pred=%u val=%u\n",
+                           (unsigned)func_idx, (unsigned)p, (unsigned)k,
+                           (unsigned)edge->pred, (unsigned)edge->value);
+                }
+            }
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                printf("[SSA-PHI-VAL] func=%u v=%u fam=%u lo=%u hi=%u slot=%u first=%u last=%u w=%u\n",
+                       (unsigned)func_idx, (unsigned)v,
+                       (unsigned)scratch->value_family[v],
+                       (unsigned)scratch->physical_map[v],
+                       (unsigned)scratch->physical_hi[v],
+                       (unsigned)scratch->spill_slots[v],
+                       (unsigned)scratch->intervals[v].first,
+                       (unsigned)scratch->intervals[v].last,
+                       (unsigned)scratch->intervals[v].width);
+            }
+            for (uint16_t r = 0; r < map->ssa_phi_copy_count; ++r) {
+                printf("[SSA-PHI-COPY] func=%u site=%u after=%u srclo=%u srchi=%u dlo=%u dhi=%u sslot=%u dslot=%u w=%u\n",
+                       (unsigned)func_idx,
+                       (unsigned)map->ssa_phi_copy_site[r],
+                       (unsigned)map->ssa_phi_copy_after[r],
+                       (unsigned)map->ssa_phi_copy_src_lo[r],
+                       (unsigned)map->ssa_phi_copy_src_hi[r],
+                       (unsigned)map->ssa_phi_copy_dst_lo[r],
+                       (unsigned)map->ssa_phi_copy_dst_hi[r],
+                       (unsigned)map->ssa_phi_copy_src_slot[r],
+                       (unsigned)map->ssa_phi_copy_dst_slot[r],
+                       (unsigned)map->ssa_phi_copy_width[r]);
+            }
         }
         if (recorded != copy_edges) {
             heap_caps_free(group_mem);
