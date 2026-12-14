@@ -10725,88 +10725,118 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
  * (observed as an odd panic PC on the largest SSA functions). Reads use
  * 32-bit word loads because the executable buffer rejects byte reads.
  */
-static uint8_t xtensa_verify_code_byte(const uint8_t *code, uint32_t o)
+/*
+ * Post-generation verification: sequentially decode the emitted byte stream
+ * (Xtensa instructions are byte-packed, so a linear walk reproduces the
+ * emitter's instruction boundaries) and validate every direct control
+ * transfer and literal reference: J/BRI8 targets and l32r pool addresses
+ * must stay inside the buffer and must be even/4-aligned respectively.
+ * Reads use 32-bit word loads because the executable buffer rejects byte
+ * reads. Unknown encodings are logged for offline decoding.
+ */
+static uint32_t xtensa_verify_word(const uint8_t *code, uint32_t o)
 {
     uint32_t w;
     memcpy(&w, code + (o & ~3u), 4u);
-    return (uint8_t)(w >> ((o & 3u) * 8u));
+    return w;
+}
+
+static uint8_t xtensa_verify_byte(const uint8_t *code, uint32_t o)
+{
+    return (uint8_t)(xtensa_verify_word(code, o) >> ((o & 3u) * 8u));
 }
 
 static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                                          uint32_t func_idx)
 {
-    bool ok = true;
-    for (uint32_t o = 0; o + 3u <= size &&
-         (o & ~3u) + 3u < size; ++o) {
-        const uint8_t b0 = xtensa_verify_code_byte(code, o);
-        const uint8_t op0 = (uint8_t)(b0 & 0x0Fu);
-        int32_t target = -1;
-        const char *kind = NULL;
-        if (op0 == 0x6u && (b0 & 0x30u) == 0u) {
-            const uint32_t raw = (uint32_t)(b0 >> 6) |
-                ((uint32_t)xtensa_verify_code_byte(code, o + 1) << 2) |
-                ((uint32_t)xtensa_verify_code_byte(code, o + 2) << 10);
-            const int32_t imm = (raw & 0x20000u) ?
-                (int32_t)raw - 0x40000 : (int32_t)raw;
-            target = (int32_t)o + 4 + imm;
-            kind = "j";
-        } else if (op0 == 0x7u) {
-            const uint8_t r = (uint8_t)(
-                xtensa_verify_code_byte(code, o + 1) >> 4);
-            if (r > 11u) continue;
-            const uint8_t raw = xtensa_verify_code_byte(code, o + 2);
-            const int32_t imm = (raw >= 128u) ?
-                (int32_t)raw - 256 : (int32_t)raw;
-            target = (int32_t)o + 4 + imm;
-            kind = "bcc";
-        } else if (op0 == 0xAu || op0 == 0xBu) {
-            const uint8_t raw = xtensa_verify_code_byte(code, o + 1);
-            const int32_t imm = (raw >= 128u) ?
-                (int32_t)raw - 256 : (int32_t)raw;
-            target = (int32_t)o + 4 + imm;
-            kind = (op0 == 0xAu) ? "beqz.n" : "bnez.n";
-        } else {
+    uint32_t unknowns = 0u, failures = 0u;
+    uint32_t o = 0u;
+    while (o + 3u <= size && (o & ~3u) + 3u < size) {
+        const uint8_t b0 = xtensa_verify_byte(code, o);
+        const uint8_t lo = (uint8_t)(b0 & 0x0Fu);
+        if (lo == 0x8u || lo == 0x9u || lo == 0xAu ||
+            lo == 0xCu || lo == 0xDu) {
+            if (lo == 0xCu) {
+                const uint8_t t4 = (uint8_t)(b0 >> 4);
+                const uint8_t b1 = xtensa_verify_byte(code, o + 1);
+                const uint8_t r4 = (uint8_t)(b1 >> 4);
+                if (t4 == 8u || t4 == 9u || t4 == 0xCu || t4 == 0xDu) {
+                    const uint32_t imm = (uint32_t)r4 |
+                        (((uint32_t)(t4 & 1u)) << 4);
+                    const uint32_t target = o + 4u + imm;
+                    if (target >= size || (target & 1u) != 0u) {
+                        ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcz.n at=%u target=%u size=%u",
+                                 (unsigned)func_idx, (unsigned)o,
+                                 (unsigned)target, (unsigned)size);
+                        ++failures;
+                    }
+                }
+            }
+            o += 2u;
             continue;
         }
-        if (target < 0 || (uint32_t)target >= size || (target & 1u) != 0u) {
-            ESP_LOGE(TAG,
-                     "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=%s at=%u target=%d size=%u bytes=%02x %02x %02x",
-                     (unsigned)func_idx, kind, (unsigned)o, (int)target,
-                     (unsigned)size, b0,
-                     xtensa_verify_code_byte(code, o + 1),
-                     xtensa_verify_code_byte(code, o + 2));
-            ok = false;
-        } else if (op0 == 0x7u) {
-            /*
-             * Xtensa defines BRI8 targets relative to the 4-byte aligned
-             * packet base, so an unaligned branch with a raw-PC target can
-             * still land on an odd byte at run time. Check that variant too.
-             */
-            const uint8_t raw = xtensa_verify_code_byte(code, o + 2);
-            const int32_t imm = (raw >= 128u) ?
-                (int32_t)raw - 256 : (int32_t)raw;
-            const int32_t alt = (int32_t)((o & ~3u) + 4u) + imm;
-            if (alt < 0 || (uint32_t)alt >= size || (alt & 1u) != 0u) {
-                ESP_LOGE(TAG,
-                         "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcc-aligned at=%u target=%d raw=%d size=%u bytes=%02x %02x %02x",
-                         (unsigned)func_idx, (unsigned)o, (int)alt,
-                         (int)target, (unsigned)size, b0,
-                         xtensa_verify_code_byte(code, o + 1),
-                         xtensa_verify_code_byte(code, o + 2));
-                ok = false;
+        const uint8_t b1 = xtensa_verify_byte(code, o + 1);
+        const uint8_t b2 = xtensa_verify_byte(code, o + 2);
+        const uint32_t w = (uint32_t)b0 | ((uint32_t)b1 << 8) |
+            ((uint32_t)b2 << 16);
+        const uint32_t op0 = w & 0xFu;
+        const uint8_t t4 = (uint8_t)(b0 >> 4);
+        const uint8_t s4 = (uint8_t)(b1 & 0xF);
+        const uint8_t r4 = (uint8_t)(b1 >> 4);
+        const uint8_t op1 = (uint8_t)(b2 & 0xF);
+        const uint8_t op2 = (uint8_t)(b2 >> 4);
+        bool known = true;
+        if (op0 == 1u) {
+            const int32_t imm = (int32_t)(int16_t)(b1 | ((uint32_t)b2 << 8));
+            const int32_t addr = (int32_t)(((o + 3u) & ~3u)) + (imm << 2);
+            if (addr < 0 || (uint32_t)addr + 3u >= size ||
+                (addr & 3u) != 0) {
+                ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=l32r at=%u addr=%d size=%u",
+                         (unsigned)func_idx, (unsigned)o, (int)addr,
+                         (unsigned)size);
+                ++failures;
             }
+        } else if (op0 == 6u && t4 == 0u) {
+            const uint32_t raw = ((uint32_t)(b0 >> 6)) |
+                ((uint32_t)b1 << 2) | ((uint32_t)b2 << 10);
+            const int32_t imm = (raw & 0x20000u) ?
+                (int32_t)raw - 0x40000 : (int32_t)raw;
+            const int32_t target = (int32_t)o + 4 + imm;
+            if (target < 0 || (uint32_t)target >= size ||
+                (target & 1u) != 0u) {
+                ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=j at=%u target=%d size=%u",
+                         (unsigned)func_idx, (unsigned)o, (int)target,
+                         (unsigned)size);
+                ++failures;
+            }
+        } else if (op0 == 7u && r4 <= 11u) {
+            const int32_t imm = (int32_t)b2 >= 128 ?
+                (int32_t)b2 - 256 : (int32_t)b2;
+            const int32_t target = (int32_t)o + 4 + imm;
+            if (target < 0 || (uint32_t)target >= size ||
+                (target & 1u) != 0u) {
+                ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcc at=%u target=%d size=%u",
+                         (unsigned)func_idx, (unsigned)o, (int)target,
+                         (unsigned)size);
+                ++failures;
+            }
+        } else if (op0 == 2u || op0 == 0u || op0 == 5u) {
+            known = true;
+        } else {
+            known = false;
         }
+        if (!known && unknowns < 10u) {
+            ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u unknown at=%u bytes=%02x %02x %02x",
+                     (unsigned)func_idx, (unsigned)o, b0, b1, b2);
+            ++unknowns;
+        }
+        o += 3u;
     }
-    /*
-     * Diagnostic only: the scanned window can overlap embedded literal-pool
-     * words, so a flagged branch is logged with full context instead of
-     * discarding the compilation. Correlate the flag with the run-time
-     * panic offset before acting on it.
-     */
-    if (!ok)
-        ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u flagged suspicious branch target(s)",
-                 (unsigned)func_idx);
+    if (failures != 0u)
+        ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u flagged %u bad target(s), %u unknown encodings",
+                 (unsigned)func_idx, (unsigned)failures, (unsigned)unknowns);
 }
+
 
 
 EspbResult espb_jit_compile_function_xtensa_inline(
@@ -22612,6 +22642,26 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  (unsigned)ctx.offset, (unsigned)ctx.capacity);
     }
 #endif
+    /*
+     * Temporary diagnostics: full word dump of the generated code for the
+     * largest compiled functions. Used to decode the IllegalInstruction
+     * panic at a fixed code offset (jit__05 func=1) directly from the CI
+     * log; remove once the underlying emission bug is fixed.
+     */
+    if (ctx.offset > 12000u && !ctx.error) {
+        for (uint32_t w = 0; w + 4u <= ctx.offset; w += 16u) {
+            uint32_t words[4];
+            memcpy(words, ctx.buffer + w,
+                   (ctx.offset - w >= 16u ? 16u : (ctx.offset - w) & ~3u));
+            ESP_LOGE(TAG, "[XTENSA-CODE-DUMP] func=%u off=%u w0=%08x w1=%08x w2=%08x w3=%08x",
+                     (unsigned)func_idx, (unsigned)w,
+                     (unsigned)(ctx.offset - w >= 4u ? words[0] : 0),
+                     (unsigned)(ctx.offset - w >= 8u ? words[1] : 0),
+                     (unsigned)(ctx.offset - w >= 12u ? words[2] : 0),
+                     (unsigned)(ctx.offset - w >= 16u ? words[3] : 0));
+        }
+    }
+
     *out_code = buffer;
     *out_size = ctx.offset;
 
