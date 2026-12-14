@@ -265,8 +265,9 @@ static inline bool espb_xtensa_ssa_allocate_groups(
     uint8_t *physical_lo, uint8_t *physical_hi,
     uint16_t physical_capacity, uint16_t *spill_slots,
     uint16_t spill_capacity, uint16_t *out_spill_count,
-    uint32_t *out_used_preserved)
+    uint32_t *out_used_preserved, uint8_t *out_reason)
 {
+    if (out_reason) *out_reason = 0u;
     if (out_used_preserved) *out_used_preserved = 0u;
     if (!out_used_preserved || !group_intervals || !group_crosses_call ||
         !group_crosses_branch || !conflicts || group_count == 0u ||
@@ -274,8 +275,10 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         !physical_pool || pool_count == 0u || pool_count > 16u ||
         !order || order_capacity < group_count || !physical_lo ||
         !physical_hi || physical_capacity < group_count || !spill_slots ||
-        spill_capacity < group_count || !out_spill_count)
+        spill_capacity < group_count || !out_spill_count) {
+        if (out_reason) *out_reason = 1u;
         return false;
+    }
     *out_spill_count = 0u;
 
     uint32_t pool_mask = 0u;
@@ -297,8 +300,10 @@ static inline bool espb_xtensa_ssa_allocate_groups(
         spill_slots[g] = ESPB_XTENSA_SSA_NO_SPILL;
         order[g] = g;
         if (conflicts[(size_t)g * conflict_stride + (g >> 3)] &
-            (uint8_t)(1u << (g & 7u)))
+            (uint8_t)(1u << (g & 7u))) {
+            if (out_reason) *out_reason = 2u;
             return false;
+        }
     }
 
     uint32_t used_preserved = 0u;
@@ -364,7 +369,10 @@ static inline bool espb_xtensa_ssa_allocate_groups(
             }
         }
         if (chosen_count < needed) {
-            if (*out_spill_count == ESPB_XTENSA_SSA_NO_SPILL) return false;
+            if (*out_spill_count == ESPB_XTENSA_SSA_NO_SPILL) {
+                if (out_reason) *out_reason = 3u;
+                return false;
+            }
             spill_slots[group] = (*out_spill_count)++;
             continue;
         }
@@ -383,8 +391,10 @@ static inline bool espb_xtensa_ssa_allocate_groups(
             const uint8_t b[2] = {physical_lo[h], physical_hi[h]};
             for (uint8_t x = 0; x < 2u; ++x)
                 for (uint8_t y = 0; y < 2u; ++y)
-                    if (a[x] != ESPB_XTENSA_SSA_NO_PHYS && a[x] == b[y])
+                    if (a[x] != ESPB_XTENSA_SSA_NO_PHYS && a[x] == b[y]) {
+                        if (out_reason) *out_reason = 4u;
                         return false;
+                    }
         }
     }
     *out_used_preserved = used_preserved;

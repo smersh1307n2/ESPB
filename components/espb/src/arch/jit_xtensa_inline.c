@@ -3842,11 +3842,23 @@ static inline uint8_t *xtensa_ssa_insn_row(
         (size_t)index * map->ssa_insn_map_stride];
 }
 
+/*
+ * Shared read-only spill view for instructions without their own spill row:
+ * every vreg is resident, so the walk and the emitter read NO_SPILL entries.
+ * Written only through the walk's dedicated row path, never here.
+ */
+static const uint16_t xtensa_ssa_no_spill_sentinel[64] = {
+    [0 ... 63] = ESPB_XTENSA_SSA_NO_SPILL
+};
+
 static inline uint16_t *xtensa_ssa_insn_spill_row(
     const XtensaNoSpillMap *map, uint32_t index)
 {
-    if (map->ssa_insn_spill_rows)
-        return map->ssa_insn_spill_rows[index];
+    if (map->ssa_insn_spill_rows) {
+        if (map->ssa_insn_spill_rows[index])
+            return map->ssa_insn_spill_rows[index];
+        return (uint16_t *)(uintptr_t)xtensa_ssa_no_spill_sentinel;
+    }
     return &map->ssa_insn_spill_slots[
         (size_t)index * map->ssa_spill_stride];
 }
@@ -3892,28 +3904,42 @@ static void xtensa_ssa_free_row_storage(
  * per-allocation header overhead and the fragmentation those requests
  * caused on the ESP32 heap. Chunk size degrades 64 -> 16 -> 4 -> 1 so a
  * fragmented heap still gets the data placed, just in smaller blocks.
+ * needed selects a subset of instructions (NULL = all): spill rows exist
+ * only for instructions where a spilled value can reach, which cuts the
+ * spill-plane footprint of large functions to the boundaries that read it.
  */
 static bool xtensa_ssa_alloc_rows_chunked(
     uint16_t instruction_count, uint16_t map_stride, size_t spill_row_bytes,
+    const uint8_t *spill_needed,
     uint8_t ***out_map_rows, uint16_t ***out_spill_rows,
     uint8_t ***out_map_chunks, uint16_t ***out_spill_chunks,
     uint16_t *out_map_chunk_count, uint16_t *out_spill_chunk_count)
 {
     static const uint16_t chunk_sizes[] = {XTENSA_SSA_ROW_CHUNK, 16u, 4u, 1u};
+    uint16_t spill_row_total = 0u;
+    if (spill_needed) {
+        for (uint16_t i = 0; i < instruction_count; ++i)
+            if (spill_needed[i]) ++spill_row_total;
+    } else {
+        spill_row_total = instruction_count;
+    }
     for (size_t attempt = 0;
          attempt < sizeof(chunk_sizes) / sizeof(chunk_sizes[0]); ++attempt) {
         const uint16_t chunk = chunk_sizes[attempt];
-        const uint16_t chunk_count =
+        const uint16_t map_chunk_count =
             (uint16_t)((instruction_count + chunk - 1u) / chunk);
+        const uint16_t spill_chunk_total =
+            (uint16_t)((spill_row_total + chunk - 1u) / chunk);
         uint8_t **map_rows = (uint8_t **)heap_caps_calloc(
             instruction_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
         uint16_t **spill_rows = (uint16_t **)heap_caps_calloc(
             instruction_count, sizeof(uint16_t *), MALLOC_CAP_8BIT);
         uint8_t **map_chunks = (uint8_t **)heap_caps_calloc(
-            chunk_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
+            map_chunk_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
         uint16_t **spill_chunks = (uint16_t **)heap_caps_calloc(
-            chunk_count, sizeof(uint16_t *), MALLOC_CAP_8BIT);
-        if (!map_rows || !spill_rows || !map_chunks || !spill_chunks) {
+            spill_chunk_total, sizeof(uint16_t *), MALLOC_CAP_8BIT);
+        if (!map_rows || !spill_rows || !map_chunks ||
+            (!spill_chunks && spill_chunk_total != 0u)) {
             heap_caps_free(map_rows);
             heap_caps_free(spill_rows);
             heap_caps_free(map_chunks);
@@ -3921,32 +3947,59 @@ static bool xtensa_ssa_alloc_rows_chunked(
             return false;
         }
         bool placed = true;
-        for (uint16_t c = 0; c < chunk_count && placed; ++c) {
+        for (uint16_t c = 0; c < map_chunk_count && placed; ++c) {
             const uint16_t first = (uint16_t)(c * chunk);
             const uint16_t rows =
                 (uint16_t)((instruction_count - first) < chunk ?
                                (instruction_count - first) : chunk);
             map_chunks[c] = (uint8_t *)heap_caps_malloc(
                 (size_t)rows * map_stride, MALLOC_CAP_8BIT);
-            spill_chunks[c] = (uint16_t *)heap_caps_malloc(
-                (size_t)rows * spill_row_bytes, MALLOC_CAP_8BIT);
-            if (!map_chunks[c] || !spill_chunks[c]) {
+            if (!map_chunks[c]) {
                 placed = false;
                 break;
             }
-            for (uint16_t r = 0; r < rows; ++r) {
+            for (uint16_t r = 0; r < rows; ++r)
                 map_rows[first + r] =
                     map_chunks[c] + (size_t)r * map_stride;
-                spill_rows[first + r] = (uint16_t *)(
-                    (uint8_t *)spill_chunks[c] +
-                    (size_t)r * spill_row_bytes);
+        }
+        uint16_t spill_placed_rows = 0u;
+        uint16_t spill_chunk_index = 0u;
+        for (uint16_t i = 0;
+             i < instruction_count && placed &&
+             spill_placed_rows < spill_row_total;) {
+            if (spill_needed && !spill_needed[i]) {
+                ++i;
+                continue;
             }
+            uint16_t rows = 0u;
+            for (uint16_t j = i; j < instruction_count && rows < chunk; ++j) {
+                if (spill_needed && !spill_needed[j]) continue;
+                ++rows;
+            }
+            spill_chunks[spill_chunk_index] = (uint16_t *)heap_caps_malloc(
+                (size_t)rows * spill_row_bytes, MALLOC_CAP_8BIT);
+            if (!spill_chunks[spill_chunk_index]) {
+                placed = false;
+                break;
+            }
+            uint8_t *row_cursor = (uint8_t *)spill_chunks[spill_chunk_index];
+            uint16_t last = i;
+            for (uint16_t j = i; j < instruction_count; ++j) {
+                if (spill_needed && !spill_needed[j]) continue;
+                spill_rows[j] = (uint16_t *)row_cursor;
+                row_cursor += spill_row_bytes;
+                ++spill_placed_rows;
+                last = j;
+                if (--rows == 0u) break;
+            }
+            ++spill_chunk_index;
+            i = (uint16_t)(last + 1u);
         }
         if (!placed) {
-            for (uint16_t c = 0; c < chunk_count; ++c) {
+            for (uint16_t c = 0; c < map_chunk_count; ++c)
                 heap_caps_free(map_chunks[c]);
+            for (uint16_t c = 0; c < spill_chunk_total; ++c)
                 heap_caps_free(spill_chunks[c]);
-            }
             heap_caps_free(map_rows);
             heap_caps_free(spill_rows);
             heap_caps_free(map_chunks);
@@ -3957,8 +4010,8 @@ static bool xtensa_ssa_alloc_rows_chunked(
         *out_spill_rows = spill_rows;
         *out_map_chunks = map_chunks;
         *out_spill_chunks = spill_chunks;
-        *out_map_chunk_count = chunk_count;
-        *out_spill_chunk_count = chunk_count;
+        *out_map_chunk_count = map_chunk_count;
+        *out_spill_chunk_count = spill_chunk_total;
         return true;
     }
     return false;
@@ -7039,6 +7092,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
 
         uint16_t group_spill_count = 0u;
+        uint8_t group_alloc_reason = 0u;
         const bool allocated = espb_xtensa_ssa_allocate_groups(
             group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
@@ -7046,9 +7100,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             scratch->order, 512u,
             group_physical_lo, group_physical_hi, group_count,
             group_spill_slots, group_count, &group_spill_count,
-            &used_preserved);
+            &used_preserved, &group_alloc_reason);
         spill_count = group_spill_count;
         if (!allocated) {
+            printf("[SSA-GROUP-REJECT-DETAIL] func=%u values=%u groups=%u pool=%u reason=%u\n",
+                   (unsigned)func_idx, (unsigned)ir->value_count,
+                   (unsigned)group_count, (unsigned)pool_count,
+                   (unsigned)group_alloc_reason);
             JIT_LOGI(TAG, "[SSA-GROUP-REJECT] values=%u groups=%u pool=%u reason=cfg-graph-color",
                      (unsigned)ir->value_count, (unsigned)group_count,
                      (unsigned)pool_count);
@@ -7131,15 +7189,36 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 uint16_t site = term;
                 bool site_found = false;
                 bool emit_after = false;
+                /*
+                 * Mirror xtensa_nospill_insn_succs exactly: BR/BR_IF carry
+                 * their target in target_index, BR_TABLE in branch_targets
+                 * plus the default in target_index, and only kind 0/2 have a
+                 * fallthrough edge into the next instruction.
+                 */
                 const EspbJitIRDecodedInsn *term_decoded =
                     &legacy->insns[term].decoded;
-                for (uint8_t t = 0; t < term_decoded->branch_target_count; ++t) {
-                    if (term_decoded->branch_targets[t] == phi_block_first) {
-                        site_found = true;
-                        break;
+                const uint8_t term_kind = term_decoded->branch_kind;
+                if (term_kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+                    for (uint8_t t = 0;
+                         t < term_decoded->branch_target_count; ++t) {
+                        if (term_decoded->branch_targets[t] ==
+                            phi_block_first) {
+                            site_found = true;
+                            break;
+                        }
                     }
+                    if (!site_found &&
+                        term_decoded->target_index ==
+                            (int16_t)phi_block_first)
+                        site_found = true;
+                } else if (term_kind == 1u || term_kind == 2u) {
+                    if (term_decoded->target_index ==
+                        (int16_t)phi_block_first)
+                        site_found = true;
                 }
-                if (!site_found && phi_block_first == (uint16_t)(term + 1u)) {
+                if (!site_found &&
+                    (term_kind == 0u || term_kind == 2u) &&
+                    phi_block_first == (uint16_t)(term + 1u)) {
                     /*
                      * Fallthrough edge: the copy belongs after the
                      * terminator's own code (it may define the phi input),
@@ -7150,6 +7229,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     site_found = true;
                 }
                 if (!site_found) {
+                    printf("[SSA-PHI-COPY-SITE-REJECT] func=%u phi=%u pred=%u term=%u kind=%u target=%d targets0=%d phi_block=%u first=%u\n",
+                           (unsigned)func_idx, (unsigned)p,
+                           (unsigned)edge->pred, (unsigned)term,
+                           (unsigned)term_kind,
+                           (int)term_decoded->target_index,
+                           (int)term_decoded->branch_targets[0],
+                           (unsigned)phi_block, (unsigned)phi_block_first);
                     heap_caps_free(group_mem);
                     if (out_failure_detail)
                         *out_failure_detail = 0x5401u;
@@ -7416,9 +7502,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         heap_caps_free(insn_spills);
         insn_maps = NULL;
         insn_spills = NULL;
+        /*
+         * The spill plane is read only at instructions where a spilled value
+         * reaches; everywhere else every vreg view is all-resident. Marking
+         * those instructions up front keeps large functions' spill rows
+         * proportional to their boundary count instead of their size.
+         */
+        uint8_t spill_needed[512];
+        memset(spill_needed, 0, sizeof(spill_needed));
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) continue;
+            const EspbJitIRLiveInterval *iv = &scratch->intervals[v];
+            if (iv->first > iv->last) continue;
+            for (uint32_t pos = iv->first;
+                 pos <= iv->last && pos < instruction_count; ++pos)
+                spill_needed[pos] = 1u;
+        }
         if (!xtensa_ssa_alloc_rows_chunked(
                 instruction_count, map_stride,
                 spill_stride * sizeof(uint16_t),
+                spill_needed,
                 &map_rows, &spill_rows,
                 &map_chunks, &spill_chunks,
                 &map_chunk_count, &spill_chunk_count)) {
@@ -7432,6 +7535,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         for (uint16_t i = 0; i < instruction_count; ++i) {
             memset(map_rows[i], ESPB_XTENSA_SSA_NO_PHYS, map_stride);
+            if (!spill_rows[i]) continue;
             for (size_t si = 0; si < spill_stride; ++si)
                 spill_rows[i][si] = ESPB_XTENSA_SSA_NO_SPILL;
         }
@@ -7592,6 +7696,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
+    uint16_t reg_spills_scratch[64];
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         uint8_t *insn_map = map_rows ? map_rows[i] :
@@ -7600,8 +7705,19 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *hi_map = lo_map + register_count;
         uint8_t *operand_map = insn_map + 2u * (size_t)register_count;
         uint8_t *result_map = operand_map + 16u;
-        uint16_t *reg_spills = spill_rows ? spill_rows[i] :
-            &insn_spills[(size_t)i * spill_stride];
+        uint16_t *reg_spills;
+        bool reg_spills_scratched = false;
+        if (spill_rows) {
+            reg_spills = spill_rows[i];
+            if (!reg_spills) {
+                reg_spills = reg_spills_scratch;
+                reg_spills_scratched = true;
+                for (size_t sr = 0; sr < spill_stride; ++sr)
+                    reg_spills[sr] = ESPB_XTENSA_SSA_NO_SPILL;
+            }
+        } else {
+            reg_spills = &insn_spills[(size_t)i * spill_stride];
+        }
         map->ssa_insn_read_lo[i] = legacy->insns[i].read_lo;
         map->ssa_insn_read_hi[i] = legacy->insns[i].read_hi;
         map->ssa_insn_write_lo[i] = legacy->insns[i].write_lo;
@@ -8800,6 +8916,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
+        if (reg_spills_scratched) {
+            for (size_t sr = 0; sr < spill_stride; ++sr) {
+                if (reg_spills[sr] == ESPB_XTENSA_SSA_NO_SPILL) continue;
+                printf("[SSA-SPILL-ROW-MARK-REJECT] func=%u insn=%u reg=%u slot=%u\n",
+                       (unsigned)func_idx, (unsigned)i, (unsigned)sr,
+                       (unsigned)reg_spills[sr]);
+                if (out_failure_detail)
+                    *out_failure_detail = (uint16_t)(0x5500u | (i & 0xFFu));
+                valid = false;
+                break;
+            }
+        }
     }
 
     if (!valid) {

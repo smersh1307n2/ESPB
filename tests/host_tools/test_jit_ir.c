@@ -1621,7 +1621,8 @@ int main(void)
             groups, crosses_call, crosses_branch, 3u,
             conflicts, 1u, pool, 2u, 0u, 0u,
             order, 3u, physical_lo, physical_hi, 3u,
-            spill_slots, 3u, &spill_count, &used_preserved));
+            spill_slots, 3u, &spill_count, &used_preserved,
+            &(uint8_t){0u}));
         assert(physical_lo[0] == physical_lo[1]);
         assert(physical_lo[0] != physical_lo[2]);
         assert(physical_hi[0] == ESPB_XTENSA_SSA_NO_PHYS &&
@@ -1650,7 +1651,8 @@ int main(void)
             groups, crosses_call, crosses_branch, 3u,
             conflicts, 1u, pool, 4u, 0u, 0u,
             order, 3u, physical_lo, physical_hi, 3u,
-            spill_slots, 3u, &spill_count, &used_preserved));
+            spill_slots, 3u, &spill_count, &used_preserved,
+            &(uint8_t){0u}));
         assert(spill_count == 1u);
         uint8_t spilled = 0u, resident = 0u;
         for (uint8_t g = 0; g < 3u; ++g) {
