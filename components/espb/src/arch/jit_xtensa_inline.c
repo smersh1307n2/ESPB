@@ -2378,25 +2378,24 @@ static void emit_l16si(XtensaJitContext* ctx, uint8_t at, uint8_t as, uint16_t o
 }
 
 // SLLI aR, aS, sa (shift left logical immediate)
-// ISA opcode table: slli value=0x010000, mask=0xef000f; dest=r[15:12],
-// src=s[11:8], sa[3:0]=t[7:4], sa[4]=bit20. Same split-immediate pattern as
-// the objdump-verified SRAI below (sa[4] lives in the opcode nibble).
-//   slli a8, a8, 1   => bytes: 10 88 01
-//   slli a2, a5, 27  => bytes: b0 25 11
+// Encoding quirk of this Xtensa core, verified empirically in QEMU CI: the
+// instruction shift field stores (32 - sa), and the core executes a left
+// shift by sa. A field value of 31 executes as shift by 1, a field value of
+// 5 executes as shift by 27. The sibling SRAI/SRLI encodings below store
+// their shift amount directly in the field.
+//   slli a8, a8, 1   => bytes: f0 88 11
+//   slli a2, a5, 27  => bytes: 50 25 01
 // Encoding:
-//   byte0 = (sa & 0xF) << 4
+//   byte0 = ((32 - sa) & 0xF) << 4
 //   byte1 = (ar << 4) | as
-//   byte2 = ((sa >> 4) << 4) | 0x01
+//   byte2 = (((32 - sa) >> 4) << 4) | 0x01
 static void emit_slli(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa) {
     if (sa == 0 || sa > 31) {
         ESP_LOGE(TAG, "emit_slli: invalid shift amount sa=%u", (unsigned)sa);
         ctx->error = true;
         return;
     }
-    // SLLI: op0=0, op1=1, dest=r[15:12], src=s[11:8], sa[3:0]=t[7:4], sa[4]=bit20.
-    // Verified against the objdump-checked SRAI/SRLI encodings in this file and
-    // the ISA opcode table (slli: value=0x010000, mask=0xef000f).
-    uint8_t imm = sa;
+    uint8_t imm = (uint8_t)(32 - sa);
     emit_u8(ctx, (uint8_t)((imm & 0xF) << 4));
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
     emit_u8(ctx, (uint8_t)(((imm >> 4) << 4) | 0x01u));
