@@ -8784,33 +8784,21 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
                     /*
-                     * A full Value[] bridge is sound only when Value[] is the
-                     * authoritative home of this register: no ambiguous SSA
-                     * definitions, no physical location published by this
-                     * instruction's exact operands/results, and no SSA spill
-                     * slot. Otherwise the bridge would read stale Value[]
-                     * data, so reject to the legacy path with an explicit
-                     * reason instead of miscompiling.
+                     * No single SSA definition reaches this boundary register,
+                     * while the exact SSA operands/results of this instruction
+                     * already describe its real data flow (exact call arguments
+                     * are staged independently of these masks). The legacy
+                     * read/write mask bit is therefore a conservative phantom
+                     * access, not a live Value[] dependency: strip it from the
+                     * boundary masks and keep the instruction native. Forcing
+                     * a full Value[] bridge here would read stale Value[] data
+                     * and miscompile the function.
                      */
-                    if (ambiguous ||
-                        lo_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
-                        hi_map[r] != ESPB_XTENSA_SSA_NO_PHYS ||
-                        reg_spills[r] != ESPB_XTENSA_SSA_NO_SPILL) {
-                        printf("[SSA-BOUNDARY-VALUE-REJECT] func=%u insn=%u reg=%u opcode=0x%02x reason=%u lo=%u hi=%u spill=%u\n",
-                               (unsigned)func_idx, (unsigned)i, (unsigned)r,
-                               (unsigned)d->opcode,
-                               (unsigned)(ambiguous ? 1u : 2u),
-                               (unsigned)lo_map[r], (unsigned)hi_map[r],
-                               (unsigned)reg_spills[r]);
-                        if (out_failure_detail)
-                            *out_failure_detail = (uint16_t)(0x7A00u | i);
-                        valid = false;
-                        break;
-                    }
-                    JIT_LOGI(TAG, "[SSA-BOUNDARY-VALUE-BRIDGE] func=%u insn=%u reg=%u opcode=0x%02x",
-                             (unsigned)func_idx, (unsigned)i, (unsigned)r,
-                             (unsigned)d->opcode);
-                    map->ssa_insn_bridge[i] = 1u;
+                    printf("[SSA-BOUNDARY-PHANTOM] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u lo=%u hi=%u spill=%u\n",
+                           (unsigned)func_idx, (unsigned)i, (unsigned)r,
+                           (unsigned)d->opcode, (unsigned)ambiguous,
+                           (unsigned)lo_map[r], (unsigned)hi_map[r],
+                           (unsigned)reg_spills[r]);
                     boundary_save_mask &= ~bit;
                     boundary_reload_mask &= ~bit;
                     boundary_i64_mask &= ~bit;
