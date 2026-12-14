@@ -114,11 +114,10 @@ JIT_PROBE static uint64_t spill_arith_probe(
            ge ^ a ^ b ^ c ^ d ^ e;
 }
 
-/* TEMP-DIAG: prune after arith green. Each probe recomputes the full
-   spill_arith body (optnone keeps every term live) and returns one term
-   XOR its expected value; 0 means that term is computed correctly. */
-JIT_PROBE static uint64_t espb_arith_chk_v0(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+/* TEMP-DIAG: prune after arith green. Recomputes the spill_arith body and
+   returns one term XOR its expected value, selected by sel; 0 = correct. */
+JIT_PROBE static uint64_t espb_arith_chk(uint64_t a, uint64_t b, uint64_t c,
+                                         uint64_t d, uint64_t e, uint64_t sel)
 {
     uint64_t v0 = a + b;
     uint64_t v1 = a - c;
@@ -130,233 +129,22 @@ JIT_PROBE static uint64_t espb_arith_chk_v0(
     uint64_t v7 = e >> 5;
     uint64_t v8 = spill_arith_helper(v0);
     uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v0 ^ 0x1122334455667788ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v1(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v1 ^ 0xFF0E1D2C3B4A5968ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v2(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v2 ^ 0x1010101010101010ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v3(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v3 ^ 0x0102030405060708ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v4(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v4 ^ 0x5152535455565758ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v5(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v5 ^ 0xDEDDDCDBDAD9D8D7ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v6(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v6 ^ 0x0306090C0F121518ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v7(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v7 ^ 0x028A929AA2AAB2BAull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_v8(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return v8 ^ 0xC396A5F1002D1EC2ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_ge(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return ge ^ 0x0000000000000001ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_a(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return a ^ 0x1020304050607080ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_b(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return b ^ 0x0102030405060708ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_c(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return c ^ 0x1112131415161718ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_d(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
-    return d ^ 0x2122232425262728ull;
-}
-
-JIT_PROBE static uint64_t espb_arith_chk_e(
-    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
-{
-    uint64_t v0 = a + b;
-    uint64_t v1 = a - c;
-    uint64_t v2 = b ^ c;
-    uint64_t v3 = b & d;
-    uint64_t v4 = c | e;
-    uint64_t v5 = ~d;
-    uint64_t v6 = b * 3;
-    uint64_t v7 = e >> 5;
-    uint64_t v8 = spill_arith_helper(v0);
-    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
+    if (sel == 0) return v0 ^ 0x1122334455667788ull;
+    if (sel == 1) return v1 ^ 0xFF0E1D2C3B4A5968ull;
+    if (sel == 2) return v2 ^ 0x1010101010101010ull;
+    if (sel == 3) return v3 ^ 0x0102030405060708ull;
+    if (sel == 4) return v4 ^ 0x5152535455565758ull;
+    if (sel == 5) return v5 ^ 0xDEDDDCDBDAD9D8D7ull;
+    if (sel == 6) return v6 ^ 0x0306090C0F121518ull;
+    if (sel == 7) return v7 ^ 0x028A929AA2AAB2BAull;
+    if (sel == 8) return v8 ^ 0xC396A5F1002D1EC2ull;
+    if (sel == 9) return ge ^ 0x0000000000000001ull;
+    if (sel == 10) return a ^ 0x1020304050607080ull;
+    if (sel == 11) return b ^ 0x0102030405060708ull;
+    if (sel == 12) return c ^ 0x1112131415161718ull;
+    if (sel == 13) return d ^ 0x2122232425262728ull;
     return e ^ 0x5152535455565758ull;
 }
-
 
 /* I32 pressure probe: IMM8 div/rem and shift/mul under the same live-value
    pressure, exercising DIV/REM.I32.IMM8 and resident ALU at spill points. */
@@ -514,36 +302,25 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1112131415161718ull, 0x2122232425262728ull,
         0x5152535455565758ull);
     { /* TEMP-DIAG: prune after arith green */
-        const uint64_t A = 0x1020304050607080ull, Bq = 0x0102030405060708ull;
-        const uint64_t Cq = 0x1112131415161718ull, Dq = 0x2122232425262728ull;
-        const uint64_t Eq = 0x5152535455565758ull;
-        uint64_t chk_v0 = espb_arith_chk_v0(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v1 = espb_arith_chk_v1(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v2 = espb_arith_chk_v2(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v3 = espb_arith_chk_v3(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v4 = espb_arith_chk_v4(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v5 = espb_arith_chk_v5(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v6 = espb_arith_chk_v6(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v7 = espb_arith_chk_v7(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_v8 = espb_arith_chk_v8(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_ge = espb_arith_chk_ge(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_a = espb_arith_chk_a(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_b = espb_arith_chk_b(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_c = espb_arith_chk_c(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_d = espb_arith_chk_d(A, Bq, Cq, Dq, Eq);
-        uint64_t chk_e = espb_arith_chk_e(A, Bq, Cq, Dq, Eq);
+        uint64_t chk[15];
+        for (uint32_t sel = 0u; sel < 15u; ++sel) {
+            chk[sel] = espb_arith_chk(
+                0x1020304050607080ull, 0x0102030405060708ull,
+                0x1112131415161718ull, 0x2122232425262728ull,
+                0x5152535455565758ull, (uint64_t)sel);
+        }
         printf("[ESPB_ARITH-CHK] v0=%016llx v1=%016llx v2=%016llx v3=%016llx v4=%016llx\n",
-               (unsigned long long)chk_v0, (unsigned long long)chk_v1,
-               (unsigned long long)chk_v2, (unsigned long long)chk_v3,
-               (unsigned long long)chk_v4);
+               (unsigned long long)chk[0], (unsigned long long)chk[1],
+               (unsigned long long)chk[2], (unsigned long long)chk[3],
+               (unsigned long long)chk[4]);
         printf("[ESPB_ARITH-CHK2] v5=%016llx v6=%016llx v7=%016llx v8=%016llx ge=%016llx\n",
-               (unsigned long long)chk_v5, (unsigned long long)chk_v6,
-               (unsigned long long)chk_v7, (unsigned long long)chk_v8,
-               (unsigned long long)chk_ge);
+               (unsigned long long)chk[5], (unsigned long long)chk[6],
+               (unsigned long long)chk[7], (unsigned long long)chk[8],
+               (unsigned long long)chk[9]);
         printf("[ESPB_ARITH-CHK3] a=%016llx b=%016llx c=%016llx d=%016llx e=%016llx\n",
-               (unsigned long long)chk_a, (unsigned long long)chk_b,
-               (unsigned long long)chk_c, (unsigned long long)chk_d,
-               (unsigned long long)chk_e);
+               (unsigned long long)chk[10], (unsigned long long)chk[11],
+               (unsigned long long)chk[12], (unsigned long long)chk[13],
+               (unsigned long long)chk[14]);
     }
     uint32_t spill_i32 = spill_i32_probe(
         0x12345678u, 0x9ABCDEF0u, 0x0F1E2D3Cu, 0x4B5A6978u, 0x87A6B5C4u);
