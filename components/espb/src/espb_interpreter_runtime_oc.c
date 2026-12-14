@@ -1106,9 +1106,9 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         const uint8_t *instructions_ptr = func_body_ptr->code;
         size_t instructions_size = func_body_ptr->code_size;
         const uint8_t *instructions_end_ptr = instructions_ptr + instructions_size;
-        /* Temporary bounded trace for the two isolated arithmetic/control-flow probes. */
+        /* Temporary bounded trace for the small arithmetic/control-flow probes. */
         uint16_t bench_opcode_trace_budget =
-            (instructions_size == 396u || instructions_size == 292u || instructions_size == 198u) ? 160u : 0u;
+            (instructions_size <= 400u) ? 160u : 0u;
         
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
         #if ESPB_RUNTIME_OC_DEBUG
