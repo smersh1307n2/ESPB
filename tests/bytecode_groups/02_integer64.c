@@ -114,8 +114,8 @@ JIT_PROBE static uint64_t spill_arith_probe(
            ge ^ a ^ b ^ c ^ d ^ e;
 }
 
-/* TEMP-DIAG: prune after arith green. Recomputes the spill_arith body and
-   returns one term XOR its expected value, selected by sel; 0 = correct. */
+/* Recomputes the spill_arith body and returns one term XOR its expected
+   value, selected by sel; 0 = correct. */
 JIT_PROBE static uint64_t espb_arith_chk(uint64_t a, uint64_t b, uint64_t c,
                                          uint64_t d, uint64_t e, uint64_t sel)
 {
@@ -146,9 +146,9 @@ JIT_PROBE static uint64_t espb_arith_chk(uint64_t a, uint64_t b, uint64_t c,
     return e ^ 0x5152535455565758ull;
 }
 
-/* TEMP-DIAG: prune after arith green. All fifteen terms stay live while a
-   selected contiguous subset is XORed, so a term corrupted during its long
-   lifetime fails exactly the groups that contain it (0 = group correct). */
+/* All fifteen terms stay live while a selected contiguous subset is XORed,
+   so a term corrupted during its long lifetime fails exactly the groups that
+   contain it (0 = group correct). */
 JIT_PROBE static uint64_t espb_arith_grp(
     uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t sel)
 {
@@ -338,45 +338,19 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         0x1020304050607080ull, 0x0102030405060708ull,
         0x1112131415161718ull, 0x2122232425262728ull,
         0x5152535455565758ull);
-    { /* TEMP-DIAG: prune after arith green */
-        uint64_t chk[15];
-        for (uint32_t sel = 0u; sel < 15u; ++sel) {
-            chk[sel] = espb_arith_chk(
-                0x1020304050607080ull, 0x0102030405060708ull,
-                0x1112131415161718ull, 0x2122232425262728ull,
-                0x5152535455565758ull, (uint64_t)sel);
-        }
-        printf("[ESPB_ARITH-CHK] v0=%016llx v1=%016llx v2=%016llx v3=%016llx v4=%016llx\n",
-               (unsigned long long)chk[0], (unsigned long long)chk[1],
-               (unsigned long long)chk[2], (unsigned long long)chk[3],
-               (unsigned long long)chk[4]);
-        printf("[ESPB_ARITH-CHK2] v5=%016llx v6=%016llx v7=%016llx v8=%016llx ge=%016llx\n",
-               (unsigned long long)chk[5], (unsigned long long)chk[6],
-               (unsigned long long)chk[7], (unsigned long long)chk[8],
-               (unsigned long long)chk[9]);
-        printf("[ESPB_ARITH-CHK3] a=%016llx b=%016llx c=%016llx d=%016llx e=%016llx\n",
-               (unsigned long long)chk[10], (unsigned long long)chk[11],
-               (unsigned long long)chk[12], (unsigned long long)chk[13],
-               (unsigned long long)chk[14]);
+    uint32_t arith_chk_fail = 0u;
+    for (uint32_t sel = 0u; sel < 15u; ++sel) {
+        if (espb_arith_chk(0x1020304050607080ull, 0x0102030405060708ull,
+                           0x1112131415161718ull, 0x2122232425262728ull,
+                           0x5152535455565758ull, (uint64_t)sel) != 0ull)
+            ++arith_chk_fail;
     }
-    { /* TEMP-DIAG: prune after arith green */
-        uint64_t grp[15];
-        for (uint32_t sel = 0u; sel < 15u; ++sel) {
-            grp[sel] = espb_arith_grp(
-                0x1020304050607080ull, 0x0102030405060708ull,
-                0x1112131415161718ull, 0x2122232425262728ull,
-                0x5152535455565758ull, (uint64_t)sel);
-        }
-        printf("[ESPB_ARITH-GRP] g0=%016llx g1=%016llx g2=%016llx g3=%016llx g4=%016llx g5=%016llx g6=%016llx g7=%016llx\n",
-               (unsigned long long)grp[0], (unsigned long long)grp[1],
-               (unsigned long long)grp[2], (unsigned long long)grp[3],
-               (unsigned long long)grp[4], (unsigned long long)grp[5],
-               (unsigned long long)grp[6], (unsigned long long)grp[7]);
-        printf("[ESPB_ARITH-GRP2] g8=%016llx g9=%016llx g10=%016llx g11=%016llx g12=%016llx g13=%016llx g14=%016llx\n",
-               (unsigned long long)grp[8], (unsigned long long)grp[9],
-               (unsigned long long)grp[10], (unsigned long long)grp[11],
-               (unsigned long long)grp[12], (unsigned long long)grp[13],
-               (unsigned long long)grp[14]);
+    uint32_t arith_grp_fail = 0u;
+    for (uint32_t sel = 0u; sel < 15u; ++sel) {
+        if (espb_arith_grp(0x1020304050607080ull, 0x0102030405060708ull,
+                           0x1112131415161718ull, 0x2122232425262728ull,
+                           0x5152535455565758ull, (uint64_t)sel) != 0ull)
+            ++arith_grp_fail;
     }
     uint32_t spill_i32 = spill_i32_probe(
         0x12345678u, 0x9ABCDEF0u, 0x0F1E2D3Cu, 0x4B5A6978u, 0x87A6B5C4u);
@@ -426,9 +400,10 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              (shift_sh63 == 0x7FFFFFFFFFFFFFFFull) &&
              (direct_warm == 7ull) &&
              (direct_call_u64 == 0x020406080A0C0E15ull) &&
-             (direct_call_i32 == 303ll);
+             (direct_call_i32 == 303ll) &&
+             (arith_chk_fail == 0u) && (arith_grp_fail == 0u);
 
-    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u arith=%u i32=%u div64=%u shift=%u raw=%llu\n",
+    printf("[ESPB_I64_CHECKS] signed=%u unsigned_nonzero=%u narrow=%u register=%u immediate=%u pressure=%u call=%u phi=%u arith=%u i32=%u div64=%u shift=%u arith_chk=%u arith_grp=%u raw=%llu\n",
            (unsigned)(signed_result == 88),
            (unsigned)(unsigned_result != 0),
            (unsigned)(narrowed == 42),
@@ -441,6 +416,8 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)(spill_i32 == 0x282A288Eu),
            (unsigned)(spill_div64 == 0x463224EAD40379B8ull),
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
+           (unsigned)(arith_chk_fail == 0u),
+           (unsigned)(arith_grp_fail == 0u),
            (unsigned long long)unsigned_value);
     printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u div64=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32, (unsigned long long)spill_div64);
     printf("[ESPB_I64_SHIFTS] sh0=%llu sh31=%llu sh32=%llu sh33=%llu sh63=%llu\n",

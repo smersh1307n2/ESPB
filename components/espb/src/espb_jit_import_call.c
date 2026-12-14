@@ -39,9 +39,6 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
-/* TEMP DIAGNOSTIC: shared per-import trace budget for PRE/POST lines. */
-static __thread uint32_t s_jit_import_trace_count[16];
-
 void espb_jit_call_import(EspbInstance *instance,
                           uint16_t import_idx,
                           Value *v_regs,
@@ -114,33 +111,6 @@ void espb_jit_call_import(EspbInstance *instance,
     
     if (num_args > 16) return;
 
-    /* TEMP DIAGNOSTIC: trace import call result path. */
-    uint32_t trace_slot = (import_idx < 16u) ? import_idx : 15u;
-    bool xtensa_import_trace = s_jit_import_trace_count[trace_slot] < 64u;
-    if (xtensa_import_trace) {
-        ++s_jit_import_trace_count[trace_slot];
-        uint64_t a0 = 0;
-        uint64_t a1 = 0;
-        if (num_args > 0) a0 = V_U64(v_regs[0]);
-        if (num_args > 1) a1 = V_U64(v_regs[1]);
-        printf("[XTENSA-CALL-IMPORT-PRE] idx=%u fptr=%p nargs=%u fixed=%u var=%u ret_t=%u a0=%016llx a1=%016llx\n",
-               (unsigned)import_idx, fptr, (unsigned)num_args,
-               (unsigned)nfixedargs, (unsigned)has_variadic_info,
-               (unsigned)((native_sig->num_returns > 0) ? native_sig->return_types[0] : 0),
-               (unsigned long long)a0, (unsigned long long)a1);
-    }
-
-    if (has_variadic_info != 0) {
-        printf("[XTENSA-IMPORT-ARGS] idx=%u n=%u", (unsigned)import_idx,
-               (unsigned)num_args);
-        for (uint8_t dbg_i = 0; dbg_i < num_args && dbg_i < 8; ++dbg_i) {
-            printf(" a%u=%08x:%08x", (unsigned)dbg_i,
-                   (unsigned)v_regs[dbg_i].u32,
-                   (unsigned)v_regs[dbg_i]._pad_u);
-        }
-        printf("\n");
-    }
-
     ffi_type *arg_types[16];
     void *arg_values[16];
 
@@ -193,8 +163,6 @@ void espb_jit_call_import(EspbInstance *instance,
         espb_auto_create_callbacks_for_import(instance, import_idx, arg_values, num_args);
     }
 
-    uint64_t pre_ret0 = 0;
-    if (v_regs) pre_ret0 = V_U64(v_regs[0]);
     (void)espb_runtime_ffi_call(fptr,
                                has_variadic_info != 0,
                                (uint32_t)nfixedargs,
@@ -204,14 +172,6 @@ void espb_jit_call_import(EspbInstance *instance,
                                arg_values,
                                ret_es,
                                v_regs);
-
-    if (xtensa_import_trace) {
-        printf("[XTENSA-CALL-IMPORT-POST] idx=%u ret_t=%u pre_v0=%016llx post_v0=%016llx\n",
-               (unsigned)import_idx,
-               (unsigned)ret_es,
-               (unsigned long long)pre_ret0,
-               (unsigned long long)(v_regs ? V_U64(v_regs[0]) : 0));
-    }
 
 #if ESPB_JIT_DEBUG
     printf("[jit] CALL_IMPORT: ffi_call returned\n");
