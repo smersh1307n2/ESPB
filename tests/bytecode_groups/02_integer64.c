@@ -97,6 +97,8 @@ JIT_PROBE static uint64_t spill_arith_helper(uint64_t v)
     return (v ^ 0xA5A5A5A55A5A5A5Aull) + 0x0F0F0F0FF0F0F0F0ull;
 }
 
+uint64_t espb_arith_terms[10]; /* TEMP-DIAG: prune after arith green */
+
 JIT_PROBE static uint64_t spill_arith_probe(
     uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
 {
@@ -110,6 +112,11 @@ JIT_PROBE static uint64_t spill_arith_probe(
     uint64_t v7 = e >> 5;
     uint64_t v8 = spill_arith_helper(v0);
     uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
+    espb_arith_terms[0] = v0; espb_arith_terms[1] = v1;
+    espb_arith_terms[2] = v2; espb_arith_terms[3] = v3;
+    espb_arith_terms[4] = v4; espb_arith_terms[5] = v5;
+    espb_arith_terms[6] = v6; espb_arith_terms[7] = v7;
+    espb_arith_terms[8] = v8; espb_arith_terms[9] = ge;
     return v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7 ^ v8 ^
            ge ^ a ^ b ^ c ^ d ^ e;
 }
@@ -334,6 +341,17 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
            (unsigned)((unsigned_value >> 4) == 0x10000002ull),
            (unsigned long long)unsigned_value);
     printf("[ESPB_I64_VALUES] signed=%lld unsigned=%llu narrow=%d register=%llu immediate=%llu pressure=%llu call=%llu phi=%llu arith=%llu i32=%u div64=%llu\n", (long long)signed_result, (unsigned long long)unsigned_result, narrowed, (unsigned long long)register_probe, (unsigned long long)immediate_probe, (unsigned long long)spill_pressure, (unsigned long long)spill_pressure_call, (unsigned long long)spill_phi_pressure, (unsigned long long)spill_arith, spill_i32, (unsigned long long)spill_div64);
+    printf("[ESPB_I64_TERMS] t0=%016llx t1=%016llx t2=%016llx t3=%016llx t4=%016llx t5=%016llx t6=%016llx t7=%016llx t8=%016llx ge=%016llx\n",
+           (unsigned long long)espb_arith_terms[0],
+           (unsigned long long)espb_arith_terms[1],
+           (unsigned long long)espb_arith_terms[2],
+           (unsigned long long)espb_arith_terms[3],
+           (unsigned long long)espb_arith_terms[4],
+           (unsigned long long)espb_arith_terms[5],
+           (unsigned long long)espb_arith_terms[6],
+           (unsigned long long)espb_arith_terms[7],
+           (unsigned long long)espb_arith_terms[8],
+           (unsigned long long)espb_arith_terms[9]);
     printf("[ESPB_I64_SHIFTS] sh0=%llu sh31=%llu sh32=%llu sh33=%llu sh63=%llu\n",
            (unsigned long long)shift_sh0, (unsigned long long)shift_sh31,
            (unsigned long long)shift_sh32, (unsigned long long)shift_sh33,
