@@ -259,28 +259,7 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     
     // Вызываем JIT-скомпилированный код
     ESP_LOGD("espb_jit", "Calling JIT function at %p with instance=%p, v_regs=%p", jit_func, instance, v_regs);
-#if defined(CONFIG_IDF_TARGET_ESP32)
-    static __thread uint32_t xtensa_entry_trace_count = 0;
-    if (xtensa_entry_trace_count < 16u) {
-        ++xtensa_entry_trace_count;
-        const uint8_t *entry_bytes = (const uint8_t *)jit_func;
-        ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-CHECK] instance=%p v_regs=%p jit=%p argc=%u regs=%u code=%02x%02x%02x%02x",
-                 (void *)instance, (void *)v_regs, (void *)jit_func,
-                 (unsigned)num_args, (unsigned)num_virtual_regs,
-                 entry_bytes[0], entry_bytes[1], entry_bytes[2], entry_bytes[3]);
-        {
-            /* TEMP DIAGNOSTIC: raw incoming argument staging. */
-            uint64_t a0 = 0, a1 = 0, a2 = 0;
-            if (num_args > 0) a0 = V_U64(v_regs[0]);
-            if (num_args > 1) a1 = V_U64(v_regs[1]);
-            if (num_args > 2) a2 = V_U64(v_regs[2]);
-            ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-ARGS] jit=%p argc=%u a0=%016llx a1=%016llx a2=%016llx",
-                     (void *)jit_func, (unsigned)num_args,
-                     (unsigned long long)a0, (unsigned long long)a1,
-                     (unsigned long long)a2);
-        }
-    }
-#endif
+
     EspbInstance *previous_active_instance = s_active_jit_instance;
     Value *previous_active_vregs = s_active_jit_vregs;
     s_active_jit_instance = instance;
@@ -289,49 +268,11 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     s_active_jit_instance = previous_active_instance;
     s_active_jit_vregs = previous_active_vregs;
     ESP_LOGD("espb_jit", "JIT function returned");
-    
+
     // Копируем результаты из регистров обратно (R0 содержит возвращаемое значение)
     if (results) {
         *results = v_regs[0];
     }
-
-#if defined(CONFIG_IDF_TARGET_ESP32)
-    {
-        /* Diagnosis: what the JIT body staged out into Value[] at exit. */
-        static __thread uint32_t s_jit_exit_trace_count = 0;
-        if (s_jit_exit_trace_count < 512u) {
-            ++s_jit_exit_trace_count;
-            if (num_args >= 5u) {
-                uint16_t dump_regs = actual_regs < 48u ? actual_regs : 48u;
-                for (uint16_t base = 0; base < dump_regs; base += 8) {
-                    char line[240];
-                    int pos = snprintf(line, sizeof(line), "[XTENSA-JIT-EXIT-V] jit=%p v%u:",
-                                       (void *)jit_func, (unsigned)base);
-                    uint16_t stop = (uint16_t)(base + 8u);
-                    if (stop > dump_regs) stop = dump_regs;
-                    for (uint16_t k = base; k < stop; ++k) {
-                        pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %016llx",
-                                        (unsigned long long)V_U64(v_regs[k]));
-                    }
-                    ESP_LOGI("espb_jit", "%s", line);
-                }
-            } else {
-                uint64_t v0 = 0, v1 = 0, v2 = 0, v8 = 0, v9 = 0, v14 = 0;
-                v0 = V_U64(v_regs[0]);
-                v1 = V_U64(v_regs[1]);
-                v2 = V_U64(v_regs[2]);
-                v8 = V_U64(v_regs[8]);
-                v9 = V_U64(v_regs[9]);
-                v14 = V_U64(v_regs[14]);
-                ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v1=%016llx v2=%016llx v8=%016llx v9=%016llx v14=%016llx",
-                         (void *)jit_func, (unsigned long long)v0,
-                         (unsigned long long)v1, (unsigned long long)v2,
-                         (unsigned long long)v8, (unsigned long long)v9,
-                         (unsigned long long)v14);
-            }
-        }
-    }
-#endif
 
     return ESPB_OK;
 }

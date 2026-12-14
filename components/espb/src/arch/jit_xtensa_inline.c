@@ -8180,21 +8180,12 @@ static bool xtensa_try_ssa_allocate_map(
 {
     if (!legacy || !legacy_map) return false;
     /*
-     * CALL_INDIRECT_PTR (0x0D) has no native SSA lowering yet: its staged
-     * operands can reach the marshalling helper from SSA spill slots or
-     * reused physical registers that the per-instruction map does not keep
-     * coherent across the call boundary (observed as lost callback
-     * arguments). Until the indirect-call ABI gets its own SSA bridge,
-     * keep such functions on the Value[] compatibility JIT, which stages
-     * every argument through v_regs directly.
+     * CALL_INDIRECT_PTR (0x0D) runs its own SSA bridge: the per-instruction
+     * allocator records the argument slots plus the pointer register as the
+     * call's exact operands, the boundary stages them into Value[] before
+     * espb_jit_call_indirect_ptr, and the decoded result metadata propagates
+     * the callee return (published through Value[0]) into its SSA home.
      */
-    for (uint16_t i = 0; i < instruction_count; ++i) {
-        if (legacy->insns[i].decoded.opcode != 0x0Du) continue;
-        printf("[XTENSA-SSA-CALL-REJECT] kind=indirect_ptr func=%u insn=%u offset=%u (CALL_INDIRECT_PTR uses Value[] boundary)\n",
-               (unsigned)func_idx, (unsigned)i,
-               (unsigned)legacy->insns[i].offset);
-        return false;
-    }
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
@@ -9402,17 +9393,56 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                                (unsigned)a, (unsigned)sig->param_types[a]);
                         XNS_RETURN_FALSE();
                     }
+                    /* Same u8 read-mask bound as the local CALL decode:
+                       argument slots above v7 lose their mask bit, so keep
+                       wider arities on the Value[] compatibility path. */
+                    if (a < 8u) {
+                        in->read_lo |= (uint8_t)(1u << a);
+                        if (width == 64u) in->read_hi |= (uint8_t)(1u << a);
+                    }
                     in->decoded.operand_reg[a] = a;
                     in->decoded.operand_width[a] = width;
                 }
+                if (args > 8u || sig->num_returns > 1u) {
+                    printf("[XTENSA-SSA-CALL-ARGS] kind=indirect func=%u args=%u rptr=%u regs=%u max_ops=%u\n",
+                           (unsigned)func_idx, (unsigned)args, (unsigned)rptr,
+                           (unsigned)num_regs,
+                           (unsigned)ESPB_JIT_IR_MAX_OPERANDS);
+                    XNS_RETURN_FALSE();
+                }
+                if (rptr < 8u) in->read_lo |= (uint8_t)(1u << rptr);
                 in->decoded.operand_reg[args] = rptr;
                 in->decoded.operand_width[args] = 32u;
                 in->decoded.operand_count = (uint8_t)(args + 1u);
+                /*
+                 * The helper publishes the callee result through Value[0]
+                 * (espb_jit_call_indirect_ptr writes v_regs[0] when the
+                 * signature returns). Record the explicit result metadata so
+                 * the SSA allocator assigns the result generation a home and
+                 * the post-call boundary reload propagates it out of
+                 * Value[0]; without it every SSA read of the result saw the
+                 * pre-call generation (lost indirect-call return values).
+                 */
+                if (sig->num_returns > 0u) {
+                    const uint8_t ret_width =
+                        xtensa_jit_signature_value_width(sig->return_types[0]);
+                    if (ret_width == 0u) {
+                        printf("[XTENSA-SSA-CALL-TYPE] kind=indirect func=%u target=%u arg=ret type=0x%02x\n",
+                               (unsigned)func_idx, (unsigned)type_idx,
+                               (unsigned)sig->return_types[0]);
+                        XNS_RETURN_FALSE();
+                    }
+                    in->write_lo |= 0x01u;
+                    if (ret_width == 64u) in->write_hi |= 0x01u;
+                    in->decoded.result_reg[0] = 0u;
+                    in->decoded.result_width[0] = ret_width;
+                    in->decoded.result_count = 1u;
+                }
                 in->call_index = out->call_count;
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){
                     .offset = in->offset,
                     .arg_count = (uint8_t)(args + 1u),
-                    .has_result = 0
+                    .has_result = (uint8_t)(sig->num_returns > 0)
                 };
                 in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
@@ -20613,6 +20643,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_phys_maps;
                 if (nospill_indirect) {
+                    const uint16_t cip_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    if (cip_index < xtensa_nospill_map->ssa_insn_count) {
+                        printf("[SSA-CIP-BOUNDARY] func=%u insn=%u offset=%u ops=%u results=%u rptr=%u\n",
+                               (unsigned)func_idx, (unsigned)cip_index,
+                               (unsigned)legacy->insns[cip_index].offset,
+                               (unsigned)xtensa_nospill_map->ssa_insn_operand_count[cip_index],
+                               (unsigned)xtensa_nospill_map->ssa_insn_result_count[cip_index],
+                               (unsigned)rptr);
+                        for (uint8_t oi = 0;
+                             oi < xtensa_nospill_map->ssa_insn_operand_count[cip_index];
+                             ++oi) {
+                            const size_t b_off =
+                                (size_t)cip_index *
+                                XTENSA_SSA_INSN_MAP_STRIDE +
+                                XTENSA_SSA_INSN_OPERAND_OFFSET +
+                                (size_t)oi * 2u;
+                            printf("[SSA-CIP-OP] op=%u reg=%u width=%u phys=%u/%u spill=%u\n",
+                                   (unsigned)oi,
+                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[cip_index][oi],
+                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_widths[cip_index][oi],
+                                   (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[b_off],
+                                   (unsigned)xtensa_nospill_map->ssa_insn_phys_maps[b_off + 1u],
+                                   (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[cip_index][oi]);
+                        }
+                    }
                     xtensa_ssa_barrier_stage_call_args(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
