@@ -3827,12 +3827,31 @@ static bool xtensa_ssa_barrier_mask_ensure(
             const uint16_t new_cap = (uint16_t)(
                 map->ssa_barrier_mask_capacity != 0u ?
                 map->ssa_barrier_mask_capacity * 2u : 8u);
+            const size_t grown_bytes = (size_t)new_cap *
+                XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t);
             uint64_t *grown = (uint64_t *)heap_caps_realloc(
-                map->ssa_barrier_masks,
-                (size_t)new_cap * XTENSA_SSA_BARRIER_MASK_STRIDE *
-                    sizeof(uint64_t),
-                MALLOC_CAP_8BIT);
-            if (!grown) return false;
+                map->ssa_barrier_masks, grown_bytes, MALLOC_CAP_8BIT);
+            if (!grown && map->ssa_barrier_mask_count != 0u) {
+                /* realloc may fail on a fragmented heap even when a fresh
+                   same-size block exists; fall back to malloc + copy. */
+                grown = (uint64_t *)heap_caps_malloc(grown_bytes, MALLOC_CAP_8BIT);
+                if (grown) {
+                    memcpy(grown, map->ssa_barrier_masks,
+                           (size_t)map->ssa_barrier_mask_count *
+                               XTENSA_SSA_BARRIER_MASK_STRIDE *
+                               sizeof(uint64_t));
+                    heap_caps_free(map->ssa_barrier_masks);
+                }
+            }
+            if (!grown) {
+                printf("[XTENSA-SSA-BARRIER-MASK-HEAP] func_index=%u count=%u cap=%u new_cap=%u bytes=%u largest_free=%u\n",
+                       (unsigned)index,
+                       (unsigned)map->ssa_barrier_mask_count,
+                       (unsigned)map->ssa_barrier_mask_capacity,
+                       (unsigned)new_cap, (unsigned)grown_bytes,
+                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                return false;
+            }
             map->ssa_barrier_masks = grown;
             map->ssa_barrier_mask_capacity = new_cap;
         }
@@ -6178,6 +6197,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(map->ssa_insn_barrier_ordinal, XTENSA_SSA_BARRIER_NONE,
            sizeof(map->ssa_insn_barrier_ordinal));
     map->ssa_barrier_mask_count = 0u;
+    /*
+     * Barrier/call instructions are known before allocation. Reserving their
+     * mask rows up front keeps later per-insn growth off the realloc path,
+     * which can fail on a heap fragmented by the large per-instruction maps.
+     */
+    {
+        const uint16_t pre_cap = (uint16_t)(
+            map->barrier_count + map->call_count + 8u);
+        if (pre_cap > map->ssa_barrier_mask_capacity) {
+            uint64_t *pre = (uint64_t *)heap_caps_malloc(
+                (size_t)pre_cap * XTENSA_SSA_BARRIER_MASK_STRIDE *
+                    sizeof(uint64_t),
+                MALLOC_CAP_8BIT);
+            if (pre) {
+                heap_caps_free(map->ssa_barrier_masks);
+                map->ssa_barrier_masks = pre;
+                map->ssa_barrier_mask_capacity = pre_cap;
+            }
+        }
+    }
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
