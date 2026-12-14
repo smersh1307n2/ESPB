@@ -8649,9 +8649,14 @@ static void xtensa_ssa_dump_alloc_map(uint32_t func_idx,
     if (!body || !body->code || !map || !map->ssa_insn_phys_maps ||
         !map->ssa_insn_spill_slots || map->ssa_spill_count == 0u ||
         map->ssa_insn_count == 0u) return;
-    /* Volume gate: only the high-pressure spill shapes that currently
-     * miscompare on esp32 JIT (integer64 / freertos_timer probes). */
-    if (map->ssa_register_count < 19u || map->ssa_spill_count < 15u) return;
+    /* Volume gate: high-pressure spill shapes plus small single-call
+     * shapes (freertos timer callback) currently miscompare on esp32. */
+    const bool dump_hi_pressure =
+        map->ssa_register_count >= 19u && map->ssa_spill_count >= 15u;
+    const bool dump_small_call =
+        map->call_count > 0u && map->ssa_spill_count == 0u &&
+        map->ssa_register_count <= 16u;
+    if (!dump_hi_pressure && !dump_small_call) return;
     const uint16_t stride = map->ssa_spill_stride;
     printf("[SSA-DUMP-E] f=%u insns=%u regs=%u spills=%u stride=%u args=%016llx i64=%016llx\n",
            (unsigned)func_idx, (unsigned)map->ssa_insn_count,
@@ -22513,10 +22518,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
-    /* TEMP DIAGNOSTIC: dump the full native code and bc map of every
-       compiled function so small helper functions are visible offline. */
-#if ESPB_JIT_DEBUG
-    if (ctx.offset > 0u) {
+    /* TEMP DIAGNOSTIC: dump the full native code and bc map of the SSA
+       functions whose miscompares are under investigation (high-pressure
+       spill shapes plus small single-call shapes such as the freertos
+       timer callback). Removed once jit__02/jit__10 are green. */
+    if (ctx.offset > 0u && xtensa_nospill_fastpath && xtensa_nospill_map &&
+        (((unsigned)xtensa_nospill_map->ssa_register_count >= 19u &&
+          (unsigned)xtensa_nospill_map->ssa_spill_count >= 15u) ||
+         ((unsigned)xtensa_nospill_map->call_count > 0u &&
+          (unsigned)xtensa_nospill_map->ssa_spill_count == 0u &&
+          (unsigned)xtensa_nospill_map->ssa_register_count <= 16u))) {
         /* Packed bc->native map: 8 entries per line so the whole map fits
            in a handful of UART lines and survives QEMU burst losses. */
         {
@@ -22533,7 +22544,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                            (unsigned)bc_to_native[dbg_bc]);
                 if (dbg_w < 0 ||
                     (size_t)dbg_w >= sizeof(dbg_map) - dbg_used) {
-                    JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
                     dbg_used = 0u;
                     dbg_entries = 0u;
                     continue;
@@ -22541,17 +22552,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 dbg_used += (size_t)dbg_w;
                 ++dbg_entries;
                 if (dbg_entries >= 8u) {
-                    JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
                     dbg_used = 0u;
                     dbg_entries = 0u;
                 }
             }
             if (dbg_entries > 0u)
-                JIT_LOGI(TAG, "[JIT-MAP] %s", dbg_map);
+                printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
         }
         /* Packed dump: 4 words per line. The QEMU UART drops individual
            lines under burst load, so fewer, longer lines survive. */
-        JIT_LOGI(TAG, "[JIT-ASM-START] bytes=%u", (unsigned)ctx.offset);
+        printf("[JIT-ASM-START] f=%u bytes=%u regs=%u spills=%u calls=%u\n",
+               (unsigned)func_idx, (unsigned)ctx.offset,
+               (unsigned)xtensa_nospill_map->ssa_register_count,
+               (unsigned)xtensa_nospill_map->ssa_spill_count,
+               (unsigned)xtensa_nospill_map->call_count);
         size_t dbg_hi = ctx.offset;
         dbg_hi &= ~(size_t)3u;
         for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
@@ -22560,12 +22575,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
             if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
             if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
-            JIT_LOGI(TAG, "[JIT-ASM4] %04x=%08x%08x%08x%08x", (unsigned)dbg_off,
-                     (unsigned)dbg_w0, (unsigned)dbg_w1,
-                     (unsigned)dbg_w2, (unsigned)dbg_w3);
+            printf("[JIT-ASM4] f=%u %04x=%08x%08x%08x%08x\n", (unsigned)func_idx,
+                   (unsigned)dbg_off, (unsigned)dbg_w0, (unsigned)dbg_w1,
+                   (unsigned)dbg_w2, (unsigned)dbg_w3);
         }
     }
-#endif
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);

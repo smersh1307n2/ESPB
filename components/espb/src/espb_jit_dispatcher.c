@@ -268,6 +268,17 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
                  (void *)instance, (void *)v_regs, (void *)jit_func,
                  (unsigned)num_args, (unsigned)num_virtual_regs,
                  entry_bytes[0], entry_bytes[1], entry_bytes[2], entry_bytes[3]);
+        {
+            /* TEMP DIAGNOSTIC: raw incoming argument staging. */
+            uint64_t a0 = 0, a1 = 0, a2 = 0;
+            if (num_args > 0) a0 = V_U64(v_regs[0]);
+            if (num_args > 1) a1 = V_U64(v_regs[1]);
+            if (num_args > 2) a2 = V_U64(v_regs[2]);
+            ESP_LOGI("espb_jit", "[XTENSA-JIT-ENTRY-ARGS] jit=%p argc=%u a0=%016llx a1=%016llx a2=%016llx",
+                     (void *)jit_func, (unsigned)num_args,
+                     (unsigned long long)a0, (unsigned long long)a1,
+                     (unsigned long long)a2);
+        }
     }
 #endif
     EspbInstance *previous_active_instance = s_active_jit_instance;
@@ -290,14 +301,18 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
         static __thread uint32_t s_jit_exit_trace_count = 0;
         if (s_jit_exit_trace_count < 24u) {
             ++s_jit_exit_trace_count;
-            uint64_t v0 = 0, v8 = 0, v9 = 0, v14 = 0;
+            uint64_t v0 = 0, v1 = 0, v2 = 0, v8 = 0, v9 = 0, v14 = 0;
             v0 = V_U64(v_regs[0]);
+            v1 = V_U64(v_regs[1]);
+            v2 = V_U64(v_regs[2]);
             v8 = V_U64(v_regs[8]);
             v9 = V_U64(v_regs[9]);
             v14 = V_U64(v_regs[14]);
-            ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v8=%016llx v9=%016llx v14=%016llx",
-                     (void *)jit_func, (unsigned long long)v0, (unsigned long long)v8,
-                     (unsigned long long)v9, (unsigned long long)v14);
+            ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v1=%016llx v2=%016llx v8=%016llx v9=%016llx v14=%016llx",
+                     (void *)jit_func, (unsigned long long)v0,
+                     (unsigned long long)v1, (unsigned long long)v2,
+                     (unsigned long long)v8, (unsigned long long)v9,
+                     (unsigned long long)v14);
         }
     }
 #endif
