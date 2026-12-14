@@ -6513,7 +6513,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 root_to_group[root] = (uint8_t)group_count++;
             scratch->value_family[v] = root_to_group[root];
         }
-        if (group_count == 0u || group_count > 256u) {
+        if (group_count == 0u || group_count >= 256u) {
+            /* 255 keeps 0xFF usable as the root_to_group unset sentinel. */
             if (out_failure_detail) *out_failure_detail = 0x4320u;
             return false;
         }
@@ -6836,6 +6837,25 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             continue;
         }
         if (phys < 3u || phys > 15u || livein_phys[phys]) {
+            uint16_t prev_value = ESPB_JIT_IR_NO_VALUE;
+            for (uint16_t pv = 0; pv < v; ++pv) {
+                if (scratch->physical_map[pv] == phys &&
+                    scratch->intervals[pv].first !=
+                        scratch->intervals[pv].last) {
+                    prev_value = pv;
+                    break;
+                }
+            }
+            printf("[XTENSA-SSA-ENTRYMAP-REJECT] func=%u value=%u vreg=%u phys=%u hi=%u spill=%u width=%u interval=%u..%u prev_value=%u prev_vreg=%u values=%u regs=%u\n",
+                   (unsigned)func_idx, (unsigned)v, (unsigned)r,
+                   (unsigned)phys, (unsigned)high, (unsigned)spill,
+                   (unsigned)scratch->intervals[v].width,
+                   (unsigned)scratch->intervals[v].first,
+                   (unsigned)scratch->intervals[v].last,
+                   (unsigned)prev_value,
+                   (unsigned)(prev_value != ESPB_JIT_IR_NO_VALUE ?
+                                  scratch->value_reg[prev_value] : 0xFFu),
+                   (unsigned)ir->value_count, (unsigned)register_count);
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | (r & 0x3Fu));
             valid = false;
             break;
@@ -7418,6 +7438,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     ir->values[v].def_insn != i) {
                     const uint8_t reg = scratch->value_reg[v];
                     if (reg >= register_count || reg >= 64u) {
+                        printf("[XTENSA-SSA-BOUNDARY-REJECT] kind=live-through func=%u insn=%u offset=%u opcode=0x%02x value=%u vreg=%u regs=%u\n",
+                               (unsigned)func_idx, (unsigned)i,
+                               (unsigned)legacy_insn->offset,
+                               (unsigned)legacy_insn->decoded.opcode,
+                               (unsigned)v, (unsigned)reg,
+                               (unsigned)register_count);
                         if (out_failure_detail)
                             *out_failure_detail = (uint16_t)(0x7200u | i);
                         valid = false;
@@ -7783,6 +7809,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             {
                 if (boundary_block == ESPB_JIT_IR_NO_BLOCK ||
                     boundary_block >= ir->block_count) {
+                    printf("[XTENSA-SSA-BOUNDARY-REJECT] kind=boundary-block func=%u insn=%u offset=%u opcode=0x%02x vreg=%u block=%u blocks=%u\n",
+                           (unsigned)func_idx, (unsigned)i,
+                           (unsigned)legacy_insn->offset,
+                           (unsigned)legacy_insn->decoded.opcode,
+                           (unsigned)r, (unsigned)boundary_block,
+                           (unsigned)ir->block_count);
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7200u | i);
                     valid = false;
@@ -8130,26 +8162,37 @@ static bool xtensa_try_ssa_allocate_map(
      * QEMU heap budget on the largest smoke functions.
      */
     const size_t ir_insn_capacity = (size_t)instruction_count;
+    /*
+     * Split the workspace into two heap blocks: the bounded analysis
+     * scratch plus reaching-definition rows, and the IR arrays. One
+     * combined request needs the two largest free chunks as a single
+     * contiguous run and exceeded the QEMU heap budget on the largest
+     * smoke functions even though the total fit.
+     */
+    const size_t scratch_bytes =
+        sizeof(*scratch) + out_value_count * sizeof(uint16_t);
+    const size_t ir_bytes =
+        ir_insn_capacity * (sizeof(EspbJitIRInsn) +
+                            sizeof(EspbJitIRInsnSemantics));
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
-            1u, sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
-                ir_insn_capacity * (sizeof(EspbJitIRInsn) +
-                                    sizeof(EspbJitIRInsnSemantics)),
-            MALLOC_CAP_8BIT);
-    if (!scratch) {
-        printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u out_values=%u ir_insns=%u\n",
+            1u, scratch_bytes, MALLOC_CAP_8BIT);
+    uint8_t *ir_mem = scratch ?
+        (uint8_t *)heap_caps_calloc(1u, ir_bytes, MALLOC_CAP_8BIT) : NULL;
+    if (!scratch || !ir_mem) {
+        printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u+%u out_values=%u ir_insns=%u free=%u largest=%u\n",
                (unsigned)func_idx,
-               (unsigned)(sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
-                          ir_insn_capacity * (sizeof(EspbJitIRInsn) +
-                                              sizeof(EspbJitIRInsnSemantics))),
-               (unsigned)out_value_count, (unsigned)ir_insn_capacity);
+               (unsigned)scratch_bytes, (unsigned)ir_bytes,
+               (unsigned)out_value_count, (unsigned)ir_insn_capacity,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        heap_caps_free(ir_mem);
+        heap_caps_free(scratch);
         return false;
     }
     scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
-    scratch->ir_insns = (EspbJitIRInsn *)((uint8_t *)scratch +
-        sizeof(*scratch) + out_value_count * sizeof(uint16_t));
-    scratch->semantics = (EspbJitIRInsnSemantics *)((uint8_t *)scratch +
-        sizeof(*scratch) + out_value_count * sizeof(uint16_t) +
+    scratch->ir_insns = (EspbJitIRInsn *)ir_mem;
+    scratch->semantics = (EspbJitIRInsnSemantics *)(ir_mem +
         ir_insn_capacity * sizeof(EspbJitIRInsn));
     for (uint8_t r = 0; r < register_count; ++r) {
         scratch->register_types[r] = 1u;
@@ -8464,6 +8507,7 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)legacy_map->barrier_count,
                      (unsigned)legacy_map->ssa_spill_count,
                      (unsigned)legacy_map->phys_count);
+            heap_caps_free(ir_mem);
             heap_caps_free(scratch);
             return true;
         }
@@ -8536,6 +8580,7 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
+    heap_caps_free(ir_mem);
     heap_caps_free(scratch);
     return false;
 }
@@ -9102,7 +9147,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  * encoded tail; only the fixed prefix must match the
                  * declared signature types.
                  */
-                if (args > 8u || args < sig->num_params || args > num_regs ||
+                if (args > 16u || args < sig->num_params || args > num_regs ||
                     sig->num_returns > 1u ||
                     (args != 0u && !sig->param_types) ||
                     (sig->num_returns != 0u && !sig->return_types)) {
