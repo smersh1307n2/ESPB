@@ -413,7 +413,7 @@ static inline bool espb_jit_ir_build_group_interference(
     uint64_t *live_in, uint64_t *live_out, size_t live_words,
     uint64_t *live, size_t temporary_words)
 {
-    if (!ir || !value_group || group_count == 0u || group_count > 255u ||
+    if (!ir || !value_group || group_count == 0u || group_count > 512u ||
         !conflicts || !scratch || !live_in || !live_out || !live ||
         !espb_jit_ir_validate(ir))
         return false;

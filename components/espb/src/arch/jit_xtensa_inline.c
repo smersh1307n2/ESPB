@@ -12172,13 +12172,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         .emitted_stores = 0
     };
 
-    XtensaLiteralPool litpool = {0};
+    /* The literal pool holds 64 entries plus the verifier's pool ranges.
+       Keep it off the ESP32 task stack (the JIT compiler is stack-intensive):
+       a stack-resident pool grew the compile driver's frame and regressed
+       its codegen by ~15KB. */
+    XtensaLiteralPool* litpool =
+        (XtensaLiteralPool*)heap_caps_calloc(1, sizeof(XtensaLiteralPool), MALLOC_CAP_8BIT);
+    if (!litpool) {
+        espb_exec_free(buffer);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
 
     /* The map contains 512-entry barrier tables and a 512-byte bitmap.
        Keep it off the ESP32 task stack (the JIT compiler is stack-intensive). */
     XtensaNoSpillMap* xtensa_nospill_map =
         (XtensaNoSpillMap*)heap_caps_calloc(1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
     if (!xtensa_nospill_map) {
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12357,21 +12367,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     // Pre-seed literal pool with common helper addresses to avoid frequent flushes
     // (dedup will keep them unique). This typically reduces pool flushes to 1 per function.
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_call_import);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global_addr);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_runtime_alloca);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i64);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i32);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i16);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i8);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_bool);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i8_s);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i8_u);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i16_s);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i16_u);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_bool);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_sext_i8_i32);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_call_import);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global_addr);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_runtime_alloca);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i64);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i32);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i16);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_i8);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_store_bool);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i8_s);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i8_u);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i16_s);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i16_u);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_bool);
+    lit_add(litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_sext_i8_i32);
 
     if (xtensa_nospill_fastpath) {
         /*
@@ -12431,7 +12441,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (xtensa_callee_save_mask & 0x08u) emit_s32i(&ctx, 15, 1, 52);
 
     // Emit initial pool now (jump+pool) so subsequent helper calls can use backward l32r without extra flushes.
-    flush_literal_pool(&ctx, &litpool);
+    flush_literal_pool(&ctx, litpool);
 
     /*
      * Value[] mirrors only need to stay current for vregs some barrier's
@@ -12485,6 +12495,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint32_t* bc_to_native = (uint32_t*)heap_caps_malloc((code_size + 1) * sizeof(uint32_t), MALLOC_CAP_8BIT);
     if (!bc_to_native) {
         xtensa_free_nospill_map(xtensa_nospill_map);
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12501,6 +12512,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (!fixups) {
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12519,6 +12531,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -13235,7 +13248,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load 32-bit pointer value
                 // Check alignment for optimal code path
@@ -13557,14 +13570,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     /* 0x03 = backward (loop backedge), 0x83 = forward
                        (loop-exit or skip). Both paths leave the block, so the
                        helper's windowed call cannot disturb live values. */
-                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc,
+                    emit_trace_backedge(&ctx, litpool, source_bc, target_bc,
                                         backward ? 0x03 : 0x83);
 #endif
-                    emit_jump_to_target(&ctx, &litpool, tgt_native, backward);
+                    emit_jump_to_target(&ctx, litpool, tgt_native, backward);
                 } else {
 #if ESPB_JIT_TRACE_BACKEDGES
                     /* 0x93 = forward branch resolved through a fixup. */
-                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x93);
+                    emit_trace_backedge(&ctx, litpool, source_bc, target_bc, 0x93);
 #endif
                     uint32_t j_pos = emit_j_placeholder(&ctx);
                     JIT_LOGW(TAG, "BR_IF fixup: bc_off=%u off16=%d -> target_bc=%u j_native=%u",
@@ -13630,13 +13643,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     uint32_t target_native = bc_to_native[target_bc];
                     bool backward = (target_native < (uint32_t)ctx.offset);
 #if ESPB_JIT_TRACE_BACKEDGES
-                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc,
+                    emit_trace_backedge(&ctx, litpool, source_bc, target_bc,
                                         backward ? 0x02 : 0x82);
 #endif
-                    emit_jump_to_target(&ctx, &litpool, target_native, backward);
+                    emit_jump_to_target(&ctx, litpool, target_native, backward);
                 } else {
 #if ESPB_JIT_TRACE_BACKEDGES
-                    emit_trace_backedge(&ctx, &litpool, source_bc, target_bc, 0x92);
+                    emit_trace_backedge(&ctx, litpool, source_bc, target_bc, 0x92);
 #endif
                     // Forward branch: emit placeholder and patch later
                     uint32_t j_pos = emit_j_placeholder(&ctx);
@@ -13719,7 +13732,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (bc_to_native[default_target] != XTENSA_BC_UNSET) {
                         uint32_t target_native = bc_to_native[default_target];
                         bool backward = (target_native < (uint32_t)ctx.offset);
-                        emit_jump_to_target(&ctx, &litpool, target_native, backward);
+                        emit_jump_to_target(&ctx, litpool, target_native, backward);
                     } else {
                         uint32_t j_pos = emit_j_placeholder(&ctx);
                         fixups[fixup_count++] = (XtensaBranchFixup){ .j_pos_native = j_pos, .target_bc_off = default_target };
@@ -13746,7 +13759,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
 
                         // Load case index i into a9
-                        emit_load_imm32(&ctx, &litpool, 9, (uint32_t)i);
+                        emit_load_imm32(&ctx, litpool, 9, (uint32_t)i);
                         
                         // Copy index from a10 to a8 for comparison (emit_load_imm32 may have clobbered a8)
                         emit_mov_n(&ctx, 8, 10);
@@ -13766,7 +13779,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             JIT_LOGI(TAG, "BR_TABLE case %u: J (backward=%d) to native=%u at %zu",
                                      i, backward, target_native, ctx.offset);
 #endif
-                            emit_jump_to_target(&ctx, &litpool, target_native, backward);
+                            emit_jump_to_target(&ctx, litpool, target_native, backward);
                         } else {
                             uint32_t j_pos = emit_j_placeholder(&ctx);
 #if ESPB_JIT_DEBUG_OPTOCODES
@@ -13795,7 +13808,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #if ESPB_JIT_DEBUG_OPTOCODES
                         JIT_LOGI(TAG, "BR_TABLE default: J (backward=%d) to native=%u", backward, target_native);
 #endif
-                        emit_jump_to_target(&ctx, &litpool, target_native, backward);
+                        emit_jump_to_target(&ctx, litpool, target_native, backward);
                     } else {
                         uint32_t j_pos = emit_j_placeholder(&ctx);
 #if ESPB_JIT_DEBUG_OPTOCODES
@@ -13851,7 +13864,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * gating on the whole-instruction spill state here desyncs
                          * the def (Value[]) from its native consumers (GPR).
                          */
-                        emit_load_imm32(&ctx, &litpool, pd, imm32);
+                        emit_load_imm32(&ctx, litpool, pd, imm32);
                         const bool clear_hi =
                             (xtensa_nospill_map->high_clear_mask &
                              (UINT64_C(1) << rd)) != 0u;
@@ -13887,7 +13900,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * SSA location. Write it directly and keep Value[]
                          * coherent for any legacy fallback reader.
                          */
-                        emit_load_imm32(&ctx, &litpool, 8u, imm32);
+                        emit_load_imm32(&ctx, litpool, 8u, imm32);
                         const uint16_t spill_off =
                             (uint16_t)(64u + (uint32_t)ldc_rspill * 8u);
                         emit_s32i(&ctx, 8u, 1u, spill_off);
@@ -13901,7 +13914,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 // Load imm32 into a8 for the following Value[] compatibility operation.
-                emit_load_imm32(&ctx, &litpool, 8, imm32);
+                emit_load_imm32(&ctx, litpool, 8, imm32);
                 XTENSA_VALUE_STORE(rd, 8);
                 break;
             }
@@ -13936,7 +13949,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, false, rd);
                     if (pd < 16u &&
                         ptr_spill == ESPB_XTENSA_SSA_NO_SPILL) {
-                        emit_load_imm32(&ctx, &litpool, pd, imm32);
+                        emit_load_imm32(&ctx, litpool, pd, imm32);
                         const bool clear_ptr_hi =
                             (xtensa_nospill_map->high_clear_mask &
                              (UINT64_C(1) << rd)) != 0u;
@@ -13962,7 +13975,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         break;
                     }
                     if (ptr_spill != ESPB_XTENSA_SSA_NO_SPILL) {
-                        emit_load_imm32(&ctx, &litpool, 8u, imm32);
+                        emit_load_imm32(&ctx, litpool, 8u, imm32);
                         const uint16_t spill_off =
                             (uint16_t)(64u + (uint32_t)ptr_spill * 8u);
                         emit_s32i(&ctx, 8u, 1u, spill_off);
@@ -13980,7 +13993,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 // Compatibility fallback for functions outside the native SSA map.
-                emit_load_imm32(&ctx, &litpool, 8, imm32);
+                emit_load_imm32(&ctx, litpool, 8, imm32);
                 emit_store_vreg(&ctx, 8, rd);
                 break;
             }
@@ -14015,8 +14028,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map, 0u, true, rd);
                     if (pd_lo < 16u && pd_hi < 16u &&
                         ldc64_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
-                        emit_load_imm32(&ctx, &litpool, pd_lo, lo);
-                        emit_load_imm32(&ctx, &litpool, pd_hi, hi);
+                        emit_load_imm32(&ctx, litpool, pd_lo, lo);
+                        emit_load_imm32(&ctx, litpool, pd_hi, hi);
                         if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
                             emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
                             emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
@@ -14026,10 +14039,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (ldc64_rspill != ESPB_XTENSA_SSA_NO_SPILL) {
                         const uint16_t slot_off =
                             (uint16_t)(64u + (uint32_t)ldc64_rspill * 8u);
-                        emit_load_imm32(&ctx, &litpool, 8, lo);
+                        emit_load_imm32(&ctx, litpool, 8, lo);
                         emit_s32i(&ctx, 8, 1u, slot_off);
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-                        emit_load_imm32(&ctx, &litpool, 8, hi);
+                        emit_load_imm32(&ctx, litpool, 8, hi);
                         emit_s32i(&ctx, 8, 1u, (uint16_t)(slot_off + 4u));
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
                         break;
@@ -14040,9 +14053,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Use immediate MOVI for zero/small halves; do not route
                 // a zero-extended I64 through the literal pool.
-                emit_load_imm32(&ctx, &litpool, 8u, lo);
+                emit_load_imm32(&ctx, litpool, 8u, lo);
                 emit_s32i(&ctx, 8, 6, off);
-                emit_load_imm32(&ctx, &litpool, 8u, hi);
+                emit_load_imm32(&ctx, litpool, 8u, hi);
                 emit_s32i(&ctx, 8, 6, (uint16_t)(off + 4));
 
                 break;
@@ -14359,7 +14372,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             case 0x27: helper = (void*)&jit_helper_remu32; break;
                         }
                         
-                        emit_call_helper(&ctx, &litpool, helper);
+                        emit_call_helper(&ctx, litpool, helper);
                         
                         // Result returned in a10, move to a8
                         emit_mov_n(&ctx, 8, 10);
@@ -15159,7 +15172,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 pc += 4;
 
                 // Store to low 32 bits of v_regs[rd]
-                emit_load_u32_to_a8(&ctx, &litpool, imm32);
+                emit_load_u32_to_a8(&ctx, litpool, imm32);
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
                 if (xtensa_nospill_fastpath)
                     xtensa_ssa_value_mirror_written = true;
@@ -15178,9 +15191,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 
                 // Immediate lowering avoids unnecessary literal-pool reads,
                 // especially for the zero high word of common F64 values.
-                emit_load_imm32(&ctx, &litpool, 8u, lo32);
+                emit_load_imm32(&ctx, litpool, 8u, lo32);
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-                emit_load_imm32(&ctx, &litpool, 8u, hi32);
+                emit_load_imm32(&ctx, litpool, 8u, hi32);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
                 if (xtensa_nospill_fastpath)
                     xtensa_ssa_value_mirror_written = true;
@@ -15235,7 +15248,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(r1 * 8));
                 emit_l32i(&ctx, 11, 6, (uint16_t)(r2 * 8));
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -15261,7 +15274,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 emit_l32i(&ctx, 10, 6, (uint16_t)(r1 * 8));
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -15289,7 +15302,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
                 // call helper, returns uint64 bits in a10:a11
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_fpromote_f32_to_f64_bits);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)jit_helper_fpromote_f32_to_f64_bits);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -15321,7 +15334,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));
 
                 // call helper, returns uint32 f32 bits in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_fpround_f64_to_f32_bits);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)jit_helper_fpround_f64_to_f32_bits);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -15427,28 +15440,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        out at 16 bits, so shift left then right). */
                     emit_slli(&ctx, q, q, 9u);
                     emit_srli(&ctx, q, q, 9u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     emit_or(&ctx, q, q, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0xFFu);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0xFFu);
                     nan_br = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     inf_br = emit_bcc_reg_placeholder(
                         &ctx, 0x1u, q, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 127u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 127u);
                     z1_br = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA6u) ? 159u
                              : ((op == 0xA7u) ? 191u
                              : ((op == 0xAAu) ? 158u : 190u)));
                     sat_br = emit_bcc_reg_placeholder(
                         &ctx, 0xBu, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 150u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 150u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_movi_n(&ctx, 2u, 0);
                     id_br = emit_bcc_reg_placeholder(
@@ -15547,14 +15560,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            the saturate block (the sign was tested
                            first). */
                         sats_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                        emit_load_u32_to_reg(&ctx, litpool, q,
                                              0xFFFFFFFFu);
                         emit_movi_n(&ctx, 9u, 0);
                     } else if (op == 0xA7u) {
                         sats_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                        emit_load_u32_to_reg(&ctx, litpool, q,
                                              0xFFFFFFFFu);
-                        emit_load_u32_to_reg(&ctx, &litpool, 9u,
+                        emit_load_u32_to_reg(&ctx, litpool, 9u,
                                              0xFFFFFFFFu);
                     } else {
                         sats_pos = (uint32_t)ctx.offset;
@@ -15567,20 +15580,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            MAX arm; flag==1 falls through to the MIN
                            arm. */
                         satmin_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q,
+                        emit_load_u32_to_reg(&ctx, litpool, q,
                                              0x80000000u);
                         if (f32_res64) {
                             emit_movi_n(&ctx, 9u, 0);
                             sj2_j = emit_j_placeholder(&ctx);
                             satmax_pos = (uint32_t)ctx.offset;
-                            emit_load_u32_to_reg(&ctx, &litpool, q,
+                            emit_load_u32_to_reg(&ctx, litpool, q,
                                                  0x7FFFFFFFu);
-                            emit_load_u32_to_reg(&ctx, &litpool, 9u,
+                            emit_load_u32_to_reg(&ctx, litpool, 9u,
                                                  0xFFFFFFFFu);
                         } else {
                             sj_j = emit_j_placeholder(&ctx);
                             satmax_pos = (uint32_t)ctx.offset;
-                            emit_load_u32_to_reg(&ctx, &litpool, q,
+                            emit_load_u32_to_reg(&ctx, litpool, q,
                                                  0x7FFFFFFFu);
                         }
                     }
@@ -15708,7 +15721,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
                 // call helper
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -15814,7 +15827,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        out at 16 bits, so shift left then right). */
                     emit_slli(&ctx, q_hi, q_hi, 12u);
                     emit_srli(&ctx, q_hi, q_hi, 12u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x7FFu);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0x7FFu);
                     nan_br = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 9u, 2u);
                     emit_or(&ctx, 8u, q_hi, q_lo);
@@ -15823,14 +15836,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x1u, 8u, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 1023u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 1023u);
                     z1_br = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA8u) ? 1055u : 1054u);
                     sat_br = emit_bcc_reg_placeholder(
                         &ctx, 0xBu, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 1075u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 1075u);
                     emit_sub_a8_a8_a9(&ctx);
                     rs_pos = (uint32_t)ctx.offset;
                     emit_movi_n(&ctx, 2u, 32);
@@ -15877,7 +15890,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            the saturate block (the sign was tested
                            first). */
                         sats_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0xFFFFFFFFu);
                         emit_movi_n(&ctx, q_hi, 0);
                     } else {
@@ -15891,11 +15904,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            INT32_MIN arm. The publication sign-extends
                            the high word, so only the low word is set. */
                         satmin_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0x80000000u);
                         sj_j = emit_j_placeholder(&ctx);
                         satmax_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0x7FFFFFFFu);
                     }
                     store_pos = (uint32_t)ctx.offset;
@@ -15981,7 +15994,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));
 
                 // call helper, returns the 32-bit result in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -16085,7 +16098,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        out at 16 bits, so shift left then right). */
                     emit_slli(&ctx, q_hi, q_hi, 12u);
                     emit_srli(&ctx, q_hi, q_hi, 12u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x7FFu);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0x7FFu);
                     nan_br = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 9u, 2u);
                     emit_or(&ctx, 8u, q_hi, q_lo);
@@ -16094,14 +16107,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x1u, 8u, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 1023u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 1023u);
                     z1_br = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA9u) ? 1087u : 1086u);
                     sat2_br = emit_bcc_reg_placeholder(
                         &ctx, 0xBu, 9u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 1075u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 1075u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_movi_n(&ctx, 2u, 0);
                     id_br = emit_bcc_reg_placeholder(
@@ -16181,9 +16194,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            the saturate block (the sign was tested
                            first). */
                         satmax_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0xFFFFFFFFu);
-                        emit_load_u32_to_reg(&ctx, &litpool, q_hi,
+                        emit_load_u32_to_reg(&ctx, litpool, q_hi,
                                              0xFFFFFFFFu);
                         sj_j = emit_j_placeholder(&ctx);
                     } else {
@@ -16197,14 +16210,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            INT64_MAX arm; flag==1 falls through to the
                            INT64_MIN arm. */
                         satmin_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0x80000000u);
                         emit_movi_n(&ctx, q_hi, 0);
                         sj2_j = emit_j_placeholder(&ctx);
                         satmax_pos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, q_lo,
+                        emit_load_u32_to_reg(&ctx, litpool, q_lo,
                                              0x7FFFFFFFu);
-                        emit_load_u32_to_reg(&ctx, &litpool, q_hi,
+                        emit_load_u32_to_reg(&ctx, litpool, q_hi,
                                              0xFFFFFFFFu);
                         sj1_j = emit_j_placeholder(&ctx);
                     }
@@ -16292,7 +16305,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));
 
                 // call helper, returns u64/i64 in a10:a11
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -16391,7 +16404,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x1u, q, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              ae_masks[st]);
                         cb_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q, 2u);
@@ -16401,14 +16414,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_mov_n(&ctx, 8u, q);
                     emit_srli(&ctx, q, q, 9u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
                     emit_u8(&ctx, (uint8_t)((q << 4) | q));
                     emit_u8(&ctx, 0x30);
                     emit_extui(&ctx, 8u, 8u, 0u, 9u);
                     /* Round to nearest-even on the dropped bits. */
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x100u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0x100u);
                     r_lt = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 8u, 2u);
                     r_ne = emit_bcc_reg_placeholder(
@@ -16419,7 +16432,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     ru_pos = (uint32_t)ctx.offset;
                     emit_addi(&ctx, q, q, 1);
                     emit_mov_n(&ctx, 8u, q);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     r_c = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 8u, 2u);
@@ -16427,7 +16440,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, 9u, 9u, -1);
                     r_cpos = (uint32_t)ctx.offset;
                     asm_pos = (uint32_t)ctx.offset;
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 158u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 158u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_slli(&ctx, 2u, 8u, 23u);
                     emit_or(&ctx, q, q, 2u);
@@ -16437,7 +16450,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, 2u, 1);
                         sg_br = emit_bcc_reg_placeholder(
                             &ctx, 0x9u, 8u, 2u);
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              0x80000000u);
                         emit_or(&ctx, q, q, 2u);
                         sg_pos = (uint32_t)ctx.offset;
@@ -16487,7 +16500,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
                 // call helper, returns f32 bits in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -16587,7 +16600,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x1u, q, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              af_masks[st]);
                         cb_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q, 2u);
@@ -16598,13 +16611,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (cv_resident) {
                         /* The exponent constant lives in pd_hi from
                            here to the final assembly. */
-                        emit_load_u32_to_reg(&ctx, &litpool, pd_hi,
+                        emit_load_u32_to_reg(&ctx, litpool, pd_hi,
                                              af_signed ? 3102u : 1054u);
                         emit_mov_n(&ctx, 8u, pd_hi);
                         emit_sub_a8_a8_a9(&ctx);
                         emit_slli(&ctx, pd_hi, 8u, 20u);
                     } else {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              af_signed ? 3102u : 1054u);
                         emit_mov_n(&ctx, 8u, 2u);
                         emit_sub_a8_a8_a9(&ctx);
@@ -16665,7 +16678,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs * 8));
 
                 // call helper, returns f64 bits in a10:a11
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -16792,7 +16805,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x1u, 8u, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              b0_masks[st]);
                         hp_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q_hi, 2u);
@@ -16808,7 +16821,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     lp_pos = (uint32_t)ctx.offset;
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              b0_masks[st]);
                         lp_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q_lo, 2u);
@@ -16827,7 +16840,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, q_lo, 2u);
                     /* Mantissa field: high word >> 8, implicit cleared. */
                     emit_srli(&ctx, q_hi, q_hi, 8u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     emit_u8(&ctx, (uint8_t)((2u << 4) | 0x00u));
                     emit_u8(&ctx, (uint8_t)((q_hi << 4) | q_hi));
@@ -16846,7 +16859,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     ru_pos = (uint32_t)ctx.offset;
                     emit_addi(&ctx, q_hi, q_hi, 1);
                     emit_mov_n(&ctx, 8u, q_hi);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                    emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
                     r_c = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 8u, 2u);
@@ -16854,7 +16867,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, 9u, 9u, -1);
                     r_cpos = (uint32_t)ctx.offset;
                     no_pos = (uint32_t)ctx.offset;
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 190u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 190u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_slli(&ctx, 2u, 8u, 23u);
                     emit_or(&ctx, 2u, 2u, q_hi);
@@ -16870,7 +16883,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             sg_br = emit_bcc_reg_placeholder(
                                 &ctx, 0x9u, 8u, q_hi);
                         }
-                        emit_load_u32_to_reg(&ctx, &litpool, 8u,
+                        emit_load_u32_to_reg(&ctx, litpool, 8u,
                                              0x80000000u);
                         emit_or(&ctx, 2u, 2u, 8u);
                         sg_pos = (uint32_t)ctx.offset;
@@ -16928,7 +16941,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));
 
                 // call helper, returns f32 bits in a10
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -17006,11 +17019,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (op == 0xB5u) {
                         /* Sign test and two's-complement magnitude; the
                            biased-exponent constant lives in pd_hi. */
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              0x80000000u);
                         sg_br = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q_hi, 2u);
-                        emit_load_u32_to_reg(&ctx, &litpool, pd_hi,
+                        emit_load_u32_to_reg(&ctx, litpool, pd_hi,
                                              3134u);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
@@ -17028,7 +17041,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         sg_cpos = (uint32_t)ctx.offset;
                         sg_join = emit_j_placeholder(&ctx);
                         sg_ppos = (uint32_t)ctx.offset;
-                        emit_load_u32_to_reg(&ctx, &litpool, pd_hi,
+                        emit_load_u32_to_reg(&ctx, litpool, pd_hi,
                                              1086u);
                         sg_jpos = (uint32_t)ctx.offset;
                     }
@@ -17053,7 +17066,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t hz_j = emit_j_placeholder(&ctx);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              cvt_masks[st]);
                         hp_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q_hi, 2u);
@@ -17069,7 +17082,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t lp_pos = (uint32_t)ctx.offset;
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              cvt_masks[st]);
                         lp_br[st] = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q_lo, 2u);
@@ -17083,7 +17096,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     /* Round to nearest-even on the normalized pair. */
                     const uint32_t rm_pos = (uint32_t)ctx.offset;
                     emit_extui(&ctx, 8u, q_lo, 0u, 11u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x401u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0x401u);
                     const uint32_t rm_br = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 2u, 8u);
                     const uint32_t rm_jasm = emit_j_placeholder(&ctx);
@@ -17097,7 +17110,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_mov_n(&ctx, 8u, q_hi);
                     const uint32_t rm_c2 = emit_bcc_reg_placeholder(
                         &ctx, 0x9u, 8u, 2u);
-                    emit_load_u32_to_reg(&ctx, &litpool, q_hi,
+                    emit_load_u32_to_reg(&ctx, litpool, q_hi,
                                          0x80000000u);
                     emit_addi(&ctx, 9u, 9u, -1);
                     const uint32_t rm_dpos = (uint32_t)ctx.offset;
@@ -17106,7 +17119,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (op == 0xB5u)
                         emit_mov_n(&ctx, 8u, pd_hi);
                     else
-                        emit_load_u32_to_reg(&ctx, &litpool, 8u,
+                        emit_load_u32_to_reg(&ctx, litpool, 8u,
                                              1086u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_slli(&ctx, 9u, 8u, 20u);
@@ -17173,7 +17186,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8 + 4));  // a11 = v_regs[rs].hi
                 
                 // Load helper address into a8 and call
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 
@@ -18036,7 +18049,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 if (p2_hi != 13u) emit_mov_n(&ctx, 13, p2_hi);
                             }
                         }
-                        emit_load_u32_to_a8(&ctx, &litpool,
+                        emit_load_u32_to_a8(&ctx, litpool,
                             (uint32_t)(uintptr_t)value_helper);
                         if (src1_spilled || src2_spilled) {
                             JIT_LOGI(TAG, "[SSA-I64HELPER-SPILL-OP] bc=%u op=0x%02x s1=%u s2=%u",
@@ -18133,7 +18146,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 13, 6, (uint16_t)(rs2 * 8 + 4));  // a13 = v_regs[rs2].hi
                 
                 // Load helper address into a8 and call
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 
                 // callx8 a8 - windowed call through register (E0 08 00)
                 emit_callx8_a8(&ctx);
@@ -18284,7 +18297,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 if (op >= 0x52u && op <= 0x56u &&
                     xtensa_ssa_emit_i64_imm_spill(
-                        &ctx, &litpool, xtensa_nospill_map,
+                        &ctx, litpool, xtensa_nospill_map,
                         op, rd, r1, imm_u8))
                     break;
 
@@ -18320,11 +18333,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rd
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = r1
                 if (r1 <= 15) emit_movi_n(&ctx, 12, (int8_t)r1);
-                else { emit_load_u32_to_a8(&ctx, &litpool, r1); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, r1); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = imm8 (sign-extended i8 for signed ops, zero-extended for unsigned)
                 if (op == 0x51 || op == 0x53 || op == 0x55) {
@@ -18340,14 +18353,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rd
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = r1
                 if (r1 <= 15) emit_movi_n(&ctx, 12, (int8_t)r1);
-                else { emit_load_u32_to_a8(&ctx, &litpool, r1); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, r1); emit_mov_n(&ctx, 12, 8); }
 
                 // Load helper address into a8 just before the call (a8 is scratch while preparing args)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
 
                 // Re-emit a13 right before call (helper address load may clobber a13 on some sequences)
                 if (op == 0x51 || op == 0x53 || op == 0x55) {
@@ -18732,7 +18745,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_ssa_emit_divrem32_imm(
-                        &ctx, &litpool, xtensa_nospill_map,
+                        &ctx, litpool, xtensa_nospill_map,
                         op, rd, r1, imm8))
                     break;
 
@@ -18758,7 +18771,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                     : (op == 0x44u) ? (void*)&jit_helper_divu32
                                     : (op == 0x45u) ? (void*)&jit_helper_rems32
                                     : (void*)&jit_helper_remu32;
-                emit_call_helper(&ctx, &litpool, legacy_helper);
+                emit_call_helper(&ctx, litpool, legacy_helper);
 
                 // Result in a10 -> a8
                 emit_mov_n(&ctx, 8, 10);
@@ -19210,7 +19223,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                  body->code[last_off + 3u]));
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                         const uint32_t target_native = bc_to_native[target_bc];
-                        emit_jump_to_target(&ctx, &litpool, target_native,
+                        emit_jump_to_target(&ctx, litpool, target_native,
                                             target_native < (uint32_t)ctx.offset);
                     } else {
                         const uint32_t j_pos = emit_j_placeholder(&ctx);
@@ -19390,7 +19403,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     bc_to_native[br_off] = false_branch;
                     if (bc_to_native[target_bc] != XTENSA_BC_UNSET) {
                         const uint32_t target_native = bc_to_native[target_bc];
-                        emit_jump_to_target(&ctx, &litpool, target_native,
+                        emit_jump_to_target(&ctx, litpool, target_native,
                                             target_native < (uint32_t)ctx.offset);
                     } else {
                         const uint32_t j_pos = emit_j_placeholder(&ctx);
@@ -19489,7 +19502,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // value = v_regs[rs].lo
                     XTENSA_VALUE_LOAD(rs, 9);
@@ -19513,17 +19526,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rs
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = ra
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = offset (sign-extended i16)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_store_i32);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_store_i32);
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
@@ -19547,7 +19560,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // f32 is stored in low 32 bits of v_regs[rs]
                     XTENSA_VALUE_LOAD(rs, 9);
@@ -19563,15 +19576,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs); emit_mov_n(&ctx, 11, 8); }
 
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_store_i32);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_store_i32);
 
                 emit_l32i(&ctx, 11, 1, 36);
                 break;
@@ -19594,7 +19607,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // load raw f64 bits (lo/hi)
                     XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
@@ -19614,15 +19627,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs); emit_mov_n(&ctx, 11, 8); }
 
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_store_i64);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_store_i64);
 
                 emit_l32i(&ctx, 11, 1, 36);
                 break;
@@ -19644,7 +19657,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // a9 = v_regs[rs].ptr (value to store)
                 XTENSA_VALUE_LOAD(rs, 9);
@@ -19678,7 +19691,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr (base address)
 
                 // Add offset to base address
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned byte
                 emit_l8ui(&ctx, 9, 8, 0);  // a9 = *(uint8_t*)(a8)
@@ -19707,7 +19720,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load unsigned byte (no sign-extend needed)
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned byte (already zero-extended by L8UI)
                 emit_l8ui(&ctx, 9, 8, 0);  // a9 = *(uint8_t*)(a8)
@@ -19733,7 +19746,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load signed 16-bit
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load signed 16-bit using byte loads (unaligned-safe)
                 // l8ui a9, a8, 0   - load low byte (unsigned)
@@ -19769,7 +19782,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Inline load unsigned 16-bit
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr
 
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned 16-bit using byte loads (unaligned-safe)
                 // l8ui a9, a8, 0   - load low byte (unsigned)
@@ -19803,7 +19816,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);  // a8 = v_regs[ra].ptr (base address)
 
                 // Add offset to base address
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // Load unsigned byte
                 emit_l8ui(&ctx, 9, 8, 0);  // a9 = *(uint8_t*)(a8)
@@ -19848,7 +19861,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // load value lo/hi from v_regs[rs]
                     XTENSA_VALUE_LOAD_PAIR(rs, 9, 10);
@@ -19874,17 +19887,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rs
                 if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = ra
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = offset (sign-extended i16)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_store_i64);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_store_i64);
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
@@ -19908,7 +19921,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 = a8 + off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // a9 = *(int32_t*)a8
                     emit_l32i(&ctx, 9, 8, 0);
@@ -19934,17 +19947,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rd
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = ra
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = offset (sign-extended i16)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i32);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_load_i32);
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
@@ -19966,7 +19979,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if ((off16 & 3) == 0) {
                     XTENSA_VALUE_LOAD(ra, 8); // a8 = base pointer
 
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     emit_l32i(&ctx, 9, 8, 0); // raw bits
 
@@ -19984,15 +19997,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i32);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_load_i32);
 
                 emit_l32i(&ctx, 11, 1, 36);
                 if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
@@ -20017,7 +20030,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     XTENSA_VALUE_LOAD(ra, 8);
 
                     // a8 += off16
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     // load lo/hi
                     emit_l32i(&ctx, 9, 8, 0);
@@ -20043,17 +20056,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = rd
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = ra
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = offset (sign-extended i16)
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i64);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_load_i64);
 
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 36);
@@ -20076,7 +20089,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     XTENSA_VALUE_LOAD(ra, 8);
 
-                    xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                    xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                     emit_l32i(&ctx, 9, 8, 0);
                     emit_l32i(&ctx, 10, 8, 4);
@@ -20094,15 +20107,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 1, 36);
 
                 if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                 if (ra <= 15) emit_movi_n(&ctx, 12, (int8_t)ra);
-                else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, ra); emit_mov_n(&ctx, 12, 8); }
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                 emit_mov_n(&ctx, 13, 8);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_load_i64);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_load_i64);
 
                 emit_l32i(&ctx, 11, 1, 36);
                 if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true;
@@ -20401,23 +20414,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (op <= 95) {
                     emit_movi_n(&ctx, 11, (int8_t)op);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, op);
+                    emit_load_u32_to_a8(&ctx, litpool, op);
                     emit_mov_n(&ctx, 11, 8);
                 }
 
                 // a12 = rd
                 if (rd <= 15) emit_movi_n(&ctx, 12, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = r1
                 if (r1 <= 15) emit_movi_n(&ctx, 13, (int8_t)r1);
-                else { emit_load_u32_to_a8(&ctx, &litpool, r1); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, r1); emit_mov_n(&ctx, 13, 8); }
 
                 // a14 = r2
                 if (r2 <= 15) emit_movi_n(&ctx, 14, (int8_t)r2);
-                else { emit_load_u32_to_a8(&ctx, &litpool, r2); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, r2); emit_mov_n(&ctx, 14, 8); }
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_xtensa_cmp_i64);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_xtensa_cmp_i64);
 
                 // Restore the generated-code convention used by helper paths.
                 emit_l32i(&ctx, 11, 1, 36);
@@ -20503,7 +20516,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t j_ne2 = emit_j_placeholder(&ctx);
                     const uint32_t pos_nanchk = (uint32_t)ctx.offset;
                     emit_slli(&ctx, 9u, p1, 1u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFF000000u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 0xFF000000u);
                     const uint32_t br_finite = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 8u);
                     const uint32_t br_inf = emit_bcc_reg_placeholder(
@@ -20578,7 +20591,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     /* NaN(p1): sign-shifted pattern vs 0xFF000000 */
                     emit_slli(&ctx, 9u, p1, 1u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFF000000u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 0xFF000000u);
                     const uint32_t n1_finite = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 8u);
                     const uint32_t n1_inf = emit_bcc_reg_placeholder(
@@ -20595,7 +20608,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t pos_b_ok = (uint32_t)ctx.offset;
                     /* key(p1) -> a9: negatives invert, non-negatives set
                        the sign bit (which sorts them above all negatives) */
-                    emit_load_u32_to_reg(&ctx, &litpool, 2u, 0x80000000u);
+                    emit_load_u32_to_reg(&ctx, litpool, 2u, 0x80000000u);
                     const uint32_t ka_pos = emit_bcc_reg_placeholder(
                         &ctx, 0x0u, p1, 2u);
                     emit_movi_n(&ctx, 8u, -1);
@@ -20686,7 +20699,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(r1 * 8));
                 emit_l32i(&ctx, 11, 6, (uint16_t)(r2 * 8));
 
-                emit_call_helper(&ctx, &litpool, helper);
+                emit_call_helper(&ctx, litpool, helper);
 
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
@@ -20755,7 +20768,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        0xFFE00000 inf boundary (a8 holds the constant for
                        both checks) */
                     emit_slli(&ctx, 9u, q1_hi, 1u);
-                    emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFFE00000u);
+                    emit_load_u32_to_reg(&ctx, litpool, 8u, 0xFFE00000u);
                     const uint32_t w1_fin = emit_bcc_reg_placeholder(
                         &ctx, 0x3u, 9u, 8u);
                     const uint32_t w1_inf = emit_bcc_reg_placeholder(
@@ -20805,7 +20818,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* Ordered: sign-key transform in place (the
                            operand pairs are dead), then the unsigned
                            hi/lo branch chain. */
-                        emit_load_u32_to_reg(&ctx, &litpool, 2u,
+                        emit_load_u32_to_reg(&ctx, litpool, 2u,
                                              0x80000000u);
                         const uint32_t k1_pos = emit_bcc_reg_placeholder(
                             &ctx, 0x0u, q1_hi, 2u);
@@ -20921,7 +20934,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 12, 6, (uint16_t)(r2 * 8));
                 emit_l32i(&ctx, 13, 6, (uint16_t)(r2 * 8 + 4));
 
-                emit_call_helper(&ctx, &litpool, helper);
+                emit_call_helper(&ctx, litpool, helper);
 
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 10u);
                 xtensa_ssa_value_mirror_written = true;
@@ -21102,22 +21115,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // a11 = rd
                     if (rd <= 15) emit_movi_n(&ctx, 11, (int8_t)rd);
-                    else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 11, 8); }
+                    else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 11, 8); }
 
                     // a12 = r_cond
                     if (r_cond <= 15) emit_movi_n(&ctx, 12, (int8_t)r_cond);
-                    else { emit_load_u32_to_a8(&ctx, &litpool, r_cond); emit_mov_n(&ctx, 12, 8); }
+                    else { emit_load_u32_to_a8(&ctx, litpool, r_cond); emit_mov_n(&ctx, 12, 8); }
 
                     // a13 = r_true
                     if (r_true <= 15) emit_movi_n(&ctx, 13, (int8_t)r_true);
-                    else { emit_load_u32_to_a8(&ctx, &litpool, r_true); emit_mov_n(&ctx, 13, 8); }
+                    else { emit_load_u32_to_a8(&ctx, litpool, r_true); emit_mov_n(&ctx, 13, 8); }
 
                     // a14 = r_false
                     if (r_false <= 15) emit_movi_n(&ctx, 14, (int8_t)r_false);
-                    else { emit_load_u32_to_a8(&ctx, &litpool, r_false); emit_mov_n(&ctx, 14, 8); }
+                    else { emit_load_u32_to_a8(&ctx, litpool, r_false); emit_mov_n(&ctx, 14, 8); }
 
                     // Load helper into a8 last (a8 is scratch above)
-                    emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_select);
+                    emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_select);
                     emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -21511,7 +21524,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                 emit_l32i(&ctx, (uint8_t)(11u + a * 2u), 6, (uint16_t)(off + 4u));
                             }
                         }
-                        emit_call_direct_entry(&ctx, &litpool, direct_entry);
+                        emit_call_direct_entry(&ctx, litpool, direct_entry);
                         /*
                          * Stage D: publish the register-ABI result straight
                          * into the exact SSA location of the result
@@ -21598,7 +21611,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        [SP, SP+31]. The callee Value[] frame starts at SP+32.
                        Moving SP up before CALLX8 aliases the spill area with
                        Value[0] and corrupts both arguments and return data. */
-                    emit_call_direct_entry(&ctx, &litpool, direct_entry);
+                    emit_call_direct_entry(&ctx, litpool, direct_entry);
                     /* The caller's original A10/A11 are above the frame and
                        the 32-byte outgoing window area. */
                     emit_l32i(&ctx, 10, 1, (uint16_t)(direct_frame_bytes + 64u));
@@ -21614,7 +21627,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 } else {
                     emit_l32i(&ctx, 10, 1, 32);
-                    emit_load_u32_to_a8(&ctx, &litpool, local_func_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, local_func_idx);
                     emit_mov_n(&ctx, 11, 8);
                     emit_l32i(&ctx, 12, 1, 36);
                     /*
@@ -21629,7 +21642,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi_large(&ctx, 13, 32);
                     emit_mov_n(&ctx, 14, 1);
                     emit_addi_large(&ctx, 14, 36);
-                    emit_call_helper(&ctx, &litpool, (void*)&jit_call_espb_function_xtensa);
+                    emit_call_helper(&ctx, litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
                      * Restore both generated-code aliases of Value[] from the
                      * untouched original frame before the SSA barrier reload.
@@ -21682,7 +21695,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (expected_type_idx <= 15) {
                     emit_movi_n(&ctx, 12, (int8_t)expected_type_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, expected_type_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, expected_type_idx);
                     emit_mov_n(&ctx, 12, 8);
                 }
 
@@ -21693,7 +21706,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (num_vregs <= 15) {
                     emit_movi_n(&ctx, 14, (int8_t)num_vregs);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, num_vregs);
+                    emit_load_u32_to_a8(&ctx, litpool, num_vregs);
                     emit_mov_n(&ctx, 14, 8);
                 }
 
@@ -21701,11 +21714,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (r_func_idx <= 15) {
                     emit_movi_n(&ctx, 15, (int8_t)r_func_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, r_func_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, r_func_idx);
                     emit_mov_n(&ctx, 15, 8);
                 }
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_call_indirect);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_call_indirect);
 
                 // Restore a11 back to v_regs pointer
                 break;
@@ -21756,7 +21769,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (type_idx <= 15) {
                     emit_movi_n(&ctx, 12, (int8_t)type_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, type_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, type_idx);
                     emit_mov_n(&ctx, 12, 8);
                 }
 
@@ -21767,7 +21780,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (num_vregs <= 15) {
                     emit_movi_n(&ctx, 14, (int8_t)num_vregs);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, num_vregs);
+                    emit_load_u32_to_a8(&ctx, litpool, num_vregs);
                     emit_mov_n(&ctx, 14, 8);
                 }
 
@@ -21775,11 +21788,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (rptr <= 15) {
                     emit_movi_n(&ctx, 15, (int8_t)rptr);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rptr);
+                    emit_load_u32_to_a8(&ctx, litpool, rptr);
                     emit_mov_n(&ctx, 15, 8);
                 }
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_call_indirect_ptr);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_call_indirect_ptr);
 
                 if (nospill_indirect) {
                     const uint16_t boundary_index =
@@ -21829,22 +21842,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a13 = num_vregs (может вызвать flush)
                 if (num_vregs <= 15) emit_movi_n(&ctx, 13, (int8_t)num_vregs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
 
                 // a14 = rd (может вызвать flush)
                 if (rd <= 15) emit_movi_n(&ctx, 14, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 14, 8); }
 
                 // a11 = symbol_idx (может вызвать flush если > 15)
                 if (symbol_idx <= 15) {
                     emit_movi_n(&ctx, 11, (int8_t)symbol_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, symbol_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, symbol_idx);
                     emit_mov_n(&ctx, 11, 8);
                 }
 
                 // Загружаем адрес helper в a8.
-                emit_load_u32_to_a8(&ctx, &litpool,
+                emit_load_u32_to_a8(&ctx, litpool,
                     (uint32_t)(uintptr_t)&espb_jit_ld_global_addr);
 
                 // a12 = v_regs (from stack) - не вызывает flush
@@ -21912,23 +21925,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a13 = num_vregs (может вызвать flush)
                 if (num_vregs <= 15) emit_movi_n(&ctx, 13, (int8_t)num_vregs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
 
                 // a14 = rd (может вызвать flush)
                 if (rd <= 15) emit_movi_n(&ctx, 14, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 14, 8); }
 
                 // a11 = global_idx (может вызвать flush если > 15)
                 if (global_idx <= 15) {
                     emit_movi_n(&ctx, 11, (int8_t)global_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, global_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, global_idx);
                     emit_mov_n(&ctx, 11, 8);
                 }
 
                 // Загружаем адрес helper в a8 (может вызвать flush!)
                 // После этого НЕ должно быть никаких flush'ей до callx8!
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)&espb_jit_ld_global);
 
                 // a12 = v_regs (from stack) - не вызывает flush
                 emit_l32i(&ctx, 12, 1, 36);
@@ -21990,17 +22003,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (global_idx <= 15) {
                     emit_movi_n(&ctx, 8, (int8_t)global_idx);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, global_idx);
+                    emit_load_u32_to_a8(&ctx, litpool, global_idx);
                 }
                 emit_mov_n(&ctx, 9, 8); // a9 = global_idx (preserve)
 
                 // a13 = num_vregs
                 if (num_vregs <= 15) emit_movi_n(&ctx, 13, (int8_t)num_vregs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
 
                 // a14 = rs
                 if (rs <= 15) emit_movi_n(&ctx, 14, (int8_t)rs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs); emit_mov_n(&ctx, 14, 8); }
 
                 // a12 = v_regs (from stack)
                 emit_l32i(&ctx, 12, 1, 36);
@@ -22011,7 +22024,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // a10 = instance (from stack) - LAST
                 emit_l32i(&ctx, 10, 1, 32);
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_st_global);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_st_global);
 
                 // Restore a11 back to v_regs pointer from stack
                 emit_l32i(&ctx, 11, 1, 36);  // a11 = [a1+8] = v_regs
@@ -22117,7 +22130,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (rs_offset <= 255) {
                     emit_addi(&ctx, 8, 6, (int8_t)rs_offset);  // a8 = v_regs + rs*8
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rs_offset);
+                    emit_load_u32_to_a8(&ctx, litpool, rs_offset);
                     emit_mov_n(&ctx, 10, 8);    // offset -> ADD.N register
                     emit_mov_n(&ctx, 8, 6);     // v_regs base -> ADD.N register
                     emit_add_n(&ctx, 8, 8, 10); // a8 = v_regs + rs*8
@@ -22152,19 +22165,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if ((uint16_t)(rd + 1) > effective_vregs) effective_vregs = (uint16_t)(rd + 1);
                 if ((uint16_t)(rs_size + 1) > effective_vregs) effective_vregs = (uint16_t)(rs_size + 1);
                 if (effective_vregs <= 15) emit_movi_n(&ctx, 12, (int8_t)effective_vregs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, effective_vregs); emit_mov_n(&ctx, 12, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, effective_vregs); emit_mov_n(&ctx, 12, 8); }
 
                 // a13 = rd; a14 = rs_size; a15 = align
                 if (rd <= 15) emit_movi_n(&ctx, 13, (int8_t)rd);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rd); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rd); emit_mov_n(&ctx, 13, 8); }
 
                 if (rs_size <= 15) emit_movi_n(&ctx, 14, (int8_t)rs_size);
-                else { emit_load_u32_to_a8(&ctx, &litpool, rs_size); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, rs_size); emit_mov_n(&ctx, 14, 8); }
 
                 if (align <= 15) emit_movi_n(&ctx, 15, (int8_t)align);
-                else { emit_load_u32_to_a8(&ctx, &litpool, align); emit_mov_n(&ctx, 15, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, align); emit_mov_n(&ctx, 15, 8); }
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_alloca_ex);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_alloca_ex);
 
                 // CALL8 may clobber the volatile a11 register; restore v_regs.
                 emit_l32i(&ctx, 11, 1, 36);
@@ -22271,22 +22284,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // a11 = import_idx
                 if (import_idx <= 15) emit_movi_n(&ctx, 11, (int8_t)import_idx);
-                else { emit_load_u32_to_a8(&ctx, &litpool, import_idx); emit_mov_n(&ctx, 11, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, import_idx); emit_mov_n(&ctx, 11, 8); }
 
                 // a12 = v_regs
                 emit_l32i(&ctx, 12, 1, 36);
 
                 // a13 = num_vregs
                 if (num_vregs <= 15) emit_movi_n(&ctx, 13, (int8_t)num_vregs);
-                else { emit_load_u32_to_a8(&ctx, &litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, num_vregs); emit_mov_n(&ctx, 13, 8); }
 
                 // a14 = has_var
                 if (has_var <= 15) emit_movi_n(&ctx, 14, (int8_t)has_var);
-                else { emit_load_u32_to_a8(&ctx, &litpool, has_var); emit_mov_n(&ctx, 14, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, has_var); emit_mov_n(&ctx, 14, 8); }
 
                 // a15 = num_args
                 if (num_args <= 15) emit_movi_n(&ctx, 15, (int8_t)num_args);
-                else { emit_load_u32_to_a8(&ctx, &litpool, num_args); emit_mov_n(&ctx, 15, 8); }
+                else { emit_load_u32_to_a8(&ctx, litpool, num_args); emit_mov_n(&ctx, 15, 8); }
 
                 // 7th arg (arg_types_ptr) on stack.
                 // Verified by compiler output: 7th arg is placed at a1+0.
@@ -22302,7 +22315,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (arg_types_u8[i] <= 15) {
                             emit_movi_n(&ctx, 8, (int8_t)arg_types_u8[i]);
                         } else {
-                            emit_load_u32_to_a8(&ctx, &litpool, arg_types_u8[i]);
+                            emit_load_u32_to_a8(&ctx, litpool, arg_types_u8[i]);
                         }
                         emit_s8i(&ctx, 8, 1, (uint16_t)(arg_types_offset + i));
                     }
@@ -22316,7 +22329,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 8, 1, 0);
                 }
 
-                emit_call_helper(&ctx, &litpool, (void*)&espb_jit_call_import);
+                emit_call_helper(&ctx, litpool, (void*)&espb_jit_call_import);
 
                 // Restore a11 back to v_regs pointer from stack
                 // NOTE: Cannot use a12 here because CALL8 rotates window and a12 becomes
@@ -22394,7 +22407,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Args: caller a10:a11 -> callee a2:a3 (first u64)
                 //       caller a12:a13 -> callee a4:a5 (second u64)
                 // Returns: callee a2:a3 -> caller a10:a11 (result u64)
-                emit_call_helper(&ctx, &litpool, helper);
+                emit_call_helper(&ctx, litpool, helper);
                 
                 // After windowed call returns:
                 // - Result is in caller's a10:a11
@@ -22446,25 +22459,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (rd <= 15) {
                     emit_movi_n(&ctx, 11, rd);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rd);
+                    emit_load_u32_to_a8(&ctx, litpool, rd);
                     emit_mov_n(&ctx, 11, 8);
                 }
                 
                 if (rs1 <= 15) {
                     emit_movi_n(&ctx, 12, rs1);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rs1);
+                    emit_load_u32_to_a8(&ctx, litpool, rs1);
                     emit_mov_n(&ctx, 12, 8);
                 }
                 
                 if (rs2 <= 15) {
                     emit_movi_n(&ctx, 13, rs2);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rs2);
+                    emit_load_u32_to_a8(&ctx, litpool, rs2);
                     emit_mov_n(&ctx, 13, 8);
                 }
                 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
@@ -22502,18 +22515,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (rd <= 15) {
                     emit_movi_n(&ctx, 11, rd);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rd);
+                    emit_load_u32_to_a8(&ctx, litpool, rd);
                     emit_mov_n(&ctx, 11, 8);
                 }
                 
                 if (rs <= 15) {
                     emit_movi_n(&ctx, 12, rs);
                 } else {
-                    emit_load_u32_to_a8(&ctx, &litpool, rs);
+                    emit_load_u32_to_a8(&ctx, litpool, rs);
                     emit_mov_n(&ctx, 12, 8);
                 }
                 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)jit_helper_fabs_f64_store);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)jit_helper_fabs_f64_store);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
@@ -22539,7 +22552,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 10, 6, (uint16_t)(rs1 * 8));
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs1 * 8 + 4));
 
-                emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)helper);
+                emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)helper);
                 emit_callx8_a8(&ctx);
                 emit_l32i(&ctx, 6, 1, 36);
 
@@ -22564,7 +22577,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // a9 = value from v_regs[rs]
                 XTENSA_VALUE_LOAD(rs, 9);
@@ -22588,7 +22601,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 XTENSA_VALUE_LOAD(ra, 8);
 
                 // a8 += off16
-                xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
+                xtensa_emit_memory_base_offset(&ctx, litpool, 8u, off16, 9u, 10u);
 
                 // a9 = value from v_regs[rs]
                 XTENSA_VALUE_LOAD(rs, 9);
@@ -22621,7 +22634,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_addi(&ctx, 7, 7, (int8_t)off16);
                     } else {
                         emit_mov_n(&ctx, 10, 7);    // preserve base
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
+                        emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(int32_t)off16);
                         emit_mov_n(&ctx, 11, 8);    // offset -> ADD.N register
                         emit_mov_n(&ctx, 8, 10);    // base -> ADD.N register
                         emit_add_n(&ctx, 8, 8, 11); // a8 = base + offset
@@ -22683,10 +22696,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         // a10 = instance
                         emit_l32i(&ctx, 10, 1, 32);
                         // a11 = data_seg_idx
-                        emit_load_u32_to_a8(&ctx, &litpool, data_seg_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, data_seg_idx);
                         emit_mov_n(&ctx, 11, 8);
 
-                        emit_call_helper(&ctx, &litpool, helper);
+                        emit_call_helper(&ctx, litpool, helper);
 
                         // Restore v_regs pointer
                         break;
@@ -22699,10 +22712,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                         void* helper = (void*)jit_helper_data_drop;
                         emit_l32i(&ctx, 10, 1, 32); // a10 = instance
-                        emit_load_u32_to_a8(&ctx, &litpool, data_seg_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, data_seg_idx);
                         emit_mov_n(&ctx, 11, 8);
 
-                        emit_call_helper(&ctx, &litpool, helper);
+                        emit_call_helper(&ctx, litpool, helper);
                         break;
                     }
 
@@ -22737,12 +22750,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
 
                         emit_l32i(&ctx, 10, 1, 32); // a10 = instance
-                        emit_load_u32_to_a8(&ctx, &litpool, table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, elem_seg_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, elem_seg_idx);
                         emit_mov_n(&ctx, 12, 8);
 
-                        emit_call_helper(&ctx, &litpool, helper);
+                        emit_call_helper(&ctx, litpool, helper);
                         break;
                     }
 
@@ -22765,7 +22778,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&memset);
+                        emit_call_helper(&ctx, litpool, (void*)&memset);
                         break;
                     }
 
@@ -22788,7 +22801,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rn, 12);
                         }
 
-                        emit_call_helper(&ctx, &litpool, (void*)&memmove);
+                        emit_call_helper(&ctx, litpool, (void*)&memmove);
                         break;
                     }
 
@@ -22814,7 +22827,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            it may read a size value homed in a10, and loading
                            a10 first would copy the instance into the size. */
                         emit_l32i(&ctx, 10, 1, 32); // instance
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_heap_realloc);
+                        emit_call_helper(&ctx, litpool, (void*)&espb_heap_realloc);
 
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 0u);
@@ -22846,7 +22859,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rcount, 11);
                             XTENSA_VALUE_LOAD(rsize, 12);
                         }
-                        emit_load_u32_to_a8(&ctx, &litpool,
+                        emit_load_u32_to_a8(&ctx, litpool,
                                             (uint32_t)(uintptr_t)&espb_jit_heap_calloc);
                         emit_mov_n(&ctx, 7, 8); // preserve helper address across literal setup
                         emit_l32i(&ctx, 10, 1, 32); // instance
@@ -22883,12 +22896,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rn, 15);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_load_u32_to_a8(&ctx, &litpool, dst_table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, dst_table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_load_u32_to_a8(&ctx, &litpool, src_table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, src_table_idx);
                         emit_mov_n(&ctx, 12, 8);
 
-                        emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_copy);
+                        emit_call_helper(&ctx, litpool, (void*)jit_helper_table_copy);
                         break;
                     }
 
@@ -22912,10 +22925,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rn, 14);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_load_u32_to_a8(&ctx, &litpool, table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
 
-                        emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_fill);
+                        emit_call_helper(&ctx, litpool, (void*)jit_helper_table_fill);
                         break;
                     }
 
@@ -22924,7 +22937,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         uint8_t rd = *pc++;
                         uint8_t table_idx = *pc++;
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_size);
+                        emit_call_helper(&ctx, litpool, (void*)jit_helper_table_size);
 
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 0u);
@@ -22953,7 +22966,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         } else {
                             XTENSA_VALUE_LOAD(rp, 11);
                         }
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(uintptr_t)&jit_helper_heap_free);
+                        emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)&jit_helper_heap_free);
                         emit_mov_n(&ctx, 7, 8);              // a7 = helper address (preserve)
 
                         // Now setup arguments - no flush can happen here
@@ -22984,9 +22997,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rs, 12);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_load_u32_to_a8(&ctx, &litpool, table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_get);
+                        emit_call_helper(&ctx, litpool, (void*)jit_helper_table_get);
 
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 0u);
@@ -23014,9 +23027,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rval, 13);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_load_u32_to_a8(&ctx, &litpool, table_idx);
+                        emit_load_u32_to_a8(&ctx, litpool, table_idx);
                         emit_mov_n(&ctx, 11, 8);
-                        emit_call_helper(&ctx, &litpool, (void*)jit_helper_table_set);
+                        emit_call_helper(&ctx, litpool, (void*)jit_helper_table_set);
                         break;
                     }
 
@@ -23035,7 +23048,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             XTENSA_VALUE_LOAD(rs, 11);
                         }
                         emit_l32i(&ctx, 10, 1, 32);
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_heap_malloc);
+                        emit_call_helper(&ctx, litpool, (void*)&espb_heap_malloc);
 
                         // Store result (in a10) to v_regs[rd]
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
@@ -23104,7 +23117,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rv * 8));
 
                 // Call wrapper: old_val = wrapper(addr, val)
-                emit_call_helper(&ctx, &litpool, helper);
+                emit_call_helper(&ctx, litpool, helper);
 
                 // Store result (old value in a10) to v_regs[rd].i32
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 8u);  // Clear high word
@@ -23135,7 +23148,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 12, 6, (uint16_t)(rdes * 8));
 
                 // Call wrapper: bool jit_xtensa_atomic_compare_exchange_4(ptr, expected*, desired)
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_compare_exchange_4);
+                emit_call_helper(&ctx, litpool, (void*)jit_xtensa_atomic_compare_exchange_4);
 
                 // Return value in a10 is success; write it to Rexp.
                 xtensa_ssa_emit_value_store_raw(&ctx, rexp, 10u);
@@ -23157,7 +23170,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // a10 = address (v_regs[ra].ptr)
                 emit_l32i(&ctx, 10, 6, (uint16_t)(ra * 8));
 
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_load_4);
+                emit_call_helper(&ctx, litpool, (void*)jit_xtensa_atomic_load_4);
 
                 // Store result to v_regs[rd].i32
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 10u, 8u);
@@ -23175,7 +23188,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // a11 = value (v_regs[rs].i32)
                 emit_l32i(&ctx, 11, 6, (uint16_t)(rs * 8));
 
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_store_4);
+                emit_call_helper(&ctx, litpool, (void*)jit_xtensa_atomic_store_4);
                 break;
             }
 
@@ -23197,7 +23210,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi(&ctx, 11, 11, (int8_t)out_off);
 
                 // Publish through memory instead of a 64-bit helper return pair.
-                emit_call_helper(&ctx, &litpool,
+                emit_call_helper(&ctx, litpool,
                                  (void*)jit_xtensa_atomic_load_8_out);
                 break;
             }
@@ -23219,12 +23232,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 12, 6, (uint16_t)(rs * 8));      // low 32 -> callee a4
 
                 // Call wrapper: void jit_xtensa_atomic_store_8(volatile void* ptr, uint64_t val)
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_store_8);
+                emit_call_helper(&ctx, litpool, (void*)jit_xtensa_atomic_store_8);
                 break;
             }
 
             case 0xEE: { // ATOMIC.FENCE
-                emit_call_helper(&ctx, &litpool, (void*)jit_helper_atomic_fence);
+                emit_call_helper(&ctx, litpool, (void*)jit_helper_atomic_fence);
                 break;
             }
 
@@ -23346,7 +23359,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (out_off != 0u)
                     emit_addi(&ctx, 14, 14, (int8_t)out_off);
-                emit_call_helper(&ctx, &litpool, helper);
+                emit_call_helper(&ctx, litpool, helper);
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_map->ssa_current_valid) {
                     xtensa_ssa_result_stage_out(
@@ -23382,7 +23395,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 13, 6, (uint16_t)(rdes * 8 + 4));
 
                 // Call wrapper: bool jit_xtensa_atomic_compare_exchange_8(ptr, expected*, desired)
-                emit_call_helper(&ctx, &litpool, (void*)jit_xtensa_atomic_compare_exchange_8);
+                emit_call_helper(&ctx, litpool, (void*)jit_xtensa_atomic_compare_exchange_8);
 
                 // Result: expected value (possibly updated) is on stack, return value in a10 is success/fail.
                 // Store success in Rexp, then copy the old/current value to Rd.
@@ -23728,6 +23741,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
@@ -23784,13 +23798,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
+        heap_caps_free(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
 
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
-                                 litpool.ranges, litpool.range_count);
+                                 litpool->ranges, litpool->range_count);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
@@ -23951,5 +23966,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
            (unsigned)ctx.offset,
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u));
+    heap_caps_free(litpool);
     return ESPB_OK;
 }
