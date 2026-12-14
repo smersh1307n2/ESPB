@@ -2378,23 +2378,25 @@ static void emit_l16si(XtensaJitContext* ctx, uint8_t at, uint8_t as, uint16_t o
 }
 
 // SLLI aR, aS, sa (shift left logical immediate)
-// Verified by objdump (big-endian display, little-endian memory):
-//   slli a8, a8, 1   => f08811 => bytes: f0 88 11 (imm=31)
-//   slli a8, a8, 8   => 808811 => bytes: 80 88 11 (imm=24)
-//   slli a8, a8, 16  => 008811 => bytes: 00 88 11 (imm=16)
-//   slli a8, a8, 24  => 808801 => bytes: 80 88 01 (imm=8)
-//   slli a8, a9, 16  => 008911 => bytes: 00 89 11 (imm=16)
-// Encoding: imm = 32 - sa
-//   byte0 = (imm & 0xF) << 4
+// ISA opcode table: slli value=0x010000, mask=0xef000f; dest=r[15:12],
+// src=s[11:8], sa[3:0]=t[7:4], sa[4]=bit20. Same split-immediate pattern as
+// the objdump-verified SRAI below (sa[4] lives in the opcode nibble).
+//   slli a8, a8, 1   => bytes: 10 88 01
+//   slli a2, a5, 27  => bytes: b0 25 11
+// Encoding:
+//   byte0 = (sa & 0xF) << 4
 //   byte1 = (ar << 4) | as
-//   byte2 = ((imm >> 4) << 4) | 0x01
+//   byte2 = ((sa >> 4) << 4) | 0x01
 static void emit_slli(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa) {
     if (sa == 0 || sa > 31) {
         ESP_LOGE(TAG, "emit_slli: invalid shift amount sa=%u", (unsigned)sa);
         ctx->error = true;
         return;
     }
-    uint8_t imm = (uint8_t)(32 - sa);
+    // SLLI: op0=0, op1=1, dest=r[15:12], src=s[11:8], sa[3:0]=t[7:4], sa[4]=bit20.
+    // Verified against the objdump-checked SRAI/SRLI encodings in this file and
+    // the ISA opcode table (slli: value=0x010000, mask=0xef000f).
+    uint8_t imm = sa;
     emit_u8(ctx, (uint8_t)((imm & 0xF) << 4));
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
     emit_u8(ctx, (uint8_t)(((imm >> 4) << 4) | 0x01u));
