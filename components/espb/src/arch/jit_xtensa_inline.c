@@ -6805,6 +6805,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x4000u;
         return false;
     }
+    uint32_t pool_mask = 0u;
+    for (uint8_t pi = 0; pi < pool_count; ++pi)
+        pool_mask |= UINT32_C(1) << pool[pi];
     uint16_t spill_count = 0u;
     uint32_t used_preserved = 0u;
     bool allocated_with_group_graph = false;
@@ -7621,7 +7624,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             map->ssa_entry_spill_slots[r] = spill;
             continue;
         }
-        if (phys < 3u || phys > 15u || livein_phys[phys]) {
+        if (phys < 3u || phys > 15u ||
+            !(pool_mask & (UINT32_C(1) << phys)) || livein_phys[phys]) {
             /*
              * The allocator can hand two overlapping entry-live values the
              * same physical register (e.g. an incoming value and the return
@@ -7636,6 +7640,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             uint8_t moved_hi = ESPB_XTENSA_SSA_NO_PHYS;
             for (uint8_t cand = 3u; cand <= 15u; ++cand) {
                 if (cand > 14u && need_pair) break;
+                if (!(pool_mask & (UINT32_C(1) << cand))) continue;
                 if (livein_phys[cand]) continue;
                 if (need_pair && livein_phys[(uint8_t)(cand + 1u)]) continue;
                 bool taken = false;
@@ -7664,6 +7669,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
             if (moved != ESPB_XTENSA_SSA_NO_PHYS) {
+                printf("[XTENSA-SSA-ENTRY-REHOME] func=%u value=%u vreg=%u phys=%u->%u hi=%u width=%u interval=%u..%u values=%u\n",
+                       (unsigned)func_idx, (unsigned)v, (unsigned)r,
+                       (unsigned)phys, (unsigned)moved,
+                       (unsigned)moved_hi,
+                       (unsigned)scratch->intervals[v].width,
+                       (unsigned)scratch->intervals[v].first,
+                       (unsigned)scratch->intervals[v].last,
+                       (unsigned)ir->value_count);
                 scratch->physical_map[v] = moved;
                 scratch->physical_hi[v] = moved_hi;
                 phys = moved;
@@ -7697,7 +7710,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         livein_phys[phys] = true;
         if (scratch->intervals[v].width == 64u) {
-            if (high < 3u || high > 15u || livein_phys[high]) {
+            if (high < 3u || high > 15u ||
+                !(pool_mask & (UINT32_C(1) << high)) || livein_phys[high]) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5300u | (r & 0x3Fu));
                 valid = false;
                 break;
