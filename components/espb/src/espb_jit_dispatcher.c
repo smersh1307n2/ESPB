@@ -299,20 +299,36 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     {
         /* Diagnosis: what the JIT body staged out into Value[] at exit. */
         static __thread uint32_t s_jit_exit_trace_count = 0;
-        if (s_jit_exit_trace_count < 24u) {
+        if (s_jit_exit_trace_count < 512u) {
             ++s_jit_exit_trace_count;
-            uint64_t v0 = 0, v1 = 0, v2 = 0, v8 = 0, v9 = 0, v14 = 0;
-            v0 = V_U64(v_regs[0]);
-            v1 = V_U64(v_regs[1]);
-            v2 = V_U64(v_regs[2]);
-            v8 = V_U64(v_regs[8]);
-            v9 = V_U64(v_regs[9]);
-            v14 = V_U64(v_regs[14]);
-            ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v1=%016llx v2=%016llx v8=%016llx v9=%016llx v14=%016llx",
-                     (void *)jit_func, (unsigned long long)v0,
-                     (unsigned long long)v1, (unsigned long long)v2,
-                     (unsigned long long)v8, (unsigned long long)v9,
-                     (unsigned long long)v14);
+            if (num_args >= 5u) {
+                uint16_t dump_regs = actual_regs < 48u ? actual_regs : 48u;
+                for (uint16_t base = 0; base < dump_regs; base += 8) {
+                    char line[240];
+                    int pos = snprintf(line, sizeof(line), "[XTENSA-JIT-EXIT-V] jit=%p v%u:",
+                                       (void *)jit_func, (unsigned)base);
+                    uint16_t stop = (uint16_t)(base + 8u);
+                    if (stop > dump_regs) stop = dump_regs;
+                    for (uint16_t k = base; k < stop; ++k) {
+                        pos += snprintf(line + pos, sizeof(line) - (size_t)pos, " %016llx",
+                                        (unsigned long long)V_U64(v_regs[k]));
+                    }
+                    ESP_LOGI("espb_jit", "%s", line);
+                }
+            } else {
+                uint64_t v0 = 0, v1 = 0, v2 = 0, v8 = 0, v9 = 0, v14 = 0;
+                v0 = V_U64(v_regs[0]);
+                v1 = V_U64(v_regs[1]);
+                v2 = V_U64(v_regs[2]);
+                v8 = V_U64(v_regs[8]);
+                v9 = V_U64(v_regs[9]);
+                v14 = V_U64(v_regs[14]);
+                ESP_LOGI("espb_jit", "[XTENSA-JIT-EXIT] jit=%p v0=%016llx v1=%016llx v2=%016llx v8=%016llx v9=%016llx v14=%016llx",
+                         (void *)jit_func, (unsigned long long)v0,
+                         (unsigned long long)v1, (unsigned long long)v2,
+                         (unsigned long long)v8, (unsigned long long)v9,
+                         (unsigned long long)v14);
+            }
         }
     }
 #endif

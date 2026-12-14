@@ -8647,8 +8647,7 @@ static void xtensa_ssa_dump_alloc_map(uint32_t func_idx,
                                       const XtensaNoSpillMap *map)
 {
     if (!body || !body->code || !map || !map->ssa_insn_phys_maps ||
-        !map->ssa_insn_spill_slots || map->ssa_spill_count == 0u ||
-        map->ssa_insn_count == 0u) return;
+        !map->ssa_insn_spill_slots || map->ssa_insn_count == 0u) return;
     /* Volume gate: high-pressure spill shapes plus small single-call
      * shapes (freertos timer callback) currently miscompare on esp32. */
     const bool dump_hi_pressure =
@@ -8657,6 +8656,7 @@ static void xtensa_ssa_dump_alloc_map(uint32_t func_idx,
         map->call_count > 0u && map->ssa_spill_count == 0u &&
         map->ssa_register_count <= 16u;
     if (!dump_hi_pressure && !dump_small_call) return;
+    if (map->ssa_spill_count == 0u && !dump_small_call) return;
     const uint16_t stride = map->ssa_spill_stride;
     printf("[SSA-DUMP-E] f=%u insns=%u regs=%u spills=%u stride=%u args=%016llx i64=%016llx\n",
            (unsigned)func_idx, (unsigned)map->ssa_insn_count,
