@@ -3798,6 +3798,19 @@ typedef struct {
     uint16_t ssa_signed_cvt_scratch_offset;
     uint16_t ssa_block_count;
     uint16_t ssa_phi_count;
+    /*
+     * Explicit PHI edge copies for families that conservative coalescing
+     * refused to merge. Each record stages one input value into the PHI
+     * result's exact home at the predecessor terminator (branch sites) or
+     * at the successor entry (fallthrough sites).
+     */
+    uint16_t ssa_phi_copy_site[64];
+    uint8_t ssa_phi_copy_after[64];
+    uint16_t ssa_phi_copy_src_lo[64], ssa_phi_copy_src_hi[64];
+    uint16_t ssa_phi_copy_dst_lo[64], ssa_phi_copy_dst_hi[64];
+    uint16_t ssa_phi_copy_src_slot[64], ssa_phi_copy_dst_slot[64];
+    uint8_t ssa_phi_copy_width[64];
+    uint8_t ssa_phi_copy_count;
     uint16_t ssa_insn_offsets[512];
     uint16_t ssa_insn_count;
     uint16_t ssa_current_index;
@@ -5106,6 +5119,157 @@ static __attribute__((noinline)) void xtensa_ssa_emit_phys_value_to_value(
     }
 }
 
+/*
+ * Emit the PHI edge copies recorded for one site. Sources that another copy
+ * at the same site overwrites are staged through the reserved emitter
+ * temporaries a10/a11 first, giving the site parallel-copy semantics.
+ */
+static void xtensa_ssa_emit_phi_copies_at(
+    XtensaJitContext *ctx, const XtensaNoSpillMap *map, uint16_t site_index,
+    bool emit_after)
+{
+    if (!ctx || !map || ctx->error || map->ssa_phi_copy_count == 0u) return;
+    uint8_t snap_count = 0u;
+    uint8_t snap_halves = 0u;
+    uint8_t snap_src[2], snap_hi_src[2];
+    uint8_t snap_scratch[2] = {10u, 10u};
+    for (uint16_t e = 0; e < map->ssa_phi_copy_count; ++e) {
+        if (map->ssa_phi_copy_site[e] != site_index ||
+            (map->ssa_phi_copy_after[e] != 0u) != emit_after) continue;
+        const uint8_t src_lo = (uint8_t)map->ssa_phi_copy_src_lo[e];
+        if (src_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
+        bool needed = false;
+        for (uint16_t f = 0; f < map->ssa_phi_copy_count && !needed; ++f) {
+            if (f == e || map->ssa_phi_copy_site[f] != site_index) continue;
+            if ((uint8_t)map->ssa_phi_copy_dst_lo[f] == src_lo ||
+                (uint8_t)map->ssa_phi_copy_dst_hi[f] == src_lo)
+                needed = true;
+        }
+        if (!needed) continue;
+        bool staged = false;
+        for (uint8_t s = 0; s < snap_count; ++s)
+            if (snap_src[s] == src_lo) staged = true;
+        if (staged) continue;
+        const uint8_t src_hi = (uint8_t)map->ssa_phi_copy_src_hi[e];
+        const uint8_t need_halves =
+            (uint8_t)(src_hi != ESPB_XTENSA_SSA_NO_PHYS ? 2u : 1u);
+        if (snap_halves + need_halves > 2u) {
+            ESP_LOGE(TAG, "[SSA-PHI-COPY-SNAPSHOT] site=%u copies=%u",
+                     (unsigned)site_index,
+                     (unsigned)map->ssa_phi_copy_count);
+            ctx->error = true;
+            return;
+        }
+        snap_src[snap_count] = src_lo;
+        snap_hi_src[snap_count] = src_hi;
+        snap_scratch[snap_count] = (uint8_t)(10u + snap_halves);
+        snap_halves = (uint8_t)(snap_halves + need_halves);
+        ++snap_count;
+    }
+    /*
+     * Memory destinations first: their staging borrows a10/a11 as scratch,
+     * which must not disturb the snapshots staged below for register
+     * destinations.
+     */
+    for (uint16_t e = 0; e < map->ssa_phi_copy_count; ++e) {
+        if (map->ssa_phi_copy_site[e] != site_index ||
+            (map->ssa_phi_copy_after[e] != 0u) != emit_after) continue;
+        const uint16_t dst_slot = map->ssa_phi_copy_dst_slot[e];
+        if (dst_slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
+        uint8_t eff_lo = (uint8_t)map->ssa_phi_copy_src_lo[e];
+        uint8_t eff_hi = (uint8_t)map->ssa_phi_copy_src_hi[e];
+        const uint16_t src_slot = map->ssa_phi_copy_src_slot[e];
+        const uint8_t width = map->ssa_phi_copy_width[e];
+        const uint16_t off = (uint16_t)(64u + (uint32_t)dst_slot * 8u);
+        if (eff_lo == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (src_slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
+            emit_l32i(ctx, 10u, 1u, (uint16_t)(64u + (uint32_t)src_slot * 8u));
+            emit_s32i(ctx, 10u, 1u, off);
+        } else {
+            emit_s32i(ctx, eff_lo, 1u, off);
+        }
+        if (width == 64u) {
+            if (eff_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                emit_s32i(ctx, eff_hi, 1u, (uint16_t)(off + 4u));
+            } else if (eff_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+                emit_movi_n(ctx, 10u, 0u);
+                emit_s32i(ctx, 10u, 1u, (uint16_t)(off + 4u));
+            } else if (src_slot != ESPB_XTENSA_SSA_NO_SPILL) {
+                emit_l32i(ctx, 10u, 1u,
+                          (uint16_t)(64u + (uint32_t)src_slot * 8u + 4u));
+                emit_s32i(ctx, 10u, 1u, (uint16_t)(off + 4u));
+            }
+        }
+    }
+    for (uint8_t s = 0; s < snap_count; ++s) {
+        uint8_t from_lo = 0u, from_hi = 0u;
+        bool from_phys = false;
+        for (uint16_t e = 0; e < map->ssa_phi_copy_count; ++e) {
+            if (map->ssa_phi_copy_site[e] != site_index ||
+                (map->ssa_phi_copy_after[e] != 0u) != emit_after) continue;
+            if ((uint8_t)map->ssa_phi_copy_src_lo[e] != snap_src[s]) continue;
+            const uint8_t src_lo = (uint8_t)map->ssa_phi_copy_src_lo[e];
+            const uint8_t src_hi = (uint8_t)map->ssa_phi_copy_src_hi[e];
+            if (src_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+                from_phys = true;
+                from_lo = src_lo;
+                from_hi = src_hi;
+            } else if (map->ssa_phi_copy_src_slot[e] !=
+                       ESPB_XTENSA_SSA_NO_SPILL) {
+                const uint16_t off =
+                    (uint16_t)(64u + (uint32_t)map->ssa_phi_copy_src_slot[e] * 8u);
+                emit_l32i(ctx, snap_scratch[s], 1u, off);
+                if (snap_hi_src[s] != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_l32i(ctx, (uint8_t)(snap_scratch[s] + 1u), 1u,
+                              (uint16_t)(off + 4u));
+            }
+            break;
+        }
+        if (from_phys) {
+            emit_mov_n(ctx, snap_scratch[s], from_lo);
+            if (snap_hi_src[s] != ESPB_XTENSA_SSA_NO_PHYS &&
+                from_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_mov_n(ctx, (uint8_t)(snap_scratch[s] + 1u), from_hi);
+        }
+    }
+    for (uint16_t e = 0; e < map->ssa_phi_copy_count; ++e) {
+        if (map->ssa_phi_copy_site[e] != site_index ||
+            (map->ssa_phi_copy_after[e] != 0u) != emit_after) continue;
+        const uint16_t dst_slot = map->ssa_phi_copy_dst_slot[e];
+        if (dst_slot != ESPB_XTENSA_SSA_NO_SPILL) continue;
+        uint8_t eff_lo = (uint8_t)map->ssa_phi_copy_src_lo[e];
+        uint8_t eff_hi = (uint8_t)map->ssa_phi_copy_src_hi[e];
+        const uint16_t src_slot = map->ssa_phi_copy_src_slot[e];
+        const uint8_t width = map->ssa_phi_copy_width[e];
+        for (uint8_t s = 0; s < snap_count; ++s) {
+            if (snap_src[s] == eff_lo) {
+                eff_lo = snap_scratch[s];
+                eff_hi = snap_hi_src[s] != ESPB_XTENSA_SSA_NO_PHYS ?
+                    (uint8_t)(snap_scratch[s] + 1u) :
+                    ESPB_XTENSA_SSA_NO_PHYS;
+            }
+        }
+        const uint8_t dst_lo = (uint8_t)map->ssa_phi_copy_dst_lo[e];
+        const uint8_t dst_hi = (uint8_t)map->ssa_phi_copy_dst_hi[e];
+        if (dst_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
+        if (eff_lo == ESPB_XTENSA_SSA_NO_PHYS) {
+            if (src_slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
+            emit_l32i(ctx, dst_lo, 1u, (uint16_t)(64u + (uint32_t)src_slot * 8u));
+            if (width == 64u && dst_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_l32i(ctx, dst_hi, 1u,
+                          (uint16_t)(64u + (uint32_t)src_slot * 8u + 4u));
+            continue;
+        }
+        emit_mov_n(ctx, dst_lo, eff_lo);
+        if (width == 64u && dst_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+            if (eff_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                emit_mov_n(ctx, dst_hi, eff_hi);
+            else
+                emit_movi_n(ctx, dst_hi, 0u);
+        }
+    }
+}
+
 static void xtensa_ssa_spill_stage_in(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
@@ -6329,6 +6493,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(map->ssa_insn_barrier_ordinal, XTENSA_SSA_BARRIER_NONE,
            sizeof(map->ssa_insn_barrier_ordinal));
     map->ssa_barrier_mask_count = 0u;
+    map->ssa_phi_copy_count = 0u;
     /*
      * Barrier/call instructions are known before allocation. Reserving their
      * mask rows up front keeps later per-insn growth off the realloc path,
@@ -6691,9 +6856,36 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 const uint8_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
-                    for (uint16_t v = 0; v < ir->value_count; ++v)
-                        if (scratch->value_family[v] == input_root)
-                            scratch->value_family[v] = result_root;
+                    /*
+                     * Coalesce only when no member of the two families is
+                     * ever simultaneously live: an overlapping interval pair
+                     * means the no-copy PHI contract would clobber one
+                     * version before its last use. Leave such a family split
+                     * and let the edge receive an explicit physical copy at
+                     * the predecessor terminator instead of rejecting the
+                     * whole function to legacy allocation.
+                     */
+                    bool families_overlap = false;
+                    for (uint16_t a = 0;
+                         a < ir->value_count && !families_overlap; ++a) {
+                        if (scratch->value_family[a] != result_root) continue;
+                        for (uint16_t b = 0; b < ir->value_count; ++b) {
+                            if (scratch->value_family[b] != input_root)
+                                continue;
+                            if (scratch->intervals[a].first <=
+                                    scratch->intervals[b].last &&
+                                scratch->intervals[b].first <=
+                                    scratch->intervals[a].last) {
+                                families_overlap = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!families_overlap) {
+                        for (uint16_t v = 0; v < ir->value_count; ++v)
+                            if (scratch->value_family[v] == input_root)
+                                scratch->value_family[v] = result_root;
+                    }
                 }
             }
         }
@@ -6870,6 +7062,203 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             scratch->physical_map[v] = group_physical_lo[g];
             scratch->physical_hi[v] = group_physical_hi[g];
             scratch->spill_slots[v] = group_spill_slots[g];
+        }
+        /*
+         * Split PHI families (conservative coalescing refusals) need an
+         * explicit edge copy. Record one copy per family-mismatched phi
+         * input, keyed by the predecessor terminator for branch edges and
+         * by the successor entry for fallthrough edges. A copy whose
+         * destination register is occupied at the edge by an unrelated live
+         * value would clobber it, so the destination group is forced to a
+         * spill slot instead; memory destinations clobber nothing.
+         */
+        map->ssa_phi_copy_count = 0u;
+        uint16_t copy_edges = 0u;
+        for (uint16_t p = 0; p < ir->phi_count; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[p];
+            if (phi->result >= ir->value_count) continue;
+            for (uint16_t k = 0; k < phi->input_count; ++k) {
+                const EspbJitIRPhiInput *edge =
+                    &ir->phi_inputs[phi->first_input + k];
+                const uint16_t iv = edge->value;
+                if (iv >= ir->value_count || edge->pred >= ir->block_count)
+                    continue;
+                if (scratch->value_family[iv] ==
+                    scratch->value_family[phi->result])
+                    continue;
+                copy_edges++;
+            }
+        }
+        if (copy_edges > 64u) {
+            heap_caps_free(group_mem);
+            if (out_failure_detail) *out_failure_detail = 0x5400u;
+            return false;
+        }
+        uint16_t copy_edge_phi[64], copy_edge_slot[64];
+        uint16_t copy_edge_site[64], copy_edge_term[64];
+        uint8_t copy_edge_after[64];
+        uint16_t recorded = 0u;
+        for (uint16_t p = 0; p < ir->phi_count && recorded < copy_edges; ++p) {
+            const EspbJitIRPhi *phi = &ir->phis[p];
+            if (phi->result >= ir->value_count) continue;
+            uint16_t phi_block = ESPB_JIT_IR_NO_BLOCK;
+            uint16_t phi_block_first = 0u;
+            for (uint16_t b = 0; b < ir->block_count; ++b) {
+                const EspbJitIRBlock *blk = &ir->blocks[b];
+                if (p >= blk->first_phi &&
+                    p < (uint16_t)(blk->first_phi + blk->phi_count)) {
+                    phi_block = b;
+                    phi_block_first = blk->first_insn;
+                    break;
+                }
+            }
+            if (phi_block == ESPB_JIT_IR_NO_BLOCK) continue;
+            for (uint16_t k = 0; k < phi->input_count && recorded < copy_edges;
+                 ++k) {
+                const EspbJitIRPhiInput *edge =
+                    &ir->phi_inputs[phi->first_input + k];
+                const uint16_t iv = edge->value;
+                if (iv >= ir->value_count || edge->pred >= ir->block_count)
+                    continue;
+                if (scratch->value_family[iv] ==
+                    scratch->value_family[phi->result])
+                    continue;
+                const EspbJitIRBlock *pb = &ir->blocks[edge->pred];
+                if (pb->insn_count == 0u) continue;
+                const uint16_t term =
+                    (uint16_t)(pb->first_insn + pb->insn_count - 1u);
+                if (term >= instruction_count) continue;
+                uint16_t site = term;
+                bool site_found = false;
+                bool emit_after = false;
+                const EspbJitIRDecodedInsn *term_decoded =
+                    &legacy->insns[term].decoded;
+                for (uint8_t t = 0; t < term_decoded->branch_target_count; ++t) {
+                    if (term_decoded->branch_targets[t] == phi_block_first) {
+                        site_found = true;
+                        break;
+                    }
+                }
+                if (!site_found && phi_block_first == (uint16_t)(term + 1u)) {
+                    /*
+                     * Fallthrough edge: the copy belongs after the
+                     * terminator's own code (it may define the phi input),
+                     * so it is emitted at the bottom of the terminator's
+                     * iteration rather than before its instruction.
+                     */
+                    emit_after = true;
+                    site_found = true;
+                }
+                if (!site_found) {
+                    heap_caps_free(group_mem);
+                    if (out_failure_detail)
+                        *out_failure_detail = 0x5401u;
+                    return false;
+                }
+                copy_edge_phi[recorded] = p;
+                copy_edge_slot[recorded] = k;
+                copy_edge_site[recorded] = site;
+                copy_edge_term[recorded] = term;
+                copy_edge_after[recorded] = emit_after ? 1u : 0u;
+                recorded++;
+            }
+        }
+        for (uint16_t e = 0; e < recorded; ++e) {
+            const EspbJitIRPhi *phi = &ir->phis[copy_edge_phi[e]];
+            const uint16_t iv =
+                ir->phi_inputs[phi->first_input + copy_edge_slot[e]].value;
+            const uint16_t rv = phi->result;
+            const uint16_t pos = copy_edge_term[e];
+            bool dst_hazard = false;
+            const uint8_t dst_lo = scratch->physical_map[rv];
+            const uint8_t dst_hi = scratch->physical_hi[rv];
+            if (dst_lo != ESPB_XTENSA_SSA_NO_PHYS ||
+                dst_hi != ESPB_XTENSA_SSA_NO_PHYS) {
+                for (uint16_t v = 0; v < ir->value_count && !dst_hazard; ++v) {
+                    if (v == rv || v == iv) continue;
+                    bool other_edge_src = false;
+                    for (uint16_t f = 0; f < recorded; ++f) {
+                        if (f == e) continue;
+                        const EspbJitIRPhi *fphi =
+                            &ir->phis[copy_edge_phi[f]];
+                        if (ir->phi_inputs[fphi->first_input +
+                                           copy_edge_slot[f]].value == v &&
+                            copy_edge_site[f] == copy_edge_site[e]) {
+                            other_edge_src = true;
+                            break;
+                        }
+                    }
+                    if (other_edge_src) continue;
+                    if ((dst_lo != ESPB_XTENSA_SSA_NO_PHYS &&
+                         (scratch->physical_map[v] == dst_lo ||
+                          scratch->physical_hi[v] == dst_lo)) ||
+                        (dst_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                         (scratch->physical_map[v] == dst_hi ||
+                          scratch->physical_hi[v] == dst_hi))) {
+                        if (scratch->intervals[v].first <= pos &&
+                            pos <= scratch->intervals[v].last)
+                            dst_hazard = true;
+                    }
+                }
+            }
+            if (dst_hazard) {
+                const uint8_t g = scratch->value_family[rv];
+                if (group_spill_slots[g] == ESPB_XTENSA_SSA_NO_SPILL) {
+                    if (group_spill_count == ESPB_XTENSA_SSA_NO_SPILL) {
+                        heap_caps_free(group_mem);
+                        if (out_failure_detail) *out_failure_detail = 0x5402u;
+                        return false;
+                    }
+                    group_spill_slots[g] = group_spill_count++;
+                }
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->value_family[v] != g) continue;
+                    scratch->spill_slots[v] = group_spill_slots[g];
+                    scratch->physical_map[v] = ESPB_XTENSA_SSA_NO_PHYS;
+                    scratch->physical_hi[v] = ESPB_XTENSA_SSA_NO_PHYS;
+                }
+            }
+        }
+        spill_count = group_spill_count;
+        for (uint16_t e = 0; e < recorded; ++e) {
+            const EspbJitIRPhi *phi = &ir->phis[copy_edge_phi[e]];
+            const uint16_t iv =
+                ir->phi_inputs[phi->first_input + copy_edge_slot[e]].value;
+            const uint16_t rv = phi->result;
+            const uint8_t src_lo = scratch->physical_map[iv];
+            const uint8_t src_hi = scratch->physical_hi[iv];
+            const uint16_t src_slot = scratch->spill_slots[iv];
+            const uint8_t dst_lo = scratch->physical_map[rv];
+            const uint8_t dst_hi = scratch->physical_hi[rv];
+            const uint16_t dst_slot = scratch->spill_slots[rv];
+            if (src_lo != ESPB_XTENSA_SSA_NO_PHYS &&
+                src_lo == dst_lo && src_hi == dst_hi)
+                continue;
+            if (src_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                dst_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                src_slot == dst_slot)
+                continue;
+            if (map->ssa_phi_copy_count >= 64u) {
+                heap_caps_free(group_mem);
+                if (out_failure_detail) *out_failure_detail = 0x5400u;
+                return false;
+            }
+            const uint16_t r = map->ssa_phi_copy_count++;
+            map->ssa_phi_copy_site[r] = copy_edge_site[e];
+            map->ssa_phi_copy_after[r] = copy_edge_after[e];
+            map->ssa_phi_copy_src_lo[r] = src_lo;
+            map->ssa_phi_copy_src_hi[r] = src_hi;
+            map->ssa_phi_copy_dst_lo[r] = dst_lo;
+            map->ssa_phi_copy_dst_hi[r] = dst_hi;
+            map->ssa_phi_copy_src_slot[r] = src_slot;
+            map->ssa_phi_copy_dst_slot[r] = dst_slot;
+            map->ssa_phi_copy_width[r] =
+                scratch->intervals[rv].width == 64u ? 64u : 32u;
+        }
+        if (recorded != copy_edges) {
+            heap_caps_free(group_mem);
+            if (out_failure_detail) *out_failure_detail = 0x5403u;
+            return false;
         }
         heap_caps_free(group_mem);
     }
@@ -11956,6 +12345,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 ctx.error = true;
                 break;
             }
+            /*
+             * PHI edge copies for branch edges fire here, before the
+             * terminator's own branch code. Fallthrough-edge copies wait
+             * for the bottom of this iteration (the terminator may define
+             * the phi input). Sources staged through snapshots survive
+             * sibling copies.
+             */
+            xtensa_ssa_emit_phi_copies_at(
+                &ctx, xtensa_nospill_map, found_ssa_index, false);
             const uint16_t ssa_barrier_index =
                 xtensa_nospill_map->ssa_current_index;
             const uint64_t ssa_barrier_save = xtensa_ssa_barrier_mask_get(
@@ -22852,6 +23250,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         opcode_loads[op] = (uint16_t)(next_loads > UINT16_MAX ? UINT16_MAX : next_loads);
         opcode_stores[op] = (uint16_t)(next_stores > UINT16_MAX ? UINT16_MAX : next_stores);
 #endif
+        /*
+         * PHI edge copies for fallthrough edges: the predecessor terminator
+         * may define the phi input, so these copies run after the
+         * terminator's code and its barrier synchronization.
+         */
+        if (xtensa_nospill_fastpath && !ctx.error &&
+            xtensa_nospill_map && xtensa_nospill_map->ssa_current_valid)
+            xtensa_ssa_emit_phi_copies_at(
+                &ctx, xtensa_nospill_map,
+                xtensa_nospill_map->ssa_current_index, true);
     }
 
     // Commit the final straight-line ALU block before the epilogue/fixups.
