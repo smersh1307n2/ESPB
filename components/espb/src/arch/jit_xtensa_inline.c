@@ -22415,6 +22415,62 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
+    /* TEMP DIAGNOSTIC: jit__12 fibonacci_historical func=4 (ssa_native,
+       calls=18, spill=19) hangs in the bytecode benchmark loop after the
+       first correct fib(85) result. Dump the generated code and bc map for
+       this exact shape to decompile the loop backedge. Remove once fixed. */
+    if (ctx.offset > 0u && xtensa_nospill_fastpath && xtensa_nospill_map &&
+        (unsigned)xtensa_nospill_map->call_count >= 15u &&
+        (unsigned)xtensa_nospill_map->ssa_spill_count >= 15u) {
+        {
+            char dbg_map[121];
+            size_t dbg_used = 0u;
+            size_t dbg_entries = 0u;
+            for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
+                if (bc_to_native[dbg_bc] == XTENSA_BC_UNSET)
+                    continue;
+                const int dbg_w = snprintf(dbg_map + dbg_used,
+                                           sizeof(dbg_map) - dbg_used,
+                                           "%u:%u ",
+                                           (unsigned)dbg_bc,
+                                           (unsigned)bc_to_native[dbg_bc]);
+                if (dbg_w < 0 ||
+                    (size_t)dbg_w >= sizeof(dbg_map) - dbg_used) {
+                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
+                    dbg_used = 0u;
+                    dbg_entries = 0u;
+                    continue;
+                }
+                dbg_used += (size_t)dbg_w;
+                ++dbg_entries;
+                if (dbg_entries >= 8u) {
+                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
+                    dbg_used = 0u;
+                    dbg_entries = 0u;
+                }
+            }
+            if (dbg_entries > 0u)
+                printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
+        }
+        printf("[JIT-ASM-START] f=%u bytes=%u regs=%u spills=%u calls=%u\n",
+               (unsigned)func_idx, (unsigned)ctx.offset,
+               (unsigned)xtensa_nospill_map->ssa_register_count,
+               (unsigned)xtensa_nospill_map->ssa_spill_count,
+               (unsigned)xtensa_nospill_map->call_count);
+        size_t dbg_hi = ctx.offset;
+        dbg_hi &= ~(size_t)3u;
+        for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
+            uint32_t dbg_w0 = 0u, dbg_w1 = 0u, dbg_w2 = 0u, dbg_w3 = 0u;
+            if (dbg_off + 4u <= dbg_hi) memcpy(&dbg_w0, buffer + dbg_off, 4u);
+            if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
+            if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
+            if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
+            printf("[JIT-ASM4] f=%u %04x=%08x%08x%08x%08x\n", (unsigned)func_idx,
+                   (unsigned)dbg_off, (unsigned)dbg_w0, (unsigned)dbg_w1,
+                   (unsigned)dbg_w2, (unsigned)dbg_w3);
+        }
+    }
+
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
 #endif
