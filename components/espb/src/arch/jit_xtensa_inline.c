@@ -7154,6 +7154,23 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             operand_map[(size_t)op * 2u] = lo;
             operand_map[(size_t)op * 2u + 1u] = hi;
             map->ssa_insn_operand_spills[i][op] = spill;
+            if (d->opcode == 0x09u || d->opcode == 0x0Au ||
+                d->opcode == 0x0Du) {
+                const uint8_t opreg = d->operand_reg[op];
+                printf("[SSA-CALL-OPMAP] func=%u insn=%u op=%u reg=%u value=%u phys=%u hi=%u spill=%u arg=%u ifirst=%u ilast=%u entry_spill=%u entry_arg=%u\n",
+                       (unsigned)func_idx, (unsigned)i, (unsigned)op,
+                       (unsigned)opreg, (unsigned)value, (unsigned)lo,
+                       (unsigned)hi, (unsigned)spill,
+                       (unsigned)((ir->values[value].flags &
+                                   ESPB_JIT_IR_VALUE_ARGUMENT) != 0u),
+                       (unsigned)scratch->intervals[value].first,
+                       (unsigned)scratch->intervals[value].last,
+                       (unsigned)(opreg < 64u ?
+                           map->ssa_entry_spill_slots[opreg] : 0xFFFFu),
+                       (unsigned)((opreg < 64u &&
+                           (map->ssa_entry_arg_mask &
+                            (UINT64_C(1) << opreg))) != 0u));
+            }
             if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
