@@ -7154,23 +7154,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             operand_map[(size_t)op * 2u] = lo;
             operand_map[(size_t)op * 2u + 1u] = hi;
             map->ssa_insn_operand_spills[i][op] = spill;
-            if (d->opcode == 0x09u || d->opcode == 0x0Au ||
-                d->opcode == 0x0Du) {
-                const uint8_t opreg = d->operand_reg[op];
-                printf("[SSA-CALL-OPMAP] func=%u insn=%u op=%u reg=%u value=%u phys=%u hi=%u spill=%u arg=%u ifirst=%u ilast=%u entry_spill=%u entry_arg=%u\n",
-                       (unsigned)func_idx, (unsigned)i, (unsigned)op,
-                       (unsigned)opreg, (unsigned)value, (unsigned)lo,
-                       (unsigned)hi, (unsigned)spill,
-                       (unsigned)((ir->values[value].flags &
-                                   ESPB_JIT_IR_VALUE_ARGUMENT) != 0u),
-                       (unsigned)scratch->intervals[value].first,
-                       (unsigned)scratch->intervals[value].last,
-                       (unsigned)(opreg < 64u ?
-                           map->ssa_entry_spill_slots[opreg] : 0xFFFFu),
-                       (unsigned)((opreg < 64u &&
-                           (map->ssa_entry_arg_mask &
-                            (UINT64_C(1) << opreg))) != 0u));
-            }
             if ((lo_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
                  lo_map[reg] != lo) ||
                 (hi_map[reg] != ESPB_XTENSA_SSA_NO_PHYS &&
@@ -8196,6 +8179,22 @@ static bool xtensa_try_ssa_allocate_map(
     XtensaNoSpillMap *legacy_map)
 {
     if (!legacy || !legacy_map) return false;
+    /*
+     * CALL_INDIRECT_PTR (0x0D) has no native SSA lowering yet: its staged
+     * operands can reach the marshalling helper from SSA spill slots or
+     * reused physical registers that the per-instruction map does not keep
+     * coherent across the call boundary (observed as lost callback
+     * arguments). Until the indirect-call ABI gets its own SSA bridge,
+     * keep such functions on the Value[] compatibility JIT, which stages
+     * every argument through v_regs directly.
+     */
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        if (legacy->insns[i].decoded.opcode != 0x0Du) continue;
+        printf("[XTENSA-SSA-CALL-REJECT] kind=indirect_ptr func=%u insn=%u offset=%u (CALL_INDIRECT_PTR uses Value[] boundary)\n",
+               (unsigned)func_idx, (unsigned)i,
+               (unsigned)legacy->insns[i].offset);
+        return false;
+    }
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
     if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
@@ -20614,7 +20613,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_phys_maps;
                 if (nospill_indirect) {
-                    const uint8_t staged_args =
                     xtensa_ssa_barrier_stage_call_args(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
@@ -20622,11 +20620,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
-                    printf("[SSA-CIP-STAGE] idx=%u staged=%u ops=%u\n",
-                           (unsigned)xtensa_nospill_map->ssa_current_index,
-                           (unsigned)staged_args,
-                           (unsigned)xtensa_nospill_map->ssa_insn_operand_count[
-                               xtensa_nospill_map->ssa_current_index]);
                 }
 
                 // Call helper: espb_jit_call_indirect_ptr(instance, target_ptr, type_idx, v_regs, num_virtual_regs, func_ptr_reg)
