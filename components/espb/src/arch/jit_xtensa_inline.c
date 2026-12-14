@@ -8783,7 +8783,33 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
-                    printf("[SSA-BOUNDARY-VALUE-REJECT] func=%u insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx\n",
+                    /*
+                     * No SSA value reaches this boundary register: its
+                     * definition lives outside the SSA IR (non-SSA insn or a
+                     * legacy-only write).  A helper/call boundary is exactly
+                     * where the v_regs compatibility bridge is allowed, so
+                     * make this instruction a full Value[] bridge and let
+                     * the bridge materialization cover the register instead
+                     * of rejecting the function.
+                     */
+                    map->ssa_insn_bridge[i] = 1u;
+                    boundary_save_mask &= ~bit;
+                    boundary_reload_mask &= ~bit;
+                    boundary_i64_mask &= ~bit;
+                    boundary_save_i64_mask &= ~bit;
+                    boundary_reload_i64_mask &= ~bit;
+                    uint64_t *bridge_masks = NULL;
+                    if (xtensa_ssa_barrier_mask_ensure(map, i,
+                                                       &bridge_masks)) {
+                        bridge_masks[XTENSA_SSA_BARRIER_MASK_SAVE] &= ~bit;
+                        bridge_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] &= ~bit;
+                        bridge_masks[XTENSA_SSA_BARRIER_MASK_I64] &= ~bit;
+                        bridge_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] &= ~bit;
+                        bridge_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] &= ~bit;
+                    }
+                    continue;
+                }
+                printf("[SSA-BOUNDARY-VALUE-REJECT] func=%u insn=%u reg=%u block=%u current=%u ambiguous=%u save=0x%016llx reload=0x%016llx\n",
                              (unsigned)func_idx, (unsigned)i, (unsigned)r, (unsigned)boundary_block,
                              (unsigned)current_value, (unsigned)ambiguous,
                              (unsigned long long)boundary_save_mask,
