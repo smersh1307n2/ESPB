@@ -1920,9 +1920,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
              }
                 
                  op_0x8F: { // ALLOCA Rd(u8), Rs(u8), align(u8) - NEW HEAP-BASED IMPLEMENTATION
-                     printf("[ESPB_ALLOCA_TRACE] func=%u off=%u\n",
-                            (unsigned)local_func_idx,
-                            (unsigned)(pc - instructions_ptr - 1));
                      uint8_t rd_alloc = READ_U8();
                      uint8_t rs_alloc_size_reg = READ_U8();
                      uint8_t align = READ_U8();
