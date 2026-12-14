@@ -1752,7 +1752,7 @@ typedef struct XtensaCallFixup {
 } XtensaCallFixup;
 
 /* Literal-pool data ranges inside the buffer: j + pad + literal words. */
-#define XTENSA_MAX_POOL_RANGES 32u
+#define XTENSA_MAX_POOL_RANGES 64u
 typedef struct XtensaPoolRange {
     uint32_t start;
     uint32_t end;
