@@ -5130,7 +5130,14 @@ static uint8_t xtensa_ssa_barrier_stage_call_args(
             ESPB_XTENSA_SSA_NO_SPILL) {
             const size_t off = (size_t)index * XTENSA_SSA_INSN_MAP_STRIDE +
                 XTENSA_SSA_INSN_OPERAND_OFFSET + (size_t)oi * 2u;
-            if (map->ssa_insn_phys_maps[off] >= 16u) continue;
+            if (map->ssa_insn_phys_maps[off] >= 16u) {
+                printf("[SSA-STAGE-SKIP] idx=%u oi=%u reg=%u width=%u phys=%u spill=%u\n",
+                       (unsigned)index, (unsigned)oi, (unsigned)reg,
+                       (unsigned)width,
+                       (unsigned)map->ssa_insn_phys_maps[off],
+                       (unsigned)map->ssa_insn_operand_spills[index][oi]);
+                continue;
+            }
         }
         xtensa_ssa_operand_stage_in(ctx, map, index, oi);
         if (ctx->error) return staged;
@@ -20590,6 +20597,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_phys_maps;
                 if (nospill_indirect) {
+                    const uint8_t staged_args =
                     xtensa_ssa_barrier_stage_call_args(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
@@ -20597,6 +20605,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
+                    printf("[SSA-CIP-STAGE] idx=%u staged=%u ops=%u\n",
+                           (unsigned)xtensa_nospill_map->ssa_current_index,
+                           (unsigned)staged_args,
+                           (unsigned)xtensa_nospill_map->ssa_insn_operand_count[
+                               xtensa_nospill_map->ssa_current_index]);
                 }
 
                 // Call helper: espb_jit_call_indirect_ptr(instance, target_ptr, type_idx, v_regs, num_virtual_regs, func_ptr_reg)
