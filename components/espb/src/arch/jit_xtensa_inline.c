@@ -7264,6 +7264,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 ir->phi_inputs[phi->first_input + copy_edge_slot[e]].value;
             const uint16_t rv = phi->result;
             const uint16_t pos = copy_edge_term[e];
+            uint32_t term_use_pos = 0u, edge_pos = 0u;
+            const uint16_t term_block = scratch->insn_to_block[pos];
+            if (term_block != ESPB_JIT_IR_NO_BLOCK &&
+                term_block < ir->block_count) {
+                const EspbJitIRBlock *tblk = &ir->blocks[term_block];
+                term_use_pos = (scratch->block_positions[term_block] + 1u +
+                                (uint32_t)(pos - tblk->first_insn)) * 2u;
+                edge_pos = (scratch->block_positions[term_block] +
+                            (uint32_t)tblk->insn_count + 1u) * 2u;
+            }
             bool dst_hazard = false;
             const uint8_t dst_lo = scratch->physical_map[rv];
             const uint8_t dst_hi = scratch->physical_hi[rv];
@@ -7290,8 +7300,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         (dst_hi != ESPB_XTENSA_SSA_NO_PHYS &&
                          (scratch->physical_map[v] == dst_hi ||
                           scratch->physical_hi[v] == dst_hi))) {
-                        if (scratch->intervals[v].first <= pos &&
-                            pos <= scratch->intervals[v].last)
+                        if (scratch->intervals[v].first <= term_use_pos &&
+                            scratch->intervals[v].last >= edge_pos)
                             dst_hazard = true;
                     }
                 }
@@ -7408,6 +7418,34 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                        (unsigned)map->ssa_phi_copy_src_slot[r],
                        (unsigned)map->ssa_phi_copy_dst_slot[r],
                        (unsigned)map->ssa_phi_copy_width[r]);
+            }
+            for (uint16_t i = 0; i < ir->insn_count; ++i) {
+                const EspbJitIRDecodedInsn *dd = &legacy->insns[i].decoded;
+                const EspbJitIRInsn *ii = &ir->insns[i];
+                printf("[SSA-IR] func=%u i=%u op=%02x off=%u oc=%u rc=%u o0=r%u/%u o1=r%u/%u o2=r%u/%u r0=r%u/%u r1=r%u/%u kind=%u tgt=%d v0=%u v1=%u v2=%u res=%u res2=%u\n",
+                       (unsigned)func_idx, (unsigned)i,
+                       (unsigned)dd->opcode,
+                       (unsigned)legacy->insns[i].offset,
+                       (unsigned)dd->operand_count,
+                       (unsigned)dd->result_count,
+                       (unsigned)dd->operand_reg[0],
+                       (unsigned)dd->operand_width[0],
+                       (unsigned)dd->operand_reg[1],
+                       (unsigned)dd->operand_width[1],
+                       (unsigned)dd->operand_reg[2],
+                       (unsigned)dd->operand_width[2],
+                       (unsigned)dd->result_reg[0],
+                       (unsigned)dd->result_width[0],
+                       (unsigned)dd->result_reg[1],
+                       (unsigned)dd->result_width[1],
+                       (unsigned)dd->branch_kind,
+                       (int)dd->target_index,
+                       (unsigned)ii->operand[0],
+                       (unsigned)ii->operand[1],
+                       (unsigned)ii->operand[2],
+                       (unsigned)ii->result,
+                       (unsigned)((ii->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
+                                  ii->result2 : ESPB_JIT_IR_NO_VALUE));
             }
         }
         if (recorded != copy_edges) {
@@ -7583,9 +7621,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) continue;
             const EspbJitIRLiveInterval *iv = &scratch->intervals[v];
             if (iv->first > iv->last) continue;
-            for (uint32_t pos = iv->first;
-                 pos <= iv->last && pos < instruction_count; ++pos)
-                spill_needed[pos] = 1u;
+            /* Intervals use RPO subslot positions, not raw insn indices:
+               mark exactly the instructions whose use position falls inside. */
+            for (uint16_t b = 0; b < ir->block_count; ++b) {
+                const EspbJitIRBlock *blk = &ir->blocks[b];
+                const uint32_t base = scratch->block_positions[b];
+                for (uint16_t n = 0; n < blk->insn_count; ++n) {
+                    const uint32_t use_pos = (base + 1u + (uint32_t)n) * 2u;
+                    if (use_pos < iv->first || use_pos > iv->last) continue;
+                    spill_needed[blk->first_insn + n] = 1u;
+                }
+            }
         }
         if (!xtensa_ssa_alloc_rows_chunked(
                 instruction_count, map_stride,
@@ -8985,6 +9031,19 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
+        if (map->ssa_phi_copy_count != 0u && instruction_count <= 64u) {
+            printf("[SSA-ROW] func=%u i=%u op=%02x bridge=%u lo=%02x.%02x.%02x.%02x.%02x.%02x.%02x.%02x hi=%02x.%02x.%02x.%02x.%02x.%02x.%02x.%02x sp=%u.%u.%u.%u.%u.%u.%u.%u\n",
+                   (unsigned)func_idx, (unsigned)i,
+                   (unsigned)legacy->insns[i].decoded.opcode,
+                   (unsigned)map->ssa_insn_bridge[i],
+                   lo_map[0], lo_map[1], lo_map[2], lo_map[3],
+                   lo_map[4], lo_map[5], lo_map[6], lo_map[7],
+                   hi_map[0], hi_map[1], hi_map[2], hi_map[3],
+                   hi_map[4], hi_map[5], hi_map[6], hi_map[7],
+                   reg_spills[0], reg_spills[1], reg_spills[2],
+                   reg_spills[3], reg_spills[4], reg_spills[5],
+                   reg_spills[6], reg_spills[7]);
+        }
         if (reg_spills_scratched) {
             for (size_t sr = 0; sr < spill_stride; ++sr) {
                 if (reg_spills[sr] == ESPB_XTENSA_SSA_NO_SPILL) continue;
@@ -23692,6 +23751,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
+    if (xtensa_nospill_map && xtensa_nospill_map->ssa_phi_copy_count != 0u &&
+        xtensa_nospill_map->ssa_insn_count <= 64u) {
+        for (uint32_t off = 0; off < ctx.offset; off += 16u) {
+            printf("[SSA-CODE] func=%u %04x:",
+                   (unsigned)func_idx, (unsigned)off);
+            for (uint32_t k = 0; k < 16u && off + k < ctx.offset; ++k)
+                printf(" %02x", (unsigned)ctx.buffer[off + k]);
+            printf("\n");
+        }
+    }
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx);
 
