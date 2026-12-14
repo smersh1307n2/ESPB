@@ -6509,7 +6509,7 @@ typedef struct {
     uint16_t order[512], active[512], spill_slots[512];
     uint8_t physical_map[512], physical_hi[512];
     uint8_t crosses_call[512], crosses_branch[512], value_reg[512];
-    uint8_t value_family[512];
+    uint16_t value_family[512];
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 48u * 1024u,
@@ -6610,14 +6610,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * used inside the loop must survive until the backedge. PHI results are
      * redefined at the header and are deliberately not extended here.
      */
-    memset(scratch->value_family, 0, ir->value_count);
+    memset(scratch->value_family, 0, ir->value_count * sizeof(uint16_t));
     for (uint16_t p = 0; p < ir->phi_count; ++p) {
         const uint16_t result = ir->phis[p].result;
         if (result >= ir->value_count) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1300u | p);
             return false;
         }
-        scratch->value_family[result] = 0xFFu;
+        scratch->value_family[result] = 0xFFFFu;
     }
     for (uint16_t b = 0; b < ir->block_count; ++b) {
         const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
@@ -6635,7 +6635,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 (scratch->block_positions[b] +
                  (uint32_t)ir->blocks[b].insn_count + 1u) * 2u;
             for (uint16_t v = 0; v < ir->value_count; ++v) {
-                if (scratch->value_family[v] == 0xFFu) continue;
+                if (scratch->value_family[v] == 0xFFFFu) continue;
                 const EspbJitIRValue *value = &ir->values[v];
                 if (!(value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) &&
                     value->def_block == header)
@@ -6666,7 +6666,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 (scratch->block_positions[b] +
                  (uint32_t)ir->blocks[b].insn_count + 1u) * 2u;
             for (uint16_t v = 0; v < ir->value_count; ++v) {
-                if (scratch->value_family[v] == 0xFFu) continue;
+                if (scratch->value_family[v] == 0xFFFFu) continue;
                 const EspbJitIRValue *value = &ir->values[v];
                 if (!(value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) &&
                     value->def_block == header)
@@ -6861,14 +6861,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * remain independently allocatable.
          */
         for (uint16_t v = 0; v < ir->value_count; ++v)
-            scratch->value_family[v] = (uint8_t)v;
+            scratch->value_family[v] = v;
         for (uint16_t p = 0; p < ir->phi_count; ++p) {
             const EspbJitIRPhi *phi = &ir->phis[p];
             if (phi->result >= ir->value_count) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x4300u | p);
                 return false;
             }
-            const uint8_t result_root = scratch->value_family[phi->result];
+            const uint16_t result_root = scratch->value_family[phi->result];
             for (uint16_t k = 0; k < phi->input_count; ++k) {
                 const uint16_t input = ir->phi_inputs[phi->first_input + k].value;
                 if (input >= ir->value_count) {
@@ -6901,7 +6901,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     map->high_clear_mask |=
                         (UINT64_C(1) << result_reg) | (UINT64_C(1) << input_reg);
                 }
-                const uint8_t input_root = scratch->value_family[input];
+                const uint16_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
                     /*
                      * Coalesce only when no member of the two families is
@@ -6948,7 +6948,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t family_width[512] = {0};
         bool family_widths_valid = true;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
-            const uint8_t root = scratch->value_family[v];
+            const uint16_t root = scratch->value_family[v];
             const uint8_t width = scratch->intervals[v].width;
             if ((width != 32u && width != 64u) ||
                 (family_width[root] != 0u &&
@@ -6960,7 +6960,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         if (family_widths_valid) {
             for (uint16_t v = 0; v < ir->value_count; ++v) {
-                const uint8_t root = scratch->value_family[v];
+                const uint16_t root = scratch->value_family[v];
                 if (family_width[root] != 64u ||
                     scratch->intervals[v].width == 64u)
                     continue;
@@ -6978,17 +6978,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             return false;
         }
 
-        uint8_t root_to_group[512];
+        uint16_t root_to_group[512];
         memset(root_to_group, 0xFF, sizeof(root_to_group));
         uint16_t group_count = 0u;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
-            const uint8_t root = scratch->value_family[v];
-            if (root_to_group[root] == 0xFFu)
-                root_to_group[root] = (uint8_t)group_count++;
+            const uint16_t root = scratch->value_family[v];
+            if (root_to_group[root] == 0xFFFFu) {
+                root_to_group[root] = group_count;
+                ++group_count;
+            }
             scratch->value_family[v] = root_to_group[root];
         }
-        if (group_count == 0u || group_count >= 256u) {
-            /* 255 keeps 0xFF usable as the root_to_group unset sentinel. */
+        if (group_count == 0u || group_count > 512u) {
             if (out_failure_detail) *out_failure_detail = 0x4320u;
             return false;
         }
@@ -7024,7 +7025,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             group_intervals[g].width = 0u;
         bool groups_valid = true;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
-            const uint8_t g = scratch->value_family[v];
+            const uint16_t g = scratch->value_family[v];
             const EspbJitIRLiveInterval *interval = &scratch->intervals[v];
             EspbJitIRLiveInterval *group = &group_intervals[g];
             if (group->width == 0u) group->width = interval->width;
@@ -7110,7 +7111,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         allocated_with_group_graph = true;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
-            const uint8_t g = scratch->value_family[v];
+            const uint16_t g = scratch->value_family[v];
             scratch->physical_map[v] = group_physical_lo[g];
             scratch->physical_hi[v] = group_physical_hi[g];
             scratch->spill_slots[v] = group_spill_slots[g];
@@ -7292,7 +7293,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
             }
             if (dst_hazard) {
-                const uint8_t g = scratch->value_family[rv];
+                const uint16_t g = scratch->value_family[rv];
                 if (group_spill_slots[g] == ESPB_XTENSA_SSA_NO_SPILL) {
                     if (group_spill_count == ESPB_XTENSA_SSA_NO_SPILL) {
                         heap_caps_free(group_mem);
@@ -8824,7 +8825,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     uint8_t resolve_lo = ESPB_XTENSA_SSA_NO_PHYS;
                     uint8_t resolve_hi = ESPB_XTENSA_SSA_NO_PHYS;
                     uint16_t resolve_spill = ESPB_XTENSA_SSA_NO_SPILL;
-                    uint16_t resolve_value = ESPB_JIT_IR_NO_VALUE;
                     for (uint16_t v = 0; v < ir->value_count; ++v) {
                         if (scratch->value_reg[v] != r) continue;
                         if (scratch->intervals[v].last <
@@ -8834,7 +8834,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                             resolve_lo = scratch->physical_map[v];
                             resolve_hi = scratch->physical_hi[v];
                             resolve_spill = scratch->spill_slots[v];
-                            resolve_value = v;
                             have_live = true;
                             continue;
                         }
@@ -8868,11 +8867,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                                     bit;
                             }
                         }
-                        printf("[SSA-BOUNDARY-FAMILY-RESOLVE] func=%u insn=%u reg=%u opcode=0x%02x value=%u phys=%u/%u spill=%u\n",
-                               (unsigned)func_idx, (unsigned)i, (unsigned)r,
-                               (unsigned)d->opcode, (unsigned)resolve_value,
-                               (unsigned)resolve_lo, (unsigned)resolve_hi,
-                               (unsigned)resolve_spill);
                         continue;
                     }
                     printf("[SSA-BOUNDARY-IMPLICIT-REJECT] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u\n",
@@ -23879,70 +23873,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map->ssa_register_count > 0u) {
         xtensa_jit_body->jit_ssa_frame_regs =
             xtensa_nospill_map->ssa_register_count;
-    }
-    /* Temporary bounded ground-truth dump for small SSA functions: per-insn
-     * operand/result physical maps, the vreg family colors, PHI edge copies,
-     * and the generated machine code. CI decodes these lines offline. */
-    if (xtensa_nospill_fastpath && xtensa_nospill_map &&
-        xtensa_nospill_map->ssa_insn_count <= 64u &&
-        xtensa_nospill_map->ssa_register_count <= 24u) {
-        const uint16_t dbg_rc = xtensa_nospill_map->ssa_register_count;
-        for (uint32_t di = 0; di < xtensa_nospill_map->ssa_insn_count; ++di) {
-            const uint8_t *dbg_row = xtensa_ssa_insn_row(xtensa_nospill_map, di);
-            printf("[SSA-MAP] f=%u i=%u bc=%u",
-                   (unsigned)func_idx, (unsigned)di,
-                   (unsigned)xtensa_nospill_map->ssa_insn_offsets[di]);
-            for (uint8_t dbg_o = 0;
-                 dbg_o < xtensa_nospill_map->ssa_insn_operand_count[di];
-                 ++dbg_o) {
-                printf(" o%u:r%u=%u/%u s%u", (unsigned)dbg_o,
-                       (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[di][dbg_o],
-                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_operand_offset + 2u * dbg_o],
-                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_operand_offset + 2u * dbg_o + 1u],
-                       (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[di][dbg_o]);
-            }
-            for (uint8_t dbg_r = 0;
-                 dbg_r < xtensa_nospill_map->ssa_insn_result_count[di];
-                 ++dbg_r) {
-                printf(" q%u:r%u=%u/%u s%u", (unsigned)dbg_r,
-                       (unsigned)xtensa_nospill_map->ssa_insn_result_regs[di][dbg_r],
-                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_result_offset + 2u * dbg_r],
-                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_result_offset + 2u * dbg_r + 1u],
-                       (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][dbg_r]);
-            }
-            printf("\n");
-        }
-        (void)dbg_rc;
-        for (uint8_t dbg_v = 0; dbg_v < xtensa_nospill_map->ssa_register_count; ++dbg_v) {
-            printf("[SSA-VREG] f=%u v%u phys=%u/%u\n",
-                   (unsigned)func_idx, (unsigned)dbg_v,
-                   (unsigned)xtensa_nospill_map->phys_lo[dbg_v],
-                   (unsigned)xtensa_nospill_map->phys_hi[dbg_v]);
-        }
-        for (uint8_t dbg_e = 0; dbg_e < xtensa_nospill_map->ssa_phi_copy_count; ++dbg_e) {
-            printf("[SSA-PHICOPY] f=%u e=%u site=%u after=%u src=%u/%u dst=%u/%u ssl=%u dsl=%u w=%u\n",
-                   (unsigned)func_idx, (unsigned)dbg_e,
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_site[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_after[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_lo[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_hi[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_lo[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_hi[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_slot[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_slot[dbg_e],
-                   (unsigned)xtensa_nospill_map->ssa_phi_copy_width[dbg_e]);
-        }
-        const size_t dbg_hi = ctx.offset & ~(size_t)3u;
-        for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
-            uint32_t dbg_w0 = 0u, dbg_w1 = 0u, dbg_w2 = 0u, dbg_w3 = 0u;
-            if (dbg_off + 4u <= dbg_hi) memcpy(&dbg_w0, buffer + dbg_off, 4u);
-            if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
-            if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
-            if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
-            printf("[JIT-ASM4] f=%u %04x=%08x%08x%08x%08x\n", (unsigned)func_idx,
-                   (unsigned)dbg_off, (unsigned)dbg_w0, (unsigned)dbg_w1,
-                   (unsigned)dbg_w2, (unsigned)dbg_w3);
-        }
     }
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its

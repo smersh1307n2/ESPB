@@ -271,7 +271,7 @@ static inline bool espb_xtensa_ssa_allocate_groups(
     if (out_used_preserved) *out_used_preserved = 0u;
     if (!out_used_preserved || !group_intervals || !group_crosses_call ||
         !group_crosses_branch || !conflicts || group_count == 0u ||
-        group_count > 255u || conflict_stride < (group_count + 7u) / 8u ||
+        group_count > 512u || conflict_stride < (group_count + 7u) / 8u ||
         !physical_pool || pool_count == 0u || pool_count > 16u ||
         !order || order_capacity < group_count || !physical_lo ||
         !physical_hi || physical_capacity < group_count || !spill_slots ||
