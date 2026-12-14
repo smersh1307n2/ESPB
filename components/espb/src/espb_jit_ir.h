@@ -17,6 +17,15 @@
 #define ESPB_JIT_IR_NO_BLOCK UINT16_MAX
 #define ESPB_JIT_IR_VALUE_ARGUMENT 0x01u
 #define ESPB_JIT_IR_VALUE_WIDTH64 0x02u
+/*
+ * Successor slots beyond succ0/succ1 and decoded branch targets beyond the
+ * primary target, sized for the switch tables the bytecode verifier admits.
+ */
+#define ESPB_JIT_IR_MAX_EXTRA_SUCC 6u
+#define ESPB_JIT_IR_MAX_BRANCH_TARGETS 6u
+/* branch_kind 4: multi-way terminator (BR_TABLE). target_index is the table
+   default; branch_targets[] lists the case targets in table order. */
+#define ESPB_JIT_IR_BRANCH_KIND_TABLE 4u
 
 typedef struct {
     uint16_t first_insn;
@@ -25,6 +34,14 @@ typedef struct {
     uint16_t phi_count;
     uint16_t succ0;
     uint16_t succ1;
+    /*
+     * Additional explicit successors for multi-way terminators such as
+     * BR_TABLE. succ0 carries the table default; every table case lands in
+     * extra_succ. All CFG consumers (edges, liveness, dominance, phi inputs)
+     * iterate the combined successor set.
+     */
+    uint8_t extra_succ_count;
+    uint16_t extra_succ[ESPB_JIT_IR_MAX_EXTRA_SUCC];
 } EspbJitIRBlock;
 
 #define ESPB_JIT_IR_INSN_HAS_RESULT2 0x01u
@@ -98,8 +115,29 @@ static inline size_t espb_jit_ir_liveness_scratch_words(uint16_t block_count,
 static inline bool espb_jit_ir_has_edge(const EspbJitIR *ir,
                                         uint16_t from, uint16_t to)
 {
-    return ir && from < ir->block_count &&
-           (ir->blocks[from].succ0 == to || ir->blocks[from].succ1 == to);
+    if (!ir || from >= ir->block_count) return false;
+    const EspbJitIRBlock *block = &ir->blocks[from];
+    if (block->succ0 == to || block->succ1 == to) return true;
+    for (uint8_t k = 0; k < block->extra_succ_count; ++k)
+        if (block->extra_succ[k] == to) return true;
+    return false;
+}
+
+static inline bool espb_jit_ir_block_lists_extra(
+    const EspbJitIRBlock *block, uint16_t to)
+{
+    if (!block) return false;
+    for (uint8_t k = 0; k < block->extra_succ_count; ++k)
+        if (block->extra_succ[k] == to) return true;
+    return false;
+}
+
+static inline bool espb_jit_ir_block_has_succ(
+    const EspbJitIRBlock *block, uint16_t to)
+{
+    if (!block) return false;
+    if (block->succ0 == to || block->succ1 == to) return true;
+    return espb_jit_ir_block_lists_extra(block, to);
 }
 
 /* Validate structural ranges and all value/edge references before analysis. */
@@ -117,6 +155,12 @@ static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
         if ((block->succ0 != ESPB_JIT_IR_NO_BLOCK && block->succ0 >= ir->block_count) ||
             (block->succ1 != ESPB_JIT_IR_NO_BLOCK && block->succ1 >= ir->block_count))
             return false;
+        if (block->extra_succ_count > ESPB_JIT_IR_MAX_EXTRA_SUCC)
+            return false;
+        for (uint8_t k = 0; k < block->extra_succ_count; ++k)
+            if (block->extra_succ[k] == ESPB_JIT_IR_NO_BLOCK ||
+                block->extra_succ[k] >= ir->block_count)
+                return false;
     }
 
     for (uint16_t i = 0; i < ir->insn_count; ++i) {
@@ -324,6 +368,25 @@ static inline bool espb_jit_ir_liveness(const EspbJitIR *ir,
                         }
                     }
                 }
+                for (uint8_t k = 0; k < block->extra_succ_count; ++k) {
+                    const uint16_t s = block->extra_succ[k];
+                    if (s == ESPB_JIT_IR_NO_BLOCK || s == succ[0] || s == succ[1])
+                        continue;
+                    const uint64_t *s_in = live_in + (size_t)s * words;
+                    const uint64_t *s_phi = phi_def + (size_t)s * words;
+                    out |= s_in[w] & ~s_phi[w];
+
+                    const EspbJitIRBlock *sb = &ir->blocks[s];
+                    for (uint16_t p = 0; p < sb->phi_count; ++p) {
+                        const EspbJitIRPhi *phi = &ir->phis[sb->first_phi + p];
+                        for (uint16_t ki = 0; ki < phi->input_count; ++ki) {
+                            const EspbJitIRPhiInput *input =
+                                &ir->phi_inputs[phi->first_input + ki];
+                            if (input->pred == b && w == (input->value >> 6))
+                                out |= UINT64_C(1) << (input->value & 63u);
+                        }
+                    }
+                }
                 const uint64_t in = use[(size_t)b * words + w] |
                                     (out & ~def[(size_t)b * words + w]);
                 if (out != b_out[w] || in != b_in[w]) {
@@ -498,6 +561,16 @@ static inline bool espb_jit_ir_validate_dominance(const EspbJitIR *ir,
             for (uint8_t e = 0; e < 2; ++e) {
                 const uint16_t s = succ[e];
                 if (s == ESPB_JIT_IR_NO_BLOCK || (e == 1 && s == succ[0])) continue;
+                if (s == 0) return false;
+                if (!reachable[s]) {
+                    reachable[s] = 1;
+                    changed = true;
+                }
+            }
+            for (uint8_t k = 0; k < ir->blocks[b].extra_succ_count; ++k) {
+                const uint16_t s = ir->blocks[b].extra_succ[k];
+                if (s == ESPB_JIT_IR_NO_BLOCK || s == succ[0] || s == succ[1])
+                    continue;
                 if (s == 0) return false;
                 if (!reachable[s]) {
                     reachable[s] = 1;
@@ -845,8 +918,11 @@ typedef struct {
     uint8_t result_reg[2];
     uint8_t operand_width[ESPB_JIT_IR_MAX_OPERANDS]; /* 32 or 64 bits */
     uint8_t result_width[2];  /* 32 or 64 bits */
-    uint8_t branch_kind;      /* 0=fallthrough, 1=BR, 2=BR_IF, 3=terminator */
+    uint8_t branch_kind;      /* 0=fallthrough, 1=BR, 2=BR_IF, 3=terminator,
+                                 4=BR_TABLE (multi-way, no fallthrough) */
     int16_t target_index;     /* instruction index, -1 when no explicit target */
+    uint8_t branch_target_count;  /* valid entries in branch_targets[] */
+    int16_t branch_targets[ESPB_JIT_IR_MAX_BRANCH_TARGETS];
 } EspbJitIRDecodedInsn;
 
 /*
@@ -967,9 +1043,21 @@ static inline bool espb_jit_ir_build_reachable_strided(
                 (size_t)index * record_stride + decoded_offset);
         const uint8_t kind = insn->branch_kind;
         const int16_t target = insn->target_index;
-        if (kind > 3u ||
+        if (kind > ESPB_JIT_IR_BRANCH_KIND_TABLE ||
             ((kind == 1u || kind == 2u) && target >= 0 &&
              (uint16_t)target >= instruction_count)) return false;
+        if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            if (insn->branch_target_count > ESPB_JIT_IR_MAX_BRANCH_TARGETS)
+                return false;
+            for (uint8_t k = 0; k < insn->branch_target_count; ++k) {
+                const int16_t case_target = insn->branch_targets[k];
+                if (case_target < 0 ||
+                    (uint16_t)case_target >= instruction_count)
+                    return false;
+            }
+            if (target < 0 || (uint16_t)target >= instruction_count)
+                return false;
+        }
         if ((kind == 1u || kind == 2u) && target >= 0) {
             const uint16_t dst = (uint16_t)target;
             const uint8_t bit = (uint8_t)(1u << (dst & 7u));
@@ -977,6 +1065,24 @@ static inline bool espb_jit_ir_build_reachable_strided(
                 reachable[dst >> 3] |= bit;
                 if (tail >= instruction_count) return false;
                 queue[tail++] = dst;
+            }
+        }
+        if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            const uint16_t dst = (uint16_t)target;
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+            for (uint8_t k = 0; k < insn->branch_target_count; ++k) {
+                const uint16_t cdst = (uint16_t)insn->branch_targets[k];
+                const uint8_t cbit = (uint8_t)(1u << (cdst & 7u));
+                if (!(reachable[cdst >> 3] & cbit)) {
+                    reachable[cdst >> 3] |= cbit;
+                    if (tail >= instruction_count) return false;
+                    queue[tail++] = cdst;
+                }
             }
         }
         if ((kind == 0u || kind == 2u) &&
@@ -1029,10 +1135,24 @@ static inline bool espb_jit_ir_build_blocks_strided(
         const uint8_t kind = ESPB_JIT_IR_DECODED_AT(i).branch_kind;
         const int16_t target = ESPB_JIT_IR_DECODED_AT(i).target_index;
         /* target_index is meaningful only for explicit branches. */
-        if (kind > 3u ||
+        if (kind > ESPB_JIT_IR_BRANCH_KIND_TABLE ||
             ((kind == 1u || kind == 2u) && target >= 0 &&
              (uint16_t)target >= instruction_count))
             return false;
+        if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            if (target < 0 || (uint16_t)target >= instruction_count ||
+                ESPB_JIT_IR_DECODED_AT(i).branch_target_count >
+                    ESPB_JIT_IR_MAX_BRANCH_TARGETS)
+                return false;
+            for (uint8_t k = 0;
+                 k < ESPB_JIT_IR_DECODED_AT(i).branch_target_count; ++k) {
+                const int16_t case_target =
+                    ESPB_JIT_IR_DECODED_AT(i).branch_targets[k];
+                if (case_target < 0 ||
+                    (uint16_t)case_target >= instruction_count)
+                    return false;
+            }
+        }
     }
 
     while (head < tail) {
@@ -1045,6 +1165,27 @@ static inline bool espb_jit_ir_build_blocks_strided(
                 reachable[dst >> 3] |= bit;
                 if (tail >= instruction_count) return false;
                 queue[tail++] = dst;
+            }
+        }
+        if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            const uint16_t dst =
+                (uint16_t)ESPB_JIT_IR_DECODED_AT(i).target_index;
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= instruction_count) return false;
+                queue[tail++] = dst;
+            }
+            for (uint8_t k = 0;
+                 k < ESPB_JIT_IR_DECODED_AT(i).branch_target_count; ++k) {
+                const uint16_t cdst =
+                    (uint16_t)ESPB_JIT_IR_DECODED_AT(i).branch_targets[k];
+                const uint8_t cbit = (uint8_t)(1u << (cdst & 7u));
+                if (!(reachable[cdst >> 3] & cbit)) {
+                    reachable[cdst >> 3] |= cbit;
+                    if (tail >= instruction_count) return false;
+                    queue[tail++] = cdst;
+                }
             }
         }
         if ((kind == 0u || kind == 2u) &&
@@ -1066,6 +1207,17 @@ static inline bool espb_jit_ir_build_blocks_strided(
         if ((kind == 1u || kind == 2u) && ESPB_JIT_IR_DECODED_AT(i).target_index >= 0) {
             const uint16_t dst = (uint16_t)ESPB_JIT_IR_DECODED_AT(i).target_index;
             leaders[dst >> 3] |= (uint8_t)(1u << (dst & 7u));
+        }
+        if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            const uint16_t dst =
+                (uint16_t)ESPB_JIT_IR_DECODED_AT(i).target_index;
+            leaders[dst >> 3] |= (uint8_t)(1u << (dst & 7u));
+            for (uint8_t k = 0;
+                 k < ESPB_JIT_IR_DECODED_AT(i).branch_target_count; ++k) {
+                const uint16_t cdst =
+                    (uint16_t)ESPB_JIT_IR_DECODED_AT(i).branch_targets[k];
+                leaders[cdst >> 3] |= (uint8_t)(1u << (cdst & 7u));
+            }
         }
         if ((kind == 1u || kind == 2u || kind == 3u) &&
             (uint16_t)(i + 1u) < instruction_count &&
@@ -1091,6 +1243,9 @@ static inline bool espb_jit_ir_build_blocks_strided(
         block->phi_count = 0;
         block->succ0 = ESPB_JIT_IR_NO_BLOCK;
         block->succ1 = ESPB_JIT_IR_NO_BLOCK;
+        block->extra_succ_count = 0;
+        for (uint8_t k = 0; k < ESPB_JIT_IR_MAX_EXTRA_SUCC; ++k)
+            block->extra_succ[k] = ESPB_JIT_IR_NO_BLOCK;
         uint16_t cursor = i;
         while (cursor < instruction_count &&
                (reachable[cursor >> 3] &
@@ -1128,6 +1283,22 @@ static inline bool espb_jit_ir_build_blocks_strided(
         else if (kind == 2u) {
             blocks[b].succ0 = target;
             if (fallthrough != target) blocks[b].succ1 = fallthrough;
+        } else if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+            const EspbJitIRDecodedInsn *table =
+                &ESPB_JIT_IR_DECODED_AT(last);
+            if (table->target_index < 0) return false;
+            blocks[b].succ0 =
+                insn_to_block[(uint16_t)table->target_index];
+            if (blocks[b].succ0 == ESPB_JIT_IR_NO_BLOCK) return false;
+            if (table->branch_target_count > ESPB_JIT_IR_MAX_EXTRA_SUCC)
+                return false;
+            blocks[b].extra_succ_count = table->branch_target_count;
+            for (uint8_t k = 0; k < table->branch_target_count; ++k) {
+                blocks[b].extra_succ[k] =
+                    insn_to_block[(uint16_t)table->branch_targets[k]];
+                if (blocks[b].extra_succ[k] == ESPB_JIT_IR_NO_BLOCK)
+                    return false;
+            }
         }
     }
     *out_block_count = count;
@@ -1180,6 +1351,16 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
             return false;
         if (succ[0] != ESPB_JIT_IR_NO_BLOCK && succ[0] == succ[1])
             return false;
+        if (blocks[b].extra_succ_count > ESPB_JIT_IR_MAX_EXTRA_SUCC)
+            return false;
+        for (uint8_t k = 0; k < blocks[b].extra_succ_count; ++k) {
+            if (blocks[b].extra_succ[k] == ESPB_JIT_IR_NO_BLOCK ||
+                blocks[b].extra_succ[k] >= block_count)
+                return false;
+            if (blocks[b].extra_succ[k] == succ[0] ||
+                blocks[b].extra_succ[k] == succ[1])
+                return false;
+        }
     }
     reachable[0] = 1u;
     queue[tail++] = 0;
@@ -1196,16 +1377,29 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
                 queue[tail++] = dst;
             }
         }
+        for (uint8_t k = 0; k < blocks[b].extra_succ_count; ++k) {
+            const uint16_t dst = blocks[b].extra_succ[k];
+            const uint8_t bit = (uint8_t)(1u << (dst & 7u));
+            if (!(reachable[dst >> 3] & bit)) {
+                reachable[dst >> 3] |= bit;
+                if (tail >= block_count) return false;
+                queue[tail++] = dst;
+            }
+        }
     }
     for (uint16_t b = 0; b < block_count; ++b)
         if (!(reachable[b >> 3] & (uint8_t)(1u << (b & 7u))))
             return false;
 
     /* Entry must be the unique CFG root. */
-    for (uint16_t b = 0; b < block_count; ++b)
-        if (b != 0u &&
-            (blocks[b].succ0 == 0u || blocks[b].succ1 == 0u))
+    for (uint16_t b = 0; b < block_count; ++b) {
+        if (b == 0u) continue;
+        if (blocks[b].succ0 == 0u || blocks[b].succ1 == 0u)
             return false;
+        for (uint8_t k = 0; k < blocks[b].extra_succ_count; ++k)
+            if (blocks[b].extra_succ[k] == 0u)
+                return false;
+    }
 
     memset(dom, 0, plane * sizeof(uint64_t));
     memset(next, 0, plane * sizeof(uint64_t));
@@ -1228,7 +1422,9 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
             bool has_pred = false;
             for (size_t w = 0; w < words; ++w) row[w] = UINT64_MAX;
             for (uint16_t p = 0; p < block_count; ++p) {
-                if (blocks[p].succ0 != b && blocks[p].succ1 != b) continue;
+                if (blocks[p].succ0 != b && blocks[p].succ1 != b &&
+                    !espb_jit_ir_block_lists_extra(&blocks[p], b))
+                    continue;
                 const uint64_t *pred_row = dom + (size_t)p * words;
                 for (size_t w = 0; w < words; ++w) row[w] &= pred_row[w];
                 has_pred = true;
@@ -1280,10 +1476,10 @@ static inline bool espb_jit_ir_compute_cfg_dominance(
     for (uint16_t b = 0; b < block_count; ++b) {
         uint16_t pred_count = 0;
         for (uint16_t p = 0; p < block_count; ++p)
-            if (blocks[p].succ0 == b || blocks[p].succ1 == b) ++pred_count;
+            if (espb_jit_ir_block_has_succ(&blocks[p], b)) ++pred_count;
         if (pred_count < 2u) continue;
         for (uint16_t p = 0; p < block_count; ++p) {
-            if (blocks[p].succ0 != b && blocks[p].succ1 != b) continue;
+            if (!espb_jit_ir_block_has_succ(&blocks[p], b)) continue;
             uint16_t runner = p, steps = 0;
             while (runner != idom[b]) {
                 if (runner >= block_count || ++steps > block_count)
@@ -1980,7 +2176,7 @@ static inline bool espb_jit_ir_build_phi_layout(
                  blocks[p].succ0 >= block_count) ||
                 (blocks[p].succ1 != ESPB_JIT_IR_NO_BLOCK &&
                  blocks[p].succ1 >= block_count)) return false;
-            if (blocks[p].succ0 == b || blocks[p].succ1 == b) ++predecessors;
+            if (espb_jit_ir_block_has_succ(&blocks[p], b)) ++predecessors;
         }
         if (phi_mask[b] && predecessors < 2u) return false;
         for (uint8_t reg = 0; reg < register_count; ++reg) {
@@ -2160,7 +2356,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
             const uint16_t reg = phi_regs[pi];
             uint16_t pred_count = 0;
             for (uint16_t pred = 0; pred < block_count; ++pred)
-                if (blocks[pred].succ0 == b || blocks[pred].succ1 == b)
+                if (espb_jit_ir_block_has_succ(&blocks[pred], b))
                     ++pred_count;
             if (phis[pi].first_input != total_inputs ||
                 phis[pi].input_count != pred_count ||
@@ -2170,7 +2366,7 @@ static inline bool espb_jit_ir_rename_registers_ex(
             if (total_inputs > UINT16_MAX) ESPB_JIT_IR_RENAME_FAIL(13u);
             uint16_t slot = 0;
             for (uint16_t pred = 0; pred < block_count; ++pred) {
-                if (blocks[pred].succ0 != b && blocks[pred].succ1 != b) continue;
+                if (!espb_jit_ir_block_has_succ(&blocks[pred], b)) continue;
                 const uint16_t value =
                     out_values[(size_t)pred * register_count + reg];
                 if (value == ESPB_JIT_IR_NO_VALUE) {

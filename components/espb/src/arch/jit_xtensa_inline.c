@@ -3682,6 +3682,28 @@ typedef struct {
     uint8_t barrier;     /* generic emitter uses Value[] and may clobber a8-a15 */
 } XtensaNoSpillInsn;
 
+/* Successor instruction indices of one instruction, in CFG order: table
+   cases, then the table default, then the fallthrough edge. Returns the
+   number of entries written to succ (capacity
+   ESPB_JIT_IR_MAX_BRANCH_TARGETS + 2). */
+static inline uint8_t xtensa_nospill_insn_succs(const XtensaNoSpillInsn* insn,
+                                                int16_t index, int16_t count,
+                                                int16_t* succ)
+{
+    uint8_t n = 0;
+    const uint8_t kind = insn->decoded.branch_kind;
+    if (kind == ESPB_JIT_IR_BRANCH_KIND_TABLE) {
+        for (uint8_t k = 0; k < insn->decoded.branch_target_count; ++k)
+            succ[n++] = insn->decoded.branch_targets[k];
+        succ[n++] = insn->decoded.target_index;
+    } else if (kind == 1 || kind == 2) {
+        succ[n++] = insn->decoded.target_index;
+    }
+    if ((kind == 0 || kind == 2) && index + 1 < count)
+        succ[n++] = (int16_t)(index + 1);
+    return n;
+}
+
 typedef struct {
     uint16_t offset;
     uint8_t save_lo, save_hi;
@@ -6221,6 +6243,37 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const uint16_t succ[2] = {ir->blocks[b].succ0, ir->blocks[b].succ1};
         for (uint8_t e = 0; e < 2u; ++e) {
             const uint16_t header = succ[e];
+            if (header == ESPB_JIT_IR_NO_BLOCK) continue;
+            if (header >= ir->block_count) {
+                if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1310u | b);
+                return false;
+            }
+            if (scratch->rpo_index[header] > scratch->rpo_index[b]) continue;
+
+            const uint32_t header_pos = scratch->block_positions[header] * 2u;
+            const uint32_t edge_pos =
+                (scratch->block_positions[b] +
+                 (uint32_t)ir->blocks[b].insn_count + 1u) * 2u;
+            for (uint16_t v = 0; v < ir->value_count; ++v) {
+                if (scratch->value_family[v] == 0xFFu) continue;
+                const EspbJitIRValue *value = &ir->values[v];
+                if (!(value->flags & ESPB_JIT_IR_VALUE_ARGUMENT) &&
+                    value->def_block == header)
+                    continue;
+                if (!xtensa_ssa_block_dominates(
+                        value->def_block, header, scratch->idom,
+                        ir->block_count))
+                    continue;
+                EspbJitIRLiveInterval *interval = &scratch->intervals[v];
+                if (interval->first > header_pos ||
+                    interval->last <= header_pos ||
+                    interval->last >= edge_pos)
+                    continue;
+                interval->last = edge_pos;
+            }
+        }
+        for (uint8_t k = 0; k < ir->blocks[b].extra_succ_count; ++k) {
+            const uint16_t header = ir->blocks[b].extra_succ[k];
             if (header == ESPB_JIT_IR_NO_BLOCK) continue;
             if (header >= ir->block_count) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x1310u | b);
@@ -8905,6 +8958,33 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 memcpy(&rel, pc, sizeof(rel)); pc += 2;
                 in->decoded.branch_kind = 2;
                 break;
+            case 0x04: { /* BR_TABLE Ridx(u8), num_targets(u16), [targets:i16*N], default(i16) */
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]))
+                    XNS_RETURN_FALSE();
+                const uint8_t ridx = pc[0];
+                uint16_t num_targets;
+                memcpy(&num_targets, pc + 1, sizeof(num_targets));
+                if ((size_t)(end - pc) <
+                    3u + (size_t)num_targets * 2u + 2u)
+                    XNS_RETURN_FALSE();
+                if (num_targets > ESPB_JIT_IR_MAX_BRANCH_TARGETS) {
+                    printf("[XTENSA-SSA-BRTABLE-REJECT] func=%u offset=%u targets=%u max=%u\n",
+                           (unsigned)func_idx, (unsigned)in->offset,
+                           (unsigned)num_targets,
+                           (unsigned)ESPB_JIT_IR_MAX_BRANCH_TARGETS);
+                    XNS_RETURN_FALSE();
+                }
+                in->decoded.operand_reg[0] = ridx;
+                in->decoded.operand_width[0] = 32u;
+                in->decoded.operand_count = 1u;
+                if (ridx < 8u) in->read_lo |= (uint8_t)(1u << ridx);
+                /* target_index/branch_targets resolve after decode from the
+                   bytecode stream (offsets are relative to the instruction
+                   end, like the interpreter's BR_TABLE contract). */
+                in->decoded.branch_kind = ESPB_JIT_IR_BRANCH_KIND_TABLE;
+                pc += 3u + (size_t)num_targets * 2u + 2u;
+                break;
+            }
             case 0x18: { /* LDC.I32 */
                 if ((size_t)(end - pc) < 5 || !XNS_VALID_REG(pc[0])) {
                     if (!out->decode_temp_overflow)
@@ -10443,15 +10523,16 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
      * operand-size table: outside the variable-length opcodes (0x09
      * CALL_IMPORT tail, 0xFC extended prefix) every instruction must occupy
      * exactly 1 + operand bytes and the stream must be fully consumed, so
-     * this decoder cannot drift from the runtime contract. 0x04 BR_TABLE is
-     * rejected by the decoder above. */
+     * this decoder cannot drift from the runtime contract. 0x04 BR_TABLE and
+     * 0x09 CALL_IMPORT are variable-length and self-verify their own size in
+     * the decode loop above. */
     {
         bool base_valid = true;
         size_t expected_offset = 0u;
         for (uint16_t i = 0; i < count; ++i) {
             const uint8_t table_op = insns[i].decoded.opcode;
             if (base_valid && insns[i].offset != expected_offset) XNS_RETURN_FALSE();
-            if (table_op == 0x09u || table_op == 0xFCu) {
+            if (table_op == 0x04u || table_op == 0x09u || table_op == 0xFCu) {
                 base_valid = false;
                 continue;
             }
@@ -10486,6 +10567,44 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
         if (!found) XNS_RETURN_FALSE();
     }
 
+    /* Resolve BR_TABLE case/default offsets to instruction indices.  The
+       interpreter applies each offset after consuming the whole instruction,
+       so the base is the end of this instruction in the bytecode stream. */
+    for (uint16_t i = 0; i < count; ++i) {
+        if (insns[i].decoded.branch_kind != ESPB_JIT_IR_BRANCH_KIND_TABLE) continue;
+        const uint16_t br_off = insns[i].offset;
+        if ((size_t)br_off + 3u > code_size) XNS_RETURN_FALSE();
+        uint16_t num_targets;
+        memcpy(&num_targets, &body->code[br_off + 1u], sizeof(num_targets));
+        if (num_targets > ESPB_JIT_IR_MAX_BRANCH_TARGETS ||
+            (size_t)br_off + 3u + (size_t)num_targets * 2u + 2u > code_size)
+            XNS_RETURN_FALSE();
+        const uint32_t source_bc =
+            (uint32_t)br_off + 3u + (uint32_t)num_targets * 2u + 2u;
+        for (uint8_t k = 0; k <= num_targets; ++k) {
+            const size_t off_pos = (size_t)br_off + 3u + (size_t)k * 2u;
+            int16_t rel;
+            memcpy(&rel, &body->code[off_pos], sizeof(rel));
+            const int32_t target_signed = (int32_t)source_bc + (int32_t)rel;
+            if (target_signed < 0 || target_signed > (int32_t)code_size)
+                XNS_RETURN_FALSE();
+            const uint16_t target = (uint16_t)target_signed;
+            if (target == code_size) XNS_RETURN_FALSE();
+            if (!XNS_BIT_TEST(boundary, target)) XNS_RETURN_FALSE();
+            int16_t found = -1;
+            for (uint16_t j = 0; j < count; ++j) {
+                if (insns[j].offset == target) {
+                    found = (int16_t)j;
+                    break;
+                }
+            }
+            if (found < 0) XNS_RETURN_FALSE();
+            if (k == num_targets) insns[i].decoded.target_index = found;
+            else insns[i].decoded.branch_targets[k] = found;
+        }
+        insns[i].decoded.branch_target_count = num_targets;
+    }
+
     /* Build reachability directly from the persistent common records.
        No branch-kind or target-index mirror arrays are needed. */
     if (!espb_jit_ir_build_reachable_strided(
@@ -10507,12 +10626,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             if (!XNS_BIT_TEST(reachable, i)) continue;
             const uint8_t out_lo = (uint8_t)(in_lo[i] | insns[i].write_lo);
             const uint8_t out_hi = (uint8_t)(in_hi[i] | insns[i].write_hi);
-            int16_t succ[2] = {-1, -1};
-            uint8_t n = 0;
-            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2)
-                succ[n++] = insns[i].decoded.target_index;
-            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) && i + 1 < count)
-                succ[n++] = (int16_t)(i + 1);
+            int16_t succ[ESPB_JIT_IR_MAX_BRANCH_TARGETS + 2];
+            const uint8_t n = xtensa_nospill_insn_succs(insns, (int16_t)i, (int16_t)count, succ);
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
                 if (d < 0 || d >= (int16_t)count) continue;
@@ -10549,12 +10664,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
         for (int i = (int)count - 1; i >= 0; --i) {
             if (!XNS_BIT_TEST(reachable, i)) continue;
             uint8_t out_hi = 0;
-            int16_t succ[2] = {-1, -1};
-            uint8_t n = 0;
-            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2)
-                succ[n++] = insns[i].decoded.target_index;
-            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) && i + 1 < count)
-                succ[n++] = (int16_t)(i + 1);
+            int16_t succ[ESPB_JIT_IR_MAX_BRANCH_TARGETS + 2];
+            const uint8_t n = xtensa_nospill_insn_succs(insns, (int16_t)i, (int16_t)count, succ);
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
                 if (d >= 0 && d < (int16_t)count && XNS_BIT_TEST(reachable, d)) out_hi |= high_in[d];
@@ -10572,12 +10683,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
         for (int i = (int)count - 1; i >= 0; --i) {
             if (!XNS_BIT_TEST(reachable, i)) continue;
             uint8_t out_lo = 0, out_hi = 0;
-            int16_t succ[2] = {-1, -1};
-            uint8_t n = 0;
-            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2)
-                succ[n++] = insns[i].decoded.target_index;
-            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) && i + 1 < count)
-                succ[n++] = (int16_t)(i + 1);
+            int16_t succ[ESPB_JIT_IR_MAX_BRANCH_TARGETS + 2];
+            const uint8_t n = xtensa_nospill_insn_succs(insns, (int16_t)i, (int16_t)count, succ);
             for (uint8_t k = 0; k < n; ++k) {
                 const int16_t d = succ[k];
                 if (d >= 0 && d < (int16_t)count && XNS_BIT_TEST(reachable, d)) {
@@ -12608,7 +12715,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Restore a11 for following opcodes that use it as their memory base.
                 
                 uint16_t ridx_off = (uint16_t)(ridx * 8);
-                emit_l32i(&ctx, 10, 6, ridx_off); // a10 = v_regs[ridx].lo (a11 = v_regs base)
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    !xtensa_nospill_barrier &&
+                    !xtensa_ssa_spill_live_bridge) {
+                    /* SSA path: materialize the index from its physical
+                       register or spill slot for this exact instruction
+                       generation; never consult the compatibility v_regs
+                       view when an explicit SSA location exists. */
+                    const uint16_t brt_si = xtensa_nospill_map->ssa_current_index;
+                    if (!xtensa_ssa_emit_operand_to_reg(
+                            &ctx, xtensa_nospill_map, brt_si, 0u, 10u, 15u))
+                        emit_l32i(&ctx, 10, 6, ridx_off);
+                } else {
+                    emit_l32i(&ctx, 10, 6, ridx_off); // a10 = v_regs[ridx].lo (a11 = v_regs base)
+                }
 
                 // IMPORTANT: In the interpreter, target_offset is applied AFTER reading the entire BR_TABLE instruction.
                 // So source_bc should be the bytecode offset AFTER the BR_TABLE, which is current pc position.

@@ -41,7 +41,7 @@ int main(void)
     /* Unreachable decoded instructions remain outside the SSA CFG. */
     {
         const EspbJitIRBlock reachable_block[] = {
-            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         EspbJitIRInsn reachable_insns[] = {
             {2u, {0u, 1u, ESPB_JIT_IR_NO_VALUE}, 2u, 0x21u, 0u, 0u,
@@ -68,10 +68,10 @@ int main(void)
 
     /* Diamond: entry -> left/right -> merge, with one PHI at merge. */
     static const EspbJitIRBlock blocks[] = {
-        {0, 0, 0, 0, 1, 2},
-        {0, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-        {1, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-        {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+        {0, 0, 0, 0, 1, 2, 0, {0, 0, 0, 0, 0, 0}},
+        {0, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+        {1, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+        {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
     };
     static const EspbJitIRInsn insns[] = {
         {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0, 0},
@@ -196,6 +196,41 @@ int main(void)
         assert((frontier[2] & (UINT64_C(1) << 1)) != 0u);
     }
 
+    /* A BR_TABLE terminator contributes every table case plus the default as
+       real CFG edges, so liveness and phi placement see all N+1 successors. */
+    {
+        const EspbJitIRDecodedInsn decoded[] = {
+            {.branch_kind = ESPB_JIT_IR_BRANCH_KIND_TABLE, .target_index = 5,
+             .branch_target_count = 2,
+             .branch_targets = {2, 3, -1, -1, -1, -1}},
+            {.branch_kind = 3, .target_index = -1},
+            {.branch_kind = 3, .target_index = -1},
+            {.branch_kind = 3, .target_index = -1},
+            {.branch_kind = 3, .target_index = -1},
+            {.branch_kind = 3, .target_index = -1}
+        };
+        uint8_t reachable[1], leaders[1];
+        uint16_t queue[6], map[6], block_count = 0;
+        EspbJitIRBlock table_cfg[6];
+        assert(espb_jit_ir_build_blocks(
+            decoded, 6, reachable, queue, leaders, map,
+            table_cfg, 6, &block_count));
+        assert(block_count == 4);
+        assert(table_cfg[0].succ0 == 3);
+        assert(table_cfg[0].extra_succ_count == 2);
+        assert(table_cfg[0].extra_succ[0] == 1 &&
+               table_cfg[0].extra_succ[1] == 2);
+        const EspbJitIR table_ir = {
+            table_cfg, NULL, NULL, NULL, NULL,
+            block_count, 0, 0, 0, 0
+        };
+        assert(espb_jit_ir_has_edge(&table_ir, 0, 3));
+        assert(espb_jit_ir_has_edge(&table_ir, 0, 1));
+        assert(espb_jit_ir_has_edge(&table_ir, 0, 2));
+        assert(!espb_jit_ir_has_edge(&table_ir, 0, 4));
+        assert(!espb_jit_ir_has_edge(&table_ir, 0, 0));
+    }
+
     /* CFG dominance must be available before constructing an SSA IR. */
     {
         uint16_t cfg_idom[4], cfg_queue[4];
@@ -288,10 +323,10 @@ int main(void)
        PHI receives the initial value and the value produced on the backedge. */
     {
         static const EspbJitIRBlock loop_blocks[] = {
-            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {1, 0, 0, 1, 2, 3},
-            {1, 1, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {2, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {1, 0, 0, 1, 2, 3, 0, {0, 0, 0, 0, 0, 0}},
+            {1, 1, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {2, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         static const EspbJitIRInsn loop_insns[] = {
             {0, {ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 0, 1, 0, 0, 0},
@@ -348,8 +383,8 @@ int main(void)
        instruction results. They must not be reported as live-in values. */
     {
         static const EspbJitIRBlock arg_blocks[] = {
-            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {1, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {1, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         static const EspbJitIRInsn arg_insns[] = {
             {1, {0, ESPB_JIT_IR_NO_VALUE, ESPB_JIT_IR_NO_VALUE}, 1, 2, 0, 0, 0},
@@ -516,7 +551,7 @@ int main(void)
        The second result is opt-in so legacy zero-initialized fields stay inert. */
     {
         static const EspbJitIRBlock multi_blocks[] = {
-            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+            {0, 2, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         static const EspbJitIRInsn multi_insns[] = {
             {
@@ -565,10 +600,10 @@ int main(void)
     /* Rename register-number IR through a diamond dominator tree. */
     {
         EspbJitIRBlock rename_blocks[] = {
-            {0, 0, 0, 0, 1, 2},
-            {0, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {1, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+            {0, 0, 0, 0, 1, 2, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {1, 1, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {2, 1, 0, 1, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         EspbJitIRInsn rename_insns[] = {
             {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
@@ -633,10 +668,10 @@ int main(void)
     /* Loop-header PHI receives the backedge's final version. */
     {
         EspbJitIRBlock loop_blocks[] = {
-            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {1, 1, 0, 1, 2, 3},
-            {2, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {3, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK},
+            {0, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {1, 1, 0, 1, 2, 3, 0, {0, 0, 0, 0, 0, 0}},
+            {2, 1, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {3, 1, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         EspbJitIRInsn loop_insns[] = {
             {.result = 0, .operand = {ESPB_JIT_IR_NO_VALUE,
@@ -1062,10 +1097,10 @@ int main(void)
     /* Compact CHK immediate dominators agree with the reference CFG solver. */
     {
         const EspbJitIRBlock cfg[] = {
-            {0, 0, 0, 0, 1, 2},
-            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            {0, 0, 0, 0, 1, 2, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         uint8_t visited[4], edge[4];
         uint16_t stack[4], postorder[4], rpo_index[4], compact_idom[4];
@@ -1083,10 +1118,10 @@ int main(void)
         /* Loop with a backedge: header's idom is entry, body idom is header. */
         {
             const EspbJitIRBlock loop[] = {
-                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-                {0, 0, 0, 0, 2, 3},
-                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-                {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+                {0, 0, 0, 0, 2, 3, 0, {0, 0, 0, 0, 0, 0}},
+                {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+                {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
             };
             assert(espb_jit_ir_compute_cfg_idom_compact(
                 loop, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
@@ -1099,9 +1134,9 @@ int main(void)
     /* Compact CHK immediate dominators agree with the reference solver. */
     {
         const EspbJitIRBlock cfg[] = {
-            {0, 0, 0, 0, 1, 2}, {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            {0, 0, 0, 0, 1, 2, 0, {0, 0, 0, 0, 0, 0}}, {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 3, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         uint8_t visited[4], edge[4];
         uint16_t stack[4], postorder[4], rpo_index[4], compact_idom[4];
@@ -1115,9 +1150,9 @@ int main(void)
         for (uint16_t b = 1; b < 4; ++b) assert(compact_idom[b] == dense_idom[b]);
         assert(compact_idom[0] == ESPB_JIT_IR_NO_BLOCK);
         const EspbJitIRBlock loop[] = {
-            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, 2, 3}, {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 2, 3, 0, {0, 0, 0, 0, 0, 0}}, {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         assert(espb_jit_ir_compute_cfg_idom_compact(
             loop, 4, visited, stack, edge, postorder, rpo_index, compact_idom));
@@ -1128,10 +1163,10 @@ int main(void)
     /* Sparse frontier preserves the loop-header self-frontier edge. */
     {
         const EspbJitIRBlock loop_cfg[] = {
-            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, 2, 3},
-            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK},
-            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK}
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 2, 3, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, 1, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}},
+            {0, 0, 0, 0, ESPB_JIT_IR_NO_BLOCK, ESPB_JIT_IR_NO_BLOCK, 0, {0, 0, 0, 0, 0, 0}}
         };
         uint8_t visited[4], stack_edge[4];
         uint16_t stack[4], postorder[4], rpo_index[4], idom[4], marks[4];
@@ -1399,9 +1434,9 @@ int main(void)
         } SsaLeafRec;
         /* 06_ssa_leaf: SUB r0, r0, r1; ADD.IMM8 r0, r0, 7; END r0 */
         const SsaLeafRec leaf_recs[3] = {
-            {{0x21u, 2u, 1u, {0u, 1u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1}},
-            {{0x40u, 1u, 1u, {0u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1}},
-            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1}}
+            {{0x21u, 2u, 1u, {0u, 1u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1, 0, {-1, -1, -1, -1, -1, -1}}},
+            {{0x40u, 1u, 1u, {0u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1, 0, {-1, -1, -1, -1, -1, -1}}},
+            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1, 0, {-1, -1, -1, -1, -1, -1}}}
         };
         EspbJitIRBlock blocks[4];
         uint8_t reachable[1], leaders[1], phi_queued[4], processed[4];
@@ -1469,12 +1504,12 @@ int main(void)
         typedef struct { EspbJitIRDecodedInsn decoded; } LoopRec;
         /* r0 = 0; loop: if (r1) { r0 += r2; r1 -= 1; br loop; } end r0 */
         const LoopRec recs[6] = {
-            {{0x16u, 0u, 1u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {32u, 0u}, 0u, -1}}, /* 0: r0 = 0 */
-            {{0x03u, 1u, 0u, {1u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {0u, 0u}, 2u, 3}},  /* 1: br_if r1 -> 3 */
-            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1}}, /* 2: end r0 */
-            {{0x20u, 2u, 1u, {0u, 2u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1}},/* 3: r0 += r2 */
-            {{0x41u, 1u, 1u, {1u, 0u, 0u}, {1u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1}}, /* 4: r1 -= 1 */
-            {{0x02u, 0u, 0u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {0u, 0u}, 1u, 1}},  /* 5: br -> 1 */
+            {{0x16u, 0u, 1u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {32u, 0u}, 0u, -1, 0, {-1, -1, -1, -1, -1, -1}}}, /* 0: r0 = 0 */
+            {{0x03u, 1u, 0u, {1u, 0u, 0u}, {0u, 0u}, {32u, 0u, 0u}, {0u, 0u}, 2u, 3, 0, {-1, -1, -1, -1, -1, -1}}},  /* 1: br_if r1 -> 3 */
+            {{0x0Fu, 1u, 0u, {0u, 0u, 0u}, {0u, 0u}, {64u, 0u, 0u}, {0u, 0u}, 3u, -1, 0, {-1, -1, -1, -1, -1, -1}}}, /* 2: end r0 */
+            {{0x20u, 2u, 1u, {0u, 2u, 0u}, {0u, 0u}, {32u, 32u, 0u}, {32u, 0u}, 0u, -1, 0, {-1, -1, -1, -1, -1, -1}}},/* 3: r0 += r2 */
+            {{0x41u, 1u, 1u, {1u, 0u, 0u}, {1u, 0u}, {32u, 0u, 0u}, {32u, 0u}, 0u, -1, 0, {-1, -1, -1, -1, -1, -1}}}, /* 4: r1 -= 1 */
+            {{0x02u, 0u, 0u, {0u, 0u, 0u}, {0u, 0u}, {0u, 0u, 0u}, {0u, 0u}, 1u, 1, 0, {-1, -1, -1, -1, -1, -1}}},  /* 5: br -> 1 */
         };
         EspbJitIRBlock blocks[8];
         uint8_t reachable[1], leaders[1], phi_queued[8], processed[8];
