@@ -23858,6 +23858,70 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_jit_body->jit_ssa_frame_regs =
             xtensa_nospill_map->ssa_register_count;
     }
+    /* Temporary bounded ground-truth dump for small SSA functions: per-insn
+     * operand/result physical maps, the vreg family colors, PHI edge copies,
+     * and the generated machine code. CI decodes these lines offline. */
+    if (xtensa_nospill_fastpath && xtensa_nospill_map &&
+        xtensa_nospill_map->ssa_insn_count <= 64u &&
+        xtensa_nospill_map->ssa_register_count <= 24u) {
+        const uint16_t dbg_rc = xtensa_nospill_map->ssa_register_count;
+        for (uint32_t di = 0; di < xtensa_nospill_map->ssa_insn_count; ++di) {
+            const uint8_t *dbg_row = xtensa_ssa_insn_row(xtensa_nospill_map, di);
+            printf("[SSA-MAP] f=%u i=%u bc=%u",
+                   (unsigned)func_idx, (unsigned)di,
+                   (unsigned)xtensa_nospill_map->ssa_insn_offsets[di]);
+            for (uint8_t dbg_o = 0;
+                 dbg_o < xtensa_nospill_map->ssa_insn_operand_count[di];
+                 ++dbg_o) {
+                printf(" o%u:r%u=%u/%u s%u", (unsigned)dbg_o,
+                       (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[di][dbg_o],
+                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_operand_offset + 2u * dbg_o],
+                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_operand_offset + 2u * dbg_o + 1u],
+                       (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[di][dbg_o]);
+            }
+            for (uint8_t dbg_r = 0;
+                 dbg_r < xtensa_nospill_map->ssa_insn_result_count[di];
+                 ++dbg_r) {
+                printf(" q%u:r%u=%u/%u s%u", (unsigned)dbg_r,
+                       (unsigned)xtensa_nospill_map->ssa_insn_result_regs[di][dbg_r],
+                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_result_offset + 2u * dbg_r],
+                       (unsigned)dbg_row[xtensa_nospill_map->ssa_insn_result_offset + 2u * dbg_r + 1u],
+                       (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][dbg_r]);
+            }
+            printf("\n");
+        }
+        (void)dbg_rc;
+        for (uint8_t dbg_v = 0; dbg_v < xtensa_nospill_map->ssa_register_count; ++dbg_v) {
+            printf("[SSA-VREG] f=%u v%u phys=%u/%u\n",
+                   (unsigned)func_idx, (unsigned)dbg_v,
+                   (unsigned)xtensa_nospill_map->phys_lo[dbg_v],
+                   (unsigned)xtensa_nospill_map->phys_hi[dbg_v]);
+        }
+        for (uint8_t dbg_e = 0; dbg_e < xtensa_nospill_map->ssa_phi_copy_count; ++dbg_e) {
+            printf("[SSA-PHICOPY] f=%u e=%u site=%u after=%u src=%u/%u dst=%u/%u ssl=%u dsl=%u w=%u\n",
+                   (unsigned)func_idx, (unsigned)dbg_e,
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_site[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_after[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_lo[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_hi[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_lo[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_hi[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_src_slot[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_dst_slot[dbg_e],
+                   (unsigned)xtensa_nospill_map->ssa_phi_copy_width[dbg_e]);
+        }
+        const size_t dbg_hi = ctx.offset & ~(size_t)3u;
+        for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
+            uint32_t dbg_w0 = 0u, dbg_w1 = 0u, dbg_w2 = 0u, dbg_w3 = 0u;
+            if (dbg_off + 4u <= dbg_hi) memcpy(&dbg_w0, buffer + dbg_off, 4u);
+            if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
+            if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
+            if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
+            printf("[JIT-ASM4] f=%u %04x=%08x%08x%08x%08x\n", (unsigned)func_idx,
+                   (unsigned)dbg_off, (unsigned)dbg_w0, (unsigned)dbg_w1,
+                   (unsigned)dbg_w2, (unsigned)dbg_w3);
+        }
+    }
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its
      * barrier and CALL coverage. */

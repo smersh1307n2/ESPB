@@ -1434,13 +1434,24 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 #endif
 
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
+#define ESPB_TRACE_DUMP_OPS() \
+    do { \
+        const uint8_t *dbg_p = pc + 1; \
+        printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x ops=", \
+               (unsigned)local_func_idx, \
+               (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
+        for (int dbg_k = 0; dbg_k < 8; ++dbg_k) { \
+            if (dbg_p + dbg_k < instructions_end_ptr) \
+                printf("%02x", (unsigned)dbg_p[dbg_k]); \
+        } \
+        printf("\n"); \
+    } while(0)
+
 #define DISPATCH() \
     do { \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                   (unsigned)local_func_idx, \
-                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
+            ESPB_TRACE_DUMP_OPS(); \
         } \
         opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; \
     } while(0)
@@ -1452,9 +1463,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         } \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                   (unsigned)local_func_idx, \
-                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
+            ESPB_TRACE_DUMP_OPS(); \
         } \
         goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)
