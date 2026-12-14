@@ -11750,6 +11750,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (!xtensa_ssa_native_spill_exec)
                 xtensa_ssa_spill_stage_in(&ctx, xtensa_nospill_map,
                                           xtensa_nospill_map->ssa_current_index);
+            else if (op == 0xBEu || op == 0xBFu || op == 0xD6u)
+                printf("[SSA-SEL-STAGE] func=%u bc=%u op=0x%02x skipped_stage_in spill_exec=1\n",
+                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op);
         }
 
         if (xtensa_nospill_fastpath && op == 0xFCu &&
@@ -19678,6 +19681,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * result slot directly back to Value[].
                      */
                     // a10 = stable v_regs base (a6), including frameless NO_SPILL leaves.
+                    printf("[SSA-SELECT-PATH] kind=helper func=%u bc=%u rd=%u cond=%u true=%u false=%u spill=%u native_bridge=%u barrier=%u spill_exec=%u\n",
+                           (unsigned)func_idx, (unsigned)last_off,
+                           (unsigned)rd, (unsigned)r_cond,
+                           (unsigned)r_true, (unsigned)r_false,
+                           (unsigned)(xtensa_nospill_map &&
+                                      xtensa_nospill_map->ssa_current_spill),
+                           (unsigned)xtensa_ssa_native_bridge,
+                           (unsigned)xtensa_nospill_barrier,
+                           (unsigned)xtensa_ssa_native_spill_exec);
                     emit_mov_n(&ctx, 10, 6);
 
                     // a11 = rd
