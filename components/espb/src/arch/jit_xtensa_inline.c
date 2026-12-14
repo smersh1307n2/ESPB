@@ -11882,6 +11882,35 @@ static uint8_t xtensa_verify_byte(const uint8_t *code, uint32_t o)
     return (uint8_t)(xtensa_verify_word(code, o) >> ((o & 3u) * 8u));
 }
 
+/*
+ * Xtensa instructions are byte-packed: a branch target may start at any
+ * byte offset (the classic pattern is a bcc with imm=1 branching over a
+ * 2-byte narrow instruction), so parity is not a validity condition.
+ * Literal-pool data ranges are the real no-go zones: l32r must reference
+ * a recorded pool range, and direct branches must never land in one.
+ */
+static bool xtensa_verify_addr_in_pool(
+    uint32_t addr, const XtensaPoolRange *pool_ranges,
+    uint32_t pool_range_count)
+{
+    for (uint32_t p = 0; p < pool_range_count; ++p) {
+        if (addr >= pool_ranges[p].start && addr + 4u <= pool_ranges[p].end)
+            return true;
+    }
+    return false;
+}
+
+static bool xtensa_verify_target_in_pool(
+    uint32_t target, const XtensaPoolRange *pool_ranges,
+    uint32_t pool_range_count)
+{
+    for (uint32_t p = 0; p < pool_range_count; ++p) {
+        if (target >= pool_ranges[p].start && target < pool_ranges[p].end)
+            return true;
+    }
+    return false;
+}
+
 static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                                          uint32_t func_idx,
                                          const XtensaPoolRange *pool_ranges,
@@ -11911,7 +11940,9 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                     const uint32_t imm = (uint32_t)r4 |
                         (((uint32_t)(t4 & 1u)) << 4);
                     const uint32_t target = o + 4u + imm;
-                    if (target >= size || (target & 1u) != 0u) {
+                    if (target >= size ||
+                        xtensa_verify_target_in_pool(target, pool_ranges,
+                                                     pool_range_count)) {
                         ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcz.n at=%u target=%u size=%u",
                                  (unsigned)func_idx, (unsigned)o,
                                  (unsigned)target, (unsigned)size);
@@ -11937,7 +11968,9 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
             const int32_t imm = (int32_t)(int16_t)(b1 | ((uint32_t)b2 << 8));
             const int32_t addr = (int32_t)(((o + 3u) & ~3u)) + (imm << 2);
             if (addr < 0 || (uint32_t)addr + 3u >= size ||
-                (addr & 3u) != 0) {
+                (addr & 3u) != 0 ||
+                !xtensa_verify_addr_in_pool((uint32_t)addr, pool_ranges,
+                                            pool_range_count)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=l32r at=%u addr=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)addr,
                          (unsigned)size);
@@ -11950,7 +11983,8 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                 (int32_t)raw - 0x40000 : (int32_t)raw;
             const int32_t target = (int32_t)o + 4 + imm;
             if (target < 0 || (uint32_t)target >= size ||
-                (target & 1u) != 0u) {
+                xtensa_verify_target_in_pool((uint32_t)target, pool_ranges,
+                                             pool_range_count)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=j at=%u target=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)target,
                          (unsigned)size);
@@ -11961,7 +11995,8 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                 (int32_t)b2 - 256 : (int32_t)b2;
             const int32_t target = (int32_t)o + 4 + imm;
             if (target < 0 || (uint32_t)target >= size ||
-                (target & 1u) != 0u) {
+                xtensa_verify_target_in_pool((uint32_t)target, pool_ranges,
+                                             pool_range_count)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcc at=%u target=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)target,
                          (unsigned)size);
