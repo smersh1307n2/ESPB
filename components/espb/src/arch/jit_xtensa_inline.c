@@ -5024,6 +5024,16 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
     uint8_t phys_lo, uint8_t phys_hi, bool zero_value_hi_without_phys)
 {
+    static uint32_t espb_pub_trace_n;
+    if (espb_pub_trace_n < 2000u &&
+        slot == ESPB_XTENSA_SSA_NO_SPILL &&
+        (phys_lo != ESPB_XTENSA_SSA_NO_PHYS ||
+         phys_hi != ESPB_XTENSA_SSA_NO_PHYS)) {
+        ++espb_pub_trace_n;
+        printf("[SSA-PUB] reg=%u w=%u phys=%u/%u\n",
+               (unsigned)reg, (unsigned)width,
+               (unsigned)phys_lo, (unsigned)phys_hi);
+    }
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + slot * 8u);
         emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
@@ -16121,6 +16131,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             ESPB_XTENSA_SSA_NO_SPILL &&
                         xtensa_nospill_map->ssa_insn_result_spills[si][0] ==
                             ESPB_XTENSA_SSA_NO_SPILL) {
+                        if (xtensa_i64alu_diag)
+                            printf("[SSA-ADD64-SPILL] bc=%u rl=%u rh=%u p1=%u/%u p2=%u/%u\n",
+                                   (unsigned)last_off, (unsigned)result_lo,
+                                   (unsigned)result_hi, (unsigned)p1_lo,
+                                   (unsigned)p1_hi, (unsigned)p2_lo,
+                                   (unsigned)p2_hi);
                         uint8_t carry_src = p1_lo;
                         if (result_lo == p1_lo) {
                             emit_or(&ctx, 2, p1_lo, p1_lo);
@@ -16385,6 +16401,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             ESPB_XTENSA_SSA_NO_SPILL &&
                         xtensa_nospill_map->ssa_insn_result_spills[si][0] ==
                             ESPB_XTENSA_SSA_NO_SPILL) {
+                        if (xtensa_i64alu_diag)
+                            printf("[SSA-SUB64-SPILL] bc=%u rl=%u rh=%u p1=%u/%u p2=%u/%u\n",
+                                   (unsigned)last_off, (unsigned)result_lo,
+                                   (unsigned)result_hi, (unsigned)p1_lo,
+                                   (unsigned)p1_hi, (unsigned)p2_lo,
+                                   (unsigned)p2_hi);
                         emit_mov_n(&ctx, 8u, p1_lo);
                         emit_mov_n(&ctx, 9u, p2_lo);
                         emit_u8(&ctx, (uint8_t)((p2_lo << 4) | 0x00u));
