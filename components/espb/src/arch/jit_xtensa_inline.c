@@ -12520,6 +12520,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     while (pc < end && !ctx.error) {
         last_op = *pc;
         last_off = (size_t)(pc - start);
+        /*
+         * Record the block-entry label before any code for this bytecode
+         * offset exists.  Barrier synchronization and PHI edge copies are
+         * part of executing the instruction, so every branch targeting this
+         * offset must reach them; recording the label later let branches
+         * skip the copies and read stale spill slots.
+         */
+        if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
+            bc_to_native[last_off] = (uint32_t)ctx.offset;
+        }
+        ctx.current_bc_off = last_off;
         uint8_t op = *pc++;
         uint64_t xtensa_ssa_operand_used = 0u;
         bool xtensa_ssa_value_mirror_written = false;
@@ -13174,11 +13185,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
         // NOTE: Alignment disabled for performance. Xtensa can execute unaligned 2/3-byte instructions.
         // emit_align4_with_nops(&ctx);
-        // Update current_bc_off for potential bc_to_native update after literal pool
-        ctx.current_bc_off = last_off;
-        if (last_off <= code_size && bc_to_native[last_off] == XTENSA_BC_UNSET) {
-            bc_to_native[last_off] = (uint32_t)ctx.offset;
-        }
         switch (op) {
             case 0x00: // NOP
             case 0x01: // NOP
