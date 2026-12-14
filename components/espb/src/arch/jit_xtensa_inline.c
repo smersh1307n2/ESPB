@@ -115,39 +115,6 @@ static void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, ui
 
 // ===== Debug helpers (called from JIT code) =====
 // ===== C helpers for complex ops (called from JIT code) =====
-/* TEMP DIAGNOSTIC: runtime trace of SSA-generic memory opcodes under high
- * spill pressure (spill_arith_probe corruption). */
-__attribute__((noinline))
-static void espb_jit_diag85(uint32_t base, uint32_t ra, uint32_t off) {
-    static uint32_t n;
-    if (n >= 128u) return;
-    ++n;
-    uint32_t lo = 0, hi = 0;
-    if (base >= 0x3F000000u && base <= 0x60100000u) {
-        memcpy(&lo, (void*)(uintptr_t)base, 4);
-        memcpy(&hi, (void*)(uintptr_t)(base + 4u), 4);
-    }
-    printf("[XTENSA-85] ra=%u off=%d base=%08x val=%08x:%08x\n",
-           (unsigned)ra, (int)(int32_t)off, (unsigned)base,
-           (unsigned)hi, (unsigned)lo);
-}
-
-__attribute__((noinline))
-static void espb_jit_diag76(uint32_t base, uint32_t rs, uint32_t off,
-                            uint32_t lo, uint32_t hi, uint32_t vregs) {
-    static uint32_t n;
-    if (n >= 128u) return;
-    ++n;
-    uint32_t mlo = 0, mhi = 0;
-    if (vregs >= 0x3F000000u && vregs <= 0x60100000u && rs < 64u) {
-        memcpy(&mlo, (void*)(uintptr_t)(vregs + rs * 8u), 4);
-        memcpy(&mhi, (void*)(uintptr_t)(vregs + rs * 8u + 4u), 4);
-    }
-    printf("[XTENSA-76] rs=%u off=%d base=%08x val=%08x:%08x mir=%08x:%08x\n",
-           (unsigned)rs, (int)(int32_t)off, (unsigned)base,
-           (unsigned)hi, (unsigned)lo, (unsigned)mhi, (unsigned)mlo);
-}
-
 // Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
 // and unaligned 64-bit stores.
 __attribute__((noinline))
@@ -11148,8 +11115,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_i16_u);
     lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_load_bool);
     lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_xtensa_sext_i8_i32);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_diag85);
-    lit_add(&litpool, (uint32_t)(uintptr_t)&espb_jit_diag76);
 
     if (xtensa_nospill_fastpath) {
         /*
@@ -18640,20 +18605,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: interpreter uses memcpy (supports unaligned). Xtensa s32i requires word alignment.
                 // Keep helper fallback for unaligned offsets.
                 if ((off16 & 3) == 0) {
-                    const bool xtensa_diag_mem =
-                        xtensa_nospill_fastpath && xtensa_nospill_map &&
-                        xtensa_nospill_map->ssa_spill_count >= 15u;
-                    if (xtensa_diag_mem) {
-                        XTENSA_VALUE_LOAD_PAIR(rs, 13, 14);
-                        XTENSA_VALUE_LOAD(ra, 8);
-                        emit_mov_n(&ctx, 10, 8);
-                        if (rs <= 15) emit_movi_n(&ctx, 11, (int8_t)rs);
-                        else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 12, 8);
-                        emit_l32i(&ctx, 15, 1, 36);
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_diag76);
-                    }
                     // a6 = v_regs (save for restore)
 
                     // a8 = base pointer (low32) from v_regs[ra]
@@ -18823,22 +18774,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: interpreter uses memcpy (supports unaligned). Xtensa l32i requires word alignment.
                 // We keep helper fallback for unaligned offsets.
                 if ((off16 & 3) == 0) {
-                    const bool xtensa_diag_mem =
-                        xtensa_nospill_fastpath && xtensa_nospill_map &&
-                        xtensa_nospill_map->ssa_spill_count >= 15u;
                     // a6 = v_regs
 
                     // a8 = base pointer (low32) from v_regs[ra]
                     XTENSA_VALUE_LOAD(ra, 8);
-                    if (xtensa_diag_mem) {
-                        emit_mov_n(&ctx, 10, 8);
-                        if (ra <= 15) emit_movi_n(&ctx, 11, (int8_t)ra);
-                        else { emit_load_u32_to_a8(&ctx, &litpool, ra); emit_mov_n(&ctx, 11, 8); }
-                        emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
-                        emit_mov_n(&ctx, 12, 8);
-                        emit_call_helper(&ctx, &litpool, (void*)&espb_jit_diag85);
-                        XTENSA_VALUE_LOAD(ra, 8);
-                    }
 
                     // a8 += off16
                     xtensa_emit_memory_base_offset(&ctx, &litpool, 8u, off16, 9u, 10u);
