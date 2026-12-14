@@ -9424,6 +9424,17 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0])) XNS_RETURN_FALSE();
                 rd = *pc++; pc += 2;
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
+                else {
+                    /* vregs >= 8 have no legacy write mask: record the 64-bit
+                     * helper result explicitly (same contract as LD_GLOBAL)
+                     * so the SSA allocator assigns a location and consumers
+                     * reload the loaded generation. Without this record the
+                     * SELECT.PTR arms loaded from globals kept stale SSA
+                     * slots and the selected pointer reached printf as NULL. */
+                    in->decoded.result_reg[0] = rd;
+                    in->decoded.result_width[0] = 64u;
+                    in->decoded.result_count = 1u;
+                }
                 in->barrier = 1;
                 break;
             case 0x36: /* DIVU.I64 */
