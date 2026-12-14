@@ -20648,7 +20648,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (cip_index < xtensa_nospill_map->ssa_insn_count) {
                         printf("[SSA-CIP-BOUNDARY] func=%u insn=%u offset=%u ops=%u results=%u rptr=%u\n",
                                (unsigned)func_idx, (unsigned)cip_index,
-                               (unsigned)legacy->insns[cip_index].offset,
+                               (unsigned)last_off,
                                (unsigned)xtensa_nospill_map->ssa_insn_operand_count[cip_index],
                                (unsigned)xtensa_nospill_map->ssa_insn_result_count[cip_index],
                                (unsigned)rptr);
