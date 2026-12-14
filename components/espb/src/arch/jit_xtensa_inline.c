@@ -8800,6 +8800,17 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                            (unsigned)boundary_block,
                            (unsigned)lo_map[r], (unsigned)hi_map[r],
                            (unsigned)reg_spills[r]);
+                    for (uint16_t b = 0; b < ir->block_count; ++b) {
+                        printf("[SSA-CFG-B] func=%u b=%u first=%u count=%u succ=%u/%u extra=%u idom=%u pos=%u\n",
+                               (unsigned)func_idx, (unsigned)b,
+                               (unsigned)ir->blocks[b].first_insn,
+                               (unsigned)ir->blocks[b].insn_count,
+                               (unsigned)ir->blocks[b].succ0,
+                               (unsigned)ir->blocks[b].succ1,
+                               (unsigned)ir->blocks[b].extra_succ_count,
+                               (unsigned)scratch->idom[b],
+                               (unsigned)scratch->block_positions[b]);
+                    }
                     for (uint16_t v = 0; v < ir->value_count; ++v) {
                         if (scratch->value_reg[v] != r) continue;
                         const EspbJitIRValue *cand = &ir->values[v];
