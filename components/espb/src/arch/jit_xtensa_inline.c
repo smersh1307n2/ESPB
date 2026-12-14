@@ -11321,8 +11321,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
  * is fixed. */
 #define XTENSA_I64ALU_PATH_LOG(diag_, tag_) do { \
         if (diag_) \
-            JIT_LOGI(TAG, "[SSA-I64ALU-PATH] bc=%u op=0x%02x %s", \
-                     (unsigned)last_off, (unsigned)op, (tag_)); \
+            printf("[SSA-I64ALU-PATH] bc=%u op=0x%02x %s\n", \
+                   (unsigned)last_off, (unsigned)op, (tag_)); \
     } while (0)
 
     while (pc < end && !ctx.error) {
@@ -15968,10 +15968,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_fastpath && xtensa_nospill_map &&
                     xtensa_nospill_map->ssa_spill_count >= 15u;
                 if (xtensa_i64alu_diag) {
-                    JIT_LOGI(TAG, "[SSA-I64ALU-IN] bc=%u op=0x%02x rd=%u spill_exec=%u nb=%u",
-                             (unsigned)last_off, (unsigned)op, (unsigned)rd,
-                             (unsigned)(xtensa_nospill_map->ssa_current_spill != 0u),
-                             (unsigned)xtensa_ssa_native_bridge);
+                    printf("[SSA-I64ALU-IN] bc=%u op=0x%02x rd=%u spill_exec=%u nb=%u\n",
+                           (unsigned)last_off, (unsigned)op, (unsigned)rd,
+                           (unsigned)(xtensa_nospill_map->ssa_current_spill != 0u),
+                           (unsigned)xtensa_ssa_native_bridge);
                 }
 
                 /*
