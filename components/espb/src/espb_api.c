@@ -124,14 +124,43 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
 
     if (!found_func) return ESPB_ERR_INVALID_FUNC_INDEX;
 
-    ExecutionContext *exec_ctx = init_execution_context();
-    if (!exec_ctx) {
-        return ESPB_ERR_MEMORY_ALLOC;
+    /*
+     * Every top-level call previously paid three heap allocations plus the
+     * matching frees for a throwaway ExecutionContext, which dominated the
+     * execution time of small JIT functions. Keep one reusable context and
+     * reset only its per-call state; nested executions still build their
+     * own contexts through init_execution_context().
+     */
+    static ExecutionContext *cached_ctx = NULL;
+    static bool cached_ctx_busy = false;
+    ExecutionContext *exec_ctx;
+    if (cached_ctx && !cached_ctx_busy) {
+        cached_ctx_busy = true;
+        exec_ctx = cached_ctx;
+        for (int i = 0; i < exec_ctx->call_stack_top; ++i) {
+            free(exec_ctx->call_stack[i].alloca_ptrs);
+        }
+        exec_ctx->call_stack_top = 0;
+        exec_ctx->sp = 0;
+        exec_ctx->fp = 0;
+        exec_ctx->callback_system_initialized = false;
+        exec_ctx->feature_callback_auto_active = false;
+    } else {
+        exec_ctx = init_execution_context();
+        if (!exec_ctx) {
+            return ESPB_ERR_MEMORY_ALLOC;
+        }
     }
 
     EspbResult result = espb_execute_function(handle->instance, exec_ctx, func_idx_to_call, args, results);
 
-    free_execution_context(exec_ctx);
+    if (exec_ctx == cached_ctx) {
+        cached_ctx_busy = false;
+    } else if (!cached_ctx && !cached_ctx_busy) {
+        cached_ctx = exec_ctx;
+    } else {
+        free_execution_context(exec_ctx);
+    }
 
     return result;
 }
