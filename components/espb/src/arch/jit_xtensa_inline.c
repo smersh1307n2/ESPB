@@ -134,13 +134,18 @@ static void espb_jit_diag85(uint32_t base, uint32_t ra, uint32_t off) {
 
 __attribute__((noinline))
 static void espb_jit_diag76(uint32_t base, uint32_t rs, uint32_t off,
-                            uint32_t lo, uint32_t hi) {
+                            uint32_t lo, uint32_t hi, uint32_t vregs) {
     static uint32_t n;
     if (n >= 128u) return;
     ++n;
-    printf("[XTENSA-76] rs=%u off=%d base=%08x val=%08x:%08x\n",
+    uint32_t mlo = 0, mhi = 0;
+    if (vregs >= 0x3F000000u && vregs <= 0x60100000u && rs < 64u) {
+        memcpy(&mlo, (void*)(uintptr_t)(vregs + rs * 8u), 4);
+        memcpy(&mhi, (void*)(uintptr_t)(vregs + rs * 8u + 4u), 4);
+    }
+    printf("[XTENSA-76] rs=%u off=%d base=%08x val=%08x:%08x mir=%08x:%08x\n",
            (unsigned)rs, (int)(int32_t)off, (unsigned)base,
-           (unsigned)hi, (unsigned)lo);
+           (unsigned)hi, (unsigned)lo, (unsigned)mhi, (unsigned)mlo);
 }
 
 // Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
@@ -11311,6 +11316,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
     } while (0)
 
+/* TEMP DIAGNOSTIC (spill_arith_probe): identify which lowering branch an
+ * I64 ALU opcode takes at compile time. Remove after the pair write defect
+ * is fixed. */
+#define XTENSA_I64ALU_PATH_LOG(diag_, tag_) do { \
+        if (diag_) \
+            JIT_LOGI(TAG, "[SSA-I64ALU-PATH] bc=%u op=0x%02x %s", \
+                     (unsigned)last_off, (unsigned)op, (tag_)); \
+    } while (0)
+
     while (pc < end && !ctx.error) {
         last_op = *pc;
         last_off = (size_t)(pc - start);
@@ -15950,6 +15964,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = (op == 0x3E) ? 0u : *pc++;
+                const bool xtensa_i64alu_diag =
+                    xtensa_nospill_fastpath && xtensa_nospill_map &&
+                    xtensa_nospill_map->ssa_spill_count >= 15u;
+                if (xtensa_i64alu_diag) {
+                    JIT_LOGI(TAG, "[SSA-I64ALU-IN] bc=%u op=0x%02x rd=%u spill_exec=%u nb=%u",
+                             (unsigned)last_off, (unsigned)op, (unsigned)rd,
+                             (unsigned)(xtensa_nospill_map->ssa_current_spill != 0u),
+                             (unsigned)xtensa_ssa_native_bridge);
+                }
 
                 /*
                  * Native execution at a spill instruction: when both operand
@@ -16049,6 +16072,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, pd_hi, 6u,
                             (uint16_t)(rd * 8u + 4u));
                     }
+                    XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "logic-nonspill-inline");
                     break;
                 }
 
@@ -16122,6 +16146,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, result_hi, 6u,
                             (uint16_t)(rd * 8u + 4u));
+                        XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "add-spill-inline");
                         break;
                     }
                 }
@@ -16190,6 +16215,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_s32i(&ctx, pd_hi, 6,
                                 (uint16_t)(rd * 8u + 4u));
                         }
+                        XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "add-nonspill-inline");
                         break;
                     }
                 }
@@ -16384,6 +16410,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, result_hi, 6u,
                             (uint16_t)(rd * 8u + 4u));
+                        XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "sub-spill-inline");
                         break;
                     }
                 }
@@ -16433,6 +16460,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_s32i(&ctx, pd_hi, 6,
                             (uint16_t)(rd * 8u + 4u));
                     }
+                    XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "sub-nonspill-inline");
                     break;
                 }
 
@@ -16510,6 +16538,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map,
                             xtensa_nospill_map->ssa_current_index);
                     }
+                    XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "add-fallback-vregs");
 
                     break;
                 }
@@ -16580,6 +16609,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map,
                             xtensa_nospill_map->ssa_current_index);
                     }
+                    XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "sub-fallback-vregs");
 
                     break;
                 }
@@ -16644,6 +16674,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             &ctx, xtensa_nospill_map,
                             xtensa_nospill_map->ssa_current_index);
                     }
+                    XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "logic-fallback-vregs");
 
                     break;
                 }
@@ -16818,6 +16849,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 10u);
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 11u);
+                        XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "explicit-bridge");
                         break;
                     }
                 }
@@ -16895,6 +16927,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
                 }
+                XTENSA_I64ALU_PATH_LOG(xtensa_i64alu_diag, "helper-bridge");
                 emit_l32i(&ctx, 11, 1, 36); // restore v_regs after CALLX8
 
                 
@@ -18596,6 +18629,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         else { emit_load_u32_to_a8(&ctx, &litpool, rs); emit_mov_n(&ctx, 11, 8); }
                         emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)(int32_t)off16);
                         emit_mov_n(&ctx, 12, 8);
+                        emit_l32i(&ctx, 15, 1, 36);
                         emit_call_helper(&ctx, &litpool, (void*)&espb_jit_diag76);
                     }
                     // a6 = v_regs (save for restore)
