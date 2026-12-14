@@ -5504,9 +5504,11 @@ static void xtensa_ssa_barrier_save_to_vregs(
          */
         bool exact_operand = false;
         bool exact_operand_spilled = false;
+        uint8_t exact_operand_idx = 0u;
         for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
             if (map->ssa_insn_operand_regs[index][oi] != r) continue;
             exact_operand = true;
+            exact_operand_idx = oi;
             phys_lo = operand_map[(size_t)oi * 2u];
             phys_hi = operand_map[(size_t)oi * 2u + 1u];
             exact_operand_spilled =
@@ -5529,6 +5531,14 @@ static void xtensa_ssa_barrier_save_to_vregs(
         if (exact_operand) {
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
+            else
+                printf("[SSA-BAR-SAVE-GAP] idx=%u vreg=%u op=%u width=%u spilled=%u hi=%u\n",
+                       (unsigned)index, (unsigned)r,
+                       (unsigned)exact_operand_idx,
+                       (unsigned)map->ssa_insn_operand_widths[index][
+                           exact_operand_idx],
+                       (unsigned)exact_operand_spilled,
+                       (unsigned)phys_hi);
             if ((i64_mask & bit) &&
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
@@ -19591,6 +19601,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        before its source could be overwritten. Each arm
                        also publishes its own Value[] mirror from registers
                        that are still live inside the arm. */
+                    printf("[SSA-SELECT-PATH] kind=spill func=%u bc=%u op=0x%02x rd=%u slot=%u pc=a%u pt=a%u/%u pf=a%u/%u\n",
+                           (unsigned)func_idx, (unsigned)last_off,
+                           (unsigned)op, (unsigned)rd, (unsigned)sel_slot,
+                           (unsigned)sel_pc_lo, (unsigned)sel_pt_lo,
+                           (unsigned)sel_pt_hi, (unsigned)sel_pf_lo,
+                           (unsigned)sel_pf_hi);
                     const uint8_t sel_mir_lo =
                         sel_resident ? sel_pd_lo : sel_pf_lo;
                     const uint8_t sel_mir_hi =
@@ -19726,6 +19742,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                              (unsigned)pd_hi, (unsigned)pt_hi, (unsigned)pf_hi,
                              (unsigned)xtensa_nospill_map->ssa_current_index,
                              (unsigned)(pd_lo == pt_lo), (unsigned)(pd_lo == pf_lo));
+                    printf("[SSA-SELECT-PATH] kind=resident func=%u bc=%u op=0x%02x rd=%u pd=a%u/%u pc=a%u pt=a%u/%u pf=a%u/%u\n",
+                           (unsigned)func_idx, (unsigned)last_off,
+                           (unsigned)op, (unsigned)rd,
+                           (unsigned)pd_lo, (unsigned)pd_hi,
+                           (unsigned)pc_lo, (unsigned)pt_lo,
+                           (unsigned)pt_hi, (unsigned)pf_lo,
+                           (unsigned)pf_hi);
                     /* Keep the branch condition in reserved a8, then write the
                        false arm first. This ordering is alias-safe even when pd
                        coalesces with pf or pt: the opposite arm is skipped before
@@ -19762,6 +19785,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint16_t cond_off = (uint16_t)(r_cond * 8);
                 uint16_t true_off = (uint16_t)(r_true * 8);
                 uint16_t false_off = (uint16_t)(r_false * 8);
+                printf("[SSA-SELECT-PATH] kind=generic func=%u bc=%u op=0x%02x rd=%u spill_exec=%u fastpath=%u\n",
+                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op,
+                       (unsigned)rd,
+                       (unsigned)(xtensa_nospill_fastpath &&
+                                  xtensa_nospill_map &&
+                                  xtensa_nospill_map->ssa_current_valid &&
+                                  xtensa_nospill_map->ssa_current_spill),
+                       (unsigned)xtensa_nospill_fastpath);
 
                 // Inline select: load cond.i32, branch, copy 8 bytes
                 // Do NOT rely on a11 always being v_regs here; load stable v_regs pointer from stack slot +8.

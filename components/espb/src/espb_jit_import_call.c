@@ -111,6 +111,17 @@ void espb_jit_call_import(EspbInstance *instance,
     
     if (num_args > 16) return;
 
+    if (has_variadic_info != 0) {
+        printf("[XTENSA-IMPORT-ARGS] idx=%u n=%u", (unsigned)import_idx,
+               (unsigned)num_args);
+        for (uint8_t dbg_i = 0; dbg_i < num_args && dbg_i < 8; ++dbg_i) {
+            printf(" a%u=%08x:%08x", (unsigned)dbg_i,
+                   (unsigned)v_regs[dbg_i].u32,
+                   (unsigned)v_regs[dbg_i]._pad_u);
+        }
+        printf("\n");
+    }
+
     ffi_type *arg_types[16];
     void *arg_values[16];
 
