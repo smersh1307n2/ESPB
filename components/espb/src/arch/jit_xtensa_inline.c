@@ -8794,11 +8794,32 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      * a full Value[] bridge here would read stale Value[] data
                      * and miscompile the function.
                      */
-                    printf("[SSA-BOUNDARY-PHANTOM] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u lo=%u hi=%u spill=%u\n",
+                    printf("[SSA-BOUNDARY-PHANTOM] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u lo=%u hi=%u spill=%u\n",
                            (unsigned)func_idx, (unsigned)i, (unsigned)r,
                            (unsigned)d->opcode, (unsigned)ambiguous,
+                           (unsigned)boundary_block,
                            (unsigned)lo_map[r], (unsigned)hi_map[r],
                            (unsigned)reg_spills[r]);
+                    for (uint16_t v = 0; v < ir->value_count; ++v) {
+                        if (scratch->value_reg[v] != r) continue;
+                        const EspbJitIRValue *cand = &ir->values[v];
+                        bool dom = false;
+                        if (cand->def_block < ir->block_count)
+                            dom = xtensa_ssa_block_dominates(
+                                cand->def_block, boundary_block,
+                                scratch->idom, ir->block_count);
+                        printf("[SSA-BOUNDARY-CAND] func=%u insn=%u reg=%u value=%u def_block=%u def_insn=%u flags=%u interval=%u..%u dom=%u phys=%u/%u spill=%u\n",
+                               (unsigned)func_idx, (unsigned)i, (unsigned)r,
+                               (unsigned)v, (unsigned)cand->def_block,
+                               (unsigned)cand->def_insn,
+                               (unsigned)cand->flags,
+                               (unsigned)scratch->intervals[v].first,
+                               (unsigned)scratch->intervals[v].last,
+                               (unsigned)dom,
+                               (unsigned)scratch->physical_map[v],
+                               (unsigned)scratch->physical_hi[v],
+                               (unsigned)scratch->spill_slots[v]);
+                    }
                     boundary_save_mask &= ~bit;
                     boundary_reload_mask &= ~bit;
                     boundary_i64_mask &= ~bit;
