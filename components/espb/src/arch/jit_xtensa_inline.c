@@ -8637,6 +8637,107 @@ static inline bool xtensa_xns_reg_ok(uint8_t reg, uint8_t max_reg,
     return false;
 }
 
+/*
+ * Temporary CI diagnostics: dump the complete SSA allocation map for every
+ * function that uses spill slots, so the offline validator can check the
+ * allocator's location contract against the emitted lowerings.
+ */
+static void xtensa_ssa_dump_alloc_map(uint32_t func_idx,
+                                      const EspbFunctionBody *body,
+                                      const XtensaNoSpillMap *map)
+{
+    if (!body || !body->code || !map || !map->ssa_insn_phys_maps ||
+        !map->ssa_insn_spill_slots || map->ssa_spill_count == 0u ||
+        map->ssa_insn_count == 0u) return;
+    /* Volume gate: only the high-pressure spill shapes that currently
+     * miscompare on esp32 JIT (integer64 / freertos_timer probes). */
+    if (map->ssa_register_count < 19u || map->ssa_spill_count < 15u) return;
+    const uint16_t stride = map->ssa_spill_stride;
+    printf("[SSA-DUMP-E] f=%u insns=%u regs=%u spills=%u stride=%u args=%016llx i64=%016llx\n",
+           (unsigned)func_idx, (unsigned)map->ssa_insn_count,
+           (unsigned)map->ssa_register_count, (unsigned)map->ssa_spill_count,
+           (unsigned)stride,
+           (unsigned long long)map->ssa_entry_arg_mask,
+           (unsigned long long)map->ssa_entry_i64_mask);
+    for (uint8_t v = 0; v < 64u && v < map->ssa_register_count; ++v) {
+        if (map->ssa_entry_spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL)
+            printf("[SSA-DUMP-ARG] f=%u v=%u slot=%u\n",
+                   (unsigned)func_idx, (unsigned)v,
+                   (unsigned)map->ssa_entry_spill_slots[v]);
+    }
+    for (uint16_t ii = 0; ii < map->ssa_insn_count; ++ii) {
+        const uint16_t off = map->ssa_insn_offsets[ii];
+        const uint8_t op = body->code[off];
+        printf("[SSA-DUMP-I] f=%u i=%u bc=%u op=%02X oc=%u rc=%u bar=%d",
+               (unsigned)func_idx, (unsigned)ii, (unsigned)off, op,
+               (unsigned)map->ssa_insn_operand_count[ii],
+               (unsigned)map->ssa_insn_result_count[ii],
+               (int)map->ssa_insn_barrier_ordinal[ii]);
+        const uint8_t *insn_map =
+            &map->ssa_insn_phys_maps[(size_t)ii * XTENSA_SSA_INSN_MAP_STRIDE];
+        const uint8_t *omap = insn_map + XTENSA_SSA_INSN_OPERAND_OFFSET;
+        const uint8_t *rmap = insn_map + XTENSA_SSA_INSN_RESULT_OFFSET;
+        for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[ii]; ++oi) {
+            printf(" o%u=r%u/w%u/p%u.%u/s%u", (unsigned)oi,
+                   (unsigned)map->ssa_insn_operand_regs[ii][oi],
+                   (unsigned)map->ssa_insn_operand_widths[ii][oi],
+                   (unsigned)omap[(size_t)oi * 2u],
+                   (unsigned)omap[(size_t)oi * 2u + 1u],
+                   (unsigned)map->ssa_insn_operand_spills[ii][oi]);
+        }
+        for (uint8_t ri = 0; ri < map->ssa_insn_result_count[ii]; ++ri) {
+            printf(" R%u=r%u/w%u/p%u.%u/s%u", (unsigned)ri,
+                   (unsigned)map->ssa_insn_result_regs[ii][ri],
+                   (unsigned)map->ssa_insn_result_widths[ii][ri],
+                   (unsigned)rmap[(size_t)ri * 2u],
+                   (unsigned)rmap[(size_t)ri * 2u + 1u],
+                   (unsigned)map->ssa_insn_result_spills[ii][ri]);
+        }
+        printf("\n");
+        if (map->ssa_insn_barrier_ordinal[ii] != XTENSA_SSA_BARRIER_NONE) {
+            const uint64_t *masks = &map->ssa_barrier_masks[
+                (size_t)map->ssa_insn_barrier_ordinal[ii] *
+                XTENSA_SSA_BARRIER_MASK_STRIDE];
+            printf("[SSA-DUMP-B] f=%u i=%u bc=%u save=%016llx reload=%016llx i64=%016llx s64=%016llx r64=%016llx\n",
+                   (unsigned)func_idx, (unsigned)ii, (unsigned)off,
+                   (unsigned long long)masks[XTENSA_SSA_BARRIER_MASK_SAVE],
+                   (unsigned long long)masks[XTENSA_SSA_BARRIER_MASK_RELOAD],
+                   (unsigned long long)masks[XTENSA_SSA_BARRIER_MASK_I64],
+                   (unsigned long long)masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64],
+                   (unsigned long long)masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64]);
+        }
+        const uint16_t *slots =
+            &map->ssa_insn_spill_slots[(size_t)ii * stride];
+        uint8_t prev_lo[64] = {0}, prev_hi[64] = {0};
+        uint16_t prev_slot[64] = {0};
+        const bool have_prev = ii > 0u;
+        if (have_prev) {
+            const uint8_t *pmap = &map->ssa_insn_phys_maps[
+                (size_t)(ii - 1u) * XTENSA_SSA_INSN_MAP_STRIDE];
+            const uint16_t *pslots =
+                &map->ssa_insn_spill_slots[(size_t)(ii - 1u) * stride];
+            for (uint8_t v = 0; v < map->ssa_register_count; ++v) {
+                prev_lo[v] = pmap[v];
+                prev_hi[v] = pmap[64u + v];
+                prev_slot[v] = pslots[v];
+            }
+        }
+        for (uint8_t v = 0; v < map->ssa_register_count; ++v) {
+            const uint8_t lo = insn_map[v];
+            const uint8_t hi = insn_map[64u + v];
+            const uint16_t slot = slots[v];
+            if (lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                hi == ESPB_XTENSA_SSA_NO_PHYS &&
+                slot == ESPB_XTENSA_SSA_NO_SPILL) continue;
+            if (have_prev && prev_lo[v] == lo && prev_hi[v] == hi &&
+                prev_slot[v] == slot) continue;
+            printf("[SSA-DUMP-V] f=%u i=%u bc=%u op=%02X v=%u lo=%u hi=%u slot=%u\n",
+                   (unsigned)func_idx, (unsigned)ii, (unsigned)off, op,
+                   (unsigned)v, (unsigned)lo, (unsigned)hi, (unsigned)slot);
+        }
+    }
+}
+
 static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                                                   const EspbFunctionBody* body,
                                                   XtensaNoSpillMap* out,
@@ -10537,6 +10638,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
     }
     if (count <= 512u && max_reg <= 63u) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
+            xtensa_ssa_dump_alloc_map(func_idx, body, out);
             heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
             if (code_size > 300u) {
