@@ -1751,6 +1751,13 @@ typedef struct XtensaCallFixup {
     uintptr_t target;  // absolute callee address
 } XtensaCallFixup;
 
+/* Literal-pool data ranges inside the buffer: j + pad + literal words. */
+#define XTENSA_MAX_POOL_RANGES 32u
+typedef struct XtensaPoolRange {
+    uint32_t start;
+    uint32_t end;
+} XtensaPoolRange;
+
 typedef struct {
     uint8_t* buffer;
     size_t capacity;   // bytes
@@ -1776,6 +1783,12 @@ typedef struct {
     struct XtensaCallFixup* call_fixups;
     uint32_t call_fixup_count;
     uint32_t call_fixup_cap;
+
+    // Emitted literal-pool data ranges (buffer offsets). The post-generation
+    // branch verifier walks the stream linearly and must skip these: pool
+    // bytes are data, and walking them desyncs the decoder into false FAILs.
+    XtensaPoolRange pool_ranges[XTENSA_MAX_POOL_RANGES];
+    uint32_t pool_range_count;
 } XtensaJitContext;
 
 // ===== Low-level Xtensa Emitters =====
@@ -3261,6 +3274,8 @@ static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
 
     // No pre-align needed after j since adj_after_j % 4 == 0
 
+    const uint32_t pool_data_start = (uint32_t)ctx->offset;
+
     // Emit literals (each 4 bytes)
     for (uint32_t i = 0; i < pool->count; i++) {
         if (pool->entries[i].offset != 0xFFFFFFFFu) continue;
@@ -3312,6 +3327,12 @@ static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
     if (ctx->offset != landing && !ctx->error) {
         ESP_LOGE(TAG, "[litpool] offset mismatch: expected %u, got %u", (unsigned)landing, (unsigned)ctx->offset);
         ctx->error = true;
+    }
+
+    if (ctx->pool_range_count < XTENSA_MAX_POOL_RANGES) {
+        ctx->pool_ranges[ctx->pool_range_count].start = pool_data_start;
+        ctx->pool_ranges[ctx->pool_range_count].end = (uint32_t)ctx->offset;
+        ++ctx->pool_range_count;
     }
 
     // ИСПРАВЛЕНИЕ: НЕ обновляем bc_to_native здесь!
@@ -11862,11 +11883,22 @@ static uint8_t xtensa_verify_byte(const uint8_t *code, uint32_t o)
 }
 
 static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
-                                         uint32_t func_idx)
+                                         uint32_t func_idx,
+                                         const XtensaPoolRange *pool_ranges,
+                                         uint32_t pool_range_count)
 {
     uint32_t unknowns = 0u, failures = 0u;
     uint32_t o = 0u;
     while (o + 3u <= size && (o & ~3u) + 3u < size) {
+        bool in_pool = false;
+        for (uint32_t p = 0; p < pool_range_count; ++p) {
+            if (o >= pool_ranges[p].start && o < pool_ranges[p].end) {
+                o = pool_ranges[p].end;
+                in_pool = true;
+                break;
+            }
+        }
+        if (in_pool) continue;
         const uint8_t b0 = xtensa_verify_byte(code, o);
         const uint8_t lo = (uint8_t)(b0 & 0x0Fu);
         if (lo == 0x8u || lo == 0x9u || lo == 0xAu ||
@@ -23723,7 +23755,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
-                                 (unsigned)func_idx);
+                                 (unsigned)func_idx,
+                                 ctx.pool_ranges, ctx.pool_range_count);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
