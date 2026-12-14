@@ -8785,15 +8785,74 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
                     /*
                      * The boundary register has no dominating SSA definition
-                     * (or several competing ones). This happens when the
-                     * opcode's compatibility lowering reads/writes Value[]
-                     * implicitly while the SSA IR does not model that access:
-                     * the register then merges paths through a join block
-                     * without a phi, and the SSA generation lives only in a
-                     * physical register. Neither mask stripping nor a Value[]
-                     * bridge is sound here, so reject to the legacy path and
-                     * document the reason with the competing candidates.
+                     * (or several competing ones): the opcode's compatibility
+                     * lowering reads/writes Value[] implicitly while the SSA
+                     * IR does not model that access, so the register merges
+                     * paths through a join block without a phi. When every
+                     * still-relevant generation of this register lives in the
+                     * same physical/spill location (phi-family coalescing),
+                     * the runtime-current generation is in that location on
+                     * every reaching path, and the boundary save/reload of
+                     * that single location is exact. Resolve to it instead of
+                     * rejecting the whole function; mixed locations stay a
+                     * documented reject.
                      */
+                    bool single_location = true;
+                    bool have_live = false;
+                    uint8_t resolve_lo = ESPB_XTENSA_SSA_NO_PHYS;
+                    uint8_t resolve_hi = ESPB_XTENSA_SSA_NO_PHYS;
+                    uint16_t resolve_spill = ESPB_XTENSA_SSA_NO_SPILL;
+                    uint16_t resolve_value = ESPB_JIT_IR_NO_VALUE;
+                    for (uint16_t v = 0; v < ir->value_count; ++v) {
+                        if (scratch->value_reg[v] != r) continue;
+                        if (scratch->intervals[v].last <
+                            scratch->block_positions[boundary_block])
+                            continue;
+                        if (!have_live) {
+                            resolve_lo = scratch->physical_map[v];
+                            resolve_hi = scratch->physical_hi[v];
+                            resolve_spill = scratch->spill_slots[v];
+                            resolve_value = v;
+                            have_live = true;
+                            continue;
+                        }
+                        if (resolve_lo != scratch->physical_map[v] ||
+                            resolve_hi != scratch->physical_hi[v] ||
+                            resolve_spill != scratch->spill_slots[v]) {
+                            single_location = false;
+                            break;
+                        }
+                    }
+                    if (single_location && have_live) {
+                        if (resolve_spill != ESPB_XTENSA_SSA_NO_SPILL) {
+                            reg_spills[r] = resolve_spill;
+                            lo_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
+                            hi_map[r] = ESPB_XTENSA_SSA_NO_PHYS;
+                        } else {
+                            lo_map[r] = resolve_lo;
+                            hi_map[r] = resolve_hi;
+                            reg_spills[r] = ESPB_XTENSA_SSA_NO_SPILL;
+                        }
+                        if (resolve_hi != ESPB_XTENSA_SSA_NO_PHYS &&
+                            resolve_spill == ESPB_XTENSA_SSA_NO_SPILL) {
+                            uint64_t *resolve_masks = NULL;
+                            if (xtensa_ssa_barrier_mask_ensure(
+                                    map, i, &resolve_masks)) {
+                                resolve_masks[XTENSA_SSA_BARRIER_MASK_I64] |=
+                                    bit;
+                                resolve_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |=
+                                    bit;
+                                resolve_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |=
+                                    bit;
+                            }
+                        }
+                        printf("[SSA-BOUNDARY-FAMILY-RESOLVE] func=%u insn=%u reg=%u opcode=0x%02x value=%u phys=%u/%u spill=%u\n",
+                               (unsigned)func_idx, (unsigned)i, (unsigned)r,
+                               (unsigned)d->opcode, (unsigned)resolve_value,
+                               (unsigned)resolve_lo, (unsigned)resolve_hi,
+                               (unsigned)resolve_spill);
+                        continue;
+                    }
                     printf("[SSA-BOUNDARY-IMPLICIT-REJECT] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u\n",
                            (unsigned)func_idx, (unsigned)i, (unsigned)r,
                            (unsigned)d->opcode, (unsigned)ambiguous,
