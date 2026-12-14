@@ -1783,12 +1783,6 @@ typedef struct {
     struct XtensaCallFixup* call_fixups;
     uint32_t call_fixup_count;
     uint32_t call_fixup_cap;
-
-    // Emitted literal-pool data ranges (buffer offsets). The post-generation
-    // branch verifier walks the stream linearly and must skip these: pool
-    // bytes are data, and walking them desyncs the decoder into false FAILs.
-    XtensaPoolRange pool_ranges[XTENSA_MAX_POOL_RANGES];
-    uint32_t pool_range_count;
 } XtensaJitContext;
 
 // ===== Low-level Xtensa Emitters =====
@@ -2939,6 +2933,11 @@ typedef struct XtensaLiteralPool {
     XtensaLitEntry entries[XTENSA_LIT_MAX];
     uint32_t count;
     bool has_pool; // whether we have emitted at least one pool
+    // Emitted literal-pool data ranges (buffer offsets). The post-generation
+    // branch verifier walks the stream linearly and must skip these: pool
+    // bytes are data, and walking them desyncs the decoder into false FAILs.
+    XtensaPoolRange ranges[XTENSA_MAX_POOL_RANGES];
+    uint32_t range_count;
 } XtensaLiteralPool;
 
 static int lit_find(const XtensaLiteralPool* pool, uint32_t value) {
@@ -3329,10 +3328,10 @@ static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
         ctx->error = true;
     }
 
-    if (ctx->pool_range_count < XTENSA_MAX_POOL_RANGES) {
-        ctx->pool_ranges[ctx->pool_range_count].start = pool_data_start;
-        ctx->pool_ranges[ctx->pool_range_count].end = (uint32_t)ctx->offset;
-        ++ctx->pool_range_count;
+    if (pool->range_count < XTENSA_MAX_POOL_RANGES) {
+        pool->ranges[pool->range_count].start = pool_data_start;
+        pool->ranges[pool->range_count].end = (uint32_t)ctx->offset;
+        ++pool->range_count;
     }
 
     // ИСПРАВЛЕНИЕ: НЕ обновляем bc_to_native здесь!
@@ -23791,7 +23790,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
-                                 ctx.pool_ranges, ctx.pool_range_count);
+                                 litpool.ranges, litpool.range_count);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
