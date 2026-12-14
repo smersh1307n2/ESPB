@@ -8784,68 +8784,37 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 if (current_value == ESPB_JIT_IR_NO_VALUE || ambiguous) {
                     /*
-                     * No single SSA definition reaches this boundary register,
-                     * while the exact SSA operands/results of this instruction
-                     * already describe its real data flow (exact call arguments
-                     * are staged independently of these masks). The legacy
-                     * read/write mask bit is therefore a conservative phantom
-                     * access, not a live Value[] dependency: strip it from the
-                     * boundary masks and keep the instruction native. Forcing
-                     * a full Value[] bridge here would read stale Value[] data
-                     * and miscompile the function.
+                     * The boundary register has no dominating SSA definition
+                     * (or several competing ones). This happens when the
+                     * opcode's compatibility lowering reads/writes Value[]
+                     * implicitly while the SSA IR does not model that access:
+                     * the register then merges paths through a join block
+                     * without a phi, and the SSA generation lives only in a
+                     * physical register. Neither mask stripping nor a Value[]
+                     * bridge is sound here, so reject to the legacy path and
+                     * document the reason with the competing candidates.
                      */
-                    printf("[SSA-BOUNDARY-PHANTOM] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u lo=%u hi=%u spill=%u\n",
+                    printf("[SSA-BOUNDARY-IMPLICIT-REJECT] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u\n",
                            (unsigned)func_idx, (unsigned)i, (unsigned)r,
                            (unsigned)d->opcode, (unsigned)ambiguous,
-                           (unsigned)boundary_block,
-                           (unsigned)lo_map[r], (unsigned)hi_map[r],
-                           (unsigned)reg_spills[r]);
-                    for (uint16_t b = 0; b < ir->block_count; ++b) {
-                        printf("[SSA-CFG-B] func=%u b=%u first=%u count=%u succ=%u/%u extra=%u idom=%u pos=%u\n",
-                               (unsigned)func_idx, (unsigned)b,
-                               (unsigned)ir->blocks[b].first_insn,
-                               (unsigned)ir->blocks[b].insn_count,
-                               (unsigned)ir->blocks[b].succ0,
-                               (unsigned)ir->blocks[b].succ1,
-                               (unsigned)ir->blocks[b].extra_succ_count,
-                               (unsigned)scratch->idom[b],
-                               (unsigned)scratch->block_positions[b]);
-                    }
+                           (unsigned)boundary_block);
                     for (uint16_t v = 0; v < ir->value_count; ++v) {
                         if (scratch->value_reg[v] != r) continue;
                         const EspbJitIRValue *cand = &ir->values[v];
-                        bool dom = false;
-                        if (cand->def_block < ir->block_count)
-                            dom = xtensa_ssa_block_dominates(
-                                cand->def_block, boundary_block,
-                                scratch->idom, ir->block_count);
-                        printf("[SSA-BOUNDARY-CAND] func=%u insn=%u reg=%u value=%u def_block=%u def_insn=%u flags=%u interval=%u..%u dom=%u phys=%u/%u spill=%u\n",
+                        printf("[SSA-BOUNDARY-IMPLICIT-CAND] func=%u insn=%u reg=%u value=%u def_block=%u def_insn=%u interval=%u..%u phys=%u/%u spill=%u\n",
                                (unsigned)func_idx, (unsigned)i, (unsigned)r,
                                (unsigned)v, (unsigned)cand->def_block,
                                (unsigned)cand->def_insn,
-                               (unsigned)cand->flags,
                                (unsigned)scratch->intervals[v].first,
                                (unsigned)scratch->intervals[v].last,
-                               (unsigned)dom,
                                (unsigned)scratch->physical_map[v],
                                (unsigned)scratch->physical_hi[v],
                                (unsigned)scratch->spill_slots[v]);
                     }
-                    boundary_save_mask &= ~bit;
-                    boundary_reload_mask &= ~bit;
-                    boundary_i64_mask &= ~bit;
-                    boundary_save_i64_mask &= ~bit;
-                    boundary_reload_i64_mask &= ~bit;
-                    uint64_t *bridge_masks = NULL;
-                    if (xtensa_ssa_barrier_mask_ensure(map, i,
-                                                       &bridge_masks)) {
-                        bridge_masks[XTENSA_SSA_BARRIER_MASK_SAVE] &= ~bit;
-                        bridge_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] &= ~bit;
-                        bridge_masks[XTENSA_SSA_BARRIER_MASK_I64] &= ~bit;
-                        bridge_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] &= ~bit;
-                        bridge_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] &= ~bit;
-                    }
-                    continue;
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7A00u | i);
+                    valid = false;
+                    break;
                 }
                 needs_hi = scratch->intervals[current_value].width == 64u;
                 const uint8_t lo = scratch->physical_map[current_value];
