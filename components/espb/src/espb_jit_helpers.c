@@ -25,6 +25,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #if defined(ESPB_JIT_ALLOCA_TRACE) && ESPB_JIT_ALLOCA_TRACE
 static const char *TAG = "espb_jit_alloca";
@@ -58,6 +59,16 @@ void espb_jit_alloca_ex(EspbInstance *instance, Value *v_regs, uint16_t num_regs
 #endif
     EspbResult result = espb_runtime_alloca(instance, NULL, v_regs,
                                             num_regs_allocated, rd, rs_size, align);
+    /* TEMP DIAGNOSTIC: trace JIT alloca results (spill_arith_probe corruption). */
+    {
+        static uint32_t s_jit_alloca_trace_count;
+        if (s_jit_alloca_trace_count < 128u) {
+            ++s_jit_alloca_trace_count;
+            printf("[XTENSA-ALLOCA] rd=%u size=%d align=%u rc=%d ptr=%p\n",
+                   (unsigned)rd, (int)V_I32(v_regs[rs_size]), (unsigned)align,
+                   (int)result, result == ESPB_OK ? V_PTR(v_regs[rd]) : NULL);
+        }
+    }
 #if defined(ESPB_JIT_ALLOCA_TRACE) && ESPB_JIT_ALLOCA_TRACE
     if ((rd == 17 && rs_size == 18) || (rd == 16 && rs_size == 19)) {
         ESP_LOGI(TAG, "[JIT_ALLOCA_RESULT] rc=%d rd=%u ptr=%p",
