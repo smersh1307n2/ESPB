@@ -17,11 +17,11 @@
       "name": "02_integer64",
       "qemu_group": "integer64",
       "jit": "02_integer64.jit.espb",
-      "jit_git_blob_sha": "142868765b4052950ee48c6367b42bdd13677848",
-      "jit_size_bytes": 12532,
+      "jit_git_blob_sha": "69be76a38edc916b5bcb716e91cb82623864fefd",
+      "jit_size_bytes": 11477,
       "interpreter": "02_integer64.interpreter.espb",
-      "interpreter_git_blob_sha": "08f434cfff20a6efc87af85a92493b71027e51ed",
-      "interpreter_size_bytes": 12532
+      "interpreter_git_blob_sha": "31604c6f86888e16a6b080b39966ef8f9b1ad3aa",
+      "interpreter_size_bytes": 11477
     },
     {
       "name": "03_float",
@@ -97,11 +97,11 @@
       "name": "10_freertos_timer",
       "qemu_group": "freertos_timer",
       "jit": "10_freertos_timer.jit.espb",
-      "jit_git_blob_sha": "a64334745bc9162be842123db4e1675acba966a7",
-      "jit_size_bytes": 1241,
+      "jit_git_blob_sha": "a32d99b8533e0f3fea84eacd43e85a9c9db3a942",
+      "jit_size_bytes": 1039,
       "interpreter": "10_freertos_timer.interpreter.espb",
-      "interpreter_git_blob_sha": "c492dfb8ef6932268989964f80fa4fc5b1e604ef",
-      "interpreter_size_bytes": 1241
+      "interpreter_git_blob_sha": "93cae1e057cc133f177fa89567880c0a963d5c65",
+      "interpreter_size_bytes": 1039
     },
     {
       "name": "11_fibonacci",
