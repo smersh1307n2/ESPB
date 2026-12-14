@@ -3670,6 +3670,9 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 // ===== Main compile function =====
 
 
+#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 32u
+#define XTENSA_SSA_BARRIER_MAX_CHUNKS 16u
+
 typedef struct {
     uint16_t offset;
     uint16_t target_offset;
@@ -3744,13 +3747,14 @@ typedef struct {
      * so five inline per-instruction u64 arrays would waste ~7.5 KiB of the
      * map. ssa_insn_barrier_ordinal maps an SSA instruction index to its
      * compacted ordinal (XTENSA_SSA_BARRIER_NONE when the instruction has
-     * no barrier masks); ssa_barrier_masks holds XTENSA_SSA_BARRIER_MASK_STRIDE
+     * no barrier masks); the mask chunks hold XTENSA_SSA_BARRIER_MASK_STRIDE
      * u64 masks per ordinal (save, reload, i64, save_i64, reload_i64).
+     * Storage is chunked so growth never needs one contiguous block: the
+     * per-insn maps fragment the heap below the size of a full flat array.
      */
     uint16_t ssa_insn_barrier_ordinal[512];
-    uint64_t *ssa_barrier_masks;
+    uint64_t *ssa_barrier_chunks[XTENSA_SSA_BARRIER_MAX_CHUNKS];
     uint16_t ssa_barrier_mask_count;
-    uint16_t ssa_barrier_mask_capacity;
     /*
      * Per-instruction SSA locations, variable stride sized by the register
      * count (see ssa_insn_map_stride):
@@ -4017,22 +4021,39 @@ static bool xtensa_ssa_alloc_rows_chunked(
     return false;
 }
 
+static inline uint64_t *xtensa_ssa_barrier_mask_ptr(
+    const XtensaNoSpillMap *map, uint16_t ordinal)
+{
+    if (!map || ordinal == XTENSA_SSA_BARRIER_NONE ||
+        ordinal >= map->ssa_barrier_mask_count) return NULL;
+    const uint16_t chunk =
+        (uint16_t)(ordinal / XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
+    const uint16_t slot =
+        (uint16_t)(ordinal % XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
+    if (chunk >= XTENSA_SSA_BARRIER_MAX_CHUNKS) return NULL;
+    uint64_t *base = map->ssa_barrier_chunks[chunk];
+    if (!base) return NULL;
+    return base + (size_t)slot * XTENSA_SSA_BARRIER_MASK_STRIDE;
+}
+
 static inline uint64_t xtensa_ssa_barrier_mask_get(
     const XtensaNoSpillMap *map, uint16_t index, uint8_t which)
 {
-    if (!map || !map->ssa_barrier_masks ||
-        which >= XTENSA_SSA_BARRIER_MASK_STRIDE ||
+    if (!map || which >= XTENSA_SSA_BARRIER_MASK_STRIDE ||
         index >= map->ssa_insn_count) return 0u;
     const uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
-    if (ordinal == XTENSA_SSA_BARRIER_NONE) return 0u;
-    return map->ssa_barrier_masks[
-        (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE + which];
+    const uint64_t *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    if (!masks) return 0u;
+    return masks[which];
 }
 
 /*
  * Return the five-slot mask block for an instruction, creating its barrier
  * ordinal on first touch. Returns false only on allocation failure; callers
  * inside the allocator treat that like any other analysis failure.
+ * Storage is chunked (32 ordinals per block): the per-insn maps fragment
+ * the heap below the size of one flat array, so growth must never ask for
+ * a single large contiguous block.
  */
 static bool xtensa_ssa_barrier_mask_ensure(
     XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
@@ -4043,48 +4064,36 @@ static bool xtensa_ssa_barrier_mask_ensure(
         return false;
     uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
     if (ordinal == XTENSA_SSA_BARRIER_NONE) {
-        if (map->ssa_barrier_mask_count >= map->ssa_barrier_mask_capacity) {
-            /* Grow by a bounded step: doubling asked for a 16 KiB block on
-               a 14 KiB heap hole after the per-insn maps were placed. */
-            const uint16_t new_cap = (uint16_t)(
-                map->ssa_barrier_mask_capacity != 0u ?
-                map->ssa_barrier_mask_capacity + 64u : 8u);
-            const size_t grown_bytes = (size_t)new_cap *
-                XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t);
-            uint64_t *grown = (uint64_t *)heap_caps_realloc(
-                map->ssa_barrier_masks, grown_bytes, MALLOC_CAP_8BIT);
-            if (!grown && map->ssa_barrier_mask_count != 0u) {
-                /* realloc may fail on a fragmented heap even when a fresh
-                   same-size block exists; fall back to malloc + copy. */
-                grown = (uint64_t *)heap_caps_malloc(grown_bytes, MALLOC_CAP_8BIT);
-                if (grown) {
-                    memcpy(grown, map->ssa_barrier_masks,
-                           (size_t)map->ssa_barrier_mask_count *
-                               XTENSA_SSA_BARRIER_MASK_STRIDE *
-                               sizeof(uint64_t));
-                    heap_caps_free(map->ssa_barrier_masks);
-                }
-            }
-            if (!grown) {
-                printf("[XTENSA-SSA-BARRIER-MASK-HEAP] func_index=%u count=%u cap=%u new_cap=%u bytes=%u largest_free=%u\n",
+        const uint16_t chunk =
+            (uint16_t)(map->ssa_barrier_mask_count /
+                       XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
+        if (chunk >= XTENSA_SSA_BARRIER_MAX_CHUNKS) return false;
+        if (!map->ssa_barrier_chunks[chunk]) {
+            uint64_t *block = (uint64_t *)heap_caps_calloc(
+                XTENSA_SSA_BARRIER_CHUNK_ENTRIES,
+                XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t),
+                MALLOC_CAP_8BIT);
+            if (!block) {
+                printf("[XTENSA-SSA-BARRIER-MASK-HEAP] func_index=%u count=%u chunk=%u bytes=%u largest_free=%u\n",
                        (unsigned)index,
                        (unsigned)map->ssa_barrier_mask_count,
-                       (unsigned)map->ssa_barrier_mask_capacity,
-                       (unsigned)new_cap, (unsigned)grown_bytes,
+                       (unsigned)chunk,
+                       (unsigned)(XTENSA_SSA_BARRIER_CHUNK_ENTRIES *
+                                  XTENSA_SSA_BARRIER_MASK_STRIDE *
+                                  sizeof(uint64_t)),
                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
                 return false;
             }
-            map->ssa_barrier_masks = grown;
-            map->ssa_barrier_mask_capacity = new_cap;
+            map->ssa_barrier_chunks[chunk] = block;
         }
         ordinal = map->ssa_barrier_mask_count++;
         map->ssa_insn_barrier_ordinal[index] = ordinal;
-        memset(&map->ssa_barrier_masks[
-                   (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE],
-               0, XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t));
+        memset(xtensa_ssa_barrier_mask_ptr(map, ordinal), 0,
+               XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t));
     }
-    *out = &map->ssa_barrier_masks[
-        (size_t)ordinal * XTENSA_SSA_BARRIER_MASK_STRIDE];
+    uint64_t *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    if (!masks) return false;
+    *out = masks;
     return true;
 }
 
@@ -5986,11 +5995,12 @@ static void xtensa_ssa_barrier_save_to_vregs(
                         map->ssa_insn_barrier_ordinal[j];
                     if (j_ordinal == XTENSA_SSA_BARRIER_NONE)
                         continue;
-                    if (!(map->ssa_barrier_masks[
-                              (size_t)j_ordinal *
-                              XTENSA_SSA_BARRIER_MASK_STRIDE +
-                              XTENSA_SSA_BARRIER_MASK_RELOAD] & bit))
-                        continue;
+                    {
+                        const uint64_t *jm =
+                            xtensa_ssa_barrier_mask_ptr(map, j_ordinal);
+                        if (!jm || !(jm[XTENSA_SSA_BARRIER_MASK_RELOAD] & bit))
+                            continue;
+                    }
                     resident_start = (uint16_t)(j + 1u);
                     resident = false;
                     if (resident_start == index) {
@@ -6407,7 +6417,8 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
                  ~(size_t)3u)))
             heap_caps_free(map->ssa_insn_spill_slots);
     }
-    heap_caps_free(map->ssa_barrier_masks);
+    for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2)
+        heap_caps_free(map->ssa_barrier_chunks[bc2]);
     heap_caps_free(map);
 }
 
@@ -6547,26 +6558,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
            sizeof(map->ssa_insn_barrier_ordinal));
     map->ssa_barrier_mask_count = 0u;
     map->ssa_phi_copy_count = 0u;
-    /*
-     * Barrier/call instructions are known before allocation. Reserving their
-     * mask rows up front keeps later per-insn growth off the realloc path,
-     * which can fail on a heap fragmented by the large per-instruction maps.
-     */
-    {
-        const uint16_t pre_cap = (uint16_t)(
-            map->barrier_count + map->call_count + 8u);
-        if (pre_cap > map->ssa_barrier_mask_capacity) {
-            uint64_t *pre = (uint64_t *)heap_caps_malloc(
-                (size_t)pre_cap * XTENSA_SSA_BARRIER_MASK_STRIDE *
-                    sizeof(uint64_t),
-                MALLOC_CAP_8BIT);
-            if (pre) {
-                heap_caps_free(map->ssa_barrier_masks);
-                map->ssa_barrier_masks = pre;
-                map->ssa_barrier_mask_capacity = pre_cap;
-            }
-        }
-    }
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
@@ -7595,8 +7586,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         map->ssa_entry_arg_mask |= bit;
         if (scratch->intervals[v].width == 64u)
             map->ssa_entry_i64_mask |= bit;
-        const uint8_t phys = scratch->physical_map[v];
-        const uint8_t high = scratch->physical_hi[v];
+        uint8_t phys = scratch->physical_map[v];
+        uint8_t high = scratch->physical_hi[v];
         const uint16_t spill = scratch->spill_slots[v];
 
         /*
@@ -7631,6 +7622,53 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             continue;
         }
         if (phys < 3u || phys > 15u || livein_phys[phys]) {
+            /*
+             * The allocator can hand two overlapping entry-live values the
+             * same physical register (e.g. an incoming value and the return
+             * register).  Re-home this value to a physical register that no
+             * overlapping live value uses before giving up: the per-insn
+             * rows are built from scratch->physical_map afterwards, so
+             * updating it here keeps every consumer consistent.  A 64-bit
+             * value needs two adjacent free registers.
+             */
+            const bool need_pair = scratch->intervals[v].width == 64u;
+            uint8_t moved = ESPB_XTENSA_SSA_NO_PHYS;
+            uint8_t moved_hi = ESPB_XTENSA_SSA_NO_PHYS;
+            for (uint8_t cand = 3u; cand <= 15u; ++cand) {
+                if (cand > 14u && need_pair) break;
+                if (livein_phys[cand]) continue;
+                if (need_pair && livein_phys[(uint8_t)(cand + 1u)]) continue;
+                bool taken = false;
+                for (uint16_t u = 0; u < ir->value_count && !taken; ++u) {
+                    if (u == v ||
+                        scratch->physical_map[u] == ESPB_XTENSA_SSA_NO_PHYS)
+                        continue;
+                    if (scratch->intervals[u].first ==
+                        scratch->intervals[u].last)
+                        continue;
+                    if (scratch->physical_map[u] != cand &&
+                        (!need_pair ||
+                         scratch->physical_map[u] != (uint8_t)(cand + 1u)))
+                        continue;
+                    if (scratch->intervals[u].first <=
+                            scratch->intervals[v].last &&
+                        scratch->intervals[v].first <=
+                            scratch->intervals[u].last)
+                        taken = true;
+                }
+                if (!taken) {
+                    moved = cand;
+                    moved_hi = need_pair ? (uint8_t)(cand + 1u) :
+                                           ESPB_XTENSA_SSA_NO_PHYS;
+                    break;
+                }
+            }
+            if (moved != ESPB_XTENSA_SSA_NO_PHYS) {
+                scratch->physical_map[v] = moved;
+                scratch->physical_hi[v] = moved_hi;
+                phys = moved;
+                high = moved_hi;
+            } else {
             uint16_t prev_value = ESPB_JIT_IR_NO_VALUE;
             for (uint16_t pv = 0; pv < v; ++pv) {
                 if (scratch->physical_map[pv] == phys &&
@@ -7653,6 +7691,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5200u | (r & 0x3Fu));
             valid = false;
             break;
+            }
         }
         livein_phys[phys] = true;
         if (scratch->intervals[v].width == 64u) {
@@ -7665,54 +7704,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    /*
-     * Barrier masks are consumed lazily by the walk below, but growing them
-     * one realloc at a time inside the walk competes with the already-placed
-     * per-instruction maps for the largest remaining heap hole. Pre-count
-     * the sites that can create a mask (call/helper offsets plus insns whose
-     * operands or results are spilled) and place one block up front; if even
-     * that does not fit, the incremental growth path still applies.
-     */
-    uint16_t barrier_site_estimate = 0u;
-    for (uint16_t i = 0; i < instruction_count; ++i) {
-        bool mask_site = false;
-        for (uint8_t cidx = 0; cidx < map->call_count && !mask_site; ++cidx)
-            if (map->calls[cidx].offset == legacy->insns[i].offset)
-                mask_site = true;
-        for (uint16_t bi = 0; bi < map->barrier_count && !mask_site; ++bi)
-            if (map->barrier_offsets[bi] == legacy->insns[i].offset)
-                mask_site = true;
-        if (!mask_site) {
-            const EspbJitIRDecodedInsn *scan = &legacy->insns[i].decoded;
-            const EspbJitIRInsn *scan_ir = &ir->insns[i];
-            for (uint8_t op = 0; op < scan->operand_count && !mask_site; ++op)
-                if (scan_ir->operand[op] < ir->value_count &&
-                    scratch->spill_slots[scan_ir->operand[op]] !=
-                        ESPB_XTENSA_SSA_NO_SPILL)
-                    mask_site = true;
-            for (uint8_t def = 0; def < scan->result_count && !mask_site; ++def) {
-                const uint16_t def_value = def == 0u ? scan_ir->result :
-                    ((scan_ir->flags & ESPB_JIT_IR_INSN_HAS_RESULT2) ?
-                        scan_ir->result2 : ESPB_JIT_IR_NO_VALUE);
-                if (def_value < ir->value_count &&
-                    scratch->spill_slots[def_value] !=
-                        ESPB_XTENSA_SSA_NO_SPILL)
-                    mask_site = true;
-            }
-        }
-        if (mask_site) ++barrier_site_estimate;
-    }
-    if (barrier_site_estimate != 0u && !map->ssa_barrier_masks) {
-        uint64_t *preallocated = (uint64_t *)heap_caps_calloc(
-            barrier_site_estimate,
-            XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t),
-            MALLOC_CAP_8BIT);
-        if (preallocated) {
-            map->ssa_barrier_masks = preallocated;
-            map->ssa_barrier_mask_capacity = barrier_site_estimate;
-            map->ssa_barrier_mask_count = 0u;
-        }
-    }
 
     uint16_t reg_spills_scratch[64];
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
