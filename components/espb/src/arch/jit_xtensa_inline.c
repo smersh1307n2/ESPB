@@ -10716,6 +10716,99 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     return deps_ok;
 }
 
+/*
+ * Post-generation branch verification. Walks the final code buffer, decodes
+ * every direct control transfer (J, BRI8 comparison branches, BEQZ.N/BNEZ.N)
+ * and validates the computed target: within the buffer and even. Xtensa core
+ * instructions are 8-bit multiples, so an odd or out-of-range target means a
+ * mispatched branch that would fault with IllegalInstruction at run time
+ * (observed as an odd panic PC on the largest SSA functions). Reads use
+ * 32-bit word loads because the executable buffer rejects byte reads.
+ */
+static uint8_t xtensa_verify_code_byte(const uint8_t *code, uint32_t o)
+{
+    uint32_t w;
+    memcpy(&w, code + (o & ~3u), 4u);
+    return (uint8_t)(w >> ((o & 3u) * 8u));
+}
+
+static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
+                                         uint32_t func_idx)
+{
+    bool ok = true;
+    for (uint32_t o = 0; o + 3u <= size &&
+         (o & ~3u) + 3u < size; ++o) {
+        const uint8_t b0 = xtensa_verify_code_byte(code, o);
+        const uint8_t op0 = (uint8_t)(b0 & 0x0Fu);
+        int32_t target = -1;
+        const char *kind = NULL;
+        if (op0 == 0x6u && (b0 & 0x30u) == 0u) {
+            const uint32_t raw = (uint32_t)(b0 >> 6) |
+                ((uint32_t)xtensa_verify_code_byte(code, o + 1) << 2) |
+                ((uint32_t)xtensa_verify_code_byte(code, o + 2) << 10);
+            const int32_t imm = (raw & 0x20000u) ?
+                (int32_t)raw - 0x40000 : (int32_t)raw;
+            target = (int32_t)o + 4 + imm;
+            kind = "j";
+        } else if (op0 == 0x7u) {
+            const uint8_t r = (uint8_t)(
+                xtensa_verify_code_byte(code, o + 1) >> 4);
+            if (r > 11u) continue;
+            const uint8_t raw = xtensa_verify_code_byte(code, o + 2);
+            const int32_t imm = (raw >= 128u) ?
+                (int32_t)raw - 256 : (int32_t)raw;
+            target = (int32_t)o + 4 + imm;
+            kind = "bcc";
+        } else if (op0 == 0xAu || op0 == 0xBu) {
+            const uint8_t raw = xtensa_verify_code_byte(code, o + 1);
+            const int32_t imm = (raw >= 128u) ?
+                (int32_t)raw - 256 : (int32_t)raw;
+            target = (int32_t)o + 4 + imm;
+            kind = (op0 == 0xAu) ? "beqz.n" : "bnez.n";
+        } else {
+            continue;
+        }
+        if (target < 0 || (uint32_t)target >= size || (target & 1u) != 0u) {
+            ESP_LOGE(TAG,
+                     "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=%s at=%u target=%d size=%u bytes=%02x %02x %02x",
+                     (unsigned)func_idx, kind, (unsigned)o, (int)target,
+                     (unsigned)size, b0,
+                     xtensa_verify_code_byte(code, o + 1),
+                     xtensa_verify_code_byte(code, o + 2));
+            ok = false;
+        } else if (op0 == 0x7u) {
+            /*
+             * Xtensa defines BRI8 targets relative to the 4-byte aligned
+             * packet base, so an unaligned branch with a raw-PC target can
+             * still land on an odd byte at run time. Check that variant too.
+             */
+            const uint8_t raw = xtensa_verify_code_byte(code, o + 2);
+            const int32_t imm = (raw >= 128u) ?
+                (int32_t)raw - 256 : (int32_t)raw;
+            const int32_t alt = (int32_t)((o & ~3u) + 4u) + imm;
+            if (alt < 0 || (uint32_t)alt >= size || (alt & 1u) != 0u) {
+                ESP_LOGE(TAG,
+                         "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcc-aligned at=%u target=%d raw=%d size=%u bytes=%02x %02x %02x",
+                         (unsigned)func_idx, (unsigned)o, (int)alt,
+                         (int)target, (unsigned)size, b0,
+                         xtensa_verify_code_byte(code, o + 1),
+                         xtensa_verify_code_byte(code, o + 2));
+                ok = false;
+            }
+        }
+    }
+    /*
+     * Diagnostic only: the scanned window can overlap embedded literal-pool
+     * words, so a flagged branch is logged with full context instead of
+     * discarding the compilation. Correlate the flag with the run-time
+     * panic offset before acting on it.
+     */
+    if (!ok)
+        ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u flagged suspicious branch target(s)",
+                 (unsigned)func_idx);
+}
+
+
 EspbResult espb_jit_compile_function_xtensa_inline(
     EspbInstance* instance,
     uint32_t func_idx,
@@ -22469,6 +22562,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
+
+    xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
+                                 (unsigned)func_idx);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
