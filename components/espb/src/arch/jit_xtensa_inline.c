@@ -7668,6 +7668,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->physical_hi[v] = moved_hi;
                 phys = moved;
                 high = moved_hi;
+                entry_lo[r] = moved;
+                entry_hi[r] = moved_hi;
             } else {
             uint16_t prev_value = ESPB_JIT_IR_NO_VALUE;
             for (uint16_t pv = 0; pv < v; ++pv) {
