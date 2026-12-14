@@ -8170,7 +8170,7 @@ static bool xtensa_try_ssa_allocate_map(
      * smoke functions even though the total fit.
      */
     const size_t scratch_bytes =
-        sizeof(*scratch) + out_value_count * sizeof(uint16_t);
+        sizeof(XtensaSsaAnalysisScratch) + out_value_count * sizeof(uint16_t);
     const size_t ir_bytes =
         ir_insn_capacity * (sizeof(EspbJitIRInsn) +
                             sizeof(EspbJitIRInsnSemantics));
