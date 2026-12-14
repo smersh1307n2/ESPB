@@ -5093,6 +5093,34 @@ static void xtensa_ssa_operand_stage_in(
 }
 
 /*
+ * Call-boundary helpers (dispatcher, import and indirect calls) read their
+ * arguments from Value[]. xtensa_ssa_barrier_save_to_vregs() skips spilled
+ * exact operands because the helper-consumer contract stages them with
+ * xtensa_ssa_operand_stage_in() first; the call emitters never did, so a
+ * spilled argument reached the marshalling as stale Value[] data (observed
+ * as a NULL pointer argument to printf). Stage every spilled exact operand
+ * of the call boundary here, before the barrier save runs. Returns the
+ * number of staged operands.
+ */
+static uint8_t xtensa_ssa_barrier_stage_spilled_call_args(
+    XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
+{
+    if (!ctx || !map || !map->ssa_insn_phys_maps ||
+        index >= map->ssa_insn_count) return 0u;
+    uint8_t staged = 0u;
+    for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
+        const uint8_t reg = map->ssa_insn_operand_regs[index][oi];
+        const uint8_t width = map->ssa_insn_operand_widths[index][oi];
+        if (reg >= 64u || (width != 32u && width != 64u)) continue;
+        if (map->ssa_insn_operand_spills[index][oi] ==
+            ESPB_XTENSA_SSA_NO_SPILL) continue;
+        xtensa_ssa_operand_stage_in(ctx, map, index, oi);
+        ++staged;
+    }
+    return staged;
+}
+
+/*
  * Materialize one exact SSA I32 operand for a branch/compare sequence.
  * A spilled value comes from its own frame slot; a resident value comes
  * from the per-instruction physical map, never from the merged vreg map.
@@ -19807,6 +19835,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      * per-instruction SSA allocations and was the source of the
                      * missing CALL argument/live-through values.
                      */
+                    {
+                        const uint8_t staged_spill_args =
+                            xtensa_ssa_barrier_stage_spilled_call_args(
+                                &ctx, xtensa_nospill_map,
+                                xtensa_nospill_map->ssa_current_index);
+                        if (staged_spill_args != 0u) {
+                            printf("[XTENSA-SSA-CALL-SPILL] func=%u bc=%u kind=local staged=%u\n",
+                                   (unsigned)func_idx, (unsigned)last_off,
+                                   (unsigned)staged_spill_args);
+                        }
+                    }
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
@@ -20263,6 +20302,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_nospill_map->ssa_current_valid &&
                     xtensa_nospill_map->ssa_insn_phys_maps;
                 if (nospill_indirect) {
+                    {
+                        const uint8_t staged_spill_args =
+                            xtensa_ssa_barrier_stage_spilled_call_args(
+                                &ctx, xtensa_nospill_map,
+                                xtensa_nospill_map->ssa_current_index);
+                        if (staged_spill_args != 0u) {
+                            printf("[XTENSA-SSA-CALL-SPILL] func=%u bc=%u kind=indirect staged=%u\n",
+                                   (unsigned)func_idx, (unsigned)last_off,
+                                   (unsigned)staged_spill_args);
+                        }
+                    }
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index);
@@ -20769,6 +20819,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                      co + XTENSA_SSA_INSN_RESULT_OFFSET],
                                  (unsigned)xtensa_nospill_map->ssa_insn_result_spills[bi][0],
                                  (unsigned)xtensa_nospill_map->ssa_insn_result_widths[bi][0]);
+                    }
+                    {
+                        const uint8_t staged_spill_args =
+                            xtensa_ssa_barrier_stage_spilled_call_args(
+                                &ctx, xtensa_nospill_map,
+                                xtensa_nospill_map->ssa_current_index);
+                        if (staged_spill_args != 0u) {
+                            printf("[XTENSA-SSA-CALL-SPILL] func=%u bc=%u kind=import staged=%u\n",
+                                   (unsigned)func_idx, (unsigned)last_off,
+                                   (unsigned)staged_spill_args);
+                        }
                     }
                     xtensa_ssa_barrier_save_to_vregs(
                         &ctx, xtensa_nospill_map,
