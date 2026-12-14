@@ -19296,10 +19296,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     /* identical bits: equal unless NaN; a9 = p1 << 1 is the
                        exponent+mantissa tail, 0xFF000000 is the NaN/inf
                        boundary */
+                    const uint32_t pos_p2chk = (uint32_t)ctx.offset;
                     emit_slli(&ctx, 9u, p2, 1u);
                     const uint32_t br_p2z =
                         emit_beqz_n_reg_placeholder(&ctx, 9u);
                     const uint32_t j_ne2 = emit_j_placeholder(&ctx);
+                    const uint32_t pos_nanchk = (uint32_t)ctx.offset;
                     emit_slli(&ctx, 9u, p1, 1u);
                     emit_load_u32_to_reg(&ctx, &litpool, 8u, 0xFF000000u);
                     const uint32_t br_finite = emit_bcc_reg_placeholder(
@@ -19314,10 +19316,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint32_t pos_end = (uint32_t)ctx.offset;
                     emit_flush_words(&ctx);
                     patch_beqz_n_a8_at(&ctx, br_same,
-                                       (int32_t)((pos_not_eq - 12u) -
+                                       (int32_t)(pos_nanchk -
                                                  (int32_t)(br_same + 2u)));
                     patch_beqz_n_reg_at(&ctx, br_p1z, 9u,
-                                        (int32_t)((pos_not_eq - 20u) -
+                                        (int32_t)(pos_p2chk -
                                                   (int32_t)(br_p1z + 2u)));
                     patch_beqz_n_reg_at(&ctx, br_p2z, 9u,
                                         (int32_t)(pos_eq -
@@ -22642,26 +22644,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                  (unsigned)ctx.offset, (unsigned)ctx.capacity);
     }
 #endif
-    /*
-     * Temporary diagnostics: full word dump of the generated code for the
-     * largest compiled functions. Used to decode the IllegalInstruction
-     * panic at a fixed code offset (jit__05 func=1) directly from the CI
-     * log; remove once the underlying emission bug is fixed.
-     */
-    if (ctx.offset > 12000u && !ctx.error) {
-        for (uint32_t w = 0; w + 4u <= ctx.offset; w += 16u) {
-            uint32_t words[4];
-            memcpy(words, ctx.buffer + w,
-                   (ctx.offset - w >= 16u ? 16u : (ctx.offset - w) & ~3u));
-            ESP_LOGE(TAG, "[XTENSA-CODE-DUMP] func=%u off=%u w0=%08x w1=%08x w2=%08x w3=%08x",
-                     (unsigned)func_idx, (unsigned)w,
-                     (unsigned)(ctx.offset - w >= 4u ? words[0] : 0),
-                     (unsigned)(ctx.offset - w >= 8u ? words[1] : 0),
-                     (unsigned)(ctx.offset - w >= 12u ? words[2] : 0),
-                     (unsigned)(ctx.offset - w >= 16u ? words[3] : 0));
-        }
-    }
-
     *out_code = buffer;
     *out_size = ctx.offset;
 
