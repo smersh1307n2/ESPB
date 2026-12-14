@@ -9471,16 +9471,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); in->i32_write |= (uint8_t)(1u << rd); }
                 in->barrier = 1; /* helper ABI clobbers native registers */
                 break;
-            case 0xBD: /* INTTOPTR */
-                if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
-                rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
-                if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
-                if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->barrier = 1; /* PTR type tag is stored in Value[] high word */
-                break;
             case 0x9D: /* SEXT.I8.I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1; /* I32 type tag and sign-extended result live in Value[] */
@@ -9488,6 +9484,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x9F: /* SEXT.I16.I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1; /* I32 type tag and sign-extended result live in Value[] */
@@ -9495,6 +9494,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x99: /* ZEXT.I16.I32 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1; /* I32 type tag and zero-extended result live in Value[] */
@@ -9882,7 +9884,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0xA0: /* SEXT.I16.I64 */
             case 0xAE: /* CVT.U32.F32 */
             case 0xB2: /* CVT.I32.F32 */
-            case 0xBC: { /* PTRTOINT */
+            case 0xBC: /* PTRTOINT */
+            case 0xBD: { /* INTTOPTR: PTR result with a zero type tag in Value[] */
                 if ((size_t)(end - pc) < 2 ||
                     !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]))
                     XNS_RETURN_FALSE();
@@ -9927,6 +9930,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x96: /* ZEXT.I8.I16 */
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_width[0] = 32u;
+                in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
                 in->barrier = 1; /* I16 type tag is stored in Value[] high word */
@@ -12096,6 +12102,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I8 (value 7) to v_regs[rd].type
                 emit_movi_n(&ctx, 10, 7);  // ESPB_TYPE_I8 = 7
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -12116,6 +12124,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I8 (value 7) to v_regs[rd].type
                 emit_movi_n(&ctx, 10, 7);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -12154,6 +12164,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type ESPB_TYPE_I16 (value 8) to v_regs[rd].type
                 emit_movi_n(&ctx, 10, 8);  // ESPB_TYPE_I16 = 8
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 10u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -13585,6 +13597,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_movi_n(&ctx, 9, 0);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
 
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -13614,7 +13628,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Use a9 to avoid clobbering a8 (result)
                 emit_movi_n(&ctx, 9, 0);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
-                
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
+
                 break;
             }
 
@@ -13636,6 +13652,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Set type = ESPB_TYPE_I32 (value 1)
                 emit_movi_n(&ctx, 9, 1);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
 
                 break;
             }
@@ -13658,6 +13676,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Set type = ESPB_TYPE_I16 (value 2)
                 emit_movi_n(&ctx, 9, 2);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
 
                 break;
             }
@@ -13682,6 +13702,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_u8(&ctx, 0x9F);  // (at=9 << 4) | 0xF
                 emit_u8(&ctx, 0x31);  // opcode with sa=31
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
 
                 break;
             }
@@ -13704,6 +13726,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Set type = ESPB_TYPE_I32 (value 1)
                 emit_movi_n(&ctx, 9, 1);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
 
                 break;
             }
@@ -13728,10 +13752,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_u8(&ctx, 0x9F);  // (at=9 << 4) | 0xF
                 emit_u8(&ctx, 0x31);  // opcode with sa=31
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
 
                 break;
             }
-            
+
             case 0x9B: { // ZEXT.I32.I64 Rd, Rs (zero-extend 32->64)
                 if (pc + 2 > end) { ctx.error = true; break; }
                 uint8_t rd = *pc++;
@@ -19714,6 +19740,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);        // v_regs[rd].lo = a8
                 emit_movi_n(&ctx, 8, 0);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);    // v_regs[rd].hi = 0
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20854,6 +20882,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 emit_l32i(&ctx, 8, 6, (uint16_t)(rs * 8)); // low32
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 8u, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20876,6 +20906,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Store type = ESPB_TYPE_I16 (value 2)
                 emit_movi_n(&ctx, 9, 2);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -20990,6 +21022,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // CALL8 may clobber the volatile a11 register; restore v_regs.
                 emit_l32i(&ctx, 11, 1, 36);
+
+                /*
+                 * The helper publishes the pointer through Value[] (v_regs[rd]);
+                 * the SSA map may claim the result in a physical register or a
+                 * spill slot. Mark the mirror written so the generic result
+                 * stage-out commits it to the exact SSA location.
+                 */
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -21890,6 +21931,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Clear upper 32 bits
                 emit_movi_n(&ctx, 8, 0);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -21964,6 +22007,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Load the old/current value from stack to store in rd.
                 emit_l32i(&ctx, 8, 1, 0);
                 xtensa_ssa_emit_value_store_i32(&ctx, rd, 8u, 8u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -22214,6 +22259,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 emit_l32i(&ctx, 9, 1, 4);   // old/current high
                 xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 9u);
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
