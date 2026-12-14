@@ -6005,7 +6005,11 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
              (unsigned)(map->ssa_insn_spill_slots &&
                  esp_ptr_external_ram(map->ssa_insn_spill_slots)));
     heap_caps_free(map->ssa_insn_phys_maps);
-    heap_caps_free(map->ssa_insn_spill_slots);
+    if (map->ssa_insn_spill_slots !=
+        (uint16_t *)((uint8_t *)map->ssa_insn_phys_maps +
+            (((size_t)map->ssa_insn_count * XTENSA_SSA_INSN_MAP_STRIDE + 3u) &
+             ~(size_t)3u)))
+        heap_caps_free(map->ssa_insn_spill_slots);
     heap_caps_free(map->ssa_barrier_masks);
     heap_caps_free(map);
 }
@@ -6750,19 +6754,40 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    uint8_t *insn_maps = (uint8_t *)heap_caps_malloc(
-        (size_t)instruction_count * XTENSA_SSA_INSN_MAP_STRIDE,
-        MALLOC_CAP_8BIT);
+    /*
+     * The per-instruction physical maps dominate the SSA footprint on large
+     * functions. One contiguous block avoids splitting the request across
+     * two heap holes; when even the combined block does not fit, retry the
+     * two-part layout before declining the function.
+     */
+    const size_t maps_bytes =
+        (size_t)instruction_count * XTENSA_SSA_INSN_MAP_STRIDE;
     const size_t spill_stride =
         (size_t)(register_count != 0u ? register_count : 1u);
-    uint16_t *insn_spills = (uint16_t *)heap_caps_malloc(
-        (size_t)instruction_count * spill_stride * sizeof(uint16_t),
-        MALLOC_CAP_8BIT);
-    if (!insn_maps || !insn_spills) {
-        heap_caps_free(insn_maps);
-        heap_caps_free(insn_spills);
-        if (out_failure_detail) *out_failure_detail = 0x4200u;
-        return false;
+    const size_t spills_bytes =
+        (size_t)instruction_count * spill_stride * sizeof(uint16_t);
+    const size_t maps_bytes_aligned = (maps_bytes + 3u) & ~(size_t)3u;
+    uint8_t *insn_maps = NULL;
+    uint16_t *insn_spills = NULL;
+    uint8_t *combined = (uint8_t *)heap_caps_malloc(
+        maps_bytes_aligned + spills_bytes, MALLOC_CAP_8BIT);
+    if (combined) {
+        insn_maps = combined;
+        insn_spills = (uint16_t *)(combined + maps_bytes_aligned);
+    } else {
+        insn_maps = (uint8_t *)heap_caps_malloc(maps_bytes, MALLOC_CAP_8BIT);
+        insn_spills = (uint16_t *)heap_caps_malloc(spills_bytes, MALLOC_CAP_8BIT);
+        if (!insn_maps || !insn_spills) {
+            heap_caps_free(insn_maps);
+            heap_caps_free(insn_spills);
+            printf("[XTENSA-SSA-HEAP-REJECT] func=%u insns=%u regs=%u maps=%u spills=%u largest_free=%u\n",
+                   (unsigned)func_idx, (unsigned)instruction_count,
+                   (unsigned)register_count,
+                   (unsigned)maps_bytes, (unsigned)spills_bytes,
+                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            if (out_failure_detail) *out_failure_detail = 0x4200u;
+            return false;
+        }
     }
     memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS,
            (size_t)instruction_count * XTENSA_SSA_INSN_MAP_STRIDE);
@@ -7379,8 +7404,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 break;
             }
             for (uint8_t a = 0; a < call->arg_count; ++a) {
-                const uint64_t bit = UINT64_C(1) << a;
-                boundary_save_mask |= bit;
+                const uint8_t arg_reg = legacy_insn->decoded.operand_reg[a];
+                if (arg_reg >= register_count || arg_reg >= 64u) {
+                    if (out_failure_detail)
+                        *out_failure_detail = (uint16_t)(0x7D00u | i);
+                    valid = false;
+                    break;
+                }
+                boundary_save_mask |= UINT64_C(1) << arg_reg;
             }
         }
         if (!valid) break;
@@ -8059,8 +8090,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     if (!valid) {
         if (out_failure_detail && *out_failure_detail == 0u)
             *out_failure_detail = 0x7FFFu;
+        if (insn_spills != (uint16_t *)(insn_maps + maps_bytes_aligned))
+            heap_caps_free(insn_spills);
         heap_caps_free(insn_maps);
-        heap_caps_free(insn_spills);
         return false;
     }
 
@@ -8080,8 +8112,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if ((ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT) && !has_use)
                     continue; /* Synthetic, unused entry definition. */
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x8000u | v);
+                if (insn_spills != (uint16_t *)(insn_maps + maps_bytes_aligned))
+                    heap_caps_free(insn_spills);
                 heap_caps_free(insn_maps);
-                heap_caps_free(insn_spills);
                 return false;
             }
             continue;
