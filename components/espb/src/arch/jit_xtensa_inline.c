@@ -1941,14 +1941,20 @@ static inline void xtensa_patch_u16_at(XtensaJitContext* ctx, uint32_t pos, uint
 
 // MOVI.N aR, imm4s (narrow, -1..15)
 static void emit_movi_n(XtensaJitContext* ctx, uint8_t ar, int8_t imm) {
+    // MOVI.N carries a signed simm7 in [-32, 95]: imm[3:0] in byte1[7:4],
+    // imm[6:4] in byte0[6:4] (values 96..127 decode as -32..-1).
     // Verified by objdump:
     //   movi.n a8,0  => word 0x080C (bytes 0C 08)
     //   movi.n a11,6 => word 0x6B0C (bytes 0C 6B)
-    // Encoding: low byte = 0x0C, high byte = (imm4<<4) | reg
-    // => ins = 0x000C | (reg<<8) | (imm4<<12)
-    uint8_t imm4 = (uint8_t)imm & 0xF;
-    uint16_t ins = (uint16_t)(0x000C | ((ar & 0xF) << 8) | ((imm4 & 0xF) << 12));
-    emit_u16(ctx, ins);
+    //   movi.n a8,-1 => bytes 0xFC 0xF8
+    if (imm < -32 || imm > 95) {
+        ESP_LOGE(TAG, "emit_movi_n: imm %d out of simm7 range [-32, 95]", (int)imm);
+        ctx->error = true;
+        return;
+    }
+    uint8_t imm7 = (uint8_t)((uint8_t)imm & 0x7Fu);
+    emit_u8(ctx, (uint8_t)((((imm7 >> 4) & 0x7u) << 4) | 0x0Cu));
+    emit_u8(ctx, (uint8_t)(((imm7 & 0xFu) << 4) | (ar & 0xFu)));
 }
 
 // MOVI aR, imm12s (full, -2048..2047)
@@ -3443,7 +3449,12 @@ static void emit_trace_backedge(XtensaJitContext* ctx, XtensaLiteralPool* pool,
     emit_mov_n(ctx, 10, 8);
     emit_load_u32_to_a8(ctx, pool, target_bc);
     emit_mov_n(ctx, 11, 8);
-    emit_movi_n(ctx, 12, (int8_t)opcode);
+    if (opcode <= 15) {
+        emit_movi_n(ctx, 12, (int8_t)opcode);
+    } else {
+        emit_load_u32_to_a8(ctx, pool, opcode);
+        emit_mov_n(ctx, 12, 8);
+    }
     emit_call_helper(ctx, pool, (void*)&jit_xtensa_trace_backedge);
     // Restore the generated-code convention: a11 holds the v_regs pointer.
     emit_l32i(ctx, 11, 1, 8);
@@ -19033,6 +19044,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_flush_words(&ctx);
                         patch_bcc_a8_a9_at(&ctx, br_lo_ne, (int32_t)end_pos);
                         patch_bcc_a8_a9_at(&ctx, br_hi_ne, (int32_t)end_pos);
+                        if (xtensa_nospill_fastpath)
+                            xtensa_ssa_value_mirror_written = true;
                         break;
                     } else {
                         // NE: if (lo !=) -> true; else if (hi !=) -> true; else false
@@ -19056,6 +19069,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_a8_a9_at(&ctx, br_lo_ne, (int32_t)set1_pos);
                         patch_bcc_a8_a9_at(&ctx, br_hi_ne, (int32_t)set1_pos);
                         patch_j_at(&ctx, j_end, (int32_t)(end_pos - (j_end + 3u)));
+                        if (xtensa_nospill_fastpath)
+                            xtensa_ssa_value_mirror_written = true;
                         break;
                     }
                 } else {
@@ -19184,6 +19199,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                 // Restore the generated-code convention used by helper paths.
                 emit_l32i(&ctx, 11, 1, 36);
+
+                /*
+                 * The helper publishes its boolean through Value[] (v_regs[rd]);
+                 * the SSA map may claim the result in a physical register or a
+                 * spill slot. Mark the mirror written so the generic result
+                 * stage-out commits it to the exact SSA location instead of
+                 * leaving the call-clobbered argument register stale.
+                 */
+                if (xtensa_nospill_fastpath)
+                    xtensa_ssa_value_mirror_written = true;
                 break;
             }
 
@@ -21096,7 +21121,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      */
                     const uint16_t arg_types_offset = xtensa_jit_vararg_scratch_offset;
                     for (uint8_t i = 0; i < num_args && i < 16; i++) {
-                        emit_movi_n(&ctx, 8, (int8_t)arg_types_u8[i]);
+                        if (arg_types_u8[i] <= 15) {
+                            emit_movi_n(&ctx, 8, (int8_t)arg_types_u8[i]);
+                        } else {
+                            emit_load_u32_to_a8(&ctx, &litpool, arg_types_u8[i]);
+                        }
                         emit_s8i(&ctx, 8, 1, (uint16_t)(arg_types_offset + i));
                     }
 
