@@ -146,6 +146,43 @@ JIT_PROBE static uint64_t espb_arith_chk(uint64_t a, uint64_t b, uint64_t c,
     return e ^ 0x5152535455565758ull;
 }
 
+/* TEMP-DIAG: prune after arith green. All fifteen terms stay live while a
+   selected contiguous subset is XORed, so a term corrupted during its long
+   lifetime fails exactly the groups that contain it (0 = group correct). */
+JIT_PROBE static uint64_t espb_arith_grp(
+    uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t sel)
+{
+    uint64_t v0 = a + b;
+    uint64_t v1 = a - c;
+    uint64_t v2 = b ^ c;
+    uint64_t v3 = b & d;
+    uint64_t v4 = c | e;
+    uint64_t v5 = ~d;
+    uint64_t v6 = b * 3;
+    uint64_t v7 = e >> 5;
+    uint64_t v8 = spill_arith_helper(v0);
+    uint64_t ge = (uint64_t)(a >= v1) + (uint64_t)(b < v2);
+    if (sel == 0)
+        return v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7 ^
+               0x713D2965590D11D5ull;
+    if (sel == 1)
+        return v8 ^ ge ^ a ^ b ^ c ^ d ^ e ^ 0xB3D6F5D1302D0E23ull;
+    if (sel == 2) return v0 ^ v1 ^ v2 ^ v3 ^ 0xFF3E3D7C7B3A39F8ull;
+    if (sel == 3) return v4 ^ v5 ^ v6 ^ v7 ^ 0x8E0314192237282Dull;
+    if (sel == 4) return v8 ^ ge ^ a ^ 0xD3B695B1504D6E43ull;
+    if (sel == 5) return b ^ c ^ d ^ e ^ 0x6060606060606060ull;
+    if (sel == 6) return v0 ^ v1 ^ 0xEE2C2E686E2C2EE0ull;
+    if (sel == 7) return v2 ^ v3 ^ 0x1112131415161718ull;
+    if (sel == 8) return v4 ^ v5 ^ 0x8F8F8F8F8F8F8F8Full;
+    if (sel == 9) return v6 ^ v7 ^ 0x018C9B96ADB8A7A2ull;
+    if (sel == 10) return v8 ^ 0xC396A5F1002D1EC2ull;
+    if (sel == 11) return ge ^ a ^ 0x1020304050607081ull;
+    if (sel == 12) return b ^ c ^ 0x1010101010101010ull;
+    if (sel == 13) return d ^ e ^ 0x7070707070707070ull;
+    return v0 ^ v1 ^ v2 ^ v3 ^ v4 ^ v5 ^ v6 ^ v7 ^
+           v8 ^ ge ^ a ^ b ^ c ^ d ^ e ^ 0xC2EBDCB469201FF6ull;
+}
+
 /* I32 pressure probe: IMM8 div/rem and shift/mul under the same live-value
    pressure, exercising DIV/REM.I32.IMM8 and resident ALU at spill points. */
 JIT_PROBE static uint32_t spill_i32_probe(
@@ -321,6 +358,25 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
                (unsigned long long)chk[10], (unsigned long long)chk[11],
                (unsigned long long)chk[12], (unsigned long long)chk[13],
                (unsigned long long)chk[14]);
+    }
+    { /* TEMP-DIAG: prune after arith green */
+        uint64_t grp[15];
+        for (uint32_t sel = 0u; sel < 15u; ++sel) {
+            grp[sel] = espb_arith_grp(
+                0x1020304050607080ull, 0x0102030405060708ull,
+                0x1112131415161718ull, 0x2122232425262728ull,
+                0x5152535455565758ull, (uint64_t)sel);
+        }
+        printf("[ESPB_ARITH-GRP] g0=%016llx g1=%016llx g2=%016llx g3=%016llx g4=%016llx g5=%016llx g6=%016llx g7=%016llx\n",
+               (unsigned long long)grp[0], (unsigned long long)grp[1],
+               (unsigned long long)grp[2], (unsigned long long)grp[3],
+               (unsigned long long)grp[4], (unsigned long long)grp[5],
+               (unsigned long long)grp[6], (unsigned long long)grp[7]);
+        printf("[ESPB_ARITH-GRP2] g8=%016llx g9=%016llx g10=%016llx g11=%016llx g12=%016llx g13=%016llx g14=%016llx\n",
+               (unsigned long long)grp[8], (unsigned long long)grp[9],
+               (unsigned long long)grp[10], (unsigned long long)grp[11],
+               (unsigned long long)grp[12], (unsigned long long)grp[13],
+               (unsigned long long)grp[14]);
     }
     uint32_t spill_i32 = spill_i32_probe(
         0x12345678u, 0x9ABCDEF0u, 0x0F1E2D3Cu, 0x4B5A6978u, 0x87A6B5C4u);
