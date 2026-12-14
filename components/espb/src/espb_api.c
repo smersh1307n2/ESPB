@@ -35,6 +35,9 @@ struct espb_module_handle_t {
     EspbInstance *instance;
     EspbModule *module;
     uint32_t num_func_imports;
+    /* Reusable top-level execution context: resets per call, freed on unload. */
+    ExecutionContext *cached_exec_ctx;
+    bool cached_exec_ctx_busy;
 };
 
 
@@ -78,6 +81,8 @@ EspbResult espb_load_module(const uint8_t *espb_data, size_t espb_size, espb_han
     handle->module = module;
     handle->instance = instance;
     handle->num_func_imports = 0;
+    handle->cached_exec_ctx = NULL;
+    handle->cached_exec_ctx_busy = false;
     for (uint32_t i = 0; i < module->num_imports; ++i) {
         if (module->imports[i].kind == ESPB_IMPORT_KIND_FUNC) {
             ++handle->num_func_imports;
@@ -99,6 +104,11 @@ void espb_unload_module(espb_handle_t handle) {
         // The API handle owns both the instance and parsed module metadata.
         // Closures retain pointers to this instance/module; release before freeing either.
         espb_free_callback_closures_for_instance(handle->instance);
+        if (handle->cached_exec_ctx) {
+            free_execution_context(handle->cached_exec_ctx);
+            handle->cached_exec_ctx = NULL;
+            handle->cached_exec_ctx_busy = false;
+        }
         espb_free_instance(handle->instance);
         espb_free_module(handle->module);
         free(handle);
@@ -131,12 +141,10 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
      * reset only its per-call state; nested executions still build their
      * own contexts through init_execution_context().
      */
-    static ExecutionContext *cached_ctx = NULL;
-    static bool cached_ctx_busy = false;
     ExecutionContext *exec_ctx;
-    if (cached_ctx && !cached_ctx_busy) {
-        cached_ctx_busy = true;
-        exec_ctx = cached_ctx;
+    if (handle->cached_exec_ctx && !handle->cached_exec_ctx_busy) {
+        handle->cached_exec_ctx_busy = true;
+        exec_ctx = handle->cached_exec_ctx;
         for (int i = 0; i < exec_ctx->call_stack_top; ++i) {
             free(exec_ctx->call_stack[i].alloca_ptrs);
         }
@@ -154,10 +162,10 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
 
     EspbResult result = espb_execute_function(handle->instance, exec_ctx, func_idx_to_call, args, results);
 
-    if (exec_ctx == cached_ctx) {
-        cached_ctx_busy = false;
-    } else if (!cached_ctx && !cached_ctx_busy) {
-        cached_ctx = exec_ctx;
+    if (exec_ctx == handle->cached_exec_ctx) {
+        handle->cached_exec_ctx_busy = false;
+    } else if (!handle->cached_exec_ctx) {
+        handle->cached_exec_ctx = exec_ctx;
     } else {
         free_execution_context(exec_ctx);
     }
