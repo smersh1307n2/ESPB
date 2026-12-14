@@ -2639,9 +2639,10 @@ static uint32_t emit_bcc_reg_placeholder(XtensaJitContext* ctx, uint8_t cond_nib
 static void patch_bcc_reg_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     const int32_t delta = target - (int32_t)(br_pos + 3u);
     const int32_t imm = delta - 1;
-    if (imm < 0 || imm > 0xFF) {
-        ESP_LOGE(TAG, "patch_bcc_reg_at: out of range br_pos=%u target=%d imm=%d",
+    if (imm < -128 || imm > 127) {
+        ESP_LOGE(TAG, "patch_bcc_reg_at: out of signed imm8 range br_pos=%u target=%d imm=%d",
                  (unsigned)br_pos, (int)target, (int)imm);
+        ctx->error = true;
         return;
     }
     xtensa_patch_byte_at(ctx, br_pos + 2u, (uint8_t)imm);
@@ -2666,8 +2667,9 @@ static void patch_bcc_a8_a9_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t t
     // But from testing: delta_bytes = imm8 + 1, so imm8 = delta - 1 where delta = target - (br_pos + 3)
     int32_t delta = target - (int32_t)(br_pos + 3);
     int32_t imm = delta - 1;
-    if (imm < 0 || imm > 0xFF) {
-        ESP_LOGE(TAG, "patch_bcc_a8_a9_at: out of range br_pos=%u target=%d delta=%d imm=%d", (unsigned)br_pos, (int)target, (int)delta, (int)imm);
+    if (imm < -128 || imm > 127) {
+        ESP_LOGE(TAG, "patch_bcc_a8_a9_at: out of signed imm8 range br_pos=%u target=%d delta=%d imm=%d", (unsigned)br_pos, (int)target, (int)delta, (int)imm);
+        ctx->error = true;
         return;
     }
     xtensa_patch_byte_at(ctx, br_pos + 2, (uint8_t)imm);  // imm8 is in byte 2
@@ -3063,6 +3065,7 @@ static void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_byte
     // Range check
     if (imm < -131072 || imm > 131071) {
         ESP_LOGE(TAG, "patch_j_at: imm out of 18-bit range: %d", (int)imm);
+        ctx->error = true;
         return;
     }
     
@@ -15670,11 +15673,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, 9u, 0);
                     const uint32_t z_j = emit_j_placeholder(&ctx);
                     const uint32_t z_npos = (uint32_t)ctx.offset;
-                    /* Branchy leading-zero count, normalizing in place. */
+                    /* Branchy leading-zero count, normalizing in place.
+                       The q_hi == 0 branch targets the low-word path
+                       across all ten step blocks, far beyond the signed
+                       imm8 range of a direct bcc, so emit the inverted
+                       short bcc plus a j trampoline. */
                     emit_mov_n(&ctx, 8u, q_hi);
                     emit_movi_n(&ctx, 2u, 0);
                     const uint32_t hz_br = emit_bcc_reg_placeholder(
-                        &ctx, 0x1u, 8u, 2u);
+                        &ctx, 0x9u, 8u, 2u);
+                    const uint32_t hz_j = emit_j_placeholder(&ctx);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
                         emit_load_u32_to_reg(&ctx, &litpool, 2u,
@@ -15764,7 +15772,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     patch_bcc_reg_at(&ctx, z_br, (int32_t)z_npos);
                     patch_j_at(&ctx, z_j,
                                (int32_t)(st_pos - (z_j + 3u)));
-                    patch_bcc_reg_at(&ctx, hz_br, (int32_t)lp_pos);
+                    patch_bcc_reg_at(&ctx, hz_br, (int32_t)(hz_j + 3u));
+                    patch_j_at(&ctx, hz_j,
+                               (int32_t)(lp_pos - (hz_j + 3u)));
                     for (uint8_t st = 0; st < 5u; ++st) {
                         patch_bcc_reg_at(&ctx, hp_br[st],
                                          (int32_t)hp_at[st]);
@@ -22413,62 +22423,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_free_nospill_map(xtensa_nospill_map);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
-    }
-
-    /* TEMP DIAGNOSTIC: jit__12 fibonacci_historical func=4 (ssa_native,
-       calls=18, spill=19) hangs in the bytecode benchmark loop after the
-       first correct fib(85) result. Dump the generated code and bc map for
-       this exact shape to decompile the loop backedge. Remove once fixed. */
-    if (ctx.offset > 0u && xtensa_nospill_fastpath && xtensa_nospill_map &&
-        (unsigned)xtensa_nospill_map->call_count >= 15u &&
-        (unsigned)xtensa_nospill_map->ssa_spill_count >= 15u) {
-        {
-            char dbg_map[121];
-            size_t dbg_used = 0u;
-            size_t dbg_entries = 0u;
-            for (size_t dbg_bc = 0u; dbg_bc < code_size; ++dbg_bc) {
-                if (bc_to_native[dbg_bc] == XTENSA_BC_UNSET)
-                    continue;
-                const int dbg_w = snprintf(dbg_map + dbg_used,
-                                           sizeof(dbg_map) - dbg_used,
-                                           "%u:%u ",
-                                           (unsigned)dbg_bc,
-                                           (unsigned)bc_to_native[dbg_bc]);
-                if (dbg_w < 0 ||
-                    (size_t)dbg_w >= sizeof(dbg_map) - dbg_used) {
-                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
-                    dbg_used = 0u;
-                    dbg_entries = 0u;
-                    continue;
-                }
-                dbg_used += (size_t)dbg_w;
-                ++dbg_entries;
-                if (dbg_entries >= 8u) {
-                    printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
-                    dbg_used = 0u;
-                    dbg_entries = 0u;
-                }
-            }
-            if (dbg_entries > 0u)
-                printf("[JIT-MAP] f=%u %s\n", (unsigned)func_idx, dbg_map);
-        }
-        printf("[JIT-ASM-START] f=%u bytes=%u regs=%u spills=%u calls=%u\n",
-               (unsigned)func_idx, (unsigned)ctx.offset,
-               (unsigned)xtensa_nospill_map->ssa_register_count,
-               (unsigned)xtensa_nospill_map->ssa_spill_count,
-               (unsigned)xtensa_nospill_map->call_count);
-        size_t dbg_hi = ctx.offset;
-        dbg_hi &= ~(size_t)3u;
-        for (size_t dbg_off = 0u; dbg_off < dbg_hi; dbg_off += 16u) {
-            uint32_t dbg_w0 = 0u, dbg_w1 = 0u, dbg_w2 = 0u, dbg_w3 = 0u;
-            if (dbg_off + 4u <= dbg_hi) memcpy(&dbg_w0, buffer + dbg_off, 4u);
-            if (dbg_off + 8u <= dbg_hi) memcpy(&dbg_w1, buffer + dbg_off + 4u, 4u);
-            if (dbg_off + 12u <= dbg_hi) memcpy(&dbg_w2, buffer + dbg_off + 8u, 4u);
-            if (dbg_off + 16u <= dbg_hi) memcpy(&dbg_w3, buffer + dbg_off + 12u, 4u);
-            printf("[JIT-ASM4] f=%u %04x=%08x%08x%08x%08x\n", (unsigned)func_idx,
-                   (unsigned)dbg_off, (unsigned)dbg_w0, (unsigned)dbg_w1,
-                   (unsigned)dbg_w2, (unsigned)dbg_w3);
-        }
     }
 
 #if ESPB_JIT_DEBUG
