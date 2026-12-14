@@ -19715,6 +19715,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
                     // Restore the conventional v_regs alias from the stable base.
                     emit_mov_n(&ctx, 11, 6);
+                    /*
+                     * The helper publishes the selected slot through Value[]
+                     * only. Mark the mirror written so the generic post-block
+                     * commits the definition to its exact SSA spill slot or
+                     * physical home; without this the reaching value stays in
+                     * Value[] and every later exact-SSA read (spill slot or
+                     * physical register) observes a stale generation.
+                     */
+                    xtensa_ssa_value_mirror_written = true;
                     break;
                 }
 
