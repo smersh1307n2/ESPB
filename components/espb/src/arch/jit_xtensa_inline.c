@@ -9488,7 +9488,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) continue;
             ++spilled_count;
-            printf("[XTENSA-SSA-SPILL] func=%u v=%u vr=%u slot=%u reg=%u hi=%u rng=%u-%u w=%u\n",
+            printf("[XTENSA-SSA-SPILL] func=%u v=%u vr=%u slot=%u reg=%u hi=%u rng=%u-%u w=%u df=%u dop=%02x\n",
                    (unsigned)func_idx, (unsigned)v,
                    (unsigned)scratch->value_reg[v],
                    (unsigned)scratch->spill_slots[v],
@@ -9496,7 +9496,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                    (unsigned)scratch->physical_hi[v],
                    (unsigned)scratch->intervals[v].first,
                    (unsigned)scratch->intervals[v].last,
-                   (unsigned)scratch->intervals[v].width);
+                   (unsigned)scratch->intervals[v].width,
+                   (unsigned)ir->values[v].def_insn,
+                   (unsigned)(ir->values[v].def_insn < ir->insn_count ?
+                              legacy->insns[ir->values[v].def_insn].decoded.opcode :
+                              0xFFu));
         }
         if (spilled_count != 0u) {
             for (uint16_t i = 0; i < ir->insn_count; ++i) {
@@ -9549,6 +9553,44 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (pn != 0u)
                     printf("[XTENSA-SSA-ROW] func=%u i=%u P=%s\n",
                            (unsigned)func_idx, (unsigned)i, pubs);
+                {
+                    char xs[160];
+                    size_t xn = 0;
+                    for (uint8_t oi = 0;
+                         oi < map->ssa_insn_operand_count[i] &&
+                         xn + 12u < sizeof(xs); ++oi) {
+                        const uint16_t osp =
+                            map->ssa_insn_operand_spills[i][oi];
+                        if (osp == ESPB_XTENSA_SSA_NO_SPILL) continue;
+                        int written = snprintf(xs + xn, sizeof(xs) - xn,
+                                               "%so%u=%u/%u", xn ? "," : "",
+                                               (unsigned)oi,
+                                               (unsigned)map->ssa_insn_operand_regs[i][oi],
+                                               (unsigned)osp);
+                        if (written <= 0) break;
+                        xn += (size_t)written;
+                    }
+                    for (uint8_t ri = 0;
+                         ri < map->ssa_insn_result_count[i] &&
+                         ri < 2u && xn + 12u < sizeof(xs); ++ri) {
+                        const uint16_t rsp =
+                            map->ssa_insn_result_spills[i][ri];
+                        if (rsp == ESPB_XTENSA_SSA_NO_SPILL) continue;
+                        int written = snprintf(xs + xn, sizeof(xs) - xn,
+                                               "%sr%u=%u/%u", xn ? "," : "",
+                                               (unsigned)ri,
+                                               (unsigned)map->ssa_insn_result_regs[i][ri],
+                                               (unsigned)rsp);
+                        if (written <= 0) break;
+                        xn += (size_t)written;
+                    }
+                    if (xn != 0u) {
+                        xs[xn] = '\0';
+                        printf("[XTENSA-SSA-XSP] func=%u i=%u op=%02x %s\n",
+                               (unsigned)func_idx, (unsigned)i,
+                               (unsigned)legacy->insns[i].decoded.opcode, xs);
+                    }
+                }
                 if (masks && (sv || rl || i6 || s6 || r6)) {
                     printf("[XTENSA-SSA-BAR] func=%u i=%u ord=%u sv=%x:%x rl=%x:%x i6=%x:%x s6=%x:%x r6=%x:%x\n",
                            (unsigned)func_idx, (unsigned)i, (unsigned)ordinal,
