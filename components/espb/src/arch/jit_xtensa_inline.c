@@ -15031,6 +15031,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (mv_dst_slot) {
                             emit_l32i(&ctx, 8u, 1u, mv_doff);
                             emit_s32i(&ctx, 8u, 6u, (uint16_t)(rd * 8u));
+                            if (mv_copy_hi) {
+                                emit_l32i(&ctx, 8u, 1u,
+                                          (uint16_t)(mv_doff + 4u));
+                                emit_s32i(&ctx, 8u, 6u,
+                                          (uint16_t)(rd * 8u + 4u));
+                            }
                         } else {
                             emit_s32i(&ctx, mv_pd_lo, 6u,
                                       (uint16_t)(rd * 8u));
