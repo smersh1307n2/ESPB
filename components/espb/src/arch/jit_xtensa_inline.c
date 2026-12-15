@@ -3107,6 +3107,30 @@ static void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_byte
     xtensa_patch_byte_at(ctx, j_pos + 2, byte2);
 }
 
+/*
+ * Far-capable conditional branch: the inverted short bcc skips a 3-byte j
+ * trampoline that carries the real target. A bcc imm8 reaches only +-127
+ * bytes, which the conversion sequences exceed between their dispatch
+ * branches and the saturation/zero/store landing pads; the trampoline form
+ * keeps every such site reachable regardless of the surrounding code size.
+ * Condition inversion is XOR 8: BEQ(1)<->BNE(9), BLT(2)<->BGE(A),
+ * BLTU(3)<->BGEU(B), BNONE(0)<->BANY(8).
+ */
+static uint32_t emit_bcc_reg_far_placeholder(
+    XtensaJitContext* ctx, uint8_t cond_nibble, uint8_t rs, uint8_t rt) {
+    const uint32_t pos = emit_bcc_reg_placeholder(
+        ctx, (uint8_t)(cond_nibble ^ 8u), rs, rt);
+    emit_j_placeholder(ctx);
+    return pos;
+}
+
+static void patch_bcc_reg_far_at(
+    XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
+    xtensa_patch_byte_at(ctx, br_pos + 2u, 2u);
+    patch_j_at(ctx, br_pos + 3u,
+               (int32_t)(target - (int32_t)(br_pos + 6u)));
+}
+
 static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
     JIT_LOGI(TAG, "[litpool] flush at off=%u", (unsigned)ctx->offset);
     // Emit only literals with offset unset.
@@ -15906,7 +15930,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* Negative (including -0.0) truncates to 0. */
                         emit_extui(&ctx, 8u, q, 31u, 1u);
                         emit_movi_n(&ctx, 2u, 1);
-                        s0_br = emit_bcc_reg_placeholder(
+                        s0_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x1u, 8u, 2u);
                     } else {
                         /* Keep the sign outside a8/a9 and the result pair;
@@ -15928,25 +15952,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x9u, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          0x800000u);
-                    inf_br = emit_bcc_reg_placeholder(
+                    inf_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, q, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
                     emit_load_u32_to_reg(&ctx, litpool, 2u, 127u);
-                    z1_br = emit_bcc_reg_placeholder(
+                    z1_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x3u, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA6u) ? 159u
                              : ((op == 0xA7u) ? 191u
                              : ((op == 0xAAu) ? 158u : 190u)));
-                    sat_br = emit_bcc_reg_placeholder(
+                    sat_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0xBu, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 8u, 150u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_movi_n(&ctx, 2u, 0);
-                    id_br = emit_bcc_reg_placeholder(
+                    id_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
-                    rz_br = emit_bcc_reg_placeholder(
+                    rz_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x3u, 2u, 8u);
                     /* Left shift amount s = -(k) = E - 150. */
                     emit_mov_n(&ctx, 9u, 8u);
@@ -16009,7 +16033,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        neg_br = emit_bcc_reg_placeholder(
+                        neg_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
@@ -16022,7 +16046,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_u8(&ctx, 0x30);
                             emit_mov_n(&ctx, 8u, q);
                             emit_movi_n(&ctx, 2u, 0);
-                            carry_br = emit_bcc_reg_placeholder(
+                            carry_br = emit_bcc_reg_far_placeholder(
                                 &ctx, 0x9u, 8u, 2u);
                             emit_addi(&ctx, 9u, 9u, 1);
                             cd_pos = (uint32_t)ctx.offset;
@@ -16054,7 +16078,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        sbr_br = emit_bcc_reg_placeholder(
+                        sbr_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         /* BNE flag,1: flag==0 (positive) branches to the
                            MAX arm; flag==1 falls through to the MIN
@@ -16118,21 +16142,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     if (!f32_signed)
-                        patch_bcc_reg_at(&ctx, s0_br,
+                        patch_bcc_reg_far_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
                     patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(&ctx, inf_br,
+                    patch_bcc_reg_far_at(&ctx, inf_br,
                                      (int32_t)sats_pos);
                     patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(&ctx, z1_br,
+                    patch_bcc_reg_far_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(&ctx, sat_br,
+                    patch_bcc_reg_far_at(&ctx, sat_br,
                                      (int32_t)sats_pos);
-                    patch_bcc_reg_at(&ctx, id_br,
+                    patch_bcc_reg_far_at(&ctx, id_br,
                                      (int32_t)ide_pos);
-                    patch_bcc_reg_at(&ctx, rz_br,
+                    patch_bcc_reg_far_at(&ctx, rz_br,
                                      (int32_t)rs_pos);
                     {
                         const uint8_t lb_count =
@@ -16155,10 +16179,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     patch_j_at(&ctx, id_j,
                                (int32_t)(store_pos - (id_j + 3u)));
                     if (f32_signed) {
-                        patch_bcc_reg_at(&ctx, neg_br,
+                        patch_bcc_reg_far_at(&ctx, neg_br,
                                          (int32_t)store_pos);
                         if (f32_res64) {
-                            patch_bcc_reg_at(&ctx, carry_br,
+                            patch_bcc_reg_far_at(&ctx, carry_br,
                                              (int32_t)cd_pos);
                             patch_j_at(&ctx, cd_j,
                                        (int32_t)(store_pos -
@@ -16172,7 +16196,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     patch_j_at(&ctx, zj_j,
                                (int32_t)(store_pos - (zj_j + 3u)));
                     if (f32_signed) {
-                        patch_bcc_reg_at(&ctx, sbr_br,
+                        patch_bcc_reg_far_at(&ctx, sbr_br,
                                          (int32_t)satmax_pos);
                         if (f32_res64)
                             patch_j_at(&ctx, sj2_j,
@@ -16293,7 +16317,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* Negative (including -0.0) truncates to 0. */
                         emit_extui(&ctx, 8u, q_hi, 31u, 1u);
                         emit_movi_n(&ctx, 2u, 1);
-                        s0_br = emit_bcc_reg_placeholder(
+                        s0_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x1u, 8u, 2u);
                     } else {
                         /* Keep the sign outside a8/a9 and the result pair;
@@ -16312,16 +16336,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x9u, 9u, 2u);
                     emit_or(&ctx, 8u, q_hi, q_lo);
                     emit_movi_n(&ctx, 2u, 0);
-                    inf_br = emit_bcc_reg_placeholder(
+                    inf_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
                     emit_load_u32_to_reg(&ctx, litpool, 2u, 1023u);
-                    z1_br = emit_bcc_reg_placeholder(
+                    z1_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x3u, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA8u) ? 1055u : 1054u);
-                    sat_br = emit_bcc_reg_placeholder(
+                    sat_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0xBu, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 8u, 1075u);
                     emit_sub_a8_a8_a9(&ctx);
@@ -16352,7 +16376,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        neg_br = emit_bcc_reg_placeholder(
+                        neg_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
@@ -16377,7 +16401,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        sbr_br = emit_bcc_reg_placeholder(
+                        sbr_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         /* BNE flag,1: flag==0 (positive) branches to the
                            INT32_MAX arm; flag==1 falls through to the
@@ -16421,19 +16445,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     if (op == 0xA8u)
-                        patch_bcc_reg_at(&ctx, s0_br,
+                        patch_bcc_reg_far_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
                     patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(&ctx, inf_br,
+                    patch_bcc_reg_far_at(&ctx, inf_br,
                                      op == 0xA8u
                                          ? (int32_t)sats_pos
                                          : (int32_t)satmin_pos);
                     patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(&ctx, z1_br,
+                    patch_bcc_reg_far_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(&ctx, sat_br,
+                    patch_bcc_reg_far_at(&ctx, sat_br,
                                      op == 0xA8u
                                          ? (int32_t)sats_pos
                                          : (int32_t)satmin_pos);
@@ -16446,7 +16470,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_j_at(&ctx, rj_j,
                                    (int32_t)(store_pos - (rj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(&ctx, neg_br,
+                        patch_bcc_reg_far_at(&ctx, neg_br,
                                          (int32_t)store_pos);
                         patch_j_at(&ctx, neg_j,
                                    (int32_t)(store_pos - (neg_j + 3u)));
@@ -16454,7 +16478,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     patch_j_at(&ctx, zj_j,
                                (int32_t)(store_pos - (zj_j + 3u)));
                     if (op == 0xACu) {
-                        patch_bcc_reg_at(&ctx, sbr_br,
+                        patch_bcc_reg_far_at(&ctx, sbr_br,
                                          (int32_t)satmax_pos);
                         patch_j_at(&ctx, sj_j,
                                    (int32_t)(store_pos - (sj_j + 3u)));
@@ -16564,7 +16588,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         /* Negative (including -0.0) truncates to 0. */
                         emit_extui(&ctx, 8u, q_hi, 31u, 1u);
                         emit_movi_n(&ctx, 2u, 1);
-                        s0_br = emit_bcc_reg_placeholder(
+                        s0_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x1u, 8u, 2u);
                     } else {
                         /* Keep the sign outside a8/a9 and the result pair;
@@ -16583,23 +16607,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, 0x9u, 9u, 2u);
                     emit_or(&ctx, 8u, q_hi, q_lo);
                     emit_movi_n(&ctx, 2u, 0);
-                    inf_br = emit_bcc_reg_placeholder(
+                    inf_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
                     nan_j = emit_j_placeholder(&ctx);
                     ec_pos = (uint32_t)ctx.offset;
                     emit_load_u32_to_reg(&ctx, litpool, 2u, 1023u);
-                    z1_br = emit_bcc_reg_placeholder(
+                    z1_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x3u, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 2u,
                                          (op == 0xA9u) ? 1087u : 1086u);
-                    sat2_br = emit_bcc_reg_placeholder(
+                    sat2_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0xBu, 9u, 2u);
                     emit_load_u32_to_reg(&ctx, litpool, 8u, 1075u);
                     emit_sub_a8_a8_a9(&ctx);
                     emit_movi_n(&ctx, 2u, 0);
-                    id_br = emit_bcc_reg_placeholder(
+                    id_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
-                    rz_br = emit_bcc_reg_placeholder(
+                    rz_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x3u, 2u, 8u);
                     /* Left shift amount s = -(k) = E - 1075. */
                     emit_mov_n(&ctx, 9u, 8u);
@@ -16647,7 +16671,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        neg_br = emit_bcc_reg_placeholder(
+                        neg_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         emit_movi_n(&ctx, 8u, -1);
                         emit_u8(&ctx, (uint8_t)((8u << 4) | 0x00u));
@@ -16659,7 +16683,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_addi(&ctx, q_lo, q_lo, 1);
                         emit_mov_n(&ctx, 8u, q_lo);
                         emit_movi_n(&ctx, 2u, 0);
-                        carry_br = emit_bcc_reg_placeholder(
+                        carry_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         emit_addi(&ctx, q_hi, q_hi, 1);
                         cd_pos = (uint32_t)ctx.offset;
@@ -16684,7 +16708,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_l32i(&ctx, 8u, 1u,
                                   xtensa_nospill_map->ssa_signed_cvt_scratch_offset);
                         emit_movi_n(&ctx, 2u, 1);
-                        sbr_br = emit_bcc_reg_placeholder(
+                        sbr_br = emit_bcc_reg_far_placeholder(
                             &ctx, 0x9u, 8u, 2u);
                         /* BNE flag,1: flag==0 (positive) branches to the
                            INT64_MAX arm; flag==1 falls through to the
@@ -16715,25 +16739,25 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, q_hi, 6u, (uint16_t)(rd * 8 + 4u));
                     emit_flush_words(&ctx);
                     if (op == 0xA9u)
-                        patch_bcc_reg_at(&ctx, s0_br,
+                        patch_bcc_reg_far_at(&ctx, s0_br,
                                          (int32_t)zero_pos);
                     patch_bcc_reg_at(&ctx, nan_br,
                                      (int32_t)ec_pos);
-                    patch_bcc_reg_at(&ctx, inf_br,
+                    patch_bcc_reg_far_at(&ctx, inf_br,
                                      op == 0xA9u
                                          ? (int32_t)satmax_pos
                                          : (int32_t)sats_pos);
                     patch_j_at(&ctx, nan_j,
                                (int32_t)(zero_pos - (nan_j + 3u)));
-                    patch_bcc_reg_at(&ctx, z1_br,
+                    patch_bcc_reg_far_at(&ctx, z1_br,
                                      (int32_t)zero_pos);
-                    patch_bcc_reg_at(&ctx, sat2_br,
+                    patch_bcc_reg_far_at(&ctx, sat2_br,
                                      op == 0xA9u
                                          ? (int32_t)satmax_pos
                                          : (int32_t)sats_pos);
-                    patch_bcc_reg_at(&ctx, id_br,
+                    patch_bcc_reg_far_at(&ctx, id_br,
                                      (int32_t)store_pos);
-                    patch_bcc_reg_at(&ctx, rz_br,
+                    patch_bcc_reg_far_at(&ctx, rz_br,
                                      (int32_t)rs_pos);
                     patch_j_at(&ctx, lj_j,
                                (int32_t)((op == 0xADu ? neg_pos
@@ -16751,9 +16775,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_j_at(&ctx, rj_j,
                                    (int32_t)(store_pos - (rj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(&ctx, neg_br,
+                        patch_bcc_reg_far_at(&ctx, neg_br,
                                          (int32_t)store_pos);
-                        patch_bcc_reg_at(&ctx, carry_br,
+                        patch_bcc_reg_far_at(&ctx, carry_br,
                                          (int32_t)cd_pos);
                         patch_j_at(&ctx, cd_j,
                                    (int32_t)(store_pos - (cd_j + 3u)));
@@ -16764,7 +16788,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_j_at(&ctx, sj_j,
                                    (int32_t)(store_pos - (sj_j + 3u)));
                     } else {
-                        patch_bcc_reg_at(&ctx, sbr_br,
+                        patch_bcc_reg_far_at(&ctx, sbr_br,
                                          (int32_t)satmin_pos);
                         patch_j_at(&ctx, sj1_j,
                                    (int32_t)(store_pos - (sj1_j + 3u)));
@@ -16880,7 +16904,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_addi(&ctx, q, q, 1);
                     }
                     emit_movi_n(&ctx, 2u, 0);
-                    z_br = emit_bcc_reg_placeholder(
+                    z_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, q, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
@@ -16950,7 +16974,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_movi_n(&ctx, 2u, 0);
                     xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(&ctx, z_br,
+                    patch_bcc_reg_far_at(&ctx, z_br,
                                      (int32_t)store_pos);
                     for (uint8_t st = 0; st < 5u; ++st)
                         patch_bcc_reg_at(&ctx, cb_br[st],
@@ -17076,7 +17100,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (!cv_resident)
                         emit_movi_n(&ctx, 8u, 0);
                     emit_movi_n(&ctx, 2u, 0);
-                    z_br = emit_bcc_reg_placeholder(
+                    z_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, q, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
@@ -17137,7 +17161,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 8u);
                     }
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(&ctx, z_br,
+                    patch_bcc_reg_far_at(&ctx, z_br,
                                      (int32_t)zr_pos);
                     patch_j_at(&ctx, js_j,
                                (int32_t)(store_pos - (js_j + 3u)));
@@ -17276,12 +17300,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_or(&ctx, 8u, q_hi, q_lo);
                     emit_movi_n(&ctx, 2u, 0);
-                    z_br = emit_bcc_reg_placeholder(
+                    z_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
                     /* Branchy leading-zero count, normalizing in place. */
                     emit_mov_n(&ctx, 8u, q_hi);
                     emit_movi_n(&ctx, 2u, 0);
-                    hz_br = emit_bcc_reg_placeholder(
+                    hz_br = emit_bcc_reg_far_placeholder(
                         &ctx, 0x1u, 8u, 2u);
                     emit_movi_n(&ctx, 9u, 0);
                     for (uint8_t st = 0; st < 5u; ++st) {
@@ -17381,9 +17405,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     xtensa_ssa_emit_value_store_i32(&ctx, rd, 2u, 8u);
                     emit_flush_words(&ctx);
-                    patch_bcc_reg_at(&ctx, z_br,
+                    patch_bcc_reg_far_at(&ctx, z_br,
                                      (int32_t)store_pos);
-                    patch_bcc_reg_at(&ctx, hz_br,
+                    patch_bcc_reg_far_at(&ctx, hz_br,
                                      (int32_t)lp_pos);
                     for (uint8_t st = 0; st < 5u; ++st) {
                         patch_bcc_reg_at(&ctx, hp_br[st],
