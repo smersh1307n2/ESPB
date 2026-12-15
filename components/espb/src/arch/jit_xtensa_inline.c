@@ -6538,7 +6538,6 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
 
 /* Large bytecode/liveness scratch is heap-backed to keep the ESP32 task stack bounded. */
 typedef struct {
-    XtensaNoSpillInsn insns[512];
     uint8_t boundary[(2049u + 7u) / 8u];
     uint8_t in_lo[512], in_hi[512];
     uint8_t reachable[(512u + 7u) / 8u];
@@ -6546,6 +6545,13 @@ typedef struct {
     /* Reuse forward definite-init arrays for backward liveness after their last use. */
     uint8_t low_live_out[512];
     uint8_t call_hi_live_out[512];
+    /*
+     * Flexible decoded-instruction array, sized to the decode bound
+     * min(MAX_INSNS, code_size): every decoded instruction consumes at
+     * least one bytecode byte, so the bound is exact and a 290-instruction
+     * function no longer pays for 512 entries.
+     */
+    XtensaNoSpillInsn insns[];
 } XtensaNoSpillScratch;
 
 /*
@@ -10021,11 +10027,14 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  (unsigned)code_size, (unsigned)heap_ok, (unsigned)stack_free_before_scratch);
     }
 #endif
-    XtensaNoSpillScratch* scratch = heap_caps_calloc(1, sizeof(*scratch), MALLOC_CAP_8BIT);
+    const uint16_t insns_cap = (uint16_t)(code_size < 512u ? code_size : 512u);
+    const size_t xns_scratch_bytes = sizeof(XtensaNoSpillScratch) +
+        (size_t)insns_cap * sizeof(XtensaNoSpillInsn);
+    XtensaNoSpillScratch* scratch = heap_caps_calloc(1, xns_scratch_bytes, MALLOC_CAP_8BIT);
     if (!scratch) {
         if (code_size > 300u) {
             JIT_LOGW(TAG, "[NO_SPILL_ALLOC] failed func_code=%u scratch_bytes=%u",
-                     (unsigned)code_size, (unsigned)sizeof(XtensaNoSpillScratch));
+                     (unsigned)code_size, (unsigned)xns_scratch_bytes);
         }
         return false;
     }
