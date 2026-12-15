@@ -14725,6 +14725,130 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
+                /*
+                 * Exact-SSA copy with spilled endpoints: a spilled source is
+                 * read from its slot, a spilled destination is published to
+                 * its slot, and resident halves move through their physical
+                 * registers. The legacy Value[] fallback below cannot see
+                 * spill slots, so it would leave a spilled destination's
+                 * slot holding stale memory.
+                 */
+                if (xtensa_nospill_fastpath &&
+                    xtensa_nospill_map &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_ssa_have_insn_maps(xtensa_nospill_map) &&
+                    xtensa_nospill_map->ssa_current_index <
+                        xtensa_nospill_map->ssa_insn_count) {
+                    const uint16_t mv_index =
+                        xtensa_nospill_map->ssa_current_index;
+                    const uint16_t mv_oslot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[mv_index][0];
+                    const uint16_t mv_rslot =
+                        xtensa_nospill_map->ssa_insn_result_spills[mv_index][0];
+                    if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL ||
+                        mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        const uint8_t mv_pd_lo = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, false, rd);
+                        const uint8_t mv_pd_hi = xtensa_ssa_result_phys(
+                            xtensa_nospill_map, 0u, true, rd);
+                        const uint8_t mv_ps_lo = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 0u, false, rs);
+                        const uint8_t mv_ps_hi = xtensa_ssa_operand_phys(
+                            xtensa_nospill_map, 0u, true, rs);
+                        const bool mv_copy_hi = op == 0x13u ||
+                            xtensa_nospill_map->ssa_insn_result_widths[mv_index][0] == 64u;
+                        const bool mv_source_hi =
+                            xtensa_nospill_map->ssa_insn_operand_widths[mv_index][0] == 64u;
+                        const uint16_t mv_soff =
+                            (uint16_t)(64u + (uint32_t)mv_oslot * 8u);
+                        const uint16_t mv_doff =
+                            (uint16_t)(64u + (uint32_t)mv_rslot * 8u);
+                        bool mv_ok = true;
+                        if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL &&
+                            mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            emit_l32i(&ctx, 8u, 1u, mv_soff);
+                            emit_s32i(&ctx, 8u, 1u, mv_doff);
+                            if (mv_copy_hi) {
+                                if (mv_source_hi) {
+                                    emit_l32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_soff + 4u));
+                                    emit_s32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_doff + 4u));
+                                } else {
+                                    emit_movi_n(&ctx, 8u, 0);
+                                    emit_s32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_doff + 4u));
+                                }
+                            }
+                        } else if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            if (mv_pd_lo >= 16u ||
+                                (mv_copy_hi && mv_pd_hi >= 16u)) {
+                                mv_ok = false;
+                            } else {
+                                emit_l32i(&ctx, mv_pd_lo, 1u, mv_soff);
+                                if (mv_copy_hi) {
+                                    if (mv_source_hi) {
+                                        emit_l32i(&ctx, mv_pd_hi, 1u,
+                                                  (uint16_t)(mv_soff + 4u));
+                                    } else {
+                                        emit_movi_n(&ctx, mv_pd_hi, 0);
+                                    }
+                                }
+                            }
+                        } else {
+                            if (mv_ps_lo >= 16u ||
+                                (mv_copy_hi && mv_source_hi &&
+                                 mv_ps_hi >= 16u)) {
+                                mv_ok = false;
+                            } else {
+                                emit_s32i(&ctx, mv_ps_lo, 1u, mv_doff);
+                                if (mv_copy_hi) {
+                                    if (mv_source_hi) {
+                                        emit_s32i(&ctx, mv_ps_hi, 1u,
+                                                  (uint16_t)(mv_doff + 4u));
+                                    } else {
+                                        emit_movi_n(&ctx, 8u, 0);
+                                        emit_s32i(&ctx, 8u, 1u,
+                                                  (uint16_t)(mv_doff + 4u));
+                                    }
+                                }
+                            }
+                        }
+                        if (!mv_ok) {
+                            ESP_LOGE(TAG, "[SSA-MOV-SPILL-REJECT] func=%u bc=%u insn=%u rd=%u rs=%u oslot=%u rslot=%u pd=%u/%u ps=%u/%u",
+                                     (unsigned)func_idx, (unsigned)last_off,
+                                     (unsigned)mv_index, (unsigned)rd,
+                                     (unsigned)rs, (unsigned)mv_oslot,
+                                     (unsigned)mv_rslot,
+                                     (unsigned)mv_pd_lo, (unsigned)mv_pd_hi,
+                                     (unsigned)mv_ps_lo, (unsigned)mv_ps_hi);
+                            ctx.error = true;
+                            break;
+                        }
+                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                            if (mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                                emit_l32i(&ctx, 8u, 1u, mv_doff);
+                                emit_s32i(&ctx, 8u, 6u,
+                                          (uint16_t)(rd * 8u));
+                                if (mv_copy_hi) {
+                                    emit_l32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_doff + 4u));
+                                    emit_s32i(&ctx, 8u, 6u,
+                                              (uint16_t)(rd * 8u + 4u));
+                                }
+                            } else {
+                                emit_s32i(&ctx, mv_pd_lo, 6u,
+                                          (uint16_t)(rd * 8u));
+                                if (mv_copy_hi) {
+                                    emit_s32i(&ctx, mv_pd_hi, 6u,
+                                              (uint16_t)(rd * 8u + 4u));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+
                 if (xtensa_nospill_fastpath &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rd) &&
                     xtensa_nospill_reg_valid(xtensa_nospill_map, rs)) {
