@@ -5642,7 +5642,7 @@ static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
 __attribute__((noinline))
 static void xtensa_ssa_d64_entry_dump(uint64_t* v_regs, uint32_t sp)
 {
-    if (xtensa_ssa_d64_entry_dumps >= 2u) return;
+    if (xtensa_ssa_d64_entry_dumps >= 12u) return;
     ++xtensa_ssa_d64_entry_dumps;
     printf("[SSA-D64-ENTRY] vregs:");
     for (int r = 0; r < 14; ++r) {
@@ -23807,6 +23807,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index, 0u);
+                }
+
+                if (xtensa_ssa_d64_diag_armed &&
+                    xtensa_ssa_d64_entry_dumps < 12u) {
+                    emit_mov_n(&ctx, 10, 6);
+                    emit_mov_n(&ctx, 11, 1);
+                    emit_load_u32_to_a8(&ctx, litpool,
+                        (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
+                    emit_callx8_a8(&ctx);
+                    emit_l32i(&ctx, 6, 1, 36);
+                    emit_l32i(&ctx, 11, 1, 36);
                 }
 
                 // Save v_regs to a6 FIRST before we overwrite a11
