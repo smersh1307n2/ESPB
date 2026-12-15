@@ -5612,6 +5612,10 @@ static size_t xtensa_ssa_var9_pub_off = 0u;
 static uint8_t xtensa_ssa_var9_pub_bytes[32];
 static size_t xtensa_ssa_var9_pub_len = 0u;
 
+/* TEMP D64 DIAGNOSIS: armed for functions with F64 store-helper opcodes. */
+static bool xtensa_ssa_d64_diag_armed = false;
+static uint32_t xtensa_ssa_d64_stage_logs = 0u;
+
 static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
     uint8_t phys_lo, uint8_t phys_hi, bool zero_value_hi_without_phys)
@@ -5620,6 +5624,15 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
         xtensa_ssa_var9_pub_logs < 16u) {
         ++xtensa_ssa_var9_pub_logs;
         printf("[SSA-VAR9-PUB] reg=%u w=%u slot=%u phys=%u/%u off=%u err=%u\n",
+               (unsigned)reg, (unsigned)width,
+               slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
+               (unsigned)phys_lo, (unsigned)phys_hi,
+               (unsigned)ctx->offset, (unsigned)ctx->error);
+    }
+    if (xtensa_ssa_d64_diag_armed &&
+        xtensa_ssa_d64_stage_logs < 120u) {
+        ++xtensa_ssa_d64_stage_logs;
+        printf("[SSA-D64-PUB] reg=%u w=%u slot=%u phys=%u/%u off=%u err=%u\n",
                (unsigned)reg, (unsigned)width,
                slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
                (unsigned)phys_lo, (unsigned)phys_hi,
@@ -5722,6 +5735,15 @@ static void xtensa_ssa_operand_stage_in(
                (unsigned)width,
                slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
                (unsigned)phys_lo, (unsigned)phys_hi);
+    if (xtensa_ssa_d64_diag_armed &&
+        xtensa_ssa_d64_stage_logs < 240u) {
+        ++xtensa_ssa_d64_stage_logs;
+        printf("[SSA-D64-STAGE] i=%u oi=%u reg=%u w=%u slot=%u phys=%u/%u\n",
+               (unsigned)index, (unsigned)operand_index, (unsigned)reg,
+               (unsigned)width,
+               slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
+               (unsigned)phys_lo, (unsigned)phys_hi);
+    }
 
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         xtensa_ssa_emit_spill_value(ctx, reg, slot, width);
@@ -11402,6 +11424,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 break;
             case 0x6C: /* MIN.F64 */
             case 0x6D: /* MAX.F64 */
+                xtensa_ssa_d64_diag_armed = true;
                 if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
@@ -11418,6 +11441,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 break;
             case 0x6E: /* ABS.F64 */
             case 0x6F: /* SQRT.F64 */
+                xtensa_ssa_d64_diag_armed = true;
                 if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
@@ -23589,6 +23613,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = *pc++;
 
+                if (xtensa_ssa_d64_diag_armed &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_ssa_d64_stage_logs < 240u) {
+                    ++xtensa_ssa_d64_stage_logs;
+                    const uint16_t di = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t *dres = xtensa_ssa_insn_row(
+                        xtensa_nospill_map, di) +
+                        xtensa_nospill_map->ssa_insn_result_offset;
+                    printf("[SSA-D64-EMIT] op=%02x i=%u rd=%u res=%u rslot=%u rphys=%u/%u wlo=%u whi=%u off=%u\n",
+                           (unsigned)op, (unsigned)di, (unsigned)rd,
+                           (unsigned)xtensa_nospill_map->ssa_insn_result_count[di],
+                           (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][0],
+                           (unsigned)dres[0], (unsigned)dres[1],
+                           (unsigned)xtensa_nospill_map->ssa_insn_write_lo[di],
+                           (unsigned)xtensa_nospill_map->ssa_insn_write_hi[di],
+                           (unsigned)ctx->offset);
+                }
+
                 // Use store-helper: helper(v_regs, rd, rs1, rs2)
                 // Args: a10=v_regs, a11=rd, a12=rs1, a13=rs2
                 void* helper = (op == 0x6C) ? (void*)jit_helper_fmin_f64_store : (void*)jit_helper_fmax_f64_store;
@@ -23648,6 +23690,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             {
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
+
+                if (xtensa_ssa_d64_diag_armed &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_ssa_d64_stage_logs < 240u) {
+                    ++xtensa_ssa_d64_stage_logs;
+                    const uint16_t di = xtensa_nospill_map->ssa_current_index;
+                    const uint8_t *dres = xtensa_ssa_insn_row(
+                        xtensa_nospill_map, di) +
+                        xtensa_nospill_map->ssa_insn_result_offset;
+                    printf("[SSA-D64-EMIT] op=%02x i=%u rd=%u res=%u rslot=%u rphys=%u/%u wlo=%u whi=%u off=%u\n",
+                           (unsigned)op, (unsigned)di, (unsigned)rd,
+                           (unsigned)xtensa_nospill_map->ssa_insn_result_count[di],
+                           (unsigned)xtensa_nospill_map->ssa_insn_result_spills[di][0],
+                           (unsigned)dres[0], (unsigned)dres[1],
+                           (unsigned)xtensa_nospill_map->ssa_insn_write_lo[di],
+                           (unsigned)xtensa_nospill_map->ssa_insn_write_hi[di],
+                           (unsigned)ctx->offset);
+                }
 
                 // Use store-helper which logs input/output
                 // Args: a10=v_regs, a11=rd, a12=rs
