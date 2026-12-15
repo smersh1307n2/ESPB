@@ -5728,6 +5728,24 @@ static void xtensa_ssa_operand_stage_in(
 }
 
 /*
+ * TEMP VAR9 DIAGNOSIS: emit one runtime sample of the caller frame spill
+ * region (and Value[0]) around the traced variadic import call.
+ */
+static void xtensa_ssa_var9_emit_site_trace(
+    XtensaJitContext *ctx, XtensaLiteralPool *pool, uint32_t tag)
+{
+    emit_mov_n(ctx, 10, 1);
+    emit_l32i(ctx, 11, 1, 36);
+    if (tag <= 14u) {
+        emit_movi_n(ctx, 12, (int8_t)tag);
+    } else {
+        emit_load_u32_to_a8(ctx, pool, tag);
+        emit_mov_n(ctx, 12, 8);
+    }
+    emit_call_helper(ctx, pool, (void *)&espb_jit_ssa_var9_frame_dump);
+}
+
+/*
  * Call-boundary helpers (dispatcher, import and indirect calls) read their
  * arguments from Value[]. xtensa_ssa_barrier_save_to_vregs() covers only
  * live-through values, so an argument that dies at the call would reach the
@@ -22673,6 +22691,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             case 0x1D: { // LD_GLOBAL_ADDR
                 // Call helper: espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_vregs, rd)
                 if (pc + 3 > end) { ctx.error = true; break; }  // 1 byte rd + 2 bytes symbol_idx
+                if (xtensa_ssa_var9_diag_armed && xtensa_nospill_map &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_index == 228u)
+                    xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 3u);
                 uint8_t rd = *pc++;
                 uint16_t symbol_idx = (uint16_t)pc[0] | ((uint16_t)pc[1] << 8);
                 pc += 2;
@@ -22731,6 +22753,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: Cannot use a12 here because CALL8 rotates window and a12 becomes
                 // callee's a4 which may be clobbered by the callee function.
                 emit_l32i(&ctx, 11, 1, 36);  // a11 = [a1+8] = v_regs
+
+                if (xtensa_ssa_var9_diag_armed && xtensa_nospill_map &&
+                    xtensa_nospill_map->ssa_current_valid &&
+                    xtensa_nospill_map->ssa_current_index == 228u)
+                    xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 1u);
 
                 break;
 
@@ -24531,6 +24558,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              */
             xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
                                        xtensa_nospill_map->ssa_current_index);
+            if (xtensa_ssa_var9_diag_armed &&
+                xtensa_nospill_map->ssa_current_valid &&
+                xtensa_nospill_map->ssa_current_index == 228u)
+                xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 2u);
         }
 
         if ((xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge) &&
