@@ -5630,7 +5630,7 @@ static size_t xtensa_ssa_var9_pub_len = 0u;
 __attribute__((noinline))
 static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
 {
-    if (xtensa_ssa_d64_entry_dumps >= 12u) return;
+    if (xtensa_ssa_d64_entry_dumps >= 40u) return;
     ++xtensa_ssa_d64_entry_dumps;
     double d;
     uint64_t bits = (uint64_t)hi << 32 | lo;
@@ -5642,7 +5642,7 @@ static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
 __attribute__((noinline))
 static void xtensa_ssa_d64_entry_dump(uint64_t* v_regs, uint32_t sp)
 {
-    if (xtensa_ssa_d64_entry_dumps >= 12u) return;
+    if (xtensa_ssa_d64_entry_dumps >= 40u) return;
     ++xtensa_ssa_d64_entry_dumps;
     printf("[SSA-D64-ENTRY] vregs:");
     for (int r = 0; r < 14; ++r) {
@@ -20638,7 +20638,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_s32i(&ctx, 9, 8, 0);
                     emit_s32i(&ctx, 10, 8, 4);
                     if (xtensa_ssa_d64_diag_armed &&
-                        xtensa_ssa_d64_entry_dumps < 12u) {
+                        xtensa_ssa_d64_entry_dumps < 40u) {
                         emit_mov_n(&ctx, 12, 10);
                         emit_mov_n(&ctx, 11, 9);
                         emit_mov_n(&ctx, 10, 8);
@@ -22657,6 +22657,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_l32i(&ctx, 6, 1, 36);
                     }
                 } else {
+                    if (xtensa_ssa_d64_diag_armed &&
+                        xtensa_ssa_d64_entry_dumps < 40u) {
+                        emit_mov_n(&ctx, 10, 6);
+                        emit_mov_n(&ctx, 11, 1);
+                        emit_load_u32_to_a8(&ctx, litpool,
+                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
+                        emit_callx8_a8(&ctx);
+                        emit_l32i(&ctx, 6, 1, 36);
+                        emit_l32i(&ctx, 11, 1, 36);
+                    }
                     emit_l32i(&ctx, 10, 1, 32);
                     emit_load_u32_to_a8(&ctx, litpool, local_func_idx);
                     emit_mov_n(&ctx, 11, 8);
@@ -22673,16 +22683,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi_large(&ctx, 13, 32);
                     emit_mov_n(&ctx, 14, 1);
                     emit_addi_large(&ctx, 14, 36);
-                    if (xtensa_ssa_d64_diag_armed &&
-                        xtensa_ssa_d64_entry_dumps < 12u) {
-                        emit_mov_n(&ctx, 10, 6);
-                        emit_mov_n(&ctx, 11, 1);
-                        emit_load_u32_to_a8(&ctx, litpool,
-                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
-                        emit_callx8_a8(&ctx);
-                        emit_l32i(&ctx, 6, 1, 36);
-                        emit_l32i(&ctx, 11, 1, 36);
-                    }
                     emit_call_helper(&ctx, litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
                      * Restore both generated-code aliases of Value[] from the
@@ -23842,7 +23842,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 if (xtensa_ssa_d64_diag_armed &&
-                    xtensa_ssa_d64_entry_dumps < 12u) {
+                    xtensa_ssa_d64_entry_dumps < 40u) {
                     emit_mov_n(&ctx, 10, 6);
                     emit_mov_n(&ctx, 11, 1);
                     emit_load_u32_to_a8(&ctx, litpool,
