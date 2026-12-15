@@ -62,7 +62,7 @@ void espb_jit_alloca_ex(EspbInstance *instance, Value *v_regs, uint16_t num_regs
     /* TEMP DIAGNOSTIC: trace JIT alloca results (spill_arith_probe corruption). */
     {
         static uint32_t s_jit_alloca_trace_count;
-        if (s_jit_alloca_trace_count < 100000u) {
+        if (s_jit_alloca_trace_count < 128u) {
             ++s_jit_alloca_trace_count;
             printf("[XTENSA-ALLOCA] rd=%u size=%d align=%u rc=%d ptr=%p\n",
                    (unsigned)rd, (int)V_I32(v_regs[rs_size]), (unsigned)align,

@@ -111,31 +111,6 @@ void espb_jit_call_import(EspbInstance *instance,
     
     if (num_args > 16) return;
 
-    {
-        static uint32_t import_diag_count = 0;
-        if (import_diag_count < 48u) {
-            ++import_diag_count;
-            if (num_args == 9u) {
-                printf("[XTENSA-IMPORT9] idx=%u nargs=%u variadic=%u fixed=%u v0=%p v1=%p v2=%p v3=%p v4=%p v5=%p v6=%p v7=%p v8=%p\n",
-                       (unsigned)import_idx, (unsigned)num_args,
-                       (unsigned)has_variadic_info, (unsigned)nfixedargs,
-                       (void *)V_PTR(v_regs[0]), (void *)V_PTR(v_regs[1]),
-                       (void *)V_PTR(v_regs[2]), (void *)V_PTR(v_regs[3]),
-                       (void *)V_PTR(v_regs[4]), (void *)V_PTR(v_regs[5]),
-                       (void *)V_PTR(v_regs[6]), (void *)V_PTR(v_regs[7]),
-                       (void *)V_PTR(v_regs[8]));
-            } else {
-                printf("[XTENSA-IMPORT] idx=%u nargs=%u variadic=%u fixed=%u v0=%p v1=%p v2=%p v3=%p\n",
-                       (unsigned)import_idx, (unsigned)num_args,
-                       (unsigned)has_variadic_info, (unsigned)nfixedargs,
-                       num_args > 0 ? (void *)V_PTR(v_regs[0]) : NULL,
-                       num_args > 1 ? (void *)V_PTR(v_regs[1]) : NULL,
-                       num_args > 2 ? (void *)V_PTR(v_regs[2]) : NULL,
-                       num_args > 3 ? (void *)V_PTR(v_regs[3]) : NULL);
-            }
-        }
-    }
-
     ffi_type *arg_types[16];
     void *arg_values[16];
 
