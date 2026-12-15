@@ -9482,6 +9482,74 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         return false;
     }
 
+    /* Temporary crash diagnostics: spill slots, publish sites, barrier masks. */
+    {
+        uint16_t spilled_count = 0u;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) continue;
+            ++spilled_count;
+            printf("[XTENSA-SSA-SPILL] func=%u v=%u slot=%u reg=%u hi=%u rng=%u-%u w=%u\n",
+                   (unsigned)func_idx, (unsigned)v,
+                   (unsigned)scratch->spill_slots[v],
+                   (unsigned)scratch->physical_map[v],
+                   (unsigned)scratch->physical_hi[v],
+                   (unsigned)scratch->intervals[v].first,
+                   (unsigned)scratch->intervals[v].last,
+                   (unsigned)scratch->intervals[v].width);
+        }
+        if (spilled_count != 0u) {
+            for (uint16_t i = 0; i < ir->insn_count; ++i) {
+                const uint16_t ordinal = map->ssa_insn_barrier_ordinal[i];
+                const uint64_t *masks =
+                    (ordinal == XTENSA_SSA_BARRIER_NONE) ?
+                    NULL : xtensa_ssa_barrier_mask_ptr(map, ordinal);
+                const uint64_t sv = masks ?
+                    masks[XTENSA_SSA_BARRIER_MASK_SAVE] : 0u;
+                const uint64_t rl = masks ?
+                    masks[XTENSA_SSA_BARRIER_MASK_RELOAD] : 0u;
+                const uint64_t i6 = masks ?
+                    masks[XTENSA_SSA_BARRIER_MASK_I64] : 0u;
+                const uint64_t s6 = masks ?
+                    masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] : 0u;
+                const uint64_t r6 = masks ?
+                    masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] : 0u;
+                const uint8_t *srow = xtensa_ssa_insn_spill_row(map, i);
+                char pubs[96];
+                size_t pn = 0;
+                for (uint16_t v = 0; v < ir->value_count; ++v) {
+                    if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL)
+                        continue;
+                    if (xtensa_ssa_spill_get(map, srow, (uint8_t)v) !=
+                        scratch->spill_slots[v])
+                        continue;
+                    int need = 1;
+                    for (uint16_t t = v; t >= 10; t /= 10) need += 1;
+                    if (pn + (size_t)need + 1u >= sizeof(pubs)) break;
+                    if (pn != 0u) pubs[pn++] = ',';
+                    char tmp[8];
+                    size_t tn = 0;
+                    for (uint16_t t = v; tn < sizeof(tmp); t /= 10) {
+                        tmp[tn++] = (char)('0' + (t % 10u));
+                        if (t < 10u) break;
+                    }
+                    while (tn != 0u) pubs[pn++] = tmp[--tn];
+                }
+                pubs[pn] = '\0';
+                if (pn != 0u)
+                    printf("[XTENSA-SSA-ROW] func=%u i=%u P=%s\n",
+                           (unsigned)func_idx, (unsigned)i, pubs);
+                if (masks && (sv || rl || i6 || s6 || r6))
+                    printf("[XTENSA-SSA-BAR] func=%u i=%u ord=%u sv=%x:%x rl=%x:%x i6=%x:%x s6=%x:%x r6=%x:%x\n",
+                           (unsigned)func_idx, (unsigned)i, (unsigned)ordinal,
+                           (unsigned)(sv >> 32), (unsigned)sv,
+                           (unsigned)(rl >> 32), (unsigned)rl,
+                           (unsigned)(i6 >> 32), (unsigned)i6,
+                           (unsigned)(s6 >> 32), (unsigned)s6,
+                           (unsigned)(r6 >> 32), (unsigned)r6);
+            }
+        }
+    }
+
     uint16_t used_mask = 0u;
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t lo = scratch->physical_map[v];
