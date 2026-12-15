@@ -3807,17 +3807,24 @@ typedef struct {
     /*
      * Per-instruction SSA locations, variable stride sized by the register
      * count (see ssa_insn_map_stride):
-     * [0..rc-1] vreg lo, then the vreg hi plane only when the function has
-     * I64 values (ssa_insn_hi_offset != 0, at ssa_insn_hi_offset..+rc-1),
-     * then operand0..7 lo/hi and result0..1 lo/hi. I32-only functions drop
-     * the all-NO_PHYS hi plane: their stride is rc+20 instead of 2rc+20,
-     * which is what lets the largest corpus functions fit the heap.
+     * [0..rc-1] vreg lo, then a compact hi plane holding a column only for
+     * vregs that ever hold a width-64 value (ssa_insn_hi_offset != 0 when
+     * any hi column exists), then operand0..7 lo/hi and result0..1 lo/hi.
+     * Spill rows compact the same way: only vregs that ever spill own a
+     * column. ssa_hi_col / ssa_spill_col map vreg -> column with 0xFF for
+     * absent columns, so I64-light and spill-light functions stop paying
+     * full rc-wide planes, which is what lets the largest corpus functions
+     * fit the heap.
      */
     uint8_t *ssa_insn_phys_maps;
     uint16_t ssa_insn_map_stride;
     uint16_t ssa_insn_hi_offset;
     uint16_t ssa_insn_operand_offset;
     uint16_t ssa_insn_result_offset;
+    uint8_t ssa_hi_cols;
+    uint8_t ssa_spill_cols;
+    uint8_t ssa_hi_col[64];
+    uint8_t ssa_spill_col[64];
     /*
      * Chunked fallback storage: when the contiguous map blocks do not fit
      * the fragmented heap, the per-instruction rows live in individual
@@ -3900,15 +3907,29 @@ static inline uint8_t *xtensa_ssa_insn_row(
 }
 
 /*
- * Vreg high-word view of a per-instruction row. I32-only functions have no
- * hi plane (ssa_insn_hi_offset == 0) and every vreg hi is NO_PHYS by
- * definition, so reads fold to the constant instead of indexing the row.
+ * Vreg high-word view of a per-instruction row. The hi plane is compact:
+ * only vregs that ever hold a width-64 value own a column (ssa_hi_col,
+ * 0xFF = none), so I32-only vregs read the NO_PHYS constant instead of
+ * indexing the row.
  */
 static inline uint8_t xtensa_ssa_row_hi(
     const XtensaNoSpillMap *map, const uint8_t *row, uint8_t r)
 {
-    return map->ssa_insn_hi_offset ?
-        row[map->ssa_insn_hi_offset + (size_t)r] : ESPB_XTENSA_SSA_NO_PHYS;
+    const uint8_t col = map->ssa_hi_col[r];
+    return col == 0xFFu ?
+        ESPB_XTENSA_SSA_NO_PHYS : row[map->ssa_insn_hi_offset + col];
+}
+
+/*
+ * Vreg spill view of a per-instruction spill row. The row is compact:
+ * only vregs that ever spill own a column (ssa_spill_col, 0xFF = never
+ * spilled), so reads for resident-only vregs fold to NO_SPILL.
+ */
+static inline uint16_t xtensa_ssa_spill_get(
+    const XtensaNoSpillMap *map, const uint16_t *row, uint8_t r)
+{
+    const uint8_t col = map->ssa_spill_col[r];
+    return col == 0xFFu ? ESPB_XTENSA_SSA_NO_SPILL : row[col];
 }
 
 /*
@@ -3937,6 +3958,28 @@ static inline bool xtensa_ssa_have_insn_maps(const XtensaNoSpillMap *map)
 {
     return map != NULL && (map->ssa_insn_phys_maps != NULL ||
                            map->ssa_insn_map_rows != NULL);
+}
+
+/*
+ * Store the walk's full-width per-vreg views into a compact per-instruction
+ * row: the lo plane keeps one entry per vreg, while hi and spill entries
+ * land only on the columns their vregs own (0xFF columns are absent and
+ * their values are the NO_PHYS / NO_SPILL defaults by construction).
+ */
+static inline void xtensa_ssa_store_compact_row(
+    const XtensaNoSpillMap *map, uint8_t *insn_map, uint16_t *spill_row,
+    const uint8_t *lo_stage, const uint8_t *hi_stage,
+    const uint16_t *spill_stage, uint8_t register_count)
+{
+    for (uint8_t r = 0; r < register_count; ++r) {
+        insn_map[r] = lo_stage[r];
+        const uint8_t hi_col = map->ssa_hi_col[r];
+        if (hi_col != 0xFFu)
+            insn_map[map->ssa_insn_hi_offset + hi_col] = hi_stage[r];
+        if (!spill_row) continue;
+        const uint8_t spill_col = map->ssa_spill_col[r];
+        if (spill_col != 0xFFu) spill_row[spill_col] = spill_stage[r];
+    }
 }
 
 /* Release per-row directory storage in either the chunked or flat layout. */
@@ -4306,13 +4349,13 @@ static void xtensa_ssa_emit_nonoperand_load(
 {
     if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
         !map->ssa_insn_spill_slots || index >= map->ssa_insn_count ||
-        vreg >= map->ssa_spill_stride || dst >= 16u) {
+        vreg >= map->ssa_register_count || dst >= 16u) {
         if (ctx) ctx->error = true;
         return;
     }
     const uint8_t plo = xtensa_ssa_insn_row(map, index)[vreg];
     const uint16_t vslot =
-        xtensa_ssa_insn_spill_row(map, index)[vreg];
+        xtensa_ssa_spill_get(map, xtensa_ssa_insn_spill_row(map, index), vreg);
     if (vslot != ESPB_XTENSA_SSA_NO_SPILL) {
         emit_l32i(ctx, dst, 1u, (uint16_t)(64u + vslot * 8u));
         return;
@@ -4564,8 +4607,10 @@ static inline uint8_t xtensa_ssa_vreg_phys(
     if (map->ssa_current_valid && xtensa_ssa_have_insn_maps(map) &&
         map->ssa_current_index < map->ssa_insn_count &&
         vreg < map->ssa_register_count) {
-        return xtensa_ssa_insn_row(map, map->ssa_current_index)[
-            (high ? map->ssa_register_count : 0u) + vreg];
+        const uint8_t *row =
+            xtensa_ssa_insn_row(map, map->ssa_current_index);
+        if (!high) return row[vreg];
+        return xtensa_ssa_row_hi(map, row, vreg);
     }
     return high ? map->phys_hi[vreg] : map->phys_lo[vreg];
 }
@@ -5416,7 +5461,7 @@ static void xtensa_ssa_spill_stage_in(
                 break;
             }
         if (explicit_operand) continue;
-        const uint16_t slot = slots[r];
+        const uint16_t slot = xtensa_ssa_spill_get(map, slots, r);
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             xtensa_ssa_emit_spill_value(ctx, r, slot, 64u);
         } else {
@@ -5915,7 +5960,7 @@ static void xtensa_ssa_spill_stage_out(
         const uint8_t bit = (uint8_t)(1u << r);
         if (!((writes_lo | writes_hi) & bit) ||
             (explicit_result_mask & (UINT64_C(1) << r))) continue;
-        const uint16_t slot = slots[r];
+        const uint16_t slot = xtensa_ssa_spill_get(map, slots, r);
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + slot * 8u);
             emit_l32i(ctx, 2u, 6u, (uint16_t)(r * 8u));
@@ -5972,7 +6017,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
         const uint64_t bit = UINT64_C(1) << r;
         if (!(mask & bit)) continue;
-        const uint16_t slot = slots[r];
+        const uint16_t slot = xtensa_ssa_spill_get(map, slots, r);
         uint8_t phys_lo = phys[r];
         uint8_t phys_hi = xtensa_ssa_row_hi(map, phys, r);
         /*
@@ -6247,9 +6292,9 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS) {
                 slot = ESPB_XTENSA_SSA_NO_SPILL;
             } else {
-                slot = slots[r];
+                slot = xtensa_ssa_spill_get(map, slots, r);
                 if (slot == ESPB_XTENSA_SSA_NO_SPILL)
-                    slot = barrier_slots[r];
+                    slot = xtensa_ssa_spill_get(map, barrier_slots, r);
             }
         }
         if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
@@ -6424,9 +6469,9 @@ static void xtensa_ssa_barrier_move_direct(
         }
         if (!exact_next_operand && post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
             post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-            post_slot = post_slots[r];
+            post_slot = xtensa_ssa_spill_get(map, post_slots, r);
             if (post_slot == ESPB_XTENSA_SSA_NO_SPILL)
-                post_slot = pre_slots[r];
+                post_slot = xtensa_ssa_spill_get(map, pre_slots, r);
         }
         if (post_slot != ESPB_XTENSA_SSA_NO_SPILL) {
             const uint16_t off = (uint16_t)(64u + post_slot * 8u);
@@ -7629,26 +7674,43 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * the combined block does not fit, retry the two-part layout before
      * declining the function.
      */
-    bool has_i64 = false;
-    for (uint16_t v = 0; v < ir->value_count && !has_i64; ++v)
-        if (scratch->intervals[v].width == 64u) has_i64 = true;
-    const uint16_t vreg_planes = has_i64 ? 2u : 1u;
+    /*
+     * Column compaction: scan every SSA value once and give a hi column to
+     * vregs that ever hold a width-64 value and a spill column to vregs
+     * that ever spill. Both scans run after allocation and boundary
+     * pinning, so the columns they assign are final.
+     */
+    uint8_t hi_cols = 0u, spill_cols = 0u;
+    memset(map->ssa_hi_col, 0xFFu, sizeof(map->ssa_hi_col));
+    memset(map->ssa_spill_col, 0xFFu, sizeof(map->ssa_spill_col));
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const uint8_t r = scratch->value_reg[v];
+        if (r >= 64u) continue;
+        if (scratch->intervals[v].width == 64u &&
+            map->ssa_hi_col[r] == 0xFFu)
+            map->ssa_hi_col[r] = hi_cols++;
+        if (scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL &&
+            map->ssa_spill_col[r] == 0xFFu)
+            map->ssa_spill_col[r] = spill_cols++;
+    }
+    map->ssa_hi_cols = hi_cols;
+    map->ssa_spill_cols = spill_cols;
     const uint16_t map_stride =
-        (uint16_t)(vreg_planes * (size_t)register_count + 20u);
+        (uint16_t)((size_t)register_count + (size_t)hi_cols + 20u);
     const size_t maps_bytes =
         (size_t)instruction_count * map_stride;
     const size_t spill_stride =
-        (size_t)(register_count != 0u ? register_count : 1u);
+        (size_t)(spill_cols != 0u ? spill_cols : 1u);
     const size_t spills_bytes =
         (size_t)instruction_count * spill_stride * sizeof(uint16_t);
     const size_t maps_bytes_aligned = (maps_bytes + 3u) & ~(size_t)3u;
     map->ssa_insn_map_stride = map_stride;
-    map->ssa_insn_hi_offset = has_i64 ?
+    map->ssa_insn_hi_offset = hi_cols ?
         (uint16_t)register_count : 0u;
     map->ssa_insn_operand_offset =
-        (uint16_t)(vreg_planes * (size_t)register_count);
+        (uint16_t)((size_t)register_count + (size_t)hi_cols);
     map->ssa_insn_result_offset =
-        (uint16_t)(vreg_planes * (size_t)register_count + 16u);
+        (uint16_t)((size_t)register_count + (size_t)hi_cols + 16u);
     uint8_t *insn_maps = NULL;
     uint16_t *insn_spills = NULL;
     uint8_t **map_rows = NULL;
@@ -7701,9 +7763,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 &map_rows, &spill_rows,
                 &map_chunks, &spill_chunks,
                 &map_chunk_count, &spill_chunk_count)) {
-            printf("[XTENSA-SSA-HEAP-REJECT] func=%u insns=%u regs=%u maps=%u spills=%u largest_free=%u\n",
+            printf("[XTENSA-SSA-HEAP-REJECT] func=%u insns=%u regs=%u hicols=%u spcols=%u maps=%u spills=%u largest_free=%u\n",
                    (unsigned)func_idx, (unsigned)instruction_count,
-                   (unsigned)register_count,
+                   (unsigned)register_count, (unsigned)hi_cols,
+                   (unsigned)spill_cols,
                    (unsigned)maps_bytes, (unsigned)spills_bytes,
                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
             if (out_failure_detail) *out_failure_detail = 0x4200u;
@@ -7891,36 +7954,31 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
 
 
-    uint16_t reg_spills_scratch[64];
     /*
-     * I32-only rows carry no hi plane; the walk's unconditional hi views
-     * read and write this throwaway all-NO_PHYS buffer instead, so the
-     * row-write code stays identical for both layouts.
+     * The walk writes full-width per-vreg views into staging buffers and
+     * compacts them into the per-instruction row at the end of the body:
+     * hi columns exist only for width-64 vregs and spill columns only for
+     * ever-spilled vregs, so stored rows stay minimal while all of the
+     * row-write logic below keeps indexing vregs directly.
      */
-    uint8_t hi_scratch[64];
-    memset(hi_scratch, ESPB_XTENSA_SSA_NO_PHYS, sizeof(hi_scratch));
+    uint8_t lo_stage[64], hi_stage[64];
+    uint16_t spill_stage[64];
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         uint8_t *insn_map = map_rows ? map_rows[i] :
             &insn_maps[(size_t)i * map_stride];
-        uint8_t *lo_map = insn_map;
-        uint8_t *hi_map = map->ssa_insn_hi_offset ?
-            lo_map + map->ssa_insn_hi_offset : hi_scratch;
+        uint16_t *spill_row = spill_rows ? spill_rows[i] :
+            &insn_spills[(size_t)i * spill_stride];
+        const bool spill_row_present = spill_row != NULL;
+        memset(lo_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(lo_stage));
+        memset(hi_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(hi_stage));
+        for (size_t sr = 0; sr < 64u; ++sr)
+            spill_stage[sr] = ESPB_XTENSA_SSA_NO_SPILL;
+        uint8_t *lo_map = lo_stage;
+        uint8_t *hi_map = hi_stage;
         uint8_t *operand_map = insn_map + map->ssa_insn_operand_offset;
         uint8_t *result_map = operand_map + 16u;
-        uint16_t *reg_spills;
-        bool reg_spills_scratched = false;
-        if (spill_rows) {
-            reg_spills = spill_rows[i];
-            if (!reg_spills) {
-                reg_spills = reg_spills_scratch;
-                reg_spills_scratched = true;
-                for (size_t sr = 0; sr < spill_stride; ++sr)
-                    reg_spills[sr] = ESPB_XTENSA_SSA_NO_SPILL;
-            }
-        } else {
-            reg_spills = &insn_spills[(size_t)i * spill_stride];
-        }
+        uint16_t *reg_spills = spill_stage;
         map->ssa_insn_read_lo[i] = legacy->insns[i].read_lo;
         map->ssa_insn_read_hi[i] = legacy->insns[i].read_hi;
         map->ssa_insn_write_lo[i] = legacy->insns[i].write_lo;
@@ -8123,6 +8181,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             operand_map[1] = hi;
             map->ssa_insn_operand_spills[i][0] = spill;
             map->ssa_insn_offsets[i] = legacy->insns[i].offset;
+            xtensa_ssa_store_compact_row(map, insn_map, spill_row,
+                                         lo_stage, hi_stage, spill_stage,
+                                         register_count);
             continue;
         }
         if (scratch->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) {
@@ -9180,18 +9241,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         if (valid) map->ssa_insn_offsets[i] = legacy->insns[i].offset;
-        if (reg_spills_scratched) {
-            for (size_t sr = 0; sr < spill_stride; ++sr) {
-                if (reg_spills[sr] == ESPB_XTENSA_SSA_NO_SPILL) continue;
+        if (!spill_row_present) {
+            for (uint8_t sr = 0; sr < register_count; ++sr) {
+                if (spill_stage[sr] == ESPB_XTENSA_SSA_NO_SPILL) continue;
                 printf("[SSA-SPILL-ROW-MARK-REJECT] func=%u insn=%u reg=%u slot=%u\n",
                        (unsigned)func_idx, (unsigned)i, (unsigned)sr,
-                       (unsigned)reg_spills[sr]);
+                       (unsigned)spill_stage[sr]);
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x5500u | (i & 0xFFu));
                 valid = false;
                 break;
             }
         }
+        if (valid)
+            xtensa_ssa_store_compact_row(map, insn_map, spill_row,
+                                         lo_stage, hi_stage, spill_stage,
+                                         register_count);
     }
 
     if (!valid) {
@@ -9283,7 +9348,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_frame_size = (uint16_t)((frame_bytes + 15u) & ~15u);
     map->ssa_insn_count = (uint16_t)instruction_count;
     map->ssa_register_count = register_count;
-    map->ssa_spill_stride = (uint8_t)(register_count != 0u ? register_count : 1u);
+    map->ssa_spill_stride = (uint8_t)(map->ssa_spill_cols != 0u ?
+                                      map->ssa_spill_cols : 1u);
     return true;
 }
 
@@ -12782,17 +12848,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_insn_row(xtensa_nospill_map, si);
                 memcpy(xtensa_nospill_map->phys_lo, ssa_map,
                        xtensa_nospill_map->ssa_register_count);
-                memcpy(xtensa_nospill_map->phys_hi,
-                       ssa_map + xtensa_nospill_map->ssa_register_count,
-                       xtensa_nospill_map->ssa_register_count);
+                for (uint8_t hr = 0;
+                     hr < xtensa_nospill_map->ssa_register_count; ++hr)
+                    xtensa_nospill_map->phys_hi[hr] =
+                        xtensa_ssa_row_hi(xtensa_nospill_map, ssa_map, hr);
                 xtensa_nospill_map->ssa_current_index = si;
                 xtensa_nospill_map->ssa_current_valid = 1u;
                 xtensa_nospill_map->ssa_current_spill = 0u;
                 const uint16_t *spill_slots =
                     xtensa_ssa_insn_spill_row(xtensa_nospill_map, si);
                 for (uint8_t sr = 0;
-                     sr < xtensa_nospill_map->ssa_spill_stride; ++sr) {
-                    if (spill_slots[sr] != ESPB_XTENSA_SSA_NO_SPILL) {
+                     sr < xtensa_nospill_map->ssa_register_count; ++sr) {
+                    if (xtensa_ssa_spill_get(xtensa_nospill_map,
+                            spill_slots, sr) != ESPB_XTENSA_SSA_NO_SPILL) {
                         xtensa_nospill_map->ssa_current_spill = 1u;
                         break;
                     }
@@ -13240,9 +13308,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (!nb_exact && nb_post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
                     nb_post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    nb_post_slot = nb_post_slots[r];
+                    nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_post_slots, r);
                     if (nb_post_slot == ESPB_XTENSA_SSA_NO_SPILL)
-                        nb_post_slot = nb_cur_slots[r];
+                        nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_cur_slots, r);
                 }
                 bool nb_has_post;
                 if (nb_post_slot != ESPB_XTENSA_SSA_NO_SPILL)
@@ -14284,7 +14352,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint16_t spill_slot =
                             (xtensa_nospill_map->ssa_insn_spill_slots &&
                              index < xtensa_nospill_map->ssa_insn_count)
-                                ? xtensa_ssa_insn_spill_row(xtensa_nospill_map, index)[rd]
+                                ? xtensa_ssa_spill_get(xtensa_nospill_map,
+                                      xtensa_ssa_insn_spill_row(
+                                          xtensa_nospill_map, index), rd)
                                 : ESPB_XTENSA_SSA_NO_SPILL;
                         ESP_LOGE(TAG, "[SSA-MOV-REJECT] func=%u bc=%u insn=%u rd=%u rs=%u width64=%u widths=%u/%u regs=%u/%u map=%u/%u <- %u/%u spill=%u current_spill=%u",
                                  (unsigned)func_idx, (unsigned)last_off,
@@ -23687,10 +23757,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                      (unsigned)r,
                                      (unsigned)cur_row[r],
                                      (unsigned)xtensa_ssa_row_hi(xtensa_nospill_map, cur_row, r),
-                                     (unsigned)xtensa_ssa_insn_spill_row(xtensa_nospill_map, barrier_index)[r],
+                                     (unsigned)xtensa_ssa_spill_get(xtensa_nospill_map,
+                                         xtensa_ssa_insn_spill_row(
+                                             xtensa_nospill_map, barrier_index), r),
                                      (unsigned)next_row[r],
                                      (unsigned)xtensa_ssa_row_hi(xtensa_nospill_map, next_row, r),
-                                     (unsigned)xtensa_ssa_insn_spill_row(xtensa_nospill_map, reload_index)[r]);
+                                     (unsigned)xtensa_ssa_spill_get(xtensa_nospill_map,
+                                         xtensa_ssa_insn_spill_row(
+                                             xtensa_nospill_map, reload_index), r));
                         }
                     }
                     if (xtensa_ssa_native_bridge) {
