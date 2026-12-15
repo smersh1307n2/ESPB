@@ -1096,6 +1096,19 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                      callee_code[2], callee_code[3], (void *)helper_sp_before);
         }
         Value *previous_active_vregs = espb_jit_set_active_vregs(callee_regs);
+        {
+            /* Temporary crash diagnostics: identify the callee whose code
+               faults at runtime; remove once the ssa_native call-path bug
+               is fixed. */
+            static __thread uint32_t debug_call_enter_logs = 0;
+            if (debug_call_enter_logs < 4096u) {
+                ++debug_call_enter_logs;
+                printf("[XTENSA-CALL-ENTER] local=%u callee=%p size=%u argc=%u\n",
+                       (unsigned)local_func_idx, (void *)jit_func,
+                       (unsigned)callee_body->jit_code_size,
+                       (unsigned)num_args);
+            }
+        }
         jit_func(instance, callee_regs);
         (void)espb_jit_set_active_vregs(previous_active_vregs);
         uint32_t helper_sp_after = 0u;
@@ -24314,6 +24327,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
                                  litpool);
+
+    /* Temporary crash diagnostics: map faulting PCs back to functions;
+       remove together with the call-enter trace. */
+    printf("[XTENSA-JIT-MAP] func=%u base=%p size=%u\n",
+           (unsigned)func_idx, (void*)buffer, (unsigned)used_size);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
