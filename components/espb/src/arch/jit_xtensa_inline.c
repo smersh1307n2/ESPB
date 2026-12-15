@@ -23628,7 +23628,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            (unsigned)dres[0], (unsigned)dres[1],
                            (unsigned)xtensa_nospill_map->ssa_insn_write_lo[di],
                            (unsigned)xtensa_nospill_map->ssa_insn_write_hi[di],
-                           (unsigned)ctx->offset);
+                           (unsigned)ctx.offset);
                 }
 
                 // Use store-helper: helper(v_regs, rd, rs1, rs2)
@@ -23706,7 +23706,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            (unsigned)dres[0], (unsigned)dres[1],
                            (unsigned)xtensa_nospill_map->ssa_insn_write_lo[di],
                            (unsigned)xtensa_nospill_map->ssa_insn_write_hi[di],
-                           (unsigned)ctx->offset);
+                           (unsigned)ctx.offset);
                 }
 
                 // Use store-helper which logs input/output
