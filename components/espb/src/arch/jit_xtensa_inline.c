@@ -7741,8 +7741,24 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
     map->ssa_hi_cols = hi_cols;
     map->ssa_spill_cols = spill_cols;
+    /*
+     * Operand staging is sized to the widest decoded instruction of this
+     * function instead of the fixed 8-slot worst case: two bytes (lo+hi)
+     * per operand slot, plus the fixed two-slot result area. Most Xtensa
+     * instructions read at most three operands, so this removes ~10 bytes
+     * from every map row and lets the largest smoke functions fit the
+     * fragmented QEMU heap.
+     */
+    uint8_t operand_slots = 0u;
+    for (uint16_t i = 0; i < instruction_count; ++i) {
+        const uint8_t oc = legacy->insns[i].decoded.operand_count;
+        if (oc > operand_slots) operand_slots = oc;
+    }
+    if (operand_slots > ESPB_JIT_IR_MAX_OPERANDS)
+        operand_slots = ESPB_JIT_IR_MAX_OPERANDS;
     const uint16_t map_stride =
-        (uint16_t)((size_t)register_count + (size_t)hi_cols + 20u);
+        (uint16_t)((size_t)register_count + (size_t)hi_cols +
+                   (size_t)operand_slots * 2u + 4u);
     const size_t maps_bytes =
         (size_t)instruction_count * map_stride;
     const size_t spill_stride =
@@ -7755,7 +7771,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->ssa_insn_operand_offset =
         (uint16_t)((size_t)register_count + (size_t)hi_cols);
     map->ssa_insn_result_offset =
-        (uint16_t)((size_t)register_count + (size_t)hi_cols + 16u);
+        (uint16_t)((size_t)map->ssa_insn_operand_offset +
+                   (size_t)operand_slots * 2u);
     if (spill_count >= 256u) {
         printf("[XTENSA-SSA-SPILL-BAND-REJECT] func=%u spill_count=%u\n",
                (unsigned)func_idx, (unsigned)spill_count);
@@ -8040,7 +8057,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         uint8_t *lo_map = lo_stage;
         uint8_t *hi_map = hi_stage;
         uint8_t *operand_map = insn_map + map->ssa_insn_operand_offset;
-        uint8_t *result_map = operand_map + 16u;
+        uint8_t *result_map = insn_map + map->ssa_insn_result_offset;
         uint16_t *reg_spills = spill_stage;
         map->ssa_insn_read_lo[i] = legacy->insns[i].read_lo;
         map->ssa_insn_read_hi[i] = legacy->insns[i].read_hi;
