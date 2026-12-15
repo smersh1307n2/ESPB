@@ -11479,8 +11479,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x6C: /* MIN.F64 */
             case 0x6D: /* MAX.F64 */
                 xtensa_ssa_d64_diag_armed = true;
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
+                if (out->call_count >= 32) XNS_RETURN_FALSE();                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
                 in->decoded.result_reg[0] = rd;
@@ -11552,6 +11551,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x74: /* STORE.I32 */
             case 0x76: /* STORE.I64 */
             case 0x79: /* STORE.F64 */
+                xtensa_ssa_d64_diag_armed = true;
+                /* fallthrough */
             case 0x7A: { /* STORE.PTR */
                 if ((size_t)(end - pc) < 4 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
@@ -22671,6 +22672,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_addi_large(&ctx, 13, 32);
                     emit_mov_n(&ctx, 14, 1);
                     emit_addi_large(&ctx, 14, 36);
+                    if (xtensa_ssa_d64_diag_armed &&
+                        xtensa_ssa_d64_entry_dumps < 12u) {
+                        emit_mov_n(&ctx, 10, 6);
+                        emit_mov_n(&ctx, 11, 1);
+                        emit_load_u32_to_a8(&ctx, litpool,
+                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
+                        emit_callx8_a8(&ctx);
+                        emit_l32i(&ctx, 6, 1, 36);
+                        emit_l32i(&ctx, 11, 1, 36);
+                    }
                     emit_call_helper(&ctx, litpool, (void*)&jit_call_espb_function_xtensa);
                     /*
                      * Restore both generated-code aliases of Value[] from the
