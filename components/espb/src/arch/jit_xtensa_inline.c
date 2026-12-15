@@ -6602,19 +6602,31 @@ static void xtensa_ssa_publish_call_result_spill(
  * maps consumed directly by the native emitter; unsupported shapes return
  * to the generic Value[] compatibility JIT. Scratch is heap-backed and freed
  * after each function's compilation.
+ *
+ * The scratch is split by lifetime so the map allocation sees a smaller
+ * heap: the build-phase arrays (CFG construction, dominance, PHI placement,
+ * SSA renaming) live in a separate block freed as soon as the IR is built,
+ * and the value-bound allocator arrays are sized to the actual value count
+ * instead of the 512-entry worst case.
  */
 typedef struct {
-    EspbJitIRBuildWorkspace ws;
-    EspbJitIRBlock blocks[64];
     uint8_t reachable_insns[64], leaders[64], phi_queued[64], processed[64];
-    uint16_t queue[512], insn_to_block[512], rpo_index[64], idom[64];
+    uint16_t queue[512];
     uint64_t def_mask[64], phi_mask[64];
-    uint16_t phi_worklist[64];
-    uint16_t phi_regs[512], current[64];
-    uint16_t *out_values;
+    uint16_t phi_worklist[64], current[64];
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[512], frontier_marks[64];
     uint64_t use_masks[64], live_in_masks[64];
+} XtensaSsaBuildScratch;
+
+typedef struct {
+    EspbJitIRBuildWorkspace ws;
+    EspbJitIRBlock blocks[64];
+    uint16_t rpo_index[64], idom[64];
+    uint16_t phi_regs[512];
+    uint16_t *out_values;
+    /* Instruction-bound arrays live in the heap tail behind this struct. */
+    uint16_t *insn_to_block;
     /*
      * IR instruction/semantics arrays live in the heap tail behind this
      * struct: with wide ESPB_JIT_IR_MAX_OPERANDS the fixed 512-entry arrays
@@ -6623,15 +6635,17 @@ typedef struct {
     EspbJitIRInsn *ir_insns;
     EspbJitIRInsnSemantics *semantics;
     EspbJitIRPhi phis[512];
-    EspbJitIRPhiInput phi_inputs[1024];
+    EspbJitIRPhiInput phi_inputs[512];
     EspbJitIRValue values[512];
     uint8_t register_types[64], register_widths[64];
     uint32_t block_positions[64];
-    EspbJitIRLiveInterval intervals[512];
-    uint16_t order[512], active[512], spill_slots[512];
-    uint8_t physical_map[512], physical_hi[512];
-    uint8_t crosses_call[512], crosses_branch[512], value_reg[512];
-    uint16_t value_family[512];
+    /* Value-bound allocator arrays point into a post-build heap block. */
+    EspbJitIRLiveInterval *intervals;
+    uint16_t *order, *active, *spill_slots;
+    uint8_t *physical_map, *physical_hi;
+    uint8_t *value_reg;
+    uint16_t *value_family;
+    uint8_t *crosses_call, *crosses_branch;
     /* Keep this bounded scratch layout covered by the dual-target CI build. */
 } XtensaSsaAnalysisScratch;
 _Static_assert(sizeof(XtensaSsaAnalysisScratch) <= 48u * 1024u,
@@ -6773,7 +6787,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t position_count = 0u;
     if (!espb_jit_ir_build_rpo_subslot_intervals(
             ir, scratch->rpo_index, 64u, scratch->block_positions, 64u,
-            scratch->intervals, 512u, &position_count)) {
+            scratch->intervals, ir->value_count, &position_count)) {
         if (out_failure_detail) *out_failure_detail = 0x2000u;
         return false;
     }
@@ -7014,9 +7028,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 scratch->intervals, ir->value_count,
                 scratch->crosses_call, scratch->crosses_branch,
                 pool, pool_count, call_preserved, branch_scratch,
-                scratch->order, 512u, scratch->active, 512u,
-                scratch->physical_map, scratch->physical_hi, 512u,
-                scratch->spill_slots, 512u, &spill_count, &used_preserved)) {
+                scratch->order, ir->value_count, scratch->active, ir->value_count,
+                scratch->physical_map, scratch->physical_hi, ir->value_count,
+                scratch->spill_slots, ir->value_count, &spill_count, &used_preserved)) {
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
         }
@@ -7294,7 +7308,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             group_intervals, group_crosses_call, group_crosses_branch, group_count,
             group_conflicts, (uint16_t)conflict_stride,
             pool, pool_count, call_preserved, branch_scratch,
-            scratch->order, 512u,
+            scratch->order, ir->value_count,
             group_physical_lo, group_physical_hi, group_count,
             group_spill_slots, group_count, &group_spill_count,
             &used_preserved, &group_alloc_reason);
@@ -9414,27 +9428,42 @@ static bool xtensa_try_ssa_allocate_map(
      * smoke functions even though the total fit.
      */
     const size_t scratch_bytes =
-        sizeof(XtensaSsaAnalysisScratch) + out_value_count * sizeof(uint16_t);
+        sizeof(XtensaSsaAnalysisScratch) + out_value_count * sizeof(uint16_t) +
+        (size_t)instruction_count * 2u * sizeof(uint16_t);
     const size_t ir_bytes =
         ir_insn_capacity * (sizeof(EspbJitIRInsn) +
                             sizeof(EspbJitIRInsnSemantics));
     XtensaSsaAnalysisScratch *scratch =
         (XtensaSsaAnalysisScratch *)heap_caps_calloc(
             1u, scratch_bytes, MALLOC_CAP_8BIT);
+    /*
+     * Build-phase arrays (CFG, dominance, PHI placement, renaming) live in
+     * their own block so it can be freed the moment the IR is built; the
+     * map allocation below then runs against the smaller resident set.
+     */
+    XtensaSsaBuildScratch *build =
+        (XtensaSsaBuildScratch *)heap_caps_calloc(
+            1u, sizeof(XtensaSsaBuildScratch), MALLOC_CAP_8BIT);
+    uint8_t *alloc_state = NULL;
     uint8_t *ir_mem = scratch ?
         (uint8_t *)heap_caps_calloc(1u, ir_bytes, MALLOC_CAP_8BIT) : NULL;
-    if (!scratch || !ir_mem) {
-        printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u+%u out_values=%u ir_insns=%u free=%u largest=%u\n",
+    if (!scratch || !build || !ir_mem) {
+        printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u+%u+%u out_values=%u ir_insns=%u free=%u largest=%u\n",
                (unsigned)func_idx,
-               (unsigned)scratch_bytes, (unsigned)ir_bytes,
+               (unsigned)scratch_bytes, (unsigned)sizeof(XtensaSsaBuildScratch),
+               (unsigned)ir_bytes,
                (unsigned)out_value_count, (unsigned)ir_insn_capacity,
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         heap_caps_free(ir_mem);
+        heap_caps_free(build);
         heap_caps_free(scratch);
         return false;
     }
-    scratch->out_values = (uint16_t *)((uint8_t *)scratch + sizeof(*scratch));
+    uint8_t *scratch_tail = (uint8_t *)scratch + sizeof(*scratch);
+    scratch->out_values = (uint16_t *)scratch_tail;
+    scratch->insn_to_block = (uint16_t *)(scratch_tail +
+        out_value_count * sizeof(uint16_t));
     scratch->ir_insns = (EspbJitIRInsn *)ir_mem;
     scratch->semantics = (EspbJitIRInsnSemantics *)(ir_mem +
         ir_insn_capacity * sizeof(EspbJitIRInsn));
@@ -9483,19 +9512,19 @@ static bool xtensa_try_ssa_allocate_map(
         .frontier_edge_capacity = 512u,
         .frontier_cursor_capacity = 64u,
         .frontier_mark_capacity = 64u,
-        .reachable_insns = scratch->reachable_insns,
-        .leaders = scratch->leaders, .phi_queued = scratch->phi_queued,
-        .processed = scratch->processed, .queue = scratch->queue,
+        .reachable_insns = build->reachable_insns,
+        .leaders = build->leaders, .phi_queued = build->phi_queued,
+        .processed = build->processed, .queue = build->queue,
         .insn_to_block = scratch->insn_to_block,
         .rpo_index = scratch->rpo_index, .idom = scratch->idom,
-        .def_mask = scratch->def_mask, .phi_mask = scratch->phi_mask,
-        .phi_worklist = scratch->phi_worklist, .phi_regs = scratch->phi_regs,
-        .current = scratch->current, .out_values = scratch->out_values,
-        .frontier_offsets = scratch->frontier_offsets,
-        .frontier_cursor = scratch->frontier_cursor,
-        .frontier_blocks = scratch->frontier_blocks,
-        .frontier_marks = scratch->frontier_marks,
-        .use_masks = scratch->use_masks, .live_in_masks = scratch->live_in_masks,
+        .def_mask = build->def_mask, .phi_mask = build->phi_mask,
+        .phi_worklist = build->phi_worklist, .phi_regs = scratch->phi_regs,
+        .current = build->current, .out_values = scratch->out_values,
+        .frontier_offsets = build->frontier_offsets,
+        .frontier_cursor = build->frontier_cursor,
+        .frontier_blocks = build->frontier_blocks,
+        .frontier_marks = build->frontier_marks,
+        .use_masks = build->use_masks, .live_in_masks = build->live_in_masks,
         .insns = scratch->ir_insns, .semantics = scratch->semantics,
         .phis = scratch->phis, .phi_capacity = 512u,
         .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 512u,
@@ -9563,6 +9592,14 @@ static bool xtensa_try_ssa_allocate_map(
         legacy_map->ssa_block_count = block_count;
         legacy_map->ssa_phi_count = ir.phi_count;
     }
+    /*
+     * The IR build is the only user of the build-phase arrays; free the
+     * block before allocation starts so the map allocation runs against
+     * the smaller resident set. The ws failure fields live in the scratch
+     * itself and stay readable for the diagnostics below.
+     */
+    heap_caps_free(build);
+    build = NULL;
     if (!ready && scratch->ws.failure_stage == 2u &&
         (scratch->ws.failure_detail & 0xF000u) == 0x1000u) {
         const uint16_t bad_insn =
@@ -9625,7 +9662,48 @@ static bool xtensa_try_ssa_allocate_map(
                      reason_name);
         }
     }
-    memset(scratch->value_reg, 0xFF, sizeof(scratch->value_reg));
+    /*
+     * Value-bound allocator arrays are sized to the actual value count:
+     * reserving 512 entries of interval/order/spill/physical records cost
+     * up to 11 KiB of transient peak on functions with far fewer values.
+     * crosses_call/crosses_branch are value-indexed observations, so they
+     * live here too instead of in the instruction-bound tail.
+     */
+    const uint16_t value_cap = value_count != 0u ? value_count : 1u;
+    alloc_state = (uint8_t *)heap_caps_calloc(1u,
+        (size_t)value_cap * 25u, MALLOC_CAP_8BIT);
+    if (!alloc_state) {
+        printf("[XTENSA-SSA-ALLOC-STATE-REJECT] func=%u values=%u free=%u largest=%u\n",
+               (unsigned)func_idx, (unsigned)value_cap,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        heap_caps_free(ir_mem);
+        heap_caps_free(scratch);
+        return false;
+    }
+    {
+        uint8_t *cursor = alloc_state;
+        scratch->intervals = (EspbJitIRLiveInterval *)cursor;
+        cursor += (size_t)value_cap * sizeof(EspbJitIRLiveInterval);
+        scratch->order = (uint16_t *)cursor;
+        cursor += (size_t)value_cap * sizeof(uint16_t);
+        scratch->active = (uint16_t *)cursor;
+        cursor += (size_t)value_cap * sizeof(uint16_t);
+        scratch->spill_slots = (uint16_t *)cursor;
+        cursor += (size_t)value_cap * sizeof(uint16_t);
+        scratch->physical_map = cursor;
+        cursor += value_cap;
+        scratch->physical_hi = cursor;
+        cursor += value_cap;
+        scratch->value_reg = cursor;
+        cursor += value_cap;
+        scratch->value_family = (uint16_t *)cursor;
+        cursor += (size_t)value_cap * sizeof(uint16_t);
+        scratch->crosses_call = cursor;
+        cursor += value_cap;
+        scratch->crosses_branch = cursor;
+    }
+    memset(scratch->value_reg, 0xFF, value_cap);
     uint16_t arg_value = 0u;
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
@@ -9665,7 +9743,7 @@ static bool xtensa_try_ssa_allocate_map(
                            (unsigned)func_idx, (unsigned)i, (unsigned)d,
                            (unsigned)value, (unsigned)reg,
                            (unsigned)value_count, (unsigned)register_count,
-                           (unsigned)(value < 512u ?
+                           (unsigned)(value < value_count ?
                                scratch->value_reg[value] : 0xFFFFu));
                     ready = false;
                     break;
@@ -9685,7 +9763,7 @@ static bool xtensa_try_ssa_allocate_map(
                        (unsigned)func_idx, (unsigned)p, (unsigned)value,
                        (unsigned)reg, (unsigned)value_count,
                        (unsigned)register_count,
-                       (unsigned)(value < 512u ?
+                       (unsigned)(value < value_count ?
                            scratch->value_reg[value] : 0xFFFFu));
                 ready = false;
                 break;
@@ -9768,6 +9846,7 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)legacy_map->barrier_count,
                      (unsigned)legacy_map->ssa_spill_count,
                      (unsigned)legacy_map->phys_count);
+            heap_caps_free(alloc_state);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
             return true;
@@ -9838,6 +9917,7 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
+    heap_caps_free(alloc_state);
     heap_caps_free(ir_mem);
     heap_caps_free(scratch);
     return false;
