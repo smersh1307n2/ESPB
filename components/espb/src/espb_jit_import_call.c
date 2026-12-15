@@ -59,7 +59,8 @@ void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp,
         printf(" %u=0x%08x", (unsigned)offs[i], (unsigned)word);
     }
     const void *ra = __builtin_return_address(0);
-    const uint32_t rapc = (uint32_t)(uintptr_t)ra & 0x3FFFFFFFu;
+    const uint32_t rapc =
+        ((uint32_t)(uintptr_t)ra & 0x3FFFFFFFu) | 0x40000000u;
     printf(" ra=%08x", (unsigned)rapc);
     if (tag == 1u || tag == 2u) {
         for (int i = 0; i < 10; ++i) {
