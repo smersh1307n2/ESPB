@@ -4362,6 +4362,16 @@ static bool xtensa_ssa_emit_operand_to_reg(
                  (unsigned)phys_lo, (unsigned)phys_hi,
                  (unsigned)dst_lo, (unsigned)dst_hi);
     }
+    if (xtensa_ssa_d64_diag_armed &&
+        xtensa_ssa_d64_stage_logs < 300u) {
+        ++xtensa_ssa_d64_stage_logs;
+        printf("[SSA-D64-MAT] i=%u oi=%u reg=%u w=%u slot=%u phys=%u/%u\n",
+               (unsigned)index, (unsigned)operand,
+               (unsigned)map->ssa_insn_operand_regs[index][operand],
+               (unsigned)width,
+               spill == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)spill,
+               (unsigned)phys_lo, (unsigned)phys_hi);
+    }
 
     if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + spill * 8u);
