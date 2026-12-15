@@ -14764,54 +14764,89 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint16_t mv_doff =
                             (uint16_t)(64u + (uint32_t)mv_rslot * 8u);
                         bool mv_ok = true;
+                        const bool mv_dst_slot =
+                            mv_rslot != ESPB_XTENSA_SSA_NO_SPILL;
+                        /* Low half. */
                         if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL &&
-                            mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                            mv_dst_slot) {
                             emit_l32i(&ctx, 8u, 1u, mv_soff);
                             emit_s32i(&ctx, 8u, 1u, mv_doff);
-                            if (mv_copy_hi) {
-                                if (mv_source_hi) {
-                                    emit_l32i(&ctx, 8u, 1u,
-                                              (uint16_t)(mv_soff + 4u));
-                                    emit_s32i(&ctx, 8u, 1u,
-                                              (uint16_t)(mv_doff + 4u));
-                                } else {
-                                    emit_movi_n(&ctx, 8u, 0);
-                                    emit_s32i(&ctx, 8u, 1u,
-                                              (uint16_t)(mv_doff + 4u));
-                                }
-                            }
                         } else if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL) {
-                            if (mv_pd_lo >= 16u ||
-                                (mv_copy_hi && mv_pd_hi >= 16u)) {
+                            if (mv_pd_lo >= 16u) {
                                 mv_ok = false;
                             } else {
                                 emit_l32i(&ctx, mv_pd_lo, 1u, mv_soff);
-                                if (mv_copy_hi) {
-                                    if (mv_source_hi) {
-                                        emit_l32i(&ctx, mv_pd_hi, 1u,
-                                                  (uint16_t)(mv_soff + 4u));
-                                    } else {
-                                        emit_movi_n(&ctx, mv_pd_hi, 0);
-                                    }
-                                }
                             }
                         } else {
-                            if (mv_ps_lo >= 16u ||
-                                (mv_copy_hi && mv_source_hi &&
-                                 mv_ps_hi >= 16u)) {
+                            if (mv_ps_lo >= 16u) {
                                 mv_ok = false;
                             } else {
                                 emit_s32i(&ctx, mv_ps_lo, 1u, mv_doff);
-                                if (mv_copy_hi) {
-                                    if (mv_source_hi) {
-                                        emit_s32i(&ctx, mv_ps_hi, 1u,
-                                                  (uint16_t)(mv_doff + 4u));
-                                    } else {
-                                        emit_movi_n(&ctx, 8u, 0);
-                                        emit_s32i(&ctx, 8u, 1u,
-                                                  (uint16_t)(mv_doff + 4u));
-                                    }
+                            }
+                        }
+                        /*
+                         * High half: legacy MOV copies the full 8-byte Value,
+                         * so the source's high word (numeric half or type
+                         * tag) must reach the destination's high home as
+                         * well. Import varargs and helper barriers read
+                         * Value[] without reload-mask gating.
+                         */
+                        if (mv_ok && mv_copy_hi && !mv_source_hi) {
+                            if (mv_dst_slot) {
+                                emit_movi_n(&ctx, 8u, 0);
+                                emit_s32i(&ctx, 8u, 1u,
+                                          (uint16_t)(mv_doff + 4u));
+                            } else if (mv_pd_hi < 16u) {
+                                emit_movi_n(&ctx, mv_pd_hi, 0);
+                            } else {
+                                mv_ok = false;
+                            }
+                        } else if (mv_ok) {
+                            const bool mv_src_hi_phys =
+                                mv_oslot == ESPB_XTENSA_SSA_NO_SPILL &&
+                                mv_source_hi && mv_ps_hi < 16u;
+                            const bool mv_src_hi_slot =
+                                mv_oslot != ESPB_XTENSA_SSA_NO_SPILL;
+                            if (mv_dst_slot) {
+                                if (mv_src_hi_slot) {
+                                    emit_l32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_soff + 4u));
+                                } else if (mv_src_hi_phys) {
+                                    if (mv_ps_hi != 8u)
+                                        emit_mov_n(&ctx, 8u, mv_ps_hi);
+                                } else {
+                                    emit_l32i(&ctx, 8u, 6u,
+                                              (uint16_t)(rs * 8u + 4u));
                                 }
+                                emit_s32i(&ctx, 8u, 1u,
+                                          (uint16_t)(mv_doff + 4u));
+                            } else if (mv_copy_hi) {
+                                if (mv_pd_hi >= 16u) {
+                                    mv_ok = false;
+                                } else if (mv_src_hi_slot) {
+                                    emit_l32i(&ctx, mv_pd_hi, 1u,
+                                              (uint16_t)(mv_soff + 4u));
+                                } else if (mv_src_hi_phys) {
+                                    if (mv_ps_hi != mv_pd_hi)
+                                        emit_mov_n(&ctx, mv_pd_hi, mv_ps_hi);
+                                } else {
+                                    emit_movi_n(&ctx, mv_pd_hi, 0);
+                                }
+                            } else {
+                                /* 32-bit destination: the tag goes to
+                                 * Value[rd].hi only. */
+                                if (mv_src_hi_slot) {
+                                    emit_l32i(&ctx, 8u, 1u,
+                                              (uint16_t)(mv_soff + 4u));
+                                } else if (mv_src_hi_phys) {
+                                    if (mv_ps_hi != 8u)
+                                        emit_mov_n(&ctx, 8u, mv_ps_hi);
+                                } else {
+                                    emit_l32i(&ctx, 8u, 6u,
+                                              (uint16_t)(rs * 8u + 4u));
+                                }
+                                emit_s32i(&ctx, 8u, 6u,
+                                          (uint16_t)(rd * 8u + 4u));
                             }
                         }
                         if (!mv_ok) {
@@ -14825,24 +14860,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             ctx.error = true;
                             break;
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
-                            if (mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
-                                emit_l32i(&ctx, 8u, 1u, mv_doff);
-                                emit_s32i(&ctx, 8u, 6u,
-                                          (uint16_t)(rd * 8u));
-                                if (mv_copy_hi) {
-                                    emit_l32i(&ctx, 8u, 1u,
-                                              (uint16_t)(mv_doff + 4u));
-                                    emit_s32i(&ctx, 8u, 6u,
-                                              (uint16_t)(rd * 8u + 4u));
-                                }
-                            } else {
-                                emit_s32i(&ctx, mv_pd_lo, 6u,
-                                          (uint16_t)(rd * 8u));
-                                if (mv_copy_hi) {
-                                    emit_s32i(&ctx, mv_pd_hi, 6u,
-                                              (uint16_t)(rd * 8u + 4u));
-                                }
+                        /* Value[rd] lo always; hi when it lives in pd_hi. */
+                        if (mv_dst_slot) {
+                            emit_l32i(&ctx, 8u, 1u, mv_doff);
+                            emit_s32i(&ctx, 8u, 6u, (uint16_t)(rd * 8u));
+                        } else {
+                            emit_s32i(&ctx, mv_pd_lo, 6u,
+                                      (uint16_t)(rd * 8u));
+                            if (mv_copy_hi) {
+                                emit_s32i(&ctx, mv_pd_hi, 6u,
+                                          (uint16_t)(rd * 8u + 4u));
                             }
                         }
                         break;
