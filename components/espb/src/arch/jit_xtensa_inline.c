@@ -6449,10 +6449,10 @@ static void xtensa_ssa_barrier_move_direct(
         if (exact_result) continue;
         const bool wide = (i64_mask & bit) != 0u;
         const uint8_t pre_lo = pre_map[r];
-        const uint8_t pre_hi = pre_map[64u + r];
+        const uint8_t pre_hi = xtensa_ssa_row_hi(map, pre_map, r);
         if (pre_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
         uint8_t post_lo = post_map[r];
-        uint8_t post_hi = post_map[64u + r];
+        uint8_t post_hi = xtensa_ssa_row_hi(map, post_map, r);
         uint16_t post_slot = ESPB_XTENSA_SSA_NO_SPILL;
         bool exact_next_operand = false;
         for (uint8_t oi = 0;
@@ -7763,12 +7763,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 &map_rows, &spill_rows,
                 &map_chunks, &spill_chunks,
                 &map_chunk_count, &spill_chunk_count)) {
-            printf("[XTENSA-SSA-HEAP-REJECT] func=%u insns=%u regs=%u hicols=%u spcols=%u maps=%u spills=%u largest_free=%u\n",
+            printf("[XTENSA-SSA-HEAP-REJECT] func=%u insns=%u regs=%u hicols=%u spcols=%u maps=%u spills=%u largest_free=%u total_free=%u\n",
                    (unsigned)func_idx, (unsigned)instruction_count,
                    (unsigned)register_count, (unsigned)hi_cols,
                    (unsigned)spill_cols,
                    (unsigned)maps_bytes, (unsigned)spills_bytes,
-                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
             if (out_failure_detail) *out_failure_detail = 0x4200u;
             return false;
         }
