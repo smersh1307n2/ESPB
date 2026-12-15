@@ -23325,12 +23325,22 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             if (i228 < xtensa_nospill_map->ssa_insn_count) {
                                 const uint16_t off228 =
                                     xtensa_nospill_map->ssa_insn_offsets[i228];
-                                printf("[SSA-VAR9-INSN228] bc=%u op=%02x res=%u w0=%u rslot0=%u phys0=%u/%u row0slot=%u bridge=%u save=0x%llx rl=0x%llx\n",
+                                printf("[SSA-VAR9-INSN228] bc=%u op=%02x b1=%02x b2=%02x b3=%02x res=%u rr0=%u w0=%u rslot0=%u phys0=%u/%u row0slot=%u bridge=%u save=0x%llx rl=0x%llx\n",
                                        (unsigned)off228,
                                        (unsigned)(off228 < body->code_size ?
                                            body->code[off228] : 0u),
+                                       (unsigned)(off228 + 1u < body->code_size ?
+                                           body->code[off228 + 1u] : 0u),
+                                       (unsigned)(off228 + 2u < body->code_size ?
+                                           body->code[off228 + 2u] : 0u),
+                                       (unsigned)(off228 + 3u < body->code_size ?
+                                           body->code[off228 + 3u] : 0u),
                                        (unsigned)xtensa_nospill_map->
                                            ssa_insn_result_count[i228],
+                                       (unsigned)xtensa_nospill_map->
+                                           ssa_insn_result_regs[i228][0],
+                                       (unsigned)xtensa_nospill_map->
+                                           ssa_insn_result_widths[i228][0],
                                        (unsigned)xtensa_nospill_map->
                                            ssa_insn_result_widths[i228][0],
                                        (unsigned)xtensa_nospill_map->
