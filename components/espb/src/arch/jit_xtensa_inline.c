@@ -12568,6 +12568,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                          XtensaNoSpillMap* out)
 {
     if (!out) return false;
+    xtensa_ssa_d64_diag_armed = false;
     out->decode_temp_overflow = 0u;
     if (xtensa_try_build_nospill_map_windowed(instance, body, out, false))
         return true;
@@ -22657,16 +22658,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     emit_l32i(&ctx, 6, 1, 36);
                     }
                 } else {
-                    if (xtensa_ssa_d64_diag_armed &&
-                        xtensa_ssa_d64_entry_dumps < 40u) {
-                        emit_mov_n(&ctx, 10, 6);
-                        emit_mov_n(&ctx, 11, 1);
-                        emit_load_u32_to_a8(&ctx, litpool,
-                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
-                        emit_callx8_a8(&ctx);
-                        emit_l32i(&ctx, 6, 1, 36);
-                        emit_l32i(&ctx, 11, 1, 36);
-                    }
                     emit_l32i(&ctx, 10, 1, 32);
                     emit_load_u32_to_a8(&ctx, litpool, local_func_idx);
                     emit_mov_n(&ctx, 11, 8);
