@@ -5615,6 +5615,29 @@ static size_t xtensa_ssa_var9_pub_len = 0u;
 /* TEMP D64 DIAGNOSIS: armed for functions with F64 store-helper opcodes. */
 static bool xtensa_ssa_d64_diag_armed = false;
 static uint32_t xtensa_ssa_d64_stage_logs = 0u;
+static uint32_t xtensa_ssa_d64_entry_dumps = 0u;
+
+__attribute__((noinline))
+static void xtensa_ssa_d64_entry_dump(uint64_t* v_regs, uint32_t sp)
+{
+    if (xtensa_ssa_d64_entry_dumps >= 2u) return;
+    ++xtensa_ssa_d64_entry_dumps;
+    printf("[SSA-D64-ENTRY] vregs:");
+    for (int r = 0; r < 14; ++r) {
+        double d;
+        memcpy(&d, &v_regs[r], sizeof(d));
+        printf(" %d=0x%08X%08X/%.3f", r,
+               (unsigned)(v_regs[r] >> 32), (unsigned)v_regs[r], d);
+    }
+    printf("\n[SSA-D64-ENTRY] sp=%u slots:", sp);
+    for (int s = 0; s < 6; ++s) {
+        uint32_t lo = 0u, hi = 0u;
+        memcpy(&lo, (const void*)(uintptr_t)(sp + 64u + (unsigned)s * 8u), 4u);
+        memcpy(&hi, (const void*)(uintptr_t)(sp + 64u + (unsigned)s * 8u + 4u), 4u);
+        printf(" s%d=0x%08X%08X", s, hi, lo);
+    }
+    printf("\n");
+}
 
 static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
@@ -13249,6 +13272,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                               (uint16_t)(r * 8u + 4u));
             }
         }
+    }
+    if (xtensa_ssa_d64_diag_armed) {
+        emit_mov_n(&ctx, 10, 6);
+        emit_mov_n(&ctx, 11, 1);
+        emit_load_u32_to_a8(&ctx, litpool,
+                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
+        emit_callx8_a8(&ctx);
     }
     if (xtensa_internal_abi) xtensa_internal_body_offset = (uint32_t)ctx.offset;
 
