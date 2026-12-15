@@ -89,6 +89,15 @@ void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value*
     memset(&v_regs[rd], 0, sizeof(Value));
     SET_TYPE(v_regs[rd], ESPB_TYPE_PTR);
     V_PTR(v_regs[rd]) = (void*)addr;
+    {
+        static uint32_t ldga_diag_count = 0;
+        if (ldga_diag_count < 16u) {
+            ++ldga_diag_count;
+            printf("[XTENSA-LDGA] sym=%u rd=%u addr=%p vr=%p lo=%p\n",
+                   (unsigned)symbol_idx, (unsigned)rd, (void*)addr,
+                   (void*)v_regs, (void*)V_PTR(v_regs[rd]));
+        }
+    }
 }
 
 void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd) {

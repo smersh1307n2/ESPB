@@ -23054,6 +23054,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
 
                 const XtensaNoSpillCallSite* no_spill_call = NULL;
+                bool call_diag_verbose = false;
                 if (xtensa_nospill_fastpath) {
                     for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
                         if (xtensa_nospill_map->calls[ci].offset == (uint16_t)last_off) {
@@ -23066,7 +23067,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
-                    const bool call_diag_verbose =
+                    call_diag_verbose =
                         has_var && num_args == 9u &&
                         xtensa_ssa_import_diag_budget > 0u;
                     if (call_diag_verbose) {
@@ -23176,6 +23177,27 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_ssa_barrier_reload_from_vregs(
                             &ctx, xtensa_nospill_map,
                             boundary_index, reload_index, false);
+                    }
+                }
+                if (call_diag_verbose) {
+                    const uint32_t dump_end = ctx.offset;
+                    const uint32_t dump_len =
+                        dump_end > 320u ? 320u : dump_end;
+                    printf("[SSA-IMPORT-CODE] func=%u bc=%u end=%u len=%u\n",
+                           (unsigned)func_idx, (unsigned)last_off,
+                           (unsigned)dump_end, (unsigned)dump_len);
+                    for (uint32_t db = dump_end - dump_len; db < dump_end;
+                         db += 16u) {
+                        char dl[80];
+                        size_t dn = 0;
+                        dn += (size_t)snprintf(dl + dn, sizeof(dl) - dn,
+                                               "@%u:", (unsigned)db);
+                        for (uint8_t dj = 0; dj < 16u && db + dj < dump_end;
+                             ++dj)
+                            dn += (size_t)snprintf(dl + dn, sizeof(dl) - dn,
+                                                   " %02x",
+                                                   ctx.buffer[db + dj]);
+                        printf("[SSA-IMPORT-CODE] %s\n", dl);
                     }
                 }
                 break;
