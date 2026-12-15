@@ -24599,8 +24599,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                        xtensa_nospill_map->ssa_current_index);
             if (xtensa_ssa_var9_diag_armed &&
                 xtensa_nospill_map->ssa_current_valid &&
-                xtensa_nospill_map->ssa_current_index == 228u)
+                xtensa_nospill_map->ssa_current_index == 228u) {
+                printf("[SSA-VAR9-OUT] idx=%u res=%u rr0=%u rslot0=%u mirror=%u\\n",
+                       (unsigned)xtensa_nospill_map->ssa_current_index,
+                       (unsigned)xtensa_nospill_map->
+                           ssa_insn_result_count[228u],
+                       (unsigned)xtensa_nospill_map->
+                           ssa_insn_result_regs[228u][0],
+                       (unsigned)xtensa_nospill_map->
+                           ssa_insn_result_spills[228u][0],
+                       (unsigned)xtensa_ssa_value_mirror_written);
                 xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 2u);
+            }
         }
 
         if ((xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge) &&
