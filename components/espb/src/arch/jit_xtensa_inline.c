@@ -23312,10 +23312,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                            (unsigned)j2, (unsigned)oi,
                                            (unsigned)xtensa_nospill_map->
                                                ssa_insn_operand_regs[j2][oi],
-                                           (unsigned long long)xtensa_nospill_map->
-                                               ssa_insn_save_mask[j2],
-                                           (unsigned long long)xtensa_nospill_map->
-                                               ssa_insn_reload_mask[j2],
+                                           (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                               xtensa_nospill_map, j2,
+                                               XTENSA_SSA_BARRIER_MASK_SAVE),
+                                           (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                               xtensa_nospill_map, j2,
+                                               XTENSA_SSA_BARRIER_MASK_RELOAD),
                                            (unsigned)xtensa_nospill_map->
                                                ssa_insn_bridge[j2]);
                                 }
