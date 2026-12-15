@@ -9488,8 +9488,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL) continue;
             ++spilled_count;
-            printf("[XTENSA-SSA-SPILL] func=%u v=%u slot=%u reg=%u hi=%u rng=%u-%u w=%u\n",
+            printf("[XTENSA-SSA-SPILL] func=%u v=%u vr=%u slot=%u reg=%u hi=%u rng=%u-%u w=%u\n",
                    (unsigned)func_idx, (unsigned)v,
+                   (unsigned)scratch->value_reg[v],
                    (unsigned)scratch->spill_slots[v],
                    (unsigned)scratch->physical_map[v],
                    (unsigned)scratch->physical_hi[v],
@@ -9548,7 +9549,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (pn != 0u)
                     printf("[XTENSA-SSA-ROW] func=%u i=%u P=%s\n",
                            (unsigned)func_idx, (unsigned)i, pubs);
-                if (masks && (sv || rl || i6 || s6 || r6))
+                if (masks && (sv || rl || i6 || s6 || r6)) {
                     printf("[XTENSA-SSA-BAR] func=%u i=%u ord=%u sv=%x:%x rl=%x:%x i6=%x:%x s6=%x:%x r6=%x:%x\n",
                            (unsigned)func_idx, (unsigned)i, (unsigned)ordinal,
                            (unsigned)(sv >> 32), (unsigned)sv,
@@ -9556,6 +9557,24 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                            (unsigned)(i6 >> 32), (unsigned)i6,
                            (unsigned)(s6 >> 32), (unsigned)s6,
                            (unsigned)(r6 >> 32), (unsigned)r6);
+                    char bs[128];
+                    size_t bn = 0;
+                    for (uint8_t b = 0; b < 64u && bn + 8u < sizeof(bs); ++b) {
+                        const uint64_t bit = UINT64_C(1) << b;
+                        if (!((sv | rl) & bit)) continue;
+                        const uint16_t bslot =
+                            xtensa_ssa_spill_get(map, srow, b);
+                        int written = snprintf(bs + bn, sizeof(bs) - bn,
+                                               "%s%u=%u", bn ? "," : "",
+                                               (unsigned)b,
+                                               (unsigned)bslot);
+                        if (written <= 0) break;
+                        bn += (size_t)written;
+                    }
+                    bs[bn] = '\0';
+                    printf("[XTENSA-SSA-BARSLOT] func=%u i=%u %s\n",
+                           (unsigned)func_idx, (unsigned)i, bs);
+                }
             }
         }
     }
