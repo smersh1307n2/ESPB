@@ -83,6 +83,20 @@ void espb_jit_call_import(EspbInstance *instance,
 #endif
     if (!fptr) return;
 
+    {
+        static uint32_t import_diag_count = 0;
+        if (import_diag_count < 48u) {
+            ++import_diag_count;
+            printf("[XTENSA-IMPORT] idx=%u nargs=%u variadic=%u fixed=%u v0=%p v1=%p v2=%p v3=%p\n",
+                   (unsigned)import_idx, (unsigned)num_total_args,
+                   (unsigned)has_variadic_info, (unsigned)nfixedargs,
+                   num_total_args > 0 ? (void *)V_PTR(v_regs[0]) : NULL,
+                   num_total_args > 1 ? (void *)V_PTR(v_regs[1]) : NULL,
+                   num_total_args > 2 ? (void *)V_PTR(v_regs[2]) : NULL,
+                   num_total_args > 3 ? (void *)V_PTR(v_regs[3]) : NULL);
+        }
+    }
+
     const EspbImportDesc *import_desc = &module->imports[import_idx];
     uint16_t sig_idx = import_desc->desc.func.type_idx;
     if (sig_idx >= module->num_signatures) return;
