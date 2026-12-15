@@ -5619,10 +5619,11 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     if (xtensa_ssa_var9_diag_armed &&
         xtensa_ssa_var9_pub_logs < 16u) {
         ++xtensa_ssa_var9_pub_logs;
-        printf("[SSA-VAR9-PUB] reg=%u w=%u slot=%u phys=%u/%u\n",
+        printf("[SSA-VAR9-PUB] reg=%u w=%u slot=%u phys=%u/%u off=%u err=%u\n",
                (unsigned)reg, (unsigned)width,
                slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
-               (unsigned)phys_lo, (unsigned)phys_hi);
+               (unsigned)phys_lo, (unsigned)phys_hi,
+               (unsigned)ctx->offset, (unsigned)ctx->error);
     }
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + slot * 8u);
@@ -6126,6 +6127,12 @@ static void xtensa_ssa_spill_stage_out(
     }
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
+        if (xtensa_ssa_var9_diag_armed && index == 228u &&
+            xtensa_ssa_var9_pub_logs < 40u)
+            printf("[SSA-VAR9-EXPL] ri=%u r=%u slot=%u off=%u err=%u\\n",
+                   (unsigned)ri, (unsigned)r,
+                   (unsigned)map->ssa_insn_result_spills[index][ri],
+                   (unsigned)ctx->offset, (unsigned)ctx->error);
         if (r >= 64u) continue;
         const uint16_t slot = map->ssa_insn_result_spills[index][ri];
         if (map->ssa_insn_count > 15u && map->ssa_insn_count < 40u &&
@@ -24614,7 +24621,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (xtensa_ssa_var9_diag_armed &&
                 xtensa_nospill_map->ssa_current_valid &&
                 xtensa_nospill_map->ssa_current_index == 228u) {
-                printf("[SSA-VAR9-OUT] idx=%u res=%u rr0=%u rslot0=%u mirror=%u\\n",
+                printf("[SSA-VAR9-OUT] idx=%u res=%u rr0=%u rslot0=%u mirror=%u off=%u\\n",
                        (unsigned)xtensa_nospill_map->ssa_current_index,
                        (unsigned)xtensa_nospill_map->
                            ssa_insn_result_count[228u],
@@ -24622,7 +24629,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                            ssa_insn_result_regs[228u][0],
                        (unsigned)xtensa_nospill_map->
                            ssa_insn_result_spills[228u][0],
-                       (unsigned)xtensa_ssa_value_mirror_written);
+                       (unsigned)xtensa_ssa_value_mirror_written,
+                       (unsigned)ctx.offset);
                 if (ctx.buffer && ctx.offset >= 16u) {
                     xtensa_ssa_var9_pub_off = ctx.offset;
                     const size_t take =
