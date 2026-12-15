@@ -2936,9 +2936,21 @@ typedef struct XtensaLiteralPool {
     // Emitted literal-pool data ranges (buffer offsets). The post-generation
     // branch verifier walks the stream linearly and must skip these: pool
     // bytes are data, and walking them desyncs the decoder into false FAILs.
+    // A big legacy function flushes the pool once per distinct literal and
+    // exhausts the inline table; overflow ranges live in a separate heap
+    // block so every flushed pool stays recorded for the verifier.
     XtensaPoolRange ranges[XTENSA_MAX_POOL_RANGES];
     uint32_t range_count;
+    XtensaPoolRange *overflow_ranges;
+    uint16_t overflow_count;
+    uint16_t overflow_cap;
 } XtensaLiteralPool;
+
+static void xtensa_free_literal_pool(XtensaLiteralPool *pool) {
+    if (!pool) return;
+    heap_caps_free(pool->overflow_ranges);
+    heap_caps_free(pool);
+}
 
 static int lit_find(const XtensaLiteralPool* pool, uint32_t value) {
     for (uint32_t i = 0; i < pool->count; i++) {
@@ -3332,6 +3344,23 @@ static void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* pool) {
         pool->ranges[pool->range_count].start = pool_data_start;
         pool->ranges[pool->range_count].end = (uint32_t)ctx->offset;
         ++pool->range_count;
+    } else {
+        if (pool->overflow_count >= pool->overflow_cap) {
+            const uint16_t new_cap = pool->overflow_cap ?
+                (uint16_t)(pool->overflow_cap * 2u) : 128u;
+            XtensaPoolRange *grown = (XtensaPoolRange *)heap_caps_realloc(
+                pool->overflow_ranges,
+                (size_t)new_cap * sizeof(XtensaPoolRange), MALLOC_CAP_8BIT);
+            if (grown) {
+                pool->overflow_ranges = grown;
+                pool->overflow_cap = new_cap;
+            }
+        }
+        if (pool->overflow_count < pool->overflow_cap) {
+            pool->overflow_ranges[pool->overflow_count].start = pool_data_start;
+            pool->overflow_ranges[pool->overflow_count].end = (uint32_t)ctx->offset;
+            ++pool->overflow_count;
+        }
     }
 
     // ИСПРАВЛЕНИЕ: НЕ обновляем bc_to_native здесь!
@@ -6560,6 +6589,73 @@ static bool xtensa_ssa_block_dominates(
  * results and helper boundaries retain their own exact locations. Instructions
  * that need simultaneous source/result views use the SSA Value[] bridge.
  */
+/*
+ * A bytecode register whose SSA generations ended in mixed locations (one
+ * version in registers, another spilled) cannot pass the boundary resolve:
+ * barrier/call save and reload need one location per vreg on every reaching
+ * path, and the boundary stage used to reject the whole function with
+ * detail=0x7A00. Pin every barrier/call-crossed vreg whose generation
+ * locations disagree to a single spill slot, so the boundary stage sees
+ * exactly one location per reaching value. Uniform vregs are untouched.
+ * Must run before phi-copy recording so edge copies observe pinned slots.
+ */
+static bool xtensa_ssa_pin_mixed_boundary_vregs(
+    uint32_t func_idx, const EspbJitIR *ir,
+    XtensaSsaAnalysisScratch *scratch, const XtensaNoSpillMap *map,
+    uint8_t register_count, uint16_t *spill_count,
+    uint16_t *group_spill_count, uint16_t *out_failure_detail)
+{
+    for (uint8_t r = 0; r < register_count; ++r) {
+        const uint8_t bit = (uint8_t)(1u << (r & 7u));
+        bool boundary_crossed = false;
+        for (uint16_t bi = 0; bi < map->barrier_count && !boundary_crossed; ++bi)
+            boundary_crossed =
+                ((map->barrier_save_lo[bi] | map->barrier_reload_lo[bi] |
+                  map->barrier_save_hi[bi] | map->barrier_reload_hi[bi]) &
+                 bit) != 0u;
+        for (uint8_t ci = 0; ci < map->call_count && !boundary_crossed; ++ci)
+            boundary_crossed =
+                ((map->calls[ci].save_lo | map->calls[ci].reload_lo |
+                  map->calls[ci].save_hi | map->calls[ci].reload_hi) & bit) != 0u;
+        if (!boundary_crossed) continue;
+        bool have_loc = false, mixed = false;
+        uint8_t ref_lo = 0u, ref_hi = 0u;
+        uint16_t ref_slot = 0u;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->value_reg[v] != r) continue;
+            if (!have_loc) {
+                ref_lo = scratch->physical_map[v];
+                ref_hi = scratch->physical_hi[v];
+                ref_slot = scratch->spill_slots[v];
+                have_loc = true;
+                continue;
+            }
+            if (scratch->physical_map[v] != ref_lo ||
+                scratch->physical_hi[v] != ref_hi ||
+                scratch->spill_slots[v] != ref_slot) {
+                mixed = true;
+                break;
+            }
+        }
+        if (!mixed) continue;
+        if (*spill_count >= 512u) {
+            if (out_failure_detail) *out_failure_detail = 0x5500u;
+            return false;
+        }
+        const uint16_t pin_slot = (*spill_count)++;
+        if (group_spill_count) *group_spill_count = *spill_count;
+        for (uint16_t v = 0; v < ir->value_count; ++v) {
+            if (scratch->value_reg[v] != r) continue;
+            scratch->spill_slots[v] = pin_slot;
+            scratch->physical_map[v] = ESPB_XTENSA_SSA_NO_PHYS;
+            scratch->physical_hi[v] = ESPB_XTENSA_SSA_NO_PHYS;
+        }
+        JIT_LOGI(TAG, "[SSA-BOUNDARY-PIN] func=%u vreg=%u slot=%u",
+                 (unsigned)func_idx, (unsigned)r, (unsigned)pin_slot);
+    }
+    return true;
+}
+
 static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count,
@@ -6842,6 +6938,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = 0x4100u;
             return false;
         }
+        if (!xtensa_ssa_pin_mixed_boundary_vregs(
+                func_idx, ir, scratch, map, register_count,
+                &spill_count, NULL, out_failure_detail))
+            return false;
         if (ir->value_count >= 80u) {
             uint32_t max_pos = 0u;
             uint16_t width64_values = 0u;
@@ -7331,6 +7431,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
         }
         spill_count = group_spill_count;
+        if (!xtensa_ssa_pin_mixed_boundary_vregs(
+                func_idx, ir, scratch, map, register_count,
+                &spill_count, &group_spill_count, out_failure_detail)) {
+            heap_caps_free(group_mem);
+            return false;
+        }
         for (uint16_t e = 0; e < recorded; ++e) {
             const EspbJitIRPhi *phi = &ir->phis[copy_edge_phi[e]];
             const uint16_t iv =
@@ -11889,44 +11995,68 @@ static uint8_t xtensa_verify_byte(const uint8_t *code, uint32_t o)
  * a recorded pool range, and direct branches must never land in one.
  */
 static bool xtensa_verify_addr_in_pool(
-    uint32_t addr, const XtensaPoolRange *pool_ranges,
-    uint32_t pool_range_count)
+    uint32_t addr, const XtensaLiteralPool *pool)
 {
-    for (uint32_t p = 0; p < pool_range_count; ++p) {
-        if (addr >= pool_ranges[p].start && addr + 4u <= pool_ranges[p].end)
+    for (uint32_t p = 0; p < pool->range_count; ++p) {
+        if (addr >= pool->ranges[p].start && addr + 4u <= pool->ranges[p].end)
+            return true;
+    }
+    for (uint32_t p = 0; p < pool->overflow_count; ++p) {
+        if (addr >= pool->overflow_ranges[p].start &&
+            addr + 4u <= pool->overflow_ranges[p].end)
             return true;
     }
     return false;
 }
 
 static bool xtensa_verify_target_in_pool(
-    uint32_t target, const XtensaPoolRange *pool_ranges,
-    uint32_t pool_range_count)
+    uint32_t target, const XtensaLiteralPool *pool)
 {
-    for (uint32_t p = 0; p < pool_range_count; ++p) {
-        if (target >= pool_ranges[p].start && target < pool_ranges[p].end)
+    for (uint32_t p = 0; p < pool->range_count; ++p) {
+        if (target >= pool->ranges[p].start && target < pool->ranges[p].end)
             return true;
+    }
+    for (uint32_t p = 0; p < pool->overflow_count; ++p) {
+        if (target >= pool->overflow_ranges[p].start &&
+            target < pool->overflow_ranges[p].end)
+            return true;
+    }
+    return false;
+}
+
+/* If the walk position is inside a recorded pool range, returns the range
+ * end so the walk can resume at the first instruction byte after the data. */
+static bool xtensa_verify_range_at(
+    uint32_t o, const XtensaLiteralPool *pool, uint32_t *end)
+{
+    for (uint32_t p = 0; p < pool->range_count; ++p) {
+        if (o >= pool->ranges[p].start && o < pool->ranges[p].end) {
+            *end = pool->ranges[p].end;
+            return true;
+        }
+    }
+    for (uint32_t p = 0; p < pool->overflow_count; ++p) {
+        if (o >= pool->overflow_ranges[p].start &&
+            o < pool->overflow_ranges[p].end) {
+            *end = pool->overflow_ranges[p].end;
+            return true;
+        }
     }
     return false;
 }
 
 static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                                          uint32_t func_idx,
-                                         const XtensaPoolRange *pool_ranges,
-                                         uint32_t pool_range_count)
+                                         const XtensaLiteralPool *pool)
 {
     uint32_t unknowns = 0u, failures = 0u;
     uint32_t o = 0u;
     while (o + 3u <= size && (o & ~3u) + 3u < size) {
-        bool in_pool = false;
-        for (uint32_t p = 0; p < pool_range_count; ++p) {
-            if (o >= pool_ranges[p].start && o < pool_ranges[p].end) {
-                o = pool_ranges[p].end;
-                in_pool = true;
-                break;
-            }
+        uint32_t range_end = 0u;
+        if (xtensa_verify_range_at(o, pool, &range_end)) {
+            o = range_end;
+            continue;
         }
-        if (in_pool) continue;
         const uint8_t b0 = xtensa_verify_byte(code, o);
         const uint8_t lo = (uint8_t)(b0 & 0x0Fu);
         if (lo == 0x8u || lo == 0x9u || lo == 0xAu ||
@@ -11940,8 +12070,7 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                         (((uint32_t)(t4 & 1u)) << 4);
                     const uint32_t target = o + 4u + imm;
                     if (target >= size ||
-                        xtensa_verify_target_in_pool(target, pool_ranges,
-                                                     pool_range_count)) {
+                        xtensa_verify_target_in_pool(target, pool)) {
                         ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcz.n at=%u target=%u size=%u",
                                  (unsigned)func_idx, (unsigned)o,
                                  (unsigned)target, (unsigned)size);
@@ -11957,7 +12086,6 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
         const uint32_t w = (uint32_t)b0 | ((uint32_t)b1 << 8) |
             ((uint32_t)b2 << 16);
         const uint32_t op0 = w & 0xFu;
-        const uint8_t t4 = (uint8_t)(b0 >> 4);
         const uint8_t s4 = (uint8_t)(b1 & 0xF);
         const uint8_t r4 = (uint8_t)(b1 >> 4);
         const uint8_t op1 = (uint8_t)(b2 & 0xF);
@@ -11968,22 +12096,20 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
             const int32_t addr = (int32_t)(((o + 3u) & ~3u)) + (imm << 2);
             if (addr < 0 || (uint32_t)addr + 3u >= size ||
                 (addr & 3u) != 0 ||
-                !xtensa_verify_addr_in_pool((uint32_t)addr, pool_ranges,
-                                            pool_range_count)) {
+                !xtensa_verify_addr_in_pool((uint32_t)addr, pool)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=l32r at=%u addr=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)addr,
                          (unsigned)size);
                 ++failures;
             }
-        } else if (op0 == 6u && t4 == 0u) {
+        } else if (op0 == 6u) {
             const uint32_t raw = ((uint32_t)(b0 >> 6)) |
                 ((uint32_t)b1 << 2) | ((uint32_t)b2 << 10);
             const int32_t imm = (raw & 0x20000u) ?
                 (int32_t)raw - 0x40000 : (int32_t)raw;
             const int32_t target = (int32_t)o + 4 + imm;
             if (target < 0 || (uint32_t)target >= size ||
-                xtensa_verify_target_in_pool((uint32_t)target, pool_ranges,
-                                             pool_range_count)) {
+                xtensa_verify_target_in_pool((uint32_t)target, pool)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=j at=%u target=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)target,
                          (unsigned)size);
@@ -11994,8 +12120,7 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                 (int32_t)b2 - 256 : (int32_t)b2;
             const int32_t target = (int32_t)o + 4 + imm;
             if (target < 0 || (uint32_t)target >= size ||
-                xtensa_verify_target_in_pool((uint32_t)target, pool_ranges,
-                                             pool_range_count)) {
+                xtensa_verify_target_in_pool((uint32_t)target, pool)) {
                 ESP_LOGE(TAG, "[XTENSA-BRANCH-VERIFY] func=%u FAIL kind=bcc at=%u target=%d size=%u",
                          (unsigned)func_idx, (unsigned)o, (int)target,
                          (unsigned)size);
@@ -12188,7 +12313,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     XtensaNoSpillMap* xtensa_nospill_map =
         (XtensaNoSpillMap*)heap_caps_calloc(1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
     if (!xtensa_nospill_map) {
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12495,7 +12620,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint32_t* bc_to_native = (uint32_t*)heap_caps_malloc((code_size + 1) * sizeof(uint32_t), MALLOC_CAP_8BIT);
     if (!bc_to_native) {
         xtensa_free_nospill_map(xtensa_nospill_map);
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12512,7 +12637,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     if (!fixups) {
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -12531,7 +12656,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -23741,7 +23866,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
@@ -23798,14 +23923,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         heap_caps_free(ctx.call_fixups);
         heap_caps_free(bc_to_native);
         xtensa_free_nospill_map(xtensa_nospill_map);
-        heap_caps_free(litpool);
+        xtensa_free_literal_pool(litpool);
         espb_exec_free(buffer);
         return ESPB_ERR_INVALID_STATE;
     }
 
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
-                                 litpool->ranges, litpool->range_count);
+                                 litpool);
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
@@ -23966,6 +24091,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
            (unsigned)ctx.offset,
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u));
-    heap_caps_free(litpool);
+    xtensa_free_literal_pool(litpool);
     return ESPB_OK;
 }
