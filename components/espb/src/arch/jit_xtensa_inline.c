@@ -24332,6 +24332,19 @@ EspbResult espb_jit_compile_function_xtensa_inline(
        remove together with the call-enter trace. */
     printf("[XTENSA-JIT-MAP] func=%u base=%p size=%u\n",
            (unsigned)func_idx, (void*)buffer, (unsigned)used_size);
+    if (used_size >= 0x1B0u) {
+        /* Window covering the observed faulting PC offset 0x182. */
+        for (uint32_t dump_off = 0x150u; dump_off < 0x1B0u; dump_off += 24u) {
+            char hex[160];
+            uint32_t n = 0u;
+            n += (uint32_t)snprintf(hex, sizeof(hex), "[XTENSA-CODE] func=%u @%03x:",
+                                    (unsigned)func_idx, (unsigned)dump_off);
+            for (uint32_t b = 0; b < 24u && (dump_off + b) < used_size; ++b)
+                n += (uint32_t)snprintf(hex + n, sizeof(hex) - (size_t)n,
+                                        " %02x", buffer[dump_off + b]);
+            printf("%s\n", hex);
+        }
+    }
 
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
