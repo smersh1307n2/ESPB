@@ -39,38 +39,6 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
-void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp,
-                                  const Value *v_regs, uint32_t tag)
-{
-    static uint32_t var9_frame_logs = 0u;
-    if (var9_frame_logs >= 40u) return;
-    ++var9_frame_logs;
-    printf("[SSA-VAR9-SITE] tag=%u sp=%p v0=%p v0hi=0x%08x",
-           (unsigned)tag, (void *)caller_sp,
-           v_regs ? (void *)V_PTR(v_regs[0]) : NULL,
-           v_regs ? (unsigned)(V_U64(v_regs[0]) >> 32) : 0u);
-    static const uint16_t offs[16] = {
-        384u, 388u, 392u, 396u, 400u, 404u, 416u, 420u,
-        432u, 436u, 440u, 448u, 464u, 472u, 492u, 496u
-    };
-    for (int i = 0; i < 16; ++i) {
-        const uint32_t word = *(const volatile uint32_t *)
-            (((caller_sp + offs[i]) & ~(uintptr_t)3u));
-        printf(" %u=0x%08x", (unsigned)offs[i], (unsigned)word);
-    }
-    const void *ra = __builtin_return_address(0);
-    const uint32_t rapc =
-        ((uint32_t)(uintptr_t)ra & 0x3FFFFFFFu) | 0x40000000u;
-    printf(" ra=%08x", (unsigned)rapc);
-    if (tag == 1u || tag == 2u) {
-        for (int i = 0; i < 10; ++i) {
-            const uint32_t word = *(const volatile uint32_t *)(rapc + 4u * i);
-            printf(" c%d=%08x", i, (unsigned)word);
-        }
-    }
-    printf("\n");
-}
-
 void espb_jit_call_import(EspbInstance *instance,
                           uint16_t import_idx,
                           Value *v_regs,

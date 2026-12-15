@@ -4342,7 +4342,6 @@ static inline uint8_t xtensa_ssa_operand_phys(
 /* TEMP D64 DIAGNOSIS: armed for functions with F64 store-helper opcodes. */
 static bool xtensa_ssa_d64_diag_armed = false;
 static uint32_t xtensa_ssa_d64_stage_logs = 0u;
-static uint32_t xtensa_ssa_d64_entry_dumps = 0u;
 
 static bool xtensa_ssa_emit_operand_to_reg(
     XtensaJitContext *ctx, const XtensaNoSpillMap *map,
@@ -5627,40 +5626,6 @@ static size_t xtensa_ssa_var9_pub_off = 0u;
 static uint8_t xtensa_ssa_var9_pub_bytes[32];
 static size_t xtensa_ssa_var9_pub_len = 0u;
 
-__attribute__((noinline))
-static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
-{
-    if (xtensa_ssa_d64_entry_dumps >= 40u) return;
-    ++xtensa_ssa_d64_entry_dumps;
-    double d;
-    uint64_t bits = (uint64_t)hi << 32 | lo;
-    memcpy(&d, &bits, sizeof(d));
-    printf("[SSA-D64-STORE] addr=0x%08x lo=0x%08x hi=0x%08x val=%.4f\n",
-           addr, lo, hi, d);
-}
-
-__attribute__((noinline))
-static void xtensa_ssa_d64_entry_dump(uint64_t* v_regs, uint32_t sp)
-{
-    if (xtensa_ssa_d64_entry_dumps >= 40u) return;
-    ++xtensa_ssa_d64_entry_dumps;
-    printf("[SSA-D64-ENTRY] vregs:");
-    for (int r = 0; r < 14; ++r) {
-        double d;
-        memcpy(&d, &v_regs[r], sizeof(d));
-        printf(" %d=0x%08X%08X/%.3f", r,
-               (unsigned)(v_regs[r] >> 32), (unsigned)v_regs[r], d);
-    }
-    printf("\n[SSA-D64-ENTRY] sp=%u slots:", sp);
-    for (int s = 0; s < 6; ++s) {
-        uint32_t lo = 0u, hi = 0u;
-        memcpy(&lo, (const void*)(uintptr_t)(sp + 64u + (unsigned)s * 8u), 4u);
-        memcpy(&hi, (const void*)(uintptr_t)(sp + 64u + (unsigned)s * 8u + 4u), 4u);
-        printf(" s%d=0x%08X%08X", s, hi, lo);
-    }
-    printf("\n");
-}
-
 static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
     uint8_t phys_lo, uint8_t phys_hi, bool zero_value_hi_without_phys)
@@ -5685,10 +5650,6 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     }
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + slot * 8u);
-        if (xtensa_ssa_var9_diag_armed && reg == 0u && slot == 41u) {
-            emit_movi_n(ctx, 2u, 5);
-            emit_s32i(ctx, 2u, 1u, (uint16_t)(off - 4u));
-        }
         emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
         emit_s32i(ctx, 2u, 1u, off);
         if (width == 64u) {
@@ -5800,24 +5761,6 @@ static void xtensa_ssa_operand_stage_in(
     }
     xtensa_ssa_emit_phys_value_to_value(
         ctx, reg, phys_lo, phys_hi, true, width == 64u, width != 64u);
-}
-
-/*
- * TEMP VAR9 DIAGNOSIS: emit one runtime sample of the caller frame spill
- * region (and Value[0]) around the traced variadic import call.
- */
-static void xtensa_ssa_var9_emit_site_trace(
-    XtensaJitContext *ctx, XtensaLiteralPool *pool, uint32_t tag)
-{
-    emit_mov_n(ctx, 10, 1);
-    emit_l32i(ctx, 11, 1, 36);
-    if (tag <= 14u) {
-        emit_movi_n(ctx, 12, (int8_t)tag);
-    } else {
-        emit_load_u32_to_a8(ctx, pool, tag);
-        emit_mov_n(ctx, 12, 8);
-    }
-    emit_call_helper(ctx, pool, (void *)&espb_jit_ssa_var9_frame_dump);
 }
 
 /*
@@ -13322,13 +13265,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             }
         }
     }
-    if (xtensa_ssa_d64_diag_armed) {
-        emit_mov_n(&ctx, 10, 6);
-        emit_mov_n(&ctx, 11, 1);
-        emit_load_u32_to_a8(&ctx, litpool,
-                            (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
-        emit_callx8_a8(&ctx);
-    }
     if (xtensa_internal_abi) xtensa_internal_body_offset = (uint32_t)ctx.offset;
 
     (void)num_vregs;  // Will use later for bounds checks
@@ -20638,15 +20574,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // store two words
                     emit_s32i(&ctx, 9, 8, 0);
                     emit_s32i(&ctx, 10, 8, 4);
-                    if (xtensa_ssa_d64_diag_armed &&
-                        xtensa_ssa_d64_entry_dumps < 40u) {
-                        emit_mov_n(&ctx, 12, 10);
-                        emit_mov_n(&ctx, 11, 9);
-                        emit_mov_n(&ctx, 10, 8);
-                        emit_load_u32_to_a8(&ctx, litpool,
-                            (uint32_t)(uintptr_t)xtensa_ssa_d64_store_dump);
-                        emit_callx8_a8(&ctx);
-                    }
                     break;
                 }
 
@@ -22848,10 +22775,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             case 0x1D: { // LD_GLOBAL_ADDR
                 // Call helper: espb_jit_ld_global_addr(instance, symbol_idx, v_regs, num_vregs, rd)
                 if (pc + 3 > end) { ctx.error = true; break; }  // 1 byte rd + 2 bytes symbol_idx
-                if (xtensa_ssa_var9_diag_armed && xtensa_nospill_map &&
-                    xtensa_nospill_map->ssa_current_valid &&
-                    xtensa_nospill_map->ssa_current_index == 228u)
-                    xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 3u);
                 uint8_t rd = *pc++;
                 uint16_t symbol_idx = (uint16_t)pc[0] | ((uint16_t)pc[1] << 8);
                 pc += 2;
@@ -22910,11 +22833,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // NOTE: Cannot use a12 here because CALL8 rotates window and a12 becomes
                 // callee's a4 which may be clobbered by the callee function.
                 emit_l32i(&ctx, 11, 1, 36);  // a11 = [a1+8] = v_regs
-
-                if (xtensa_ssa_var9_diag_armed && xtensa_nospill_map &&
-                    xtensa_nospill_map->ssa_current_valid &&
-                    xtensa_nospill_map->ssa_current_index == 228u)
-                    xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 1u);
 
                 break;
 
@@ -23283,255 +23201,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ctx.error = true;
                         break;
                     }
-                    if (xtensa_ssa_var9_diag_armed && num_args == 9u) {
-                        const uint16_t bi = xtensa_nospill_map->ssa_current_index;
-                        const uint8_t *co_row = xtensa_ssa_insn_row(
-                            xtensa_nospill_map, bi) +
-                            xtensa_nospill_map->ssa_insn_operand_offset;
-                        printf("[SSA-VAR9-CALL] i=%u ops=%u res=%u slot0=%u phys0=%u/%u slot1=%u phys1=%u/%u save=0x%llx rl=0x%llx i64=0x%llx\n",
-                               (unsigned)bi,
-                               (unsigned)xtensa_nospill_map->ssa_insn_operand_count[bi],
-                               (unsigned)xtensa_nospill_map->ssa_insn_result_count[bi],
-                               (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[bi][0],
-                               (unsigned)co_row[0], (unsigned)co_row[1],
-                               (unsigned)xtensa_nospill_map->ssa_insn_operand_spills[bi][1],
-                               (unsigned)co_row[2], (unsigned)co_row[3],
-                               (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                   xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE),
-                               (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                   xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD),
-                               (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                   xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_I64));
-                        for (uint8_t oi = 0;
-                             oi < xtensa_nospill_map->ssa_insn_operand_count[bi] &&
-                             oi < ESPB_JIT_IR_MAX_OPERANDS; ++oi) {
-                            const uint8_t dreg =
-                                xtensa_nospill_map->ssa_insn_operand_regs[bi][oi];
-                            const uint16_t dslot =
-                                xtensa_nospill_map->ssa_insn_operand_spills[bi][oi];
-                            const uint16_t view_slot = xtensa_ssa_spill_get(
-                                xtensa_nospill_map,
-                                xtensa_ssa_insn_spill_row(xtensa_nospill_map, bi),
-                                dreg);
-                            uint16_t defs = 0u, def_i = 0xFFFFu;
-                            uint8_t def_phys_lo = 0xFFu, def_phys_hi = 0xFFu;
-                            uint16_t any_defs = 0u, any_i = 0xFFFFu,
-                                any_slot = 0xFFFFu, reuse = 0u;
-                            for (uint16_t j = 0; j < bi; ++j) {
-                                for (uint8_t ri = 0;
-                                     ri < xtensa_nospill_map->ssa_insn_result_count[j];
-                                     ++ri) {
-                                    if (xtensa_nospill_map->
-                                        ssa_insn_result_regs[j][ri] != dreg)
-                                        continue;
-                                    const uint16_t rslot =
-                                        xtensa_nospill_map->
-                                        ssa_insn_result_spills[j][ri];
-                                    if (rslot == ESPB_XTENSA_SSA_NO_SPILL)
-                                        continue;
-                                    ++any_defs;
-                                    if (any_i == 0xFFFFu) {
-                                        any_i = j;
-                                        any_slot = rslot;
-                                    }
-                                    if (rslot != dslot) continue;
-                                    ++defs;
-                                    if (def_i == 0xFFFFu) {
-                                        def_i = j;
-                                        const uint8_t *drow = xtensa_ssa_insn_row(
-                                            xtensa_nospill_map, j);
-                                        def_phys_lo =
-                                            drow[xtensa_nospill_map->
-                                                 ssa_insn_result_offset +
-                                                 (size_t)ri * 2u];
-                                        def_phys_hi =
-                                            drow[xtensa_nospill_map->
-                                                 ssa_insn_result_offset +
-                                                 (size_t)ri * 2u + 1u];
-                                    } else {
-                                        ++reuse;
-                                    }
-                                }
-                            }
-                            printf("[SSA-VAR9-DEFSCAN] oi=%u reg=%u slot=%u view=%u defs=%u def_i=%u phys=%u/%u reuse=%u any=%u any_i=%u any_slot=%u\n",
-                                   (unsigned)oi, (unsigned)dreg,
-                                   dslot == ESPB_XTENSA_SSA_NO_SPILL ?
-                                       0xFFFFu : (unsigned)dslot,
-                                   (unsigned)view_slot,
-                                   (unsigned)defs,
-                                   def_i == 0xFFFFu ?
-                                       0xFFFFu : (unsigned)def_i,
-                                   (unsigned)def_phys_lo,
-                                   (unsigned)def_phys_hi,
-                                   (unsigned)reuse,
-                                   (unsigned)any_defs,
-                                   any_i == 0xFFFFu ?
-                                       0xFFFFu : (unsigned)any_i,
-                                   any_slot == 0xFFFFu ?
-                                       0xFFFFu : (unsigned)any_slot);
-                        }
-                        emit_mov_n(&ctx, 10, 1);
-                        emit_l32i(&ctx, 11, 1, 36);
-                        emit_movi_n(&ctx, 12, 15);
-                        emit_call_helper(&ctx, litpool,
-                                         (void *)&espb_jit_ssa_var9_frame_dump);
-                        {
-                            const uint16_t dslot41 =
-                                xtensa_nospill_map->ssa_insn_operand_spills[bi][0];
-                            uint32_t slot41_logs = 0u;
-                            for (uint16_t j = 0;
-                                 j < xtensa_nospill_map->ssa_insn_count &&
-                                 slot41_logs < 24u; ++j) {
-                                for (uint8_t ri = 0;
-                                     ri < xtensa_nospill_map->
-                                         ssa_insn_result_count[j] &&
-                                     slot41_logs < 24u; ++ri) {
-                                    if (xtensa_nospill_map->
-                                        ssa_insn_result_spills[j][ri] != dslot41)
-                                        continue;
-                                    ++slot41_logs;
-                                    printf("[SSA-VAR9-SLOT41-RES] j=%u reg=%u w=%u phys=%u/%u\n",
-                                           (unsigned)j,
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_result_regs[j][ri],
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_result_widths[j][ri],
-                                           (unsigned)xtensa_ssa_insn_row(
-                                               xtensa_nospill_map, j)[
-                                               xtensa_nospill_map->
-                                                   ssa_insn_result_offset +
-                                               (size_t)ri * 2u],
-                                           (unsigned)xtensa_ssa_insn_row(
-                                               xtensa_nospill_map, j)[
-                                               xtensa_nospill_map->
-                                                   ssa_insn_result_offset +
-                                               (size_t)ri * 2u + 1u]);
-                                }
-                                for (uint8_t r = 0;
-                                     r < xtensa_nospill_map->ssa_register_count &&
-                                     slot41_logs < 24u; ++r) {
-                                    if (xtensa_ssa_spill_get(
-                                            xtensa_nospill_map,
-                                            xtensa_ssa_insn_spill_row(
-                                                xtensa_nospill_map, j), r) !=
-                                        dslot41)
-                                        continue;
-                                    ++slot41_logs;
-                                    printf("[SSA-VAR9-SLOT41-ROW] j=%u reg=%u wlo=%u whi=%u bridge=%u\n",
-                                           (unsigned)j, (unsigned)r,
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_write_lo[j],
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_write_hi[j],
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_bridge[j]);
-                                }
-                            }
-                            for (uint16_t e = 0;
-                                 e < xtensa_nospill_map->ssa_phi_copy_count &&
-                                 slot41_logs < 24u; ++e) {
-                                if (xtensa_nospill_map->ssa_phi_copy_dst_slot[e] !=
-                                    dslot41)
-                                    continue;
-                                ++slot41_logs;
-                                printf("[SSA-VAR9-SLOT41-PHI] e=%u site=%u src=%u/%u src_slot=%u w=%u after=%u\n",
-                                       (unsigned)e,
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_site[e],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_src_lo[e],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_src_hi[e],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_src_slot[e],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_width[e],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_phi_copy_after[e]);
-                            }
-                            const uint16_t i228 = 228u;
-                            for (uint16_t j2 = 0;
-                                 j2 < xtensa_nospill_map->ssa_insn_count &&
-                                 slot41_logs < 32u; ++j2) {
-                                const uint8_t nops =
-                                    xtensa_nospill_map->ssa_insn_operand_count[j2];
-                                for (uint8_t oi = 0; oi < nops; ++oi) {
-                                    if (xtensa_nospill_map->
-                                            ssa_insn_operand_spills[j2][oi] !=
-                                        41u)
-                                        continue;
-                                    ++slot41_logs;
-                                    printf("[SSA-VAR9-SLOT41-OPND] j=%u oi=%u reg=%u save=0x%llx rl=0x%llx bridge=%u\\n",
-                                           (unsigned)j2, (unsigned)oi,
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_operand_regs[j2][oi],
-                                           (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                               xtensa_nospill_map, j2,
-                                               XTENSA_SSA_BARRIER_MASK_SAVE),
-                                           (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                               xtensa_nospill_map, j2,
-                                               XTENSA_SSA_BARRIER_MASK_RELOAD),
-                                           (unsigned)xtensa_nospill_map->
-                                               ssa_insn_bridge[j2]);
-                                }
-                            }
-                            if (i228 < xtensa_nospill_map->ssa_insn_count) {
-                                const uint16_t off228 =
-                                    xtensa_nospill_map->ssa_insn_offsets[i228];
-                                printf("[SSA-VAR9-INSN228] bc=%u op=%02x b1=%02x b2=%02x b3=%02x res=%u rr0=%u w0=%u rslot0=%u phys0=%u/%u row0slot=%u bridge=%u save=0x%llx rl=0x%llx\n",
-                                       (unsigned)off228,
-                                       (unsigned)(off228 < body->code_size ?
-                                           body->code[off228] : 0u),
-                                       (unsigned)(off228 + 1u < body->code_size ?
-                                           body->code[off228 + 1u] : 0u),
-                                       (unsigned)(off228 + 2u < body->code_size ?
-                                           body->code[off228 + 2u] : 0u),
-                                       (unsigned)(off228 + 3u < body->code_size ?
-                                           body->code[off228 + 3u] : 0u),
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_result_count[i228],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_result_regs[i228][0],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_result_widths[i228][0],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_result_widths[i228][0],
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_result_spills[i228][0],
-                                       (unsigned)xtensa_ssa_insn_row(
-                                           xtensa_nospill_map, i228)[
-                                           xtensa_nospill_map->
-                                               ssa_insn_result_offset],
-                                       (unsigned)xtensa_ssa_insn_row(
-                                           xtensa_nospill_map, i228)[
-                                           xtensa_nospill_map->
-                                               ssa_insn_result_offset + 1u],
-                                       (unsigned)xtensa_ssa_spill_get(
-                                           xtensa_nospill_map,
-                                           xtensa_ssa_insn_spill_row(
-                                               xtensa_nospill_map, i228), 0u),
-                                       (unsigned)xtensa_nospill_map->
-                                           ssa_insn_bridge[i228],
-                                       (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                           xtensa_nospill_map, i228,
-                                           XTENSA_SSA_BARRIER_MASK_SAVE),
-                                       (unsigned long long)xtensa_ssa_barrier_mask_get(
-                                           xtensa_nospill_map, i228,
-                                           XTENSA_SSA_BARRIER_MASK_RELOAD));
-                            }
-                            if (xtensa_ssa_var9_pub_len != 0u) {
-                                printf("[SSA-VAR9-SNAP] off=%u now=%u len=%u:",
-                                       (unsigned)xtensa_ssa_var9_pub_off,
-                                       (unsigned)ctx.offset,
-                                       (unsigned)xtensa_ssa_var9_pub_len);
-                                for (size_t sb = 0;
-                                     sb < xtensa_ssa_var9_pub_len; ++sb)
-                                    printf(" %02x",
-                                           (unsigned)xtensa_ssa_var9_pub_bytes[sb]);
-                                printf("\\n");
-                            }
-                        }
-                    }
                     if (func_idx <= 6u) {
                         const uint16_t bi = xtensa_nospill_map->ssa_current_index;
                         const uint8_t *co_row = xtensa_ssa_insn_row(
@@ -23830,17 +23499,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_ssa_operand_stage_in(
                         &ctx, xtensa_nospill_map,
                         xtensa_nospill_map->ssa_current_index, 0u);
-                }
-
-                if (xtensa_ssa_d64_diag_armed &&
-                    xtensa_ssa_d64_entry_dumps < 40u) {
-                    emit_mov_n(&ctx, 10, 6);
-                    emit_mov_n(&ctx, 11, 1);
-                    emit_load_u32_to_a8(&ctx, litpool,
-                        (uint32_t)(uintptr_t)xtensa_ssa_d64_entry_dump);
-                    emit_callx8_a8(&ctx);
-                    emit_l32i(&ctx, 6, 1, 36);
-                    emit_l32i(&ctx, 11, 1, 36);
                 }
 
                 // Save v_regs to a6 FIRST before we overwrite a11
@@ -24808,29 +24466,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              */
             xtensa_ssa_spill_stage_out(&ctx, xtensa_nospill_map,
                                        xtensa_nospill_map->ssa_current_index);
-            if (xtensa_ssa_var9_diag_armed &&
-                xtensa_nospill_map->ssa_current_valid &&
-                xtensa_nospill_map->ssa_current_index == 228u) {
-                printf("[SSA-VAR9-OUT] idx=%u res=%u rr0=%u rslot0=%u mirror=%u off=%u\\n",
-                       (unsigned)xtensa_nospill_map->ssa_current_index,
-                       (unsigned)xtensa_nospill_map->
-                           ssa_insn_result_count[228u],
-                       (unsigned)xtensa_nospill_map->
-                           ssa_insn_result_regs[228u][0],
-                       (unsigned)xtensa_nospill_map->
-                           ssa_insn_result_spills[228u][0],
-                       (unsigned)xtensa_ssa_value_mirror_written,
-                       (unsigned)ctx.offset);
-                if (ctx.buffer && ctx.offset >= 16u) {
-                    xtensa_ssa_var9_pub_off = ctx.offset;
-                    const size_t take =
-                        ctx.offset < 32u ? ctx.offset : 32u;
-                    memcpy(xtensa_ssa_var9_pub_bytes,
-                           ctx.buffer + ctx.offset - take, take);
-                    xtensa_ssa_var9_pub_len = take;
-                }
-                xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 2u);
-            }
         }
 
         if ((xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge) &&
@@ -24909,28 +24544,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                 }
-            }
-        }
-        /*
-         * TEMP VAR9 DIAGNOSIS: sample the caller frame spill region after
-         * each instruction that precedes the traced variadic import call.
-         */
-        if (xtensa_ssa_var9_diag_armed && !ctx.error &&
-            xtensa_nospill_fastpath && xtensa_nospill_map &&
-            xtensa_nospill_map->ssa_current_valid) {
-            const uint16_t var9_idx =
-                xtensa_nospill_map->ssa_current_index;
-            if (var9_idx >= 228u && var9_idx <= 236u) {
-                emit_mov_n(&ctx, 10, 1);
-                emit_l32i(&ctx, 11, 1, 36);
-                if (var9_idx <= 14u) {
-                    emit_movi_n(&ctx, 12, (int8_t)var9_idx);
-                } else {
-                    emit_load_u32_to_a8(&ctx, litpool, var9_idx);
-                    emit_mov_n(&ctx, 12, 8);
-                }
-                emit_call_helper(&ctx, litpool,
-                                 (void *)&espb_jit_ssa_var9_frame_dump);
             }
         }
 #if ESPB_JIT_DEBUG
