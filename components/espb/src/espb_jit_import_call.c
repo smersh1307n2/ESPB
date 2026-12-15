@@ -39,6 +39,20 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
+void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp)
+{
+    static uint32_t var9_frame_logs = 0u;
+    if (var9_frame_logs >= 8u) return;
+    ++var9_frame_logs;
+    printf("[SSA-VAR9-FRAME] sp=%p", (void *)caller_sp);
+    for (uint16_t off = 384u; off <= 500u; off += 4u) {
+        const uint32_t word = *(const volatile uint32_t *)
+            (((caller_sp + off) & ~(uintptr_t)3u));
+        printf(" %u=0x%08x", (unsigned)off, (unsigned)word);
+    }
+    printf("\n");
+}
+
 void espb_jit_call_import(EspbInstance *instance,
                           uint16_t import_idx,
                           Value *v_regs,

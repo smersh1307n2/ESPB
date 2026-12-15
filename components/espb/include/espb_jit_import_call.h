@@ -42,6 +42,14 @@ void espb_jit_call_import(EspbInstance *instance,
                           uint8_t num_total_args,
                           const uint8_t *arg_types_u8);
 
+/**
+ * @brief Temporary var9 diagnosis: dump caller JIT frame spill words.
+ *
+ * Called from JIT-generated code right before a 9-argument variadic
+ * CALL_IMPORT; @p caller_sp is the JIT caller's a1 at the call site.
+ */
+void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp);
+
 #ifdef __cplusplus
 }
 #endif

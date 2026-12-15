@@ -23118,6 +23118,77 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                    xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD),
                                (unsigned long long)xtensa_ssa_barrier_mask_get(
                                    xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_I64));
+                        for (uint8_t oi = 0;
+                             oi < xtensa_nospill_map->ssa_insn_operand_count[bi] &&
+                             oi < ESPB_JIT_IR_MAX_OPERANDS; ++oi) {
+                            const uint8_t dreg =
+                                xtensa_nospill_map->ssa_insn_operand_regs[bi][oi];
+                            const uint16_t dslot =
+                                xtensa_nospill_map->ssa_insn_operand_spills[bi][oi];
+                            const uint16_t view_slot = xtensa_ssa_spill_get(
+                                xtensa_nospill_map,
+                                xtensa_ssa_insn_spill_row(xtensa_nospill_map, bi),
+                                dreg);
+                            uint16_t defs = 0u, def_i = 0xFFFFu;
+                            uint8_t def_phys_lo = 0xFFu, def_phys_hi = 0xFFu;
+                            uint16_t any_defs = 0u, any_i = 0xFFFFu,
+                                any_slot = 0xFFFFu, reuse = 0u;
+                            for (uint16_t j = 0; j < bi; ++j) {
+                                for (uint8_t ri = 0;
+                                     ri < xtensa_nospill_map->ssa_insn_result_count[j];
+                                     ++ri) {
+                                    if (xtensa_nospill_map->
+                                        ssa_insn_result_regs[j][ri] != dreg)
+                                        continue;
+                                    const uint16_t rslot =
+                                        xtensa_nospill_map->
+                                        ssa_insn_result_spills[j][ri];
+                                    if (rslot == ESPB_XTENSA_SSA_NO_SPILL)
+                                        continue;
+                                    ++any_defs;
+                                    if (any_i == 0xFFFFu) {
+                                        any_i = j;
+                                        any_slot = rslot;
+                                    }
+                                    if (rslot != dslot) continue;
+                                    ++defs;
+                                    if (def_i == 0xFFFFu) {
+                                        def_i = j;
+                                        const uint8_t *drow = xtensa_ssa_insn_row(
+                                            xtensa_nospill_map, j);
+                                        def_phys_lo =
+                                            drow[xtensa_nospill_map->
+                                                 ssa_insn_result_offset +
+                                                 (size_t)ri * 2u];
+                                        def_phys_hi =
+                                            drow[xtensa_nospill_map->
+                                                 ssa_insn_result_offset +
+                                                 (size_t)ri * 2u + 1u];
+                                    } else {
+                                        ++reuse;
+                                    }
+                                }
+                            }
+                            printf("[SSA-VAR9-DEFSCAN] oi=%u reg=%u slot=%u view=%u defs=%u def_i=%u phys=%u/%u reuse=%u any=%u any_i=%u any_slot=%u\n",
+                                   (unsigned)oi, (unsigned)dreg,
+                                   dslot == ESPB_XTENSA_SSA_NO_SPILL ?
+                                       0xFFFFu : (unsigned)dslot,
+                                   (unsigned)view_slot,
+                                   (unsigned)defs,
+                                   def_i == 0xFFFFu ?
+                                       0xFFFFu : (unsigned)def_i,
+                                   (unsigned)def_phys_lo,
+                                   (unsigned)def_phys_hi,
+                                   (unsigned)reuse,
+                                   (unsigned)any_defs,
+                                   any_i == 0xFFFFu ?
+                                       0xFFFFu : (unsigned)any_i,
+                                   any_slot == 0xFFFFu ?
+                                       0xFFFFu : (unsigned)any_slot);
+                        }
+                        emit_mov_n(&ctx, 10, 1);
+                        emit_call_helper(&ctx, litpool,
+                                         (void *)&espb_jit_ssa_var9_frame_dump);
                     }
                     if (func_idx <= 6u) {
                         const uint16_t bi = xtensa_nospill_map->ssa_current_index;
