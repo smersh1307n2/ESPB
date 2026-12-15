@@ -13360,7 +13360,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        (unsigned)found_ssa_index, (unsigned)last_off,
                        (unsigned)ctx.offset,
                        (unsigned)body->code[last_off]);
-            }
             if (!found_ssa_map) {
                 ESP_LOGE(TAG, "[SSA-EMIT-MAP] missing instruction map func=%u bc=%u",
                          (unsigned)func_idx, (unsigned)last_off);
