@@ -4053,7 +4053,7 @@ static void xtensa_ssa_free_row_storage(
 static bool xtensa_ssa_alloc_rows_chunked(
     uint16_t instruction_count, uint16_t map_stride, size_t spill_row_bytes,
     const uint8_t *spill_needed,
-    uint16_t ***out_map_rows, uint16_t ***out_spill_rows,
+    uint16_t **out_map_rows, uint16_t **out_spill_rows,
     uint8_t ***out_map_chunks, uint8_t ***out_spill_chunks,
     uint16_t *out_map_chunk_count, uint16_t *out_spill_chunk_count)
 {
