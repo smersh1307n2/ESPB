@@ -24498,13 +24498,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its
      * barrier and CALL coverage. */
-    printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u spill=%u\n",
+    printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u spill=%u rows=%s spillrows=%u\n",
            (unsigned)func_idx,
            xtensa_nospill_fastpath ? "ssa_native" : "legacy",
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u),
            (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
            (unsigned)ctx.offset,
-           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u));
+           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u),
+           (xtensa_nospill_map && xtensa_nospill_map->ssa_insn_map_rows)
+               ? "chunked" : "flat",
+           (unsigned)(xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows
+               ? 1u : 0u));
     xtensa_free_literal_pool(litpool);
     return ESPB_OK;
 }
