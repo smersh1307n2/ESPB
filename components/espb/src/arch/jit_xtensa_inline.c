@@ -13290,6 +13290,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                    (unsigned long long)xtensa_nospill_map->ssa_entry_arg_mask,
                    (unsigned long long)(xtensa_nospill_map->ssa_entry_i64_mask >> 32),
                    (unsigned long long)xtensa_nospill_map->ssa_entry_i64_mask);
+        if (xtensa_ssa_d64_diag_armed) {
+            for (uint8_t r = 0; r < 8u; ++r) {
+                const uint64_t bit = UINT64_C(1) << r;
+                if (!(xtensa_nospill_map->ssa_entry_arg_mask & bit)) continue;
+                printf("[SSA-D64-ARGLOC] r=%u slot=%u i64=%u\n", (unsigned)r,
+                       (unsigned)xtensa_nospill_map->ssa_entry_spill_slots[r],
+                       (unsigned)((xtensa_nospill_map->ssa_entry_i64_mask & bit) != 0u));
+            }
+        }
         for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
             const uint64_t bit = UINT64_C(1) << r;
             if (!(xtensa_nospill_map->ssa_entry_arg_mask & bit)) continue;
@@ -14938,6 +14947,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_operand_spills[mv_index][0];
                     const uint16_t mv_rslot =
                         xtensa_nospill_map->ssa_insn_result_spills[mv_index][0];
+                    if (xtensa_ssa_d64_diag_armed &&
+                        xtensa_ssa_d64_stage_logs < 300u) {
+                        ++xtensa_ssa_d64_stage_logs;
+                        printf("[SSA-D64-MOV] i=%u rd=%u rs=%u oslot=%u rslot=%u ps=%u/%u pd=%u/%u\n",
+                               (unsigned)mv_index, (unsigned)rd, (unsigned)rs,
+                               (unsigned)mv_oslot, (unsigned)mv_rslot,
+                               (unsigned)xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, rs),
+                               (unsigned)xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, true, rs),
+                               (unsigned)xtensa_ssa_result_phys(xtensa_nospill_map, 0u, false, rd),
+                               (unsigned)xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd));
+                    }
                     if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL ||
                         mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
                         const uint8_t mv_pd_lo = xtensa_ssa_result_phys(
