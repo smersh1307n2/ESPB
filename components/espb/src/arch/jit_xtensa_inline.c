@@ -6091,6 +6091,13 @@ static void xtensa_ssa_spill_stage_out(
 {
     if (!ctx || !map || !map->ssa_insn_spill_slots ||
         index >= map->ssa_insn_count || !map->ssa_current_spill) return;
+    if (xtensa_ssa_var9_diag_armed && index == 228u)
+        printf("[SSA-VAR9-SO] idx=%u res=%u wlo=%u whi=%u off=%u\\n",
+               (unsigned)index,
+               (unsigned)map->ssa_insn_result_count[index],
+               (unsigned)map->ssa_insn_write_lo[index],
+               (unsigned)map->ssa_insn_write_hi[index],
+               (unsigned)ctx->offset);
     const uint8_t writes_lo = map->ssa_insn_write_lo[index];
     const uint8_t writes_hi = map->ssa_insn_write_hi[index];
     const uint8_t *slots =
