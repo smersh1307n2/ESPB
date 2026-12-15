@@ -11479,7 +11479,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x6C: /* MIN.F64 */
             case 0x6D: /* MAX.F64 */
                 xtensa_ssa_d64_diag_armed = true;
-                if (out->call_count >= 32) XNS_RETURN_FALSE();                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
+                if (out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
                 in->decoded.result_reg[0] = rd;
