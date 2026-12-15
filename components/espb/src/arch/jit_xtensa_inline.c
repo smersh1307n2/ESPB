@@ -3814,7 +3814,10 @@ typedef struct {
      * column. ssa_hi_col / ssa_spill_col map vreg -> column with 0xFF for
      * absent columns, so I64-light and spill-light functions stop paying
      * full rc-wide planes, which is what lets the largest corpus functions
-     * fit the heap.
+     * fit the heap. A hi column exists only for vregs whose physical hi
+     * word actually varies between rows; a width-64 vreg whose hi word is
+     * the same in every row takes 0xFE and its constant lives in
+     * ssa_hi_const, removing another plane column per such vreg.
      */
     uint8_t *ssa_insn_phys_maps;
     uint16_t ssa_insn_map_stride;
@@ -3824,6 +3827,7 @@ typedef struct {
     uint8_t ssa_hi_cols;
     uint8_t ssa_spill_cols;
     uint8_t ssa_hi_col[64];
+    uint8_t ssa_hi_const[64];
     uint8_t ssa_spill_col[64];
     /*
      * Chunked fallback storage: when the contiguous map blocks do not fit
@@ -3937,16 +3941,17 @@ static inline uint8_t *xtensa_ssa_insn_row(
 
 /*
  * Vreg high-word view of a per-instruction row. The hi plane is compact:
- * only vregs that ever hold a width-64 value own a column (ssa_hi_col,
- * 0xFF = none), so I32-only vregs read the NO_PHYS constant instead of
- * indexing the row.
+ * only vregs whose physical hi word varies between rows own a column
+ * (ssa_hi_col, 0xFF = never width-64, 0xFE = constant hi in ssa_hi_const),
+ * so I32-only and constant-hi vregs read without indexing the row.
  */
 static inline uint8_t xtensa_ssa_row_hi(
     const XtensaNoSpillMap *map, const uint8_t *row, uint8_t r)
 {
     const uint8_t col = map->ssa_hi_col[r];
-    return col == 0xFFu ?
-        ESPB_XTENSA_SSA_NO_PHYS : row[map->ssa_insn_hi_offset + col];
+    if (col == 0xFFu) return ESPB_XTENSA_SSA_NO_PHYS;
+    if (col == 0xFEu) return map->ssa_hi_const[r];
+    return row[map->ssa_insn_hi_offset + col];
 }
 
 /*
@@ -4008,7 +4013,7 @@ static void xtensa_ssa_store_compact_row(
     for (uint8_t r = 0; r < register_count; ++r) {
         insn_map[r] = lo_stage[r];
         const uint8_t hi_col = map->ssa_hi_col[r];
-        if (hi_col != 0xFFu)
+        if (hi_col < 0xFEu)
             insn_map[map->ssa_insn_hi_offset + hi_col] = hi_stage[r];
         if (!spill_row) continue;
         const uint8_t spill_col = map->ssa_spill_col[r];
@@ -7724,8 +7729,30 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * Column compaction: scan every SSA value once and give a hi column to
      * vregs that ever hold a width-64 value and a spill column to vregs
      * that ever spill. Both scans run after allocation and boundary
-     * pinning, so the columns they assign are final.
+     * pinning, so the columns they assign are final. A hi column is only
+     * needed when the vreg's physical hi word differs between the values
+     * that occupy it; constant-hi vregs take the 0xFE sentinel and their
+     * shared word lives in ssa_hi_const.
      */
+    uint8_t hi_const[64], hi_seen[64], hi_varies[64];
+    memset(hi_const, ESPB_XTENSA_SSA_NO_PHYS, sizeof(hi_const));
+    memset(hi_seen, 0u, sizeof(hi_seen));
+    memset(hi_varies, 0u, sizeof(hi_varies));
+    for (uint16_t v = 0; v < ir->value_count; ++v) {
+        const uint8_t r = scratch->value_reg[v];
+        if (r >= 64u) continue;
+        /* A spilled reaching value stores NO_PHYS into the row's hi view,
+         * exactly like a resident value whose hi word is NO_PHYS. */
+        const uint8_t hi =
+            scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL ?
+                ESPB_XTENSA_SSA_NO_PHYS : scratch->physical_hi[v];
+        if (!hi_seen[r]) {
+            hi_seen[r] = 1u;
+            hi_const[r] = hi;
+        } else if (hi_const[r] != hi) {
+            hi_varies[r] = 1u;
+        }
+    }
     uint8_t hi_cols = 0u, spill_cols = 0u;
     memset(map->ssa_hi_col, 0xFFu, sizeof(map->ssa_hi_col));
     memset(map->ssa_spill_col, 0xFFu, sizeof(map->ssa_spill_col));
@@ -7733,8 +7760,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const uint8_t r = scratch->value_reg[v];
         if (r >= 64u) continue;
         if (scratch->intervals[v].width == 64u &&
-            map->ssa_hi_col[r] == 0xFFu)
-            map->ssa_hi_col[r] = hi_cols++;
+            map->ssa_hi_col[r] == 0xFFu) {
+            if (hi_varies[r])
+                map->ssa_hi_col[r] = hi_cols++;
+            else {
+                map->ssa_hi_col[r] = 0xFEu;
+                map->ssa_hi_const[r] = hi_const[r];
+            }
+        }
         if (scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL &&
             map->ssa_spill_col[r] == 0xFFu)
             map->ssa_spill_col[r] = spill_cols++;
