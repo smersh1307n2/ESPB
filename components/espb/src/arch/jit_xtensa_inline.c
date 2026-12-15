@@ -3801,7 +3801,7 @@ typedef struct {
      * Storage is chunked so growth never needs one contiguous block: the
      * per-insn maps fragment the heap below the size of a full flat array.
      */
-    uint16_t ssa_insn_barrier_ordinal[512];
+    uint16_t *ssa_insn_barrier_ordinal;
     uint64_t *ssa_barrier_chunks[XTENSA_SSA_BARRIER_MAX_CHUNKS];
     uint16_t ssa_barrier_mask_count;
     /*
@@ -3850,15 +3850,27 @@ typedef struct {
     uint16_t ssa_insn_spill_chunk_count;
     /* [ssa_insn_count][ssa_spill_stride]; 0xFF = resident (no slot) */
     uint8_t *ssa_insn_spill_slots;
-    uint8_t ssa_insn_read_lo[512], ssa_insn_read_hi[512];
-    uint8_t ssa_insn_write_lo[512], ssa_insn_write_hi[512];
-    uint8_t ssa_insn_operand_count[512], ssa_insn_result_count[512];
-    uint8_t ssa_insn_bridge[512]; /* exact Value[] bridge for distinct use/def locations */
-    uint8_t ssa_insn_operand_regs[512][ESPB_JIT_IR_MAX_OPERANDS], ssa_insn_result_regs[512][2];
-    uint8_t ssa_insn_operand_widths[512][ESPB_JIT_IR_MAX_OPERANDS], ssa_insn_result_widths[512][2];
+    /*
+     * Per-instruction SSA metadata lives in a heap tail sized by the
+     * function's instruction count, not in fixed 512-entry arrays: the
+     * records cost 81 bytes per instruction, so a 276-insn function pays
+     * ~22 KiB instead of the ~41 KiB the fixed arrays reserved inside the
+     * map while the map block allocation was running. The row-pointer
+     * types keep every existing map->ssa_insn_*[index][...] site valid.
+     */
+    uint8_t *ssa_insn_read_lo, *ssa_insn_read_hi;
+    uint8_t *ssa_insn_write_lo, *ssa_insn_write_hi;
+    uint8_t *ssa_insn_operand_count, *ssa_insn_result_count;
+    uint8_t *ssa_insn_bridge; /* exact Value[] bridge for distinct use/def locations */
+    uint8_t (*ssa_insn_operand_regs)[ESPB_JIT_IR_MAX_OPERANDS];
+    uint8_t (*ssa_insn_result_regs)[2];
+    uint8_t (*ssa_insn_operand_widths)[ESPB_JIT_IR_MAX_OPERANDS];
+    uint8_t (*ssa_insn_result_widths)[2];
     /* Explicit SSA spill locations are independent of the legacy vreg view. */
-    uint16_t ssa_insn_operand_spills[512][ESPB_JIT_IR_MAX_OPERANDS];
-    uint16_t ssa_insn_result_spills[512][2];
+    uint16_t (*ssa_insn_operand_spills)[ESPB_JIT_IR_MAX_OPERANDS];
+    uint16_t (*ssa_insn_result_spills)[2];
+    void *ssa_meta_tail;
+    uint16_t ssa_meta_count;
     uint16_t ssa_entry_spill_slots[64];
     uint64_t ssa_entry_arg_mask;
     uint64_t ssa_entry_i64_mask;
@@ -4200,8 +4212,7 @@ static bool xtensa_ssa_barrier_mask_ensure(
     XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
 {
     if (!map || !out ||
-        (size_t)index >= (sizeof(map->ssa_insn_barrier_ordinal) /
-                             sizeof(map->ssa_insn_barrier_ordinal[0])))
+        (size_t)index >= (size_t)map->ssa_meta_count)
         return false;
     uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
     if (ordinal == XTENSA_SSA_BARRIER_NONE) {
@@ -6554,6 +6565,9 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
     }
     heap_caps_free(map->ssa_insn_map_rows);
     heap_caps_free(map->ssa_insn_spill_rows);
+    heap_caps_free(map->ssa_meta_tail);
+    map->ssa_meta_tail = NULL;
+    map->ssa_meta_count = 0u;
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2)
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
     heap_caps_free(map);
@@ -6772,6 +6786,68 @@ static bool xtensa_ssa_pin_mixed_boundary_vregs(
     return true;
 }
 
+/*
+ * Allocate the per-instruction SSA metadata tail sized by the actual
+ * instruction count. Called at the top of the per-insn map build; the
+ * previous tail (a widened-window retry with a different count) is
+ * released first.
+ */
+static bool xtensa_ssa_alloc_meta_tail(
+    XtensaNoSpillMap *map, uint16_t instruction_count)
+{
+    if (map->ssa_meta_tail && map->ssa_meta_count == instruction_count)
+        return true;
+    heap_caps_free(map->ssa_meta_tail);
+    map->ssa_meta_tail = NULL;
+    map->ssa_meta_count = 0u;
+    const size_t per_insn =
+        4u /* read/write lo/hi */ +
+        3u /* operand_count + result_count + bridge */ +
+        ESPB_JIT_IR_MAX_OPERANDS /* operand regs */ +
+        2u /* result regs */ +
+        ESPB_JIT_IR_MAX_OPERANDS /* operand widths */ +
+        2u /* result widths */ +
+        ESPB_JIT_IR_MAX_OPERANDS * sizeof(uint16_t) /* operand spills */ +
+        2u * sizeof(uint16_t) /* result spills */ +
+        sizeof(uint16_t) /* barrier ordinal */;
+    uint8_t *tail = (uint8_t *)heap_caps_calloc(
+        1u, (size_t)instruction_count * per_insn, MALLOC_CAP_8BIT);
+    if (!tail) return false;
+    uint8_t *cursor = tail;
+    map->ssa_insn_read_lo = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_read_hi = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_write_lo = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_write_hi = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_operand_count = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_result_count = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_bridge = cursor;
+    cursor += instruction_count;
+    map->ssa_insn_operand_regs = (uint8_t (*)[ESPB_JIT_IR_MAX_OPERANDS])cursor;
+    cursor += (size_t)instruction_count * ESPB_JIT_IR_MAX_OPERANDS;
+    map->ssa_insn_result_regs = (uint8_t (*)[2])cursor;
+    cursor += (size_t)instruction_count * 2u;
+    map->ssa_insn_operand_widths = (uint8_t (*)[ESPB_JIT_IR_MAX_OPERANDS])cursor;
+    cursor += (size_t)instruction_count * ESPB_JIT_IR_MAX_OPERANDS;
+    map->ssa_insn_result_widths = (uint8_t (*)[2])cursor;
+    cursor += (size_t)instruction_count * 2u;
+    map->ssa_insn_operand_spills =
+        (uint16_t (*)[ESPB_JIT_IR_MAX_OPERANDS])cursor;
+    cursor += (size_t)instruction_count * ESPB_JIT_IR_MAX_OPERANDS *
+              sizeof(uint16_t);
+    map->ssa_insn_result_spills = (uint16_t (*)[2])cursor;
+    cursor += (size_t)instruction_count * 2u * sizeof(uint16_t);
+    map->ssa_insn_barrier_ordinal = (uint16_t *)cursor;
+    map->ssa_meta_tail = tail;
+    map->ssa_meta_count = instruction_count;
+    return true;
+}
+
 static bool xtensa_try_ssa_allocate_per_insn_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count,
@@ -6786,8 +6862,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
     }
+    if (!xtensa_ssa_alloc_meta_tail(map, instruction_count)) {
+        printf("[XTENSA-SSA-META-REJECT] func=%u insns=%u free=%u largest=%u\n",
+               (unsigned)func_idx, (unsigned)instruction_count,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        if (out_failure_detail) *out_failure_detail = 0x1400u;
+        return false;
+    }
     memset(map->ssa_insn_barrier_ordinal, XTENSA_SSA_BARRIER_NONE,
-           sizeof(map->ssa_insn_barrier_ordinal));
+           (size_t)instruction_count * sizeof(uint16_t));
     map->ssa_barrier_mask_count = 0u;
     map->ssa_phi_copy_count = 0u;
 
