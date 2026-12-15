@@ -4339,6 +4339,11 @@ static inline uint8_t xtensa_ssa_operand_phys(
  * atomics consume Value[] at their ABI boundary, but their inputs may be a
  * newer SSA generation or an independent spill slot.
  */
+/* TEMP D64 DIAGNOSIS: armed for functions with F64 store-helper opcodes. */
+static bool xtensa_ssa_d64_diag_armed = false;
+static uint32_t xtensa_ssa_d64_stage_logs = 0u;
+static uint32_t xtensa_ssa_d64_entry_dumps = 0u;
+
 static bool xtensa_ssa_emit_operand_to_reg(
     XtensaJitContext *ctx, const XtensaNoSpillMap *map,
     uint16_t index, uint8_t operand, uint8_t dst_lo, uint8_t dst_hi)
@@ -5621,11 +5626,6 @@ static uint32_t xtensa_ssa_var9_pub_logs = 0u;
 static size_t xtensa_ssa_var9_pub_off = 0u;
 static uint8_t xtensa_ssa_var9_pub_bytes[32];
 static size_t xtensa_ssa_var9_pub_len = 0u;
-
-/* TEMP D64 DIAGNOSIS: armed for functions with F64 store-helper opcodes. */
-static bool xtensa_ssa_d64_diag_armed = false;
-static uint32_t xtensa_ssa_d64_stage_logs = 0u;
-static uint32_t xtensa_ssa_d64_entry_dumps = 0u;
 
 __attribute__((noinline))
 static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
