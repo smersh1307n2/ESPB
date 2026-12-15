@@ -4449,7 +4449,7 @@ static void xtensa_ssa_emit_nonoperand_load(
     uint16_t index, uint8_t vreg, uint8_t dst)
 {
     if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
-        !map->ssa_insn_spill_slots || index >= map->ssa_insn_count ||
+        index >= map->ssa_insn_count ||
         vreg >= map->ssa_register_count || dst >= 16u) {
         if (ctx) ctx->error = true;
         return;
@@ -5546,7 +5546,7 @@ static void xtensa_ssa_emit_phi_copies_at(
 static void xtensa_ssa_spill_stage_in(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
-    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+    if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
         index >= map->ssa_insn_count || !map->ssa_current_spill) return;
     const uint8_t reads_lo = map->ssa_insn_read_lo[index];
     const uint8_t reads_hi = map->ssa_insn_read_hi[index];
@@ -6089,7 +6089,7 @@ static bool xtensa_ssa_emit_cmp32_spill(
 static void xtensa_ssa_spill_stage_out(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
-    if (!ctx || !map || !map->ssa_insn_spill_slots ||
+    if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
         index >= map->ssa_insn_count || !map->ssa_current_spill) return;
     if (xtensa_ssa_var9_diag_armed && index == 228u)
         printf("[SSA-VAR9-SO] idx=%u res=%u wlo=%u whi=%u off=%u\\n",
@@ -6162,8 +6162,8 @@ static void xtensa_ssa_spill_stage_out(
 static void xtensa_ssa_barrier_save_to_vregs(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index)
 {
-    if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        !xtensa_ssa_have_insn_maps(map) || index >= map->ssa_insn_count) return;
+    if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
+        index >= map->ssa_insn_count) return;
     const uint64_t mask =
         xtensa_ssa_barrier_mask_get(map, index, XTENSA_SSA_BARRIER_MASK_SAVE);
     const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
@@ -6325,8 +6325,8 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     uint16_t barrier_index, uint16_t reload_index,
     const bool result_published)
 {
-    if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        !xtensa_ssa_have_insn_maps(map) || barrier_index >= map->ssa_insn_count ||
+    if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
+        barrier_index >= map->ssa_insn_count ||
         reload_index >= map->ssa_insn_count) return;
     /*
      * The barrier instruction consumes the pre-instruction physical map,
@@ -6581,8 +6581,8 @@ static void xtensa_ssa_barrier_move_direct(
     XtensaJitContext *ctx, XtensaNoSpillMap *map,
     uint16_t barrier_index, uint16_t reload_index)
 {
-    if (!ctx || !map || !map->ssa_insn_spill_slots ||
-        !xtensa_ssa_have_insn_maps(map) || barrier_index >= map->ssa_insn_count ||
+    if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
+        barrier_index >= map->ssa_insn_count ||
         reload_index >= map->ssa_insn_count) return;
     const uint64_t mask = xtensa_ssa_barrier_mask_get(
         map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD);
