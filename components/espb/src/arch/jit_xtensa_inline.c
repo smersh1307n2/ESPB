@@ -3827,12 +3827,17 @@ typedef struct {
     uint8_t ssa_spill_col[64];
     /*
      * Chunked fallback storage: when the contiguous map blocks do not fit
-     * the fragmented heap, the per-instruction rows live in individual
-     * blocks behind these directories and ssa_insn_phys_maps /
-     * ssa_insn_spill_slots stay NULL.
+     * the fragmented heap, the per-instruction rows live in chunked blocks
+     * behind these directories and ssa_insn_phys_maps /
+     * ssa_insn_spill_slots stay NULL. The directories hold 16-bit row
+     * references, not pointers: (row_in_chunk << 10) | chunk_id, with
+     * 0xFFFF meaning "no spill row for this instruction". A 380-instruction
+     * function therefore pays ~1.5 KiB of directory instead of ~6 KiB of
+     * pointer tables, which is the difference between fitting and
+     * heap-rejecting on the largest smoke functions.
      */
-    uint8_t **ssa_insn_map_rows;
-    uint8_t **ssa_insn_spill_rows;
+    uint16_t *ssa_insn_map_rows;
+    uint16_t *ssa_insn_spill_rows;
     /*
      * Row chunks: the directories above point into these larger blocks, so
      * a 380-instruction function costs a handful of heap requests instead
@@ -3893,15 +3898,39 @@ typedef struct {
 #define XTENSA_SSA_BARRIER_MASK_STRIDE 5u
 
 /*
+ * Row directories store 16-bit references instead of 8-byte pointers:
+ * (row_in_chunk << 10) | chunk_id. Chunk granularity never exceeds 64 rows
+ * (6 bits) and instruction_count never exceeds 512, so chunk_id stays
+ * within 10 bits and the all-ones encoding stays free as the "absent"
+ * marker used by the sparse spill directories.
+ */
+#define XTENSA_SSA_ROW_REF_NONE 0xFFFFu
+#define XTENSA_SSA_ROW_CHUNK_ID_MASK 0x3FFu
+
+static inline uint16_t xtensa_ssa_row_ref_encode(
+    uint16_t chunk_id, uint16_t row_in_chunk)
+{
+    return (uint16_t)((row_in_chunk << 10) | (chunk_id & XTENSA_SSA_ROW_CHUNK_ID_MASK));
+}
+
+static inline uint8_t *xtensa_ssa_row_ref_decode(
+    uint8_t **chunks, uint16_t ref, uint16_t stride)
+{
+    return chunks[ref & XTENSA_SSA_ROW_CHUNK_ID_MASK] +
+        (size_t)(ref >> 10) * stride;
+}
+
+/*
  * Row accessor for the per-instruction physical maps. In chunked mode the
- * rows are individually allocated blocks behind the directory; otherwise
+ * rows live in multi-row blocks behind the 16-bit directory; otherwise
  * they are strided slices of the single contiguous block.
  */
 static inline uint8_t *xtensa_ssa_insn_row(
     const XtensaNoSpillMap *map, uint32_t index)
 {
     if (map->ssa_insn_map_rows)
-        return map->ssa_insn_map_rows[index];
+        return xtensa_ssa_row_ref_decode(map->ssa_insn_map_chunks,
+            map->ssa_insn_map_rows[index], map->ssa_insn_map_stride);
     return &map->ssa_insn_phys_maps[
         (size_t)index * map->ssa_insn_map_stride];
 }
@@ -3947,8 +3976,10 @@ static inline uint8_t *xtensa_ssa_insn_spill_row(
     const XtensaNoSpillMap *map, uint32_t index)
 {
     if (map->ssa_insn_spill_rows) {
-        if (map->ssa_insn_spill_rows[index])
-            return map->ssa_insn_spill_rows[index];
+        const uint16_t ref = map->ssa_insn_spill_rows[index];
+        if (ref != XTENSA_SSA_ROW_REF_NONE)
+            return xtensa_ssa_row_ref_decode(map->ssa_insn_spill_chunks,
+                ref, map->ssa_spill_stride);
         return (uint8_t *)(uintptr_t)xtensa_ssa_no_spill_sentinel;
     }
     return &map->ssa_insn_spill_slots[
@@ -3987,28 +4018,22 @@ static void xtensa_ssa_store_compact_row(
     }
 }
 
-/* Release per-row directory storage in either the chunked or flat layout. */
+/* Release chunked row storage: data chunks plus the 16-bit directories. */
 static void xtensa_ssa_free_row_storage(
-    uint8_t **map_rows, uint8_t **spill_rows,
+    uint16_t *map_rows, uint16_t *spill_rows,
     uint8_t **map_chunks, uint8_t **spill_chunks,
-    uint16_t map_chunk_count, uint16_t spill_chunk_count,
-    uint16_t instruction_count)
+    uint16_t map_chunk_count, uint16_t spill_chunk_count)
 {
-    if (map_chunks || spill_chunks) {
+    if (map_chunks) {
         for (uint16_t c = 0; c < map_chunk_count; ++c)
-            heap_caps_free(map_chunks ? map_chunks[c] : NULL);
+            heap_caps_free(map_chunks[c]);
+    }
+    if (spill_chunks) {
         for (uint16_t c = 0; c < spill_chunk_count; ++c)
-            heap_caps_free(spill_chunks ? spill_chunks[c] : NULL);
-        heap_caps_free(map_chunks);
-        heap_caps_free(spill_chunks);
-        return;
+            heap_caps_free(spill_chunks[c]);
     }
-    if (map_rows && spill_rows) {
-        for (uint16_t i = 0; i < instruction_count; ++i) {
-            heap_caps_free(map_rows[i]);
-            heap_caps_free(spill_rows[i]);
-        }
-    }
+    heap_caps_free(map_chunks);
+    heap_caps_free(spill_chunks);
     heap_caps_free(map_rows);
     heap_caps_free(spill_rows);
 }
@@ -4028,7 +4053,7 @@ static void xtensa_ssa_free_row_storage(
 static bool xtensa_ssa_alloc_rows_chunked(
     uint16_t instruction_count, uint16_t map_stride, size_t spill_row_bytes,
     const uint8_t *spill_needed,
-    uint8_t ***out_map_rows, uint8_t ***out_spill_rows,
+    uint16_t ***out_map_rows, uint16_t ***out_spill_rows,
     uint8_t ***out_map_chunks, uint8_t ***out_spill_chunks,
     uint16_t *out_map_chunk_count, uint16_t *out_spill_chunk_count)
 {
@@ -4047,10 +4072,10 @@ static bool xtensa_ssa_alloc_rows_chunked(
             (uint16_t)((instruction_count + chunk - 1u) / chunk);
         const uint16_t spill_chunk_total =
             (uint16_t)((spill_row_total + chunk - 1u) / chunk);
-        uint8_t **map_rows = (uint8_t **)heap_caps_calloc(
-            instruction_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
-        uint8_t **spill_rows = (uint8_t **)heap_caps_calloc(
-            instruction_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
+        uint16_t *map_rows = (uint16_t *)heap_caps_calloc(
+            instruction_count, sizeof(uint16_t), MALLOC_CAP_8BIT);
+        uint16_t *spill_rows = (uint16_t *)heap_caps_calloc(
+            instruction_count, sizeof(uint16_t), MALLOC_CAP_8BIT);
         uint8_t **map_chunks = (uint8_t **)heap_caps_calloc(
             map_chunk_count, sizeof(uint8_t *), MALLOC_CAP_8BIT);
         uint8_t **spill_chunks = (uint8_t **)heap_caps_calloc(
@@ -4063,6 +4088,7 @@ static bool xtensa_ssa_alloc_rows_chunked(
             heap_caps_free(spill_chunks);
             return false;
         }
+        memset(spill_rows, 0xFF, (size_t)instruction_count * sizeof(uint16_t));
         bool placed = true;
         for (uint16_t c = 0; c < map_chunk_count && placed; ++c) {
             const uint16_t first = (uint16_t)(c * chunk);
@@ -4076,8 +4102,7 @@ static bool xtensa_ssa_alloc_rows_chunked(
                 break;
             }
             for (uint16_t r = 0; r < rows; ++r)
-                map_rows[first + r] =
-                    map_chunks[c] + (size_t)r * map_stride;
+                map_rows[first + r] = xtensa_ssa_row_ref_encode(c, r);
         }
         uint16_t spill_placed_rows = 0u;
         uint16_t spill_chunk_index = 0u;
@@ -4100,11 +4125,14 @@ static bool xtensa_ssa_alloc_rows_chunked(
                 break;
             }
             uint8_t *row_cursor = (uint8_t *)spill_chunks[spill_chunk_index];
+            uint16_t row_in_chunk = 0u;
             uint16_t last = i;
             for (uint16_t j = i; j < instruction_count; ++j) {
                 if (spill_needed && !spill_needed[j]) continue;
-                spill_rows[j] = (uint8_t *)row_cursor;
+                spill_rows[j] = xtensa_ssa_row_ref_encode(
+                    spill_chunk_index, row_in_chunk);
                 row_cursor += spill_row_bytes;
+                ++row_in_chunk;
                 ++spill_placed_rows;
                 last = j;
                 if (--rows == 0u) break;
@@ -6516,15 +6544,6 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
             heap_caps_free(map->ssa_insn_spill_chunks[c]);
         heap_caps_free(map->ssa_insn_map_chunks);
         heap_caps_free(map->ssa_insn_spill_chunks);
-    } else if (map->ssa_insn_map_rows || map->ssa_insn_spill_rows) {
-        for (uint16_t i = 0; i < map->ssa_insn_count; ++i) {
-            heap_caps_free(map->ssa_insn_map_rows ?
-                map->ssa_insn_map_rows[i] : NULL);
-            heap_caps_free(map->ssa_insn_spill_rows ?
-                map->ssa_insn_spill_rows[i] : NULL);
-        }
-        heap_caps_free(map->ssa_insn_map_rows);
-        heap_caps_free(map->ssa_insn_spill_rows);
     } else {
         heap_caps_free(map->ssa_insn_phys_maps);
         if (map->ssa_insn_spill_slots !=
@@ -6533,6 +6552,8 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
                  ~(size_t)3u)))
             heap_caps_free(map->ssa_insn_spill_slots);
     }
+    heap_caps_free(map->ssa_insn_map_rows);
+    heap_caps_free(map->ssa_insn_spill_rows);
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2)
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
     heap_caps_free(map);
@@ -7743,8 +7764,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     }
     uint8_t *insn_maps = NULL;
     uint8_t *insn_spills = NULL;
-    uint8_t **map_rows = NULL;
-    uint8_t **spill_rows = NULL;
+    uint16_t *map_rows = NULL;
+    uint16_t *spill_rows = NULL;
     uint8_t **map_chunks = NULL;
     uint8_t **spill_chunks = NULL;
     uint16_t map_chunk_count = 0u, spill_chunk_count = 0u;
@@ -7804,8 +7825,14 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             return false;
         }
         for (uint16_t i = 0; i < instruction_count; ++i) {
-            memset(map_rows[i], ESPB_XTENSA_SSA_NO_PHYS, map_stride);
-            if (spill_rows[i]) memset(spill_rows[i], 0xFFu, spill_stride);
+            memset(xtensa_ssa_row_ref_decode(map_chunks, map_rows[i],
+                       map_stride),
+                   ESPB_XTENSA_SSA_NO_PHYS, map_stride);
+            const uint16_t spill_ref = spill_rows[i];
+            if (spill_ref != XTENSA_SSA_ROW_REF_NONE)
+                memset(xtensa_ssa_row_ref_decode(spill_chunks, spill_ref,
+                           (uint16_t)spill_stride),
+                       0xFFu, spill_stride);
         }
     } else {
         memset(insn_maps, ESPB_XTENSA_SSA_NO_PHYS, maps_bytes);
@@ -7992,10 +8019,19 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint16_t spill_stage[64];
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
-        uint8_t *insn_map = map_rows ? map_rows[i] :
+        uint8_t *insn_map = map_rows ?
+            xtensa_ssa_row_ref_decode(map_chunks, map_rows[i], map_stride) :
             &insn_maps[(size_t)i * map_stride];
-        uint8_t *spill_row = spill_rows ? spill_rows[i] :
-            &insn_spills[(size_t)i * spill_stride];
+        uint8_t *spill_row;
+        if (spill_rows) {
+            const uint16_t spill_ref = spill_rows[i];
+            spill_row = spill_ref != XTENSA_SSA_ROW_REF_NONE ?
+                xtensa_ssa_row_ref_decode(spill_chunks, spill_ref,
+                    (uint16_t)spill_stride) :
+                (uint8_t *)(uintptr_t)xtensa_ssa_no_spill_sentinel;
+        } else {
+            spill_row = &insn_spills[(size_t)i * spill_stride];
+        }
         const bool spill_row_present = spill_row != NULL;
         memset(lo_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(lo_stage));
         memset(hi_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(hi_stage));
@@ -9292,7 +9328,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (map_rows) {
             xtensa_ssa_free_row_storage(
                 map_rows, spill_rows, map_chunks, spill_chunks,
-                map_chunk_count, spill_chunk_count, instruction_count);
+                map_chunk_count, spill_chunk_count);
         } else {
             if (insn_spills != insn_maps + maps_bytes_aligned)
                 heap_caps_free(insn_spills);
@@ -9320,7 +9356,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 if (map_rows) {
                     xtensa_ssa_free_row_storage(
                         map_rows, spill_rows, map_chunks, spill_chunks,
-                        map_chunk_count, spill_chunk_count, instruction_count);
+                        map_chunk_count, spill_chunk_count);
                 } else {
                     if (insn_spills != insn_maps + maps_bytes_aligned)
                         heap_caps_free(insn_spills);
