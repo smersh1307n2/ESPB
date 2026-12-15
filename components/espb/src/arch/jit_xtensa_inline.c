@@ -3925,7 +3925,8 @@ static inline uint8_t xtensa_ssa_row_hi(
  * only vregs that ever spill own a column (ssa_spill_col, 0xFF = never
  * spilled), so reads for resident-only vregs fold to NO_SPILL.
  */
-static inline uint16_t xtensa_ssa_spill_get(
+__attribute__((noinline))
+static uint16_t xtensa_ssa_spill_get(
     const XtensaNoSpillMap *map, const uint8_t *row, uint8_t r)
 {
     const uint8_t col = map->ssa_spill_col[r];
@@ -3967,7 +3968,8 @@ static inline bool xtensa_ssa_have_insn_maps(const XtensaNoSpillMap *map)
  * land only on the columns their vregs own (0xFF columns are absent and
  * their values are the NO_PHYS / NO_SPILL defaults by construction).
  */
-static inline void xtensa_ssa_store_compact_row(
+__attribute__((noinline))
+static void xtensa_ssa_store_compact_row(
     const XtensaNoSpillMap *map, uint8_t *insn_map, uint8_t *spill_row,
     const uint8_t *lo_stage, const uint8_t *hi_stage,
     const uint16_t *spill_stage, uint8_t register_count)
