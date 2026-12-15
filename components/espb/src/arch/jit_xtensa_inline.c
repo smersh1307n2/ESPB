@@ -8136,7 +8136,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             spill_row = spill_ref != XTENSA_SSA_ROW_REF_NONE ?
                 xtensa_ssa_row_ref_decode(spill_chunks, spill_ref,
                     (uint16_t)spill_stride) :
-                (uint8_t *)(uintptr_t)xtensa_ssa_no_spill_sentinel;
+                NULL;
         } else {
             spill_row = &insn_spills[(size_t)i * spill_stride];
         }
