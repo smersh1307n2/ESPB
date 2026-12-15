@@ -5623,6 +5623,10 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     }
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + slot * 8u);
+        if (xtensa_ssa_var9_diag_armed && reg == 0u && slot == 41u) {
+            emit_movi_n(ctx, 2u, 5);
+            emit_s32i(ctx, 2u, 1u, (uint16_t)(off - 4u));
+        }
         emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
         emit_s32i(ctx, 2u, 1u, off);
         if (width == 64u) {
@@ -23293,6 +23297,29 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                            ssa_phi_copy_after[e]);
                             }
                             const uint16_t i228 = 228u;
+                            for (uint16_t j2 = 0;
+                                 j2 < xtensa_nospill_map->ssa_insn_count &&
+                                 slot41_logs < 32u; ++j2) {
+                                const uint8_t nops =
+                                    xtensa_nospill_map->ssa_insn_operand_count[j2];
+                                for (uint8_t oi = 0; oi < nops; ++oi) {
+                                    if (xtensa_nospill_map->
+                                            ssa_insn_operand_spills[j2][oi] !=
+                                        41u)
+                                        continue;
+                                    ++slot41_logs;
+                                    printf("[SSA-VAR9-SLOT41-OPND] j=%u oi=%u reg=%u save=0x%llx rl=0x%llx bridge=%u\\n",
+                                           (unsigned)j2, (unsigned)oi,
+                                           (unsigned)xtensa_nospill_map->
+                                               ssa_insn_operand_regs[j2][oi],
+                                           (unsigned long long)xtensa_nospill_map->
+                                               ssa_insn_save_mask[j2],
+                                           (unsigned long long)xtensa_nospill_map->
+                                               ssa_insn_reload_mask[j2],
+                                           (unsigned)xtensa_nospill_map->
+                                               ssa_insn_bridge[j2]);
+                                }
+                            }
                             if (i228 < xtensa_nospill_map->ssa_insn_count) {
                                 const uint16_t off228 =
                                     xtensa_nospill_map->ssa_insn_offsets[i228];

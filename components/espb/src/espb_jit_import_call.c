@@ -49,11 +49,11 @@ void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp,
            (unsigned)tag, (void *)caller_sp,
            v_regs ? (void *)V_PTR(v_regs[0]) : NULL,
            v_regs ? (unsigned)(V_U64(v_regs[0]) >> 32) : 0u);
-    static const uint16_t offs[14] = {
-        392u, 396u, 400u, 404u, 416u, 420u, 432u,
-        436u, 440u, 448u, 464u, 472u, 492u, 496u
+    static const uint16_t offs[16] = {
+        384u, 388u, 392u, 396u, 400u, 404u, 416u, 420u,
+        432u, 436u, 440u, 448u, 464u, 472u, 492u, 496u
     };
-    for (int i = 0; i < 14; ++i) {
+    for (int i = 0; i < 16; ++i) {
         const uint32_t word = *(const volatile uint32_t *)
             (((caller_sp + offs[i]) & ~(uintptr_t)3u));
         printf(" %u=0x%08x", (unsigned)offs[i], (unsigned)word);
