@@ -6551,15 +6551,20 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                      (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
             emit_l32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
             if (i64_mask & bit) {
-                if (phys_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    ESP_LOGE(TAG, "[SSA-BARRIER-RELOAD-REJECT] missing i64 high barrier=%u reload=%u reg=%u slot=%u",
+                /*
+                 * The width-based walk mask can flag a 64-bit live-through
+                 * value whose high half the post-call allocation dropped as
+                 * dead (no physical home and no spill slot). The exact
+                 * post-call map is authoritative for liveness: restore the
+                 * low half only and keep compiling.
+                 */
+                if (phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
+                    emit_l32i(ctx, phys_hi, 6u,
+                              (uint16_t)(r * 8u + 4u));
+                else
+                    JIT_LOGD(TAG, "[SSA-BAR-RELOAD-HI-DEAD] bar=%u next=%u vreg=%u slot=%u",
                              (unsigned)barrier_index, (unsigned)reload_index,
                              (unsigned)r, (unsigned)slot);
-                    ctx->error = true;
-                    return;
-                }
-                emit_l32i(ctx, phys_hi, 6u,
-                          (uint16_t)(r * 8u + 4u));
             }
         }
     }
