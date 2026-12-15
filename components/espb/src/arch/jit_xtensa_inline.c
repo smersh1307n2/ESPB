@@ -5608,6 +5608,9 @@ static void xtensa_ssa_spill_stage_in(
 static bool xtensa_ssa_var9_diag_armed = false;
 static uint32_t xtensa_ssa_var9_diag_budget = 1u;
 static uint32_t xtensa_ssa_var9_pub_logs = 0u;
+static size_t xtensa_ssa_var9_pub_off = 0u;
+static uint8_t xtensa_ssa_var9_pub_bytes[32];
+static size_t xtensa_ssa_var9_pub_len = 0u;
 
 static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     XtensaJitContext *ctx, uint8_t reg, uint8_t width, uint16_t slot,
@@ -23366,6 +23369,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                            xtensa_nospill_map, i228,
                                            XTENSA_SSA_BARRIER_MASK_RELOAD));
                             }
+                            if (xtensa_ssa_var9_pub_len != 0u) {
+                                printf("[SSA-VAR9-SNAP] off=%u now=%u len=%u:",
+                                       (unsigned)xtensa_ssa_var9_pub_off,
+                                       (unsigned)ctx.offset,
+                                       (unsigned)xtensa_ssa_var9_pub_len);
+                                for (size_t sb = 0;
+                                     sb < xtensa_ssa_var9_pub_len; ++sb)
+                                    printf(" %02x",
+                                           (unsigned)xtensa_ssa_var9_pub_bytes[sb]);
+                                printf("\\n");
+                            }
                         }
                     }
                     if (func_idx <= 6u) {
@@ -24609,6 +24623,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        (unsigned)xtensa_nospill_map->
                            ssa_insn_result_spills[228u][0],
                        (unsigned)xtensa_ssa_value_mirror_written);
+                if (ctx.buffer && ctx.offset >= 16u) {
+                    xtensa_ssa_var9_pub_off = ctx.offset;
+                    const size_t take =
+                        ctx.offset < 32u ? ctx.offset : 32u;
+                    memcpy(xtensa_ssa_var9_pub_bytes,
+                           ctx.buffer + ctx.offset - take, take);
+                    xtensa_ssa_var9_pub_len = take;
+                }
                 xtensa_ssa_var9_emit_site_trace(&ctx, litpool, 2u);
             }
         }
