@@ -111,6 +111,19 @@ void espb_jit_call_import(EspbInstance *instance,
     
     if (num_args > 16) return;
 
+    {
+        static uint32_t var9_entry_logs = 0u;
+        if (num_args == 9u && var9_entry_logs < 2u) {
+            ++var9_entry_logs;
+            printf("[XTENSA-IMPORT9] v0=%p v1=%p v2=%p v3=%p v4=%p v5=%p v6=%p v7=%p v8=%p\n",
+                   (void *)V_PTR(v_regs[0]), (void *)V_PTR(v_regs[1]),
+                   (void *)V_PTR(v_regs[2]), (void *)V_PTR(v_regs[3]),
+                   (void *)V_PTR(v_regs[4]), (void *)V_PTR(v_regs[5]),
+                   (void *)V_PTR(v_regs[6]), (void *)V_PTR(v_regs[7]),
+                   (void *)V_PTR(v_regs[8]));
+        }
+    }
+
     ffi_type *arg_types[16];
     void *arg_values[16];
 
