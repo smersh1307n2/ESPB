@@ -39,16 +39,24 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
-void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp)
+void espb_jit_ssa_var9_frame_dump(uintptr_t caller_sp,
+                                  const Value *v_regs, uint32_t tag)
 {
     static uint32_t var9_frame_logs = 0u;
-    if (var9_frame_logs >= 8u) return;
+    if (var9_frame_logs >= 40u) return;
     ++var9_frame_logs;
-    printf("[SSA-VAR9-FRAME] sp=%p", (void *)caller_sp);
-    for (uint16_t off = 384u; off <= 500u; off += 4u) {
+    printf("[SSA-VAR9-SITE] tag=%u sp=%p v0=%p v0hi=0x%08x",
+           (unsigned)tag, (void *)caller_sp,
+           v_regs ? (void *)V_PTR(v_regs[0]) : NULL,
+           v_regs ? (unsigned)(V_U64(v_regs[0]) >> 32) : 0u);
+    static const uint16_t offs[14] = {
+        392u, 396u, 400u, 404u, 416u, 420u, 432u,
+        436u, 440u, 448u, 464u, 472u, 492u, 496u
+    };
+    for (int i = 0; i < 14; ++i) {
         const uint32_t word = *(const volatile uint32_t *)
-            (((caller_sp + off) & ~(uintptr_t)3u));
-        printf(" %u=0x%08x", (unsigned)off, (unsigned)word);
+            (((caller_sp + offs[i]) & ~(uintptr_t)3u));
+        printf(" %u=0x%08x", (unsigned)offs[i], (unsigned)word);
     }
     printf("\n");
 }

@@ -23187,6 +23187,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                        0xFFFFu : (unsigned)any_slot);
                         }
                         emit_mov_n(&ctx, 10, 1);
+                        emit_l32i(&ctx, 11, 1, 36);
+                        emit_movi_n(&ctx, 12, 15);
                         emit_call_helper(&ctx, litpool,
                                          (void *)&espb_jit_ssa_var9_frame_dump);
                     }
@@ -24497,6 +24499,28 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->phys_hi[r] != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6, (uint16_t)(r * 8u + 4u));
                 }
+            }
+        }
+        /*
+         * TEMP VAR9 DIAGNOSIS: sample the caller frame spill region after
+         * each instruction that precedes the traced variadic import call.
+         */
+        if (xtensa_ssa_var9_diag_armed && !ctx.error &&
+            xtensa_nospill_fastpath && xtensa_nospill_map &&
+            xtensa_nospill_map->ssa_current_valid) {
+            const uint16_t var9_idx =
+                xtensa_nospill_map->ssa_current_index;
+            if (var9_idx >= 228u && var9_idx <= 236u) {
+                emit_mov_n(&ctx, 10, 1);
+                emit_l32i(&ctx, 11, 1, 36);
+                if (var9_idx <= 14u) {
+                    emit_movi_n(&ctx, 12, (int8_t)var9_idx);
+                } else {
+                    emit_load_u32_to_a8(&ctx, litpool, var9_idx);
+                    emit_mov_n(&ctx, 12, 8);
+                }
+                emit_call_helper(&ctx, litpool,
+                                 (void *)&espb_jit_ssa_var9_frame_dump);
             }
         }
 #if ESPB_JIT_DEBUG
