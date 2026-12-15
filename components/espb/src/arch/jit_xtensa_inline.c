@@ -6424,6 +6424,15 @@ static void xtensa_ssa_barrier_reload_from_vregs(
         uint16_t slot = ESPB_XTENSA_SSA_NO_SPILL;
         uint8_t phys_lo = phys[r];
         uint8_t phys_hi = xtensa_ssa_row_hi(map, phys, r);
+        if (xtensa_ssa_d64_diag_armed &&
+            xtensa_ssa_d64_stage_logs < 300u) {
+            ++xtensa_ssa_d64_stage_logs;
+            printf("[SSA-D64-RELOAD] bi=%u ri=%u r=%u slot=%u phys=%u/%u\n",
+                   (unsigned)barrier_index, (unsigned)reload_index,
+                   (unsigned)r,
+                   slot == ESPB_XTENSA_SSA_NO_SPILL ? 0xFFFFu : (unsigned)slot,
+                   (unsigned)phys_lo, (unsigned)phys_hi);
+        }
 
         /*
          * A helper/CALL result is a new SSA generation even when it reuses
