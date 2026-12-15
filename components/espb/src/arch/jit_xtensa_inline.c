@@ -9513,13 +9513,23 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] : 0u;
                 const uint64_t r6 = masks ?
                     masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] : 0u;
-                const uint8_t *srow = xtensa_ssa_insn_spill_row(map, i);
+                const uint8_t *srow;
+                if (map_rows) {
+                    const uint16_t ref = spill_rows[i];
+                    srow = (ref != XTENSA_SSA_ROW_REF_NONE) ?
+                        xtensa_ssa_row_ref_decode(spill_chunks, ref,
+                                                  map->ssa_spill_stride) :
+                        xtensa_ssa_no_spill_sentinel;
+                } else {
+                    srow = &insn_spills[(size_t)i * map->ssa_spill_stride];
+                }
                 char pubs[96];
                 size_t pn = 0;
                 for (uint16_t v = 0; v < ir->value_count; ++v) {
                     if (scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL)
                         continue;
-                    if (xtensa_ssa_spill_get(map, srow, (uint8_t)v) !=
+                    if (xtensa_ssa_spill_get(map, srow,
+                                             scratch->value_reg[v]) !=
                         scratch->spill_slots[v])
                         continue;
                     int need = 1;
