@@ -12102,7 +12102,7 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
                          (unsigned)size);
                 ++failures;
             }
-        } else if (op0 == 6u) {
+        } else if (op0 == 6u && (b0 & 0x30u) == 0u) {
             const uint32_t raw = ((uint32_t)(b0 >> 6)) |
                 ((uint32_t)b1 << 2) | ((uint32_t)b2 << 10);
             const int32_t imm = (raw & 0x20000u) ?
