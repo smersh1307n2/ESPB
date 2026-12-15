@@ -6603,9 +6603,16 @@ static bool xtensa_ssa_pin_mixed_boundary_vregs(
     uint32_t func_idx, const EspbJitIR *ir,
     XtensaSsaAnalysisScratch *scratch, const XtensaNoSpillMap *map,
     uint8_t register_count, uint16_t *spill_count,
-    uint16_t *group_spill_count, uint16_t *out_failure_detail)
+    uint16_t *group_spill_count, bool *out_pinned,
+    uint16_t *out_failure_detail)
 {
     for (uint8_t r = 0; r < register_count; ++r) {
+        /*
+         * Width-64 vregs stay unpinned: their boundary reload paths keep
+         * pair-specific high-word handling the spill-only shape does not
+         * exercise yet; mixed I64 vregs keep the 0x7A00 legacy reject.
+         */
+        if (scratch->register_widths[r] != 32u) continue;
         const uint8_t bit = (uint8_t)(1u << (r & 7u));
         bool boundary_crossed = false;
         for (uint16_t bi = 0; bi < map->barrier_count && !boundary_crossed; ++bi)
@@ -6644,6 +6651,7 @@ static bool xtensa_ssa_pin_mixed_boundary_vregs(
         }
         const uint16_t pin_slot = (*spill_count)++;
         if (group_spill_count) *group_spill_count = *spill_count;
+        if (out_pinned) *out_pinned = true;
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             if (scratch->value_reg[v] != r) continue;
             scratch->spill_slots[v] = pin_slot;
@@ -6925,6 +6933,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     for (uint8_t pi = 0; pi < pool_count; ++pi)
         pool_mask |= UINT32_C(1) << pool[pi];
     uint16_t spill_count = 0u;
+    bool pinned_boundary = false;
     uint32_t used_preserved = 0u;
     bool allocated_with_group_graph = false;
     if (ir->phi_count == 0u) {
@@ -6940,7 +6949,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
         if (!xtensa_ssa_pin_mixed_boundary_vregs(
                 func_idx, ir, scratch, map, register_count,
-                &spill_count, NULL, out_failure_detail))
+                &spill_count, NULL, &pinned_boundary, out_failure_detail))
             return false;
         if (ir->value_count >= 80u) {
             uint32_t max_pos = 0u;
@@ -7433,7 +7442,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         spill_count = group_spill_count;
         if (!xtensa_ssa_pin_mixed_boundary_vregs(
                 func_idx, ir, scratch, map, register_count,
-                &spill_count, &group_spill_count, out_failure_detail)) {
+                &spill_count, &group_spill_count, &pinned_boundary,
+                out_failure_detail)) {
             heap_caps_free(group_mem);
             return false;
         }
@@ -7489,7 +7499,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      */
 
     bool allocation_valid = true;
-    if (allocated_with_group_graph) {
+    if (allocated_with_group_graph || pinned_boundary) {
         for (uint16_t v = 0; v < ir->value_count; ++v) {
             const uint8_t lo = scratch->physical_map[v];
             const uint8_t hi = scratch->physical_hi[v];
