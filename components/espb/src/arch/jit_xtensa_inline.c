@@ -56,9 +56,6 @@
 #define JIT_LOGD(tag, fmt, ...) ((void)0)
 #endif
 
-/* Temporary crash diagnosis budget for 9-arg variadic import calls. */
-static uint32_t xtensa_ssa_import_diag_budget = 8u;
-
 // Print which ESPB opcodes are used by the function ("[opc-prof]" histogram).
 // Toggle locally while implementing missing opcodes.
 #ifndef ESPB_JIT_DUMP_USED_OPCODES
@@ -5706,6 +5703,9 @@ static void xtensa_ssa_operand_stage_in(
  * exact operand of the call boundary here, before the barrier save runs.
  * Returns the number of staged operands.
  */
+/* Temporary crash diagnosis budget for 9-arg variadic import calls. */
+static uint32_t xtensa_ssa_import_diag_budget = 8u;
+
 static uint8_t xtensa_ssa_barrier_stage_call_args(
     XtensaJitContext *ctx, XtensaNoSpillMap *map, uint16_t index,
     bool verbose)
