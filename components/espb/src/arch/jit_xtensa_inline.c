@@ -13253,6 +13253,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     if (xtensa_nospill_fastpath && xtensa_ssa_have_insn_maps(xtensa_nospill_map)) {
+        if (xtensa_ssa_d64_diag_armed)
+            printf("[SSA-D64-ENTRY-MASK] mask=%08llx%08llx i64=%08llx%08llx\n",
+                   (unsigned long long)(xtensa_nospill_map->ssa_entry_arg_mask >> 32),
+                   (unsigned long long)xtensa_nospill_map->ssa_entry_arg_mask,
+                   (unsigned long long)(xtensa_nospill_map->ssa_entry_i64_mask >> 32),
+                   (unsigned long long)xtensa_nospill_map->ssa_entry_i64_mask);
         for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
             const uint64_t bit = UINT64_C(1) << r;
             if (!(xtensa_nospill_map->ssa_entry_arg_mask & bit)) continue;
@@ -13376,6 +13382,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
         ctx.current_bc_off = last_off;
         uint8_t op = *pc++;
+        if (xtensa_ssa_d64_diag_armed && xtensa_ssa_d64_stage_logs < 400u) {
+            ++xtensa_ssa_d64_stage_logs;
+            printf("[SSA-D64-INSN] op=%02x bc=%u idx=%u valid=%u off=%u\n",
+                   (unsigned)op, (unsigned)last_off,
+                   (unsigned)xtensa_nospill_map->ssa_current_index,
+                   (unsigned)xtensa_nospill_map->ssa_current_valid,
+                   (unsigned)ctx.offset);
+        }
         uint64_t xtensa_ssa_operand_used = 0u;
         bool xtensa_ssa_value_mirror_written = false;
         bool xtensa_nospill_barrier = false;
