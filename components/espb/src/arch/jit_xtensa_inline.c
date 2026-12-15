@@ -1141,6 +1141,19 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
         if (sig->num_returns > 0) {
             v_regs[0] = callee_regs[0];
             {
+                /* TEMP VAR9 DIAGNOSIS: full 64-bit local-call result. */
+                static uint32_t var9_wb_logs = 0u;
+                if (module->num_functions <= 3u && var9_wb_logs < 8u &&
+                    sig->return_types &&
+                    (sig->return_types[0] == ESPB_TYPE_I64 ||
+                     sig->return_types[0] == ESPB_TYPE_U64 ||
+                     sig->return_types[0] == ESPB_TYPE_F64)) {
+                    ++var9_wb_logs;
+                    printf("[XTENSA-CALL-WB64] local=%u callee=0x%016llx caller=0x%016llx\n",
+                           (unsigned)local_func_idx,
+                           (unsigned long long)V_U64(callee_regs[0]),
+                           (unsigned long long)V_U64(v_regs[0]));
+                }
                 static __thread uint32_t debug_call_wb_logs = 0;
                 if (module->num_functions <= 3u && debug_call_wb_logs < 1000000u) {
                     ++debug_call_wb_logs;
