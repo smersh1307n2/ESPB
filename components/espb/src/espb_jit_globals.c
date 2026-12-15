@@ -45,8 +45,30 @@ void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value*
            (unsigned)symbol_idx, (unsigned)rd, (unsigned)num_virtual_regs,
            (void*)instance, (void*)v_regs, ret_addr);
 #endif
-    if (!instance || !instance->module || !v_regs) return;
-    if (rd >= num_virtual_regs) return;
+    if (!instance || !instance->module || !v_regs) {
+        {
+            static uint32_t ldga_skip_count = 0;
+            if (ldga_skip_count < 64u) {
+                ++ldga_skip_count;
+                printf("[XTENSA-LDGA-SKIP] reason=1 sym=%u rd=%u instance=%p v_regs=%p\n",
+                       (unsigned)symbol_idx, (unsigned)rd,
+                       (void *)instance, (void *)v_regs);
+            }
+        }
+        return;
+    }
+    if (rd >= num_virtual_regs) {
+        {
+            static uint32_t ldga_skip_count = 0;
+            if (ldga_skip_count < 64u) {
+                ++ldga_skip_count;
+                printf("[XTENSA-LDGA-SKIP] reason=2 sym=%u rd=%u num_vregs=%u\n",
+                       (unsigned)symbol_idx, (unsigned)rd,
+                       (unsigned)num_virtual_regs);
+            }
+        }
+        return;
+    }
 
     EspbModule* module = (EspbModule*)instance->module;
     uintptr_t addr = 0;
@@ -59,21 +81,35 @@ void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value*
             if (data_offset != UINT32_MAX) {
                 addr = (uintptr_t)(instance->memory_data + data_offset);
             } else {
+                printf("[XTENSA-LDGA-SKIP] reason=4 sym=%u\n", (unsigned)symbol_idx);
                 return;
             }
         } else {
+            printf("[XTENSA-LDGA-SKIP] reason=3 sym=%u\n", (unsigned)symbol_idx);
             return;
         }
     } else {
-        if (symbol_idx >= module->num_globals) return;
+        if (symbol_idx >= module->num_globals) {
+            printf("[XTENSA-LDGA-SKIP] reason=5 sym=%u num_globals=%u\n",
+                   (unsigned)symbol_idx, (unsigned)module->num_globals);
+            return;
+        }
         const EspbGlobalDesc* g = &module->globals[symbol_idx];
         if (g->init_kind == ESPB_INIT_KIND_DATA_OFFSET) {
-            if (!instance->memory_data) return;
+            if (!instance->memory_data) {
+                printf("[XTENSA-LDGA-SKIP] reason=6 sym=%u\n", (unsigned)symbol_idx);
+                return;
+            }
             addr = (uintptr_t)(instance->memory_data + g->initializer.data_section_offset);
         } else if (g->init_kind == ESPB_INIT_KIND_CONST || g->init_kind == ESPB_INIT_KIND_ZERO) {
-            if (!instance->globals_data || !instance->global_offsets) return;
+            if (!instance->globals_data || !instance->global_offsets) {
+                printf("[XTENSA-LDGA-SKIP] reason=7 sym=%u\n", (unsigned)symbol_idx);
+                return;
+            }
             addr = (uintptr_t)(instance->globals_data + instance->global_offsets[symbol_idx]);
         } else {
+            printf("[XTENSA-LDGA-SKIP] reason=8 sym=%u kind=%u\n",
+                   (unsigned)symbol_idx, (unsigned)g->init_kind);
             return;
         }
     }
@@ -91,7 +127,7 @@ void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value*
     V_PTR(v_regs[rd]) = (void*)addr;
     {
         static uint32_t ldga_diag_count = 0;
-        if (ldga_diag_count < 16u) {
+        if (ldga_diag_count < 1000000u) {
             ++ldga_diag_count;
             printf("[XTENSA-LDGA] sym=%u rd=%u addr=%p vr=%p lo=%p\n",
                    (unsigned)symbol_idx, (unsigned)rd, (void*)addr,

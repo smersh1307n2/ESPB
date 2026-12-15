@@ -5341,6 +5341,10 @@ static bool xtensa_ssa_native_spill_alu_exec(
     return true;
 }
 
+/* TEMP CRASH DIAGNOSIS: armed only for a function holding a 9-arg variadic
+ * import call; traces the exact publish/staging emission decisions. */
+static bool xtensa_ssa_var9_diag_armed = false;
+
 /*
  * Shared spill-to-Value bridge used by implicit live-through reads and
  * explicit legacy-helper operands. Keep the emitted load/store sequence in
@@ -5350,6 +5354,10 @@ static __attribute__((noinline)) void xtensa_ssa_emit_spill_value(
     XtensaJitContext *ctx, uint8_t vreg, uint16_t slot, uint8_t width)
 {
     const uint16_t off = (uint16_t)(64u + slot * 8u);
+    if (xtensa_ssa_var9_diag_armed)
+        printf("[SSA-SPILLVAL] vreg=%u slot=%u off=%u w=%u\n",
+               (unsigned)vreg, (unsigned)slot, (unsigned)off,
+               (unsigned)width);
     emit_l32i(ctx, 2u, 1u, off);
     xtensa_ssa_emit_value_store_raw(ctx, vreg, 2u);
     if (width == 64u) {
@@ -5597,6 +5605,10 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
 {
     if (slot != ESPB_XTENSA_SSA_NO_SPILL) {
         const uint16_t off = (uint16_t)(64u + slot * 8u);
+        if (xtensa_ssa_var9_diag_armed)
+            printf("[SSA-PUB] reg=%u slot=%u off=%u w=%u phys=%u/%u\n",
+                   (unsigned)reg, (unsigned)slot, (unsigned)off,
+                   (unsigned)width, (unsigned)phys_lo, (unsigned)phys_hi);
         emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
         emit_s32i(ctx, 2u, 1u, off);
         if (width == 64u) {
@@ -5609,6 +5621,10 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
         return;
     }
     if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS) {
+        if (xtensa_ssa_var9_diag_armed)
+            printf("[SSA-PUB-PHYS] reg=%u w=%u phys=%u/%u slot=NOSPILL\n",
+                   (unsigned)reg, (unsigned)width,
+                   (unsigned)phys_lo, (unsigned)phys_hi);
         emit_l32i(ctx, 2u, 6u, (uint16_t)(reg * 8u));
         emit_mov_n(ctx, phys_lo, 2u);
     } else if (!zero_value_hi_without_phys) {
@@ -12890,6 +12906,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map->ssa_insn_count != 0u;
     const bool xtensa_nospill_fastpath = xtensa_nospill_has_full_ssa_map;
 
+    /* TEMP CRASH DIAGNOSIS: arm the var9 trace for the first function whose
+     * bytecode contains a 9-argument variadic import call. */
+    static uint32_t xtensa_ssa_var9_diag_budget = 1u;
+    xtensa_ssa_var9_diag_armed = false;
+    if (xtensa_nospill_fastpath && xtensa_ssa_var9_diag_budget != 0u &&
+        body && body->code && body->code_size >= 5u) {
+        for (size_t v9 = 0u; v9 + 4u < body->code_size; ++v9) {
+            if (body->code[v9] != 0x09u || body->code[v9 + 3u] != 0xAAu ||
+                body->code[v9 + 4u] != 9u)
+                continue;
+            --xtensa_ssa_var9_diag_budget;
+            xtensa_ssa_var9_diag_armed = true;
+            printf("[SSA-VAR9-ARMED] func=%u bc=%zu\n",
+                   (unsigned)func_idx, v9);
+            break;
+        }
+    }
+
     /*
      * END must materialize the declared function result width, not merely
      * whichever halves happen to have physical locations. A 32-bit callee
@@ -13320,6 +13354,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 found_ssa_map = true;
                 break;
+            }
+            if (xtensa_ssa_var9_diag_armed)
+                printf("[SSA-EMIT-AT] i=%u bc=%u buf=%u op=%02x\n",
+                       (unsigned)found_ssa_index, (unsigned)last_off,
+                       (unsigned)ctx.offset,
+                       (unsigned)body->code[last_off]);
             }
             if (!found_ssa_map) {
                 ESP_LOGE(TAG, "[SSA-EMIT-MAP] missing instruction map func=%u bc=%u",
@@ -14764,6 +14804,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         xtensa_nospill_map->ssa_insn_result_spills[mv_index][0];
                     if (mv_oslot != ESPB_XTENSA_SSA_NO_SPILL ||
                         mv_rslot != ESPB_XTENSA_SSA_NO_SPILL) {
+                        if (xtensa_ssa_var9_diag_armed)
+                            printf("[SSA-MOVX] idx=%u rd=%u rs=%u oslot=%u rslot=%u\n",
+                                   (unsigned)mv_index, (unsigned)rd,
+                                   (unsigned)rs, (unsigned)mv_oslot,
+                                   (unsigned)mv_rslot);
                         const uint8_t mv_pd_lo = xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, false, rd);
                         const uint8_t mv_pd_hi = xtensa_ssa_result_phys(
@@ -23182,7 +23227,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (call_diag_verbose) {
                     const uint32_t dump_end = ctx.offset;
                     const uint32_t dump_len =
-                        dump_end > 320u ? 320u : dump_end;
+                        dump_end > 4096u ? 4096u : dump_end;
                     printf("[SSA-IMPORT-CODE] func=%u bc=%u end=%u len=%u\n",
                            (unsigned)func_idx, (unsigned)last_off,
                            (unsigned)dump_end, (unsigned)dump_len);
