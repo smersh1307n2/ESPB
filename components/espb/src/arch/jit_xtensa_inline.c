@@ -1107,6 +1107,11 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                        (unsigned)local_func_idx, (void *)jit_func,
                        (unsigned)callee_body->jit_code_size,
                        (unsigned)num_args);
+                for (uint8_t ai = 0; ai < num_args && ai < 6u; ++ai)
+                    printf("[XTENSA-CALL-ARG%d] lo=0x%08x hi=0x%08x\n",
+                           (unsigned)ai,
+                           (unsigned)V_U32(callee_regs[ai]),
+                           (unsigned)(V_U64(callee_regs[ai]) >> 32));
             }
         }
         jit_func(instance, callee_regs);
@@ -5631,7 +5636,7 @@ static __attribute__((noinline)) void xtensa_ssa_publish_value_result(
     uint8_t phys_lo, uint8_t phys_hi, bool zero_value_hi_without_phys)
 {
     if (xtensa_ssa_var9_diag_armed &&
-        xtensa_ssa_var9_pub_logs < 16u) {
+        xtensa_ssa_var9_pub_logs < 512u) {
         ++xtensa_ssa_var9_pub_logs;
         printf("[SSA-VAR9-PUB] reg=%u w=%u slot=%u phys=%u/%u off=%u err=%u\n",
                (unsigned)reg, (unsigned)width,
@@ -5782,6 +5787,16 @@ static uint8_t xtensa_ssa_barrier_stage_call_args(
         const uint8_t reg = map->ssa_insn_operand_regs[index][oi];
         const uint8_t width = map->ssa_insn_operand_widths[index][oi];
         if (reg >= 64u || (width != 32u && width != 64u)) continue;
+        printf("[SSA-CALL-STAGE] i=%u oi=%u reg=%u w=%u slot=%u phys=%u/%u\n",
+               (unsigned)index, (unsigned)oi, (unsigned)reg, (unsigned)width,
+               map->ssa_insn_operand_spills[index][oi] ==
+                       ESPB_XTENSA_SSA_NO_SPILL
+                   ? 0xFFFFu
+                   : (unsigned)map->ssa_insn_operand_spills[index][oi],
+               (unsigned)xtensa_ssa_insn_row(map, index)[
+                   map->ssa_insn_operand_offset + (size_t)oi * 2u],
+               (unsigned)xtensa_ssa_insn_row(map, index)[
+                   map->ssa_insn_operand_offset + (size_t)oi * 2u + 1u]);
         if (map->ssa_insn_operand_spills[index][oi] ==
             ESPB_XTENSA_SSA_NO_SPILL) {
             const uint8_t phys = xtensa_ssa_insn_row(map, index)[
