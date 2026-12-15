@@ -5618,6 +5618,18 @@ static uint32_t xtensa_ssa_d64_stage_logs = 0u;
 static uint32_t xtensa_ssa_d64_entry_dumps = 0u;
 
 __attribute__((noinline))
+static void xtensa_ssa_d64_store_dump(uint32_t addr, uint32_t lo, uint32_t hi)
+{
+    if (xtensa_ssa_d64_entry_dumps >= 12u) return;
+    ++xtensa_ssa_d64_entry_dumps;
+    double d;
+    uint64_t bits = (uint64_t)hi << 32 | lo;
+    memcpy(&d, &bits, sizeof(d));
+    printf("[SSA-D64-STORE] addr=0x%08x lo=0x%08x hi=0x%08x val=%.4f\n",
+           addr, lo, hi, d);
+}
+
+__attribute__((noinline))
 static void xtensa_ssa_d64_entry_dump(uint64_t* v_regs, uint32_t sp)
 {
     if (xtensa_ssa_d64_entry_dumps >= 2u) return;
@@ -20584,6 +20596,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     // store two words
                     emit_s32i(&ctx, 9, 8, 0);
                     emit_s32i(&ctx, 10, 8, 4);
+                    if (xtensa_ssa_d64_diag_armed &&
+                        xtensa_ssa_d64_entry_dumps < 12u) {
+                        emit_mov_n(&ctx, 12, 10);
+                        emit_mov_n(&ctx, 11, 9);
+                        emit_mov_n(&ctx, 10, 8);
+                        emit_load_u32_to_a8(&ctx, litpool,
+                            (uint32_t)(uintptr_t)xtensa_ssa_d64_store_dump);
+                        emit_callx8_a8(&ctx);
+                    }
                     break;
                 }
 
