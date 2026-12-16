@@ -917,24 +917,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
     EspbFunctionBody* callee_body = &module->function_bodies[local_func_idx];
     const EspbFuncSignature* sig = &module->signatures[sig_idx];
     uint8_t num_args = sig->num_params;
-    static __thread uint32_t debug_call_entry_logs = 0;
-    const bool trace_call_entry =
-        ((module->num_functions == 12u &&
-          (local_func_idx == 7u || local_func_idx == 8u)) ||
-         (module->num_functions == 3u && local_func_idx <= 2u)) &&
-        debug_call_entry_logs < 1000000u;
-    if (trace_call_entry) {
-        ++debug_call_entry_logs;
-        JIT_LOGI(TAG, "[XTENSA-CALL-ENTER] local=%u argc=%u arg0=0x%016llx arg1=0x%016llx compiled=%u jit=%p internal=%u internal_entry=%p",
-                 (unsigned)local_func_idx, (unsigned)num_args,
-                 (unsigned long long)(num_args > 0u ? V_U64(v_regs[0]) : 0u),
-                 (unsigned long long)(num_args > 1u ? V_U64(v_regs[1]) : 0u),
-                 (unsigned)callee_body->is_jit_compiled,
-                 callee_body->jit_code,
-                 (unsigned)callee_body->jit_internal_abi,
-                 callee_body->jit_code_internal);
-    }
-    
     // FAST PATH: if HOT function is JIT-compiled, call directly
     if (callee_body->is_jit_compiled && callee_body->jit_code != NULL) {
         // JIT_LOGI(TAG, "[CALL] FAST PATH: func_idx=%u is JIT-compiled", (unsigned)local_func_idx);
@@ -988,34 +970,10 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
                 goto bad_jit_interpreter;
             }
         }
-        {
-            static __thread uint32_t debug_jit_target_logs = 0;
-            if (module->num_functions == 10u && debug_jit_target_logs < 32u) {
-                ++debug_jit_target_logs;
-                JIT_LOGI(TAG, "[XTENSA-CALL-TARGET] local=%u jit=%p size=%u internal=%p abi=%u",
-                         (unsigned)local_func_idx, (void *)jit_func,
-                         (unsigned)callee_body->jit_code_size,
-                         callee_body->jit_code_internal,
-                         (unsigned)callee_body->jit_internal_abi);
-            }
-        }
 
         const uint16_t declared_regs = callee_body->header.num_virtual_regs;
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
         uint16_t needed_regs = declared_regs;
-        static __thread uint32_t debug_local_call_prep_logs = 0;
-        const bool trace_local_call =
-            (module->num_functions == 7u || module->num_functions == 3u ||
-             module->num_functions == 2u) &&
-            local_func_idx <= 6u && debug_local_call_prep_logs < 256u;
-        if (trace_local_call) {
-            ++debug_local_call_prep_logs;
-            JIT_LOGI(TAG, "[XTENSA-CALL-PREP] module_funcs=%u local=%u argc=%u declared=%u max_used=%u jit_compiled=%u jit=%p internal=%u",
-                     (unsigned)module->num_functions, (unsigned)local_func_idx,
-                     (unsigned)num_args, (unsigned)declared_regs,
-                     (unsigned)max_used, (unsigned)callee_body->is_jit_compiled,
-                     callee_body->jit_code, (unsigned)callee_body->jit_internal_abi);
-        }
         if (needed_regs == 0 || needed_regs > 256) needed_regs = 256;
         if (max_used > needed_regs) needed_regs = max_used;
         /* The compiled SSA body may address Value[] slots beyond the
@@ -1056,11 +1014,6 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             ? (Value*)heap_caps_calloc((size_t)needed_regs, sizeof(Value), MALLOC_CAP_8BIT)
             : stack_callee_regs;
         if (!callee_regs) goto slow_path;
-        if (trace_local_call) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-ALLOC] local=%u needed=%u heap=%u regs=%p",
-                     (unsigned)local_func_idx, (unsigned)needed_regs,
-                     (unsigned)callee_regs_heap, (void *)callee_regs);
-        }
 
         uint16_t zero_regs = needed_regs;
         if (zero_regs < num_args) zero_regs = num_args;
@@ -1077,77 +1030,13 @@ static void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local
             callee_regs[i] = v_regs[i];
         }
 
-        static __thread uint32_t debug_call_logs = 0;
-        const bool trace_call = (instance != NULL && instance->module != NULL &&
-                                 module->num_functions <= 12u &&
-                                 local_func_idx <= 8u &&
-                                 debug_call_logs < 1000000u);
-        if (trace_call) {
-            debug_call_logs++;
-            JIT_LOGI(TAG, "[XTENSA-CALL-ARG] enter local=%u argc=%u arg0=0x%016llx arg1=0x%016llx jit=%p internal=%u",
-                     (unsigned)local_func_idx, (unsigned)num_args,
-                     (unsigned long long)(num_args > 0u ? V_U64(callee_regs[0]) : 0u),
-                     (unsigned long long)(num_args > 1u ? V_U64(callee_regs[1]) : 0u),
-                     (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
-        }
-
-        const bool trace_local_boundary = trace_local_call;
-        if (trace_local_boundary) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-DISPATCH] module_funcs=%u local=%u argc=%u caller_vregs=%p callee_regs=%p jit=%p internal=%u",
-                     (unsigned)module->num_functions, (unsigned)local_func_idx,
-                     (unsigned)num_args, (void *)v_regs, (void *)callee_regs,
-                     (void *)jit_func, (unsigned)callee_body->jit_internal_abi);
-        }
-        uint32_t helper_sp_before = 0u;
-        __asm__ volatile("mov %0, a1" : "=a"(helper_sp_before));
-        const uint8_t *callee_code = (const uint8_t *)jit_func;
-        if (trace_local_boundary) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-CALLEE-CODE] jit=%p code=%02x%02x%02x%02x helper_sp=%p",
-                     (void *)jit_func, callee_code[0], callee_code[1],
-                     callee_code[2], callee_code[3], (void *)helper_sp_before);
-        }
         Value *previous_active_vregs = espb_jit_set_active_vregs(callee_regs);
         jit_func(instance, callee_regs);
         (void)espb_jit_set_active_vregs(previous_active_vregs);
-        uint32_t helper_sp_after = 0u;
-        __asm__ volatile("mov %0, a1" : "=a"(helper_sp_after));
-        if (trace_local_boundary) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-HELPER-SP] before=%p after=%p delta=%d",
-                     (void *)helper_sp_before, (void *)helper_sp_after,
-                     (int32_t)(helper_sp_after - helper_sp_before));
-        }
-        if (trace_local_boundary) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-RETURN] local=%u result0=0x%016llx",
-                     (unsigned)local_func_idx,
-                     (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
-        }
-        if (trace_local_boundary) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-POST] local=%u caller_sp=%p instance_slot=%p vregs_slot=%p",
-                     (unsigned)local_func_idx,
-                     instance_slot ? (void *)((uintptr_t)instance_slot - 32u) : NULL,
-                     instance_slot ? (void *)*instance_slot : NULL,
-                     v_regs_slot ? (void *)*v_regs_slot : NULL);
-        }
-
-        if (trace_call) {
-            JIT_LOGI(TAG, "[XTENSA-CALL-ARG] return local=%u result0=0x%016llx",
-                     (unsigned)local_func_idx,
-                     (unsigned long long)(sig->num_returns ? V_U64(callee_regs[0]) : 0u));
-        }
 
         // Copy return value back
         if (sig->num_returns > 0) {
             v_regs[0] = callee_regs[0];
-            {
-                static __thread uint32_t debug_call_wb_logs = 0;
-                if (module->num_functions <= 3u && debug_call_wb_logs < 1000000u) {
-                    ++debug_call_wb_logs;
-                    JIT_LOGI(TAG, "[XTENSA-CALL-WB] local=%u vregs=%p v0=0x%016llx ret_type=%u",
-                             (unsigned)local_func_idx, (void *)v_regs,
-                             (unsigned long long)V_U64(v_regs[0]),
-                             (unsigned)(sig->num_returns ? sig->return_types[0] : 0u));
-                }
-            }
         }
         if (callee_regs_heap) heap_caps_free(callee_regs);
         return;
@@ -22083,22 +21972,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * frame entirely, so it is profitable even though the
                          * older stack-frame CALL8 path was not.
                          *
-                         * Non-leaf compiled callees take the general Value[]
-                         * frame path through espb_jit_call_frame_entry: the
-                         * generated caller stages the arguments and builds the
-                         * callee frame, and the trampoline only swaps the TLS
-                         * active-Value[] view around the callee entry. It is
-                         * gated behind ESPB_JIT_DIRECT_FRAME_ABI until its own
-                         * paired run proves correctness and speed.
+                         * Non-leaf compiled callees take the frame-ABI
+                         * trampoline (espb_jit_call_frame_entry), which builds
+                         * the callee Value[] frame and swaps the TLS
+                         * active-Value[] view. Its argument count is not
+                         * window-limited like the register-only entry.
                          */
+                        const bool direct_reg_ok =
+                            direct_register_abi && direct_num_args <= 3u;
+                        const bool direct_frame_ok =
+                            ESPB_JIT_DIRECT_FRAME_ABI && !direct_register_abi &&
+                            direct_jit_code_valid && direct_num_args <= 6u;
                         direct_candidate =
                             ESPB_JIT_DIRECT_CALL_ABI &&
-                            (direct_register_abi ||
-                             (ESPB_JIT_DIRECT_FRAME_ABI && direct_jit_code_valid)) &&
+                            (direct_reg_ok || direct_frame_ok) &&
                             direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
-                            direct_call_sites < 2u && direct_needed_regs <= 128u &&
-                            direct_num_args <= 3u && direct_num_returns <= 1u;
+                            direct_call_sites < 6u && direct_needed_regs <= 128u &&
+                            direct_num_returns <= 1u;
                         /*
                          * The callee NO_SPILL probe runs a full decode plus a
                          * per-instruction map build (tens of KiB transient on
