@@ -3661,13 +3661,13 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 
 /*
  * Barrier mask chunks are small on purpose: they grow on demand in the
- * middle of the walk, when the heap is at its most fragmented. Four
- * ordinals per chunk cost 160 bytes per request, which places into the
- * sub-KiB holes that remain once the metadata tail and the map rows are
- * in; 128 chunks still cover the 512-ordinal capacity.
+ * middle of the walk, when the heap is at its most fragmented. Two
+ * ordinals per chunk cost 80 bytes per request, which places into the
+ * sub-160-byte holes that remain once the metadata tail and the map rows
+ * are in; 256 chunks still cover the 512-ordinal capacity.
  */
-#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 4u
-#define XTENSA_SSA_BARRIER_MAX_CHUNKS 128u
+#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 2u
+#define XTENSA_SSA_BARRIER_MAX_CHUNKS 256u
 
 typedef struct {
     uint16_t offset;
@@ -4160,9 +4160,10 @@ static inline uint64_t xtensa_ssa_barrier_mask_get(
  * Return the five-slot mask block for an instruction, creating its barrier
  * ordinal on first touch. Returns false only on allocation failure; callers
  * inside the allocator treat that like any other analysis failure.
- * Storage is chunked (4 ordinals per block) and pre-reserved up front by
- * xtensa_ssa_barrier_reserve_chunks once decode has fixed barrier_count;
- * growth here is only a backstop for ordinals beyond that reservation.
+ * Storage is chunked (2 ordinals per block): the per-insn maps fragment
+ * the heap below the size of one flat array, so growth must never ask for
+ * a single large contiguous block, and an 80-byte request still fits the
+ * sub-160-byte holes left after the row and metadata allocations.
  */
 static bool xtensa_ssa_barrier_mask_ensure(
     XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
@@ -9480,36 +9481,6 @@ static bool xtensa_nospill_push_call(XtensaNoSpillMap *map,
     return true;
 }
 
-/*
- * Pre-create the barrier mask chunks for the decode-time ordinal demand up
- * front: barrier instructions plus call sites are the dominant ordinal
- * sources, and decode has already fixed both counts. Reserving before the
- * map's large allocations run removes the mid-walk 160-byte requests that
- * used to fire at the most fragmented moment of the compile and reject
- * call-heavy functions with [XTENSA-SSA-BARRIER-MASK-HEAP]. Spill-bridge
- * ordinals discovered during allocation grow on demand through
- * xtensa_ssa_barrier_mask_ensure as before.
- */
-static bool xtensa_ssa_barrier_reserve_chunks(XtensaNoSpillMap *map,
-                                              uint16_t ordinal_count)
-{
-    if (!map) return false;
-    const uint16_t chunks =
-        (uint16_t)((ordinal_count + XTENSA_SSA_BARRIER_CHUNK_ENTRIES - 1u) /
-                   XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
-    if (chunks > XTENSA_SSA_BARRIER_MAX_CHUNKS) return false;
-    for (uint16_t c = 0; c < chunks; ++c) {
-        if (map->ssa_barrier_chunks[c]) continue;
-        uint64_t *block = (uint64_t *)heap_caps_calloc(
-            XTENSA_SSA_BARRIER_CHUNK_ENTRIES,
-            XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t),
-            MALLOC_CAP_8BIT);
-        if (!block) return false;
-        map->ssa_barrier_chunks[c] = block;
-    }
-    return true;
-}
-
 static bool xtensa_try_ssa_allocate_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count, uint8_t max_reg,
@@ -9529,16 +9500,6 @@ static bool xtensa_try_ssa_allocate_map(
         printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\n",
                (unsigned)func_idx, (unsigned)instruction_count, (unsigned)max_reg,
                (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
-        return false;
-    }
-    if (!xtensa_ssa_barrier_reserve_chunks(
-            legacy_map,
-            (uint16_t)(legacy_map->barrier_count +
-                       legacy_map->call_count))) {
-        printf("[XTENSA-SSA-BARRIER-RESERVE-REJECT] func=%u barriers=%u free=%u largest=%u\n",
-               (unsigned)func_idx, (unsigned)legacy_map->barrier_count,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
