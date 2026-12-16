@@ -6824,13 +6824,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (out_failure_detail) *out_failure_detail = 0x1400u;
         return false;
     }
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (instruction_count >= 250u) {
-        printf("[HEAP-DIAG] meta func=%u free=%u largest=%u\n",
-               (unsigned)func_idx,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     memset(map->ssa_insn_barrier_ordinal, XTENSA_SSA_BARRIER_NONE,
            (size_t)instruction_count * sizeof(uint16_t));
     map->ssa_barrier_mask_count = 0u;
@@ -7885,14 +7878,6 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT));
             if (out_failure_detail) *out_failure_detail = 0x4200u;
             return false;
-        }
-        /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-        if (instruction_count >= 250u) {
-            printf("[HEAP-DIAG] rows func=%u maps=%u spills=%u free=%u largest=%u\n",
-                   (unsigned)func_idx, (unsigned)maps_bytes,
-                   (unsigned)spills_bytes,
-                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         }
         for (uint16_t i = 0; i < instruction_count; ++i) {
             memset(xtensa_ssa_row_ref_decode(map_chunks, map_rows[i],
@@ -9573,14 +9558,6 @@ static bool xtensa_try_ssa_allocate_map(
     scratch->ir_insns = (EspbJitIRInsn *)ir_mem;
     scratch->semantics = (EspbJitIRInsnSemantics *)(ir_mem +
         ir_insn_capacity * sizeof(EspbJitIRInsn));
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (instruction_count >= 250u) {
-        printf("[HEAP-DIAG] ssa-alloc func=%u scratch=%u build=%u ir=%u free=%u largest=%u\n",
-               (unsigned)func_idx, (unsigned)scratch_bytes,
-               (unsigned)sizeof(XtensaSsaBuildScratch), (unsigned)ir_bytes,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     for (uint8_t r = 0; r < register_count; ++r) {
         scratch->register_types[r] = 1u;
         scratch->register_widths[r] = 32u;
@@ -9949,13 +9926,6 @@ static bool xtensa_try_ssa_allocate_map(
         const bool per_value_barriers_supported =
             legacy_map->barrier_count <= 512u;
         if (!per_value_barriers_supported) per_value_failure = 0xB001u;
-        /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-        if (per_value_barriers_supported && instruction_count >= 250u) {
-            printf("[HEAP-DIAG] per-insn func=%u free=%u largest=%u\n",
-                   (unsigned)func_idx,
-                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        }
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
                 func_idx, legacy, instruction_count, register_count, &ir,
@@ -10240,13 +10210,6 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                      (unsigned)code_size, (unsigned)xns_scratch_bytes);
         }
         return false;
-    }
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (xns_scratch_bytes > 15000u) {
-        printf("[HEAP-DIAG] decode-scratch func=%u bytes=%u free=%u largest=%u\n",
-               (unsigned)func_idx, (unsigned)xns_scratch_bytes,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     }
 #define XNS_RETURN_FALSE() do { if (!out->decode_temp_overflow) printf("[XTENSA-DECODE-REJECT] line=%u func=%u code=%u\n", (unsigned)__LINE__, (unsigned)func_idx, (unsigned)code_size); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
@@ -12221,12 +12184,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
 {
     if (!out) return false;
     out->decode_temp_overflow = 0u;
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (body && body->code_size > 1500u) {
-        printf("[HEAP-DIAG] map attempt=1 free=%u largest=%u\n",
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     const bool first_ok =
         xtensa_try_build_nospill_map_windowed(instance, body, out, false);
     if (first_ok) return true;
@@ -12242,12 +12199,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
      */
     xtensa_free_nospill_map_storage(out);
     memset(out, 0, sizeof(*out));
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (body && body->code_size > 1500u) {
-        printf("[HEAP-DIAG] map attempt=2 free=%u largest=%u\n",
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     return xtensa_try_build_nospill_map_windowed(instance, body, out, true);
 }
 
@@ -12520,13 +12471,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint16_t num_vregs = header->num_virtual_regs;
     const uint8_t* code = body->code;
     size_t code_size = body->code_size;
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (code_size > 1500u) {
-        printf("[HEAP-DIAG] enter func=%u code=%u free=%u largest=%u\n",
-               (unsigned)func_idx, (unsigned)code_size,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     
 #if ESPB_JIT_DEBUG
     JIT_LOGI(TAG, "Starting inline Xtensa JIT compilation for func_idx=%u (code_size=%zu, num_vregs=%u)", 
@@ -12687,13 +12631,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const uint32_t jit_stack_before_analysis = uxTaskGetStackHighWaterMark(NULL);
 #endif
     const bool xtensa_nospill_candidate = xtensa_try_build_nospill_map(instance, body, xtensa_nospill_map);
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (code_size > 1500u) {
-        printf("[HEAP-DIAG] analyzed func=%u cand=%u free=%u largest=%u\n",
-               (unsigned)func_idx, (unsigned)xtensa_nospill_candidate,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
 #if ESPB_JIT_DEBUG
     const uint32_t jit_stack_after_analysis = uxTaskGetStackHighWaterMark(NULL);
     if (code_size > 300u) {
@@ -24688,12 +24625,5 @@ EspbResult espb_jit_compile_function_xtensa_inline(
            (unsigned)(xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows
                ? 1u : 0u));
     xtensa_free_literal_pool(litpool);
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (code_size > 1500u) {
-        printf("[HEAP-DIAG] done func=%u free=%u largest=%u\n",
-               (unsigned)func_idx,
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
     return ESPB_OK;
 }
