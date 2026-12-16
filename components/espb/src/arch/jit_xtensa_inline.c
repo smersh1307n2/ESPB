@@ -12159,11 +12159,6 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
     }
     JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA physical map unavailable; use Value[] compatibility JIT",
              (unsigned)func_idx);
-    /* TEMP SSA-DIAG: compile-time printf, remove after root-causing. */
-    printf("[SSA-DIAG] declined func=%u insns=%u max_reg=%u calls=%u barriers=%u spill=%u\n",
-           (unsigned)func_idx, (unsigned)count, (unsigned)max_reg,
-           (unsigned)out->call_count, (unsigned)out->barrier_count,
-           (unsigned)out->ssa_spill_count);
     XNS_RETURN_FALSE();
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
@@ -22013,23 +22008,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (direct_entry != NULL || direct_self_recursive) &&
                             direct_call_sites < 6u && direct_needed_regs <= 128u &&
                             direct_num_returns <= 1u;
-                        /* TEMP SELF-DIAG: compile-time printf, remove after root-causing. */
-                        if (direct_self_recursive) {
-                            printf("[SELF-DIAG] call=%u fastpath=%u sig=%u types=%u args=%u rets=%u regs=%u sites=%u jit_valid=%u frame_ok=%u reg_ok=%u cand=%u entry=%p\n",
-                                   (unsigned)local_func_idx,
-                                   (unsigned)xtensa_nospill_fastpath,
-                                   (unsigned)sig_idx,
-                                   (unsigned)direct_types_supported,
-                                   (unsigned)direct_num_args,
-                                   (unsigned)direct_num_returns,
-                                   (unsigned)direct_needed_regs,
-                                   (unsigned)direct_call_sites,
-                                   (unsigned)direct_jit_code_valid,
-                                   (unsigned)direct_frame_ok,
-                                   (unsigned)direct_reg_ok,
-                                   (unsigned)direct_candidate,
-                                   direct_entry);
-                        }
                         /*
                          * The callee NO_SPILL probe runs a full decode plus a
                          * per-instruction map build (tens of KiB transient on
