@@ -12219,12 +12219,15 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     if (first_ok) return true;
     if (!out->decode_temp_overflow) return false;
     out->decode_temp_overflow = 0u;
-    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
-    if (body && body->code_size > 1500u) {
-        printf("[HEAP-DIAG] map attempt=2 free=%u largest=%u\n",
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    }
+    /*
+     * Attempt 1 may have populated `out` with map storage (meta tail,
+     * barrier mask chunks) before failing; the windowed retry memsets the
+     * struct and would orphan every allocated chunk until the end of the
+     * compile. Release the partial map so the retry runs against a clean
+     * heap instead of one already narrowed by the first attempt.
+     */
+    xtensa_free_nospill_map(out);
+    memset(out, 0, sizeof(*out));
     return xtensa_try_build_nospill_map_windowed(instance, body, out, true);
 }
 
