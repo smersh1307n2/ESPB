@@ -9954,6 +9954,13 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(alloc_state);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
+            printf("[SSA-CHUNKDIR-POSTALLOC] func=%u mask_count=%u:",
+                   (unsigned)func_idx,
+                   (unsigned)legacy_map->ssa_barrier_mask_count);
+            for (uint8_t dc = 14; dc < 28; ++dc)
+                printf(" %u=%p", (unsigned)dc,
+                       (void *)legacy_map->ssa_barrier_chunks[dc]);
+            printf("\n");
             return true;
         }
         printf("[XTENSA-SSA-REJECT] func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u\n",
@@ -24584,11 +24591,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
     const uint8_t use_telemetry_ssa_regs =
         xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
-    printf("[XTENSA-TEARDOWN-BEGIN] func=%u calls=%u barriers=%u chunks_dir=%u\n",
+    printf("[XTENSA-TEARDOWN-BEGIN] func=%u calls=%u barriers=%u mask_count=%u:",
            (unsigned)func_idx, (unsigned)use_telemetry_calls,
            (unsigned)use_telemetry_barriers,
-           (unsigned)(sizeof(((XtensaNoSpillMap *)0)->ssa_barrier_chunks) /
-                      sizeof(uint64_t *)));
+           (unsigned)xtensa_nospill_map->ssa_barrier_mask_count);
+    for (uint8_t dc = 14; dc < 28; ++dc)
+        printf(" %u=%p", (unsigned)dc,
+               (void *)xtensa_nospill_map->ssa_barrier_chunks[dc]);
+    printf("\n");
     xtensa_free_nospill_map(xtensa_nospill_map);
     printf("[XTENSA-TEARDOWN-DONE] func=%u\n", (unsigned)func_idx);
 
