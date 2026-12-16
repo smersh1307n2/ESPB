@@ -12512,9 +12512,12 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
         }
         o += 3u;
     }
-    if (failures != 0u)
+    if (failures != 0u || unknowns != 0u)
         ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u flagged %u bad target(s), %u unknown encodings",
                  (unsigned)func_idx, (unsigned)failures, (unsigned)unknowns);
+    printf("[XTENSA-VERIFY-DONE] func=%u size=%u failures=%u unknowns=%u ranges=%u\n",
+           (unsigned)func_idx, (unsigned)size, (unsigned)failures,
+           (unsigned)unknowns, (unsigned)pool->range_count);
 }
 
 
@@ -24573,7 +24576,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
     const uint8_t use_telemetry_ssa_regs =
         xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
+    printf("[XTENSA-TEARDOWN-BEGIN] func=%u calls=%u barriers=%u chunks_dir=%u\n",
+           (unsigned)func_idx, (unsigned)use_telemetry_calls,
+           (unsigned)use_telemetry_barriers,
+           (unsigned)(sizeof(((XtensaNoSpillMap *)0)->ssa_barrier_chunks) /
+                      sizeof(uint64_t *)));
     xtensa_free_nospill_map(xtensa_nospill_map);
+    printf("[XTENSA-TEARDOWN-DONE] func=%u\n", (unsigned)func_idx);
 
     JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
