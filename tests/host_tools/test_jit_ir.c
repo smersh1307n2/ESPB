@@ -1403,11 +1403,41 @@ int main(void)
             chain[b].succ0 = (b + 1u < 96u) ? (uint16_t)(b + 1u) :
                 ESPB_JIT_IR_NO_BLOCK;
             chain[b].succ1 = ESPB_JIT_IR_NO_BLOCK;
+            chain[b].extra_succ_count = 0u;
+            for (uint8_t k = 0; k < ESPB_JIT_IR_MAX_EXTRA_SUCC; ++k)
+                chain[b].extra_succ[k] = ESPB_JIT_IR_NO_BLOCK;
         }
         assert(espb_jit_ir_compute_cfg_idom_compact(
             chain, 96, visited, stack, edge, postorder, rpo, idom));
         assert(idom[0] == ESPB_JIT_IR_NO_BLOCK);
         for (uint16_t b = 1; b < 96u; ++b) assert(idom[b] == b - 1u);
+    }
+
+    /* Compact dominators cover a multi-way BR_TABLE terminator: every
+       table case is a real successor for postorder, idom and preds. */
+    {
+        EspbJitIRBlock table_cfg[6];
+        uint8_t visited[6], edge[6];
+        uint16_t stack[6], postorder[6], rpo[6], idom[6];
+        for (uint16_t b = 0; b < 6u; ++b) {
+            table_cfg[b].succ0 = ESPB_JIT_IR_NO_BLOCK;
+            table_cfg[b].succ1 = ESPB_JIT_IR_NO_BLOCK;
+            table_cfg[b].extra_succ_count = 0u;
+            for (uint8_t k = 0; k < ESPB_JIT_IR_MAX_EXTRA_SUCC; ++k)
+                table_cfg[b].extra_succ[k] = ESPB_JIT_IR_NO_BLOCK;
+        }
+        /* entry: BR_TABLE -> cases 1,2,3; default 4 */
+        table_cfg[0].succ0 = 4u;
+        table_cfg[0].extra_succ_count = 3u;
+        table_cfg[0].extra_succ[0] = 1u;
+        table_cfg[0].extra_succ[1] = 2u;
+        table_cfg[0].extra_succ[2] = 3u;
+        for (uint16_t b = 1u; b <= 3u; ++b) table_cfg[b].succ0 = 5u;
+        table_cfg[4].succ0 = 5u;
+        assert(espb_jit_ir_compute_cfg_idom_compact(
+            table_cfg, 6, visited, stack, edge, postorder, rpo, idom));
+        assert(idom[1] == 0u && idom[2] == 0u && idom[3] == 0u);
+        assert(idom[4] == 0u && idom[5] == 0u);
     }
 
     /* Allocation validator rejects overlapping physical-register reuse. */

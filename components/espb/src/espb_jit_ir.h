@@ -140,6 +140,24 @@ static inline bool espb_jit_ir_block_has_succ(
     return espb_jit_ir_block_lists_extra(block, to);
 }
 
+/* Combined successor set of a block: succ0/succ1 plus the multi-way
+ * terminator's extra successors. Capacity
+ * ESPB_JIT_IR_MAX_EXTRA_SUCC + 2. Duplicates are preserved so callers
+ * that measure edge multiplicity keep their behavior. */
+static inline uint8_t espb_jit_ir_block_succ_list(
+    const EspbJitIRBlock *block, uint16_t out[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u])
+{
+    uint8_t n = 0;
+    if (!block) return 0u;
+    if (block->succ0 != ESPB_JIT_IR_NO_BLOCK) out[n++] = block->succ0;
+    if (block->succ1 != ESPB_JIT_IR_NO_BLOCK) out[n++] = block->succ1;
+    for (uint8_t k = 0; k < block->extra_succ_count &&
+                        k < ESPB_JIT_IR_MAX_EXTRA_SUCC; ++k)
+        if (block->extra_succ[k] != ESPB_JIT_IR_NO_BLOCK)
+            out[n++] = block->extra_succ[k];
+    return n;
+}
+
 /* Validate structural ranges and all value/edge references before analysis. */
 static inline bool espb_jit_ir_validate(const EspbJitIR *ir)
 {
@@ -1508,11 +1526,15 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
     memset(visited, 0, count);
     for (uint16_t b = 0; b < count; ++b) {
         idom[b] = ESPB_JIT_IR_NO_BLOCK;
-        const uint16_t s0 = blocks[b].succ0, s1 = blocks[b].succ1;
-        if ((s0 != ESPB_JIT_IR_NO_BLOCK && s0 >= count) ||
-            (s1 != ESPB_JIT_IR_NO_BLOCK && s1 >= count) ||
-            (s0 != ESPB_JIT_IR_NO_BLOCK && s0 == s1) ||
-            (b != 0u && (s0 == 0u || s1 == 0u))) return false;
+        uint16_t succ[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u];
+        const uint8_t succ_count =
+            espb_jit_ir_block_succ_list(&blocks[b], succ);
+        for (uint8_t e = 0; e < succ_count; ++e) {
+            if (succ[e] >= count) return false;
+            if (b != 0u && succ[e] == 0u) return false;
+        }
+        /* Duplicate edges are legal for multi-way terminators (fallthrough
+           switch cases); dominance treats predecessors as a set. */
     }
     uint16_t depth = 1u, post_count = 0u;
     stack[0] = 0u;
@@ -1521,14 +1543,16 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
     while (depth != 0u) {
         const uint16_t node = stack[depth - 1u];
         const uint8_t edge = stack_edge[depth - 1u];
-        if (edge < 2u) {
+        uint16_t succ[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u];
+        const uint8_t succ_count =
+            espb_jit_ir_block_succ_list(&blocks[node], succ);
+        if (edge < succ_count) {
             stack_edge[depth - 1u] = (uint8_t)(edge + 1u);
-            const uint16_t succ = edge == 0u ? blocks[node].succ0 : blocks[node].succ1;
-            if (succ == ESPB_JIT_IR_NO_BLOCK) continue;
-            if (!visited[succ]) {
+            const uint16_t next = succ[edge];
+            if (!visited[next]) {
                 if (depth >= count) return false;
-                visited[succ] = 1u;
-                stack[depth] = succ;
+                visited[next] = 1u;
+                stack[depth] = next;
                 stack_edge[depth] = 0u;
                 ++depth;
             }
@@ -1552,7 +1576,7 @@ static inline bool espb_jit_ir_compute_cfg_idom_compact(
             uint16_t next_idom = ESPB_JIT_IR_NO_BLOCK;
             for (uint16_t pred = 0; pred < count; ++pred) {
                 if (idom[pred] == ESPB_JIT_IR_NO_BLOCK ||
-                    (blocks[pred].succ0 != block && blocks[pred].succ1 != block))
+                    !espb_jit_ir_block_has_succ(&blocks[pred], block))
                     continue;
                 if (next_idom == ESPB_JIT_IR_NO_BLOCK) {
                     next_idom = pred;
@@ -1597,10 +1621,10 @@ static inline bool espb_jit_ir_compute_cfg_dominance_compact(
     for (uint16_t join = 0; join < count; ++join) {
         uint16_t preds = 0u;
         for (uint16_t p = 0; p < count; ++p)
-            if (blocks[p].succ0 == join || blocks[p].succ1 == join) ++preds;
+            if (espb_jit_ir_block_has_succ(&blocks[p], join)) ++preds;
         if (preds < 2u) continue;
         for (uint16_t p = 0; p < count; ++p) {
-            if (blocks[p].succ0 != join && blocks[p].succ1 != join) continue;
+            if (!espb_jit_ir_block_has_succ(&blocks[p], join)) continue;
             uint16_t runner = p, steps = 0u;
             while (runner != idom[join]) {
                 if (runner >= count || ++steps > count) return false;
@@ -1643,12 +1667,12 @@ static inline bool espb_jit_ir_compute_cfg_dominance_sparse(
     for (uint16_t join = 0; join < count; ++join) {
         uint16_t pred_count = 0u;
         for (uint16_t pred = 0; pred < count; ++pred)
-            if (blocks[pred].succ0 == join || blocks[pred].succ1 == join)
+            if (espb_jit_ir_block_has_succ(&blocks[pred], join))
                 ++pred_count;
         if (pred_count < 2u) continue;
         const uint16_t epoch = (uint16_t)(join + 1u);
         for (uint16_t pred = 0; pred < count; ++pred) {
-            if (blocks[pred].succ0 != join && blocks[pred].succ1 != join) continue;
+            if (!espb_jit_ir_block_has_succ(&blocks[pred], join)) continue;
             uint16_t runner = pred, steps = 0u;
             while (runner != idom[join]) {
                 if (runner >= count || ++steps > count) return false;
@@ -1679,12 +1703,12 @@ static inline bool espb_jit_ir_compute_cfg_dominance_sparse(
     for (uint16_t join = 0; join < count; ++join) {
         uint16_t pred_count = 0u;
         for (uint16_t pred = 0; pred < count; ++pred)
-            if (blocks[pred].succ0 == join || blocks[pred].succ1 == join)
+            if (espb_jit_ir_block_has_succ(&blocks[pred], join))
                 ++pred_count;
         if (pred_count < 2u) continue;
         const uint16_t epoch = (uint16_t)(join + 1u);
         for (uint16_t pred = 0; pred < count; ++pred) {
-            if (blocks[pred].succ0 != join && blocks[pred].succ1 != join) continue;
+            if (!espb_jit_ir_block_has_succ(&blocks[pred], join)) continue;
             uint16_t runner = pred, steps = 0u;
             while (runner != idom[join]) {
                 if (runner >= count || ++steps > count) return false;
@@ -1802,15 +1826,12 @@ static inline bool espb_jit_ir_compute_block_live_in_masks(
         for (uint16_t rev = block_count; rev > 0u; --rev) {
             const uint16_t b = (uint16_t)(rev - 1u);
             uint64_t live_out = 0u;
-            const uint16_t succ0 = blocks[b].succ0;
-            const uint16_t succ1 = blocks[b].succ1;
-            if (succ0 != ESPB_JIT_IR_NO_BLOCK) {
-                if (succ0 >= block_count) return false;
-                live_out |= live_in_masks[succ0];
-            }
-            if (succ1 != ESPB_JIT_IR_NO_BLOCK) {
-                if (succ1 >= block_count) return false;
-                live_out |= live_in_masks[succ1];
+            uint16_t succ[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u];
+            const uint8_t succ_count =
+                espb_jit_ir_block_succ_list(&blocks[b], succ);
+            for (uint8_t e = 0; e < succ_count; ++e) {
+                if (succ[e] >= block_count) return false;
+                live_out |= live_in_masks[succ[e]];
             }
             const uint64_t next_in = use_masks[b] |
                 (live_out & ~def_mask[b]);
@@ -2245,6 +2266,13 @@ static inline bool espb_jit_ir_rename_registers_ex(
             (block->succ0 != ESPB_JIT_IR_NO_BLOCK && block->succ0 >= block_count) ||
             (block->succ1 != ESPB_JIT_IR_NO_BLOCK && block->succ1 >= block_count))
             ESPB_JIT_IR_RENAME_FAIL(4u);
+        {
+            uint16_t succ[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u];
+            const uint8_t succ_count =
+                espb_jit_ir_block_succ_list(block, succ);
+            for (uint8_t e = 0; e < succ_count; ++e)
+                if (succ[e] >= block_count) ESPB_JIT_IR_RENAME_FAIL(4u);
+        }
     }
 
     memset(processed, 0, (size_t)block_count);
