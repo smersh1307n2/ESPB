@@ -24,6 +24,7 @@
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"  // for esp_ptr_executable, esp_ptr_in_iram, esp_ptr_in_dram
+#include "espb_exec_memory.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -247,11 +248,12 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     }
     
     // Валидация JIT кода перед выполнением.
-    // На ESP32-C6 esp_ptr_in_dram() может ошибочно срабатывать на IRAM-адресах,
-    // поэтому допускаем IRAM/ROM и запрещаем всё остальное.
-    if (!esp_ptr_in_iram(jit_code) && !esp_ptr_in_rom(jit_code)) {
+    // heap_caps_malloc(MALLOC_CAP_EXEC) может легально выдавать память за
+    // пределами окна esp_ptr_in_iram() (DIRAM-алиасы на ESP32), поэтому
+    // принадлежность проверяем у аллокатора, а не по SOC-диапазонам.
+    if (!espb_exec_ptr_valid(jit_code)) {
         /* TEMP EXEC-POOL DIAG: classify the rejected pointer before failing. */
-        printf("[JIT ERROR] JIT code at %p is not in IRAM/ROM! "
+        printf("[JIT ERROR] JIT code at %p was not allocated by the exec allocator! "
                "(iram=%d rom=%d exec=%d dram=%d)\n",
                jit_code,
                esp_ptr_in_iram(jit_code),

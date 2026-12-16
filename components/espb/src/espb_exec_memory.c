@@ -24,6 +24,74 @@
 
 static const char *TAG = "espb_exec_mem";
 
+/*
+ * Registry of live executable allocations. esp_ptr_in_iram()/esp_ptr_executable()
+ * reject memory the EXEC heap legitimately serves (ESP32 DIRAM instruction-bus
+ * alias pools), so ownership is tracked here instead of re-derived from SOC
+ * address windows.
+ */
+#define ESPB_EXEC_TRACK_MAX 256
+
+typedef struct
+{
+    uintptr_t start;
+    uintptr_t end;
+} espb_exec_track_t;
+
+static espb_exec_track_t s_exec_tracks[ESPB_EXEC_TRACK_MAX];
+static size_t s_exec_track_count;
+
+static void exec_track_add(const void *p, size_t size)
+{
+    if (!p || size == 0)
+        return;
+
+    for (size_t i = 0; i < s_exec_track_count; ++i)
+    {
+        if (s_exec_tracks[i].start == (uintptr_t)p)
+        {
+            s_exec_tracks[i].end = (uintptr_t)p + size;
+            return;
+        }
+    }
+    if (s_exec_track_count < ESPB_EXEC_TRACK_MAX)
+    {
+        s_exec_tracks[s_exec_track_count].start = (uintptr_t)p;
+        s_exec_tracks[s_exec_track_count].end = (uintptr_t)p + size;
+        ++s_exec_track_count;
+    }
+    else
+    {
+        ESP_LOGW(TAG, "exec track table full; pointer %p untracked", p);
+    }
+}
+
+static void exec_track_remove(const void *p)
+{
+    for (size_t i = 0; i < s_exec_track_count; ++i)
+    {
+        if (s_exec_tracks[i].start == (uintptr_t)p)
+        {
+            s_exec_tracks[i] = s_exec_tracks[s_exec_track_count - 1];
+            --s_exec_track_count;
+            return;
+        }
+    }
+}
+
+bool espb_exec_ptr_valid(const void *ptr)
+{
+    if (!ptr)
+        return false;
+    const uintptr_t addr = (uintptr_t)ptr;
+    for (size_t i = 0; i < s_exec_track_count; ++i)
+    {
+        if (addr >= s_exec_tracks[i].start && addr < s_exec_tracks[i].end)
+            return true;
+    }
+    return false;
+}
+
 static inline void log_ptr_region(const void *p)
 {
     ESP_LOGE(TAG,
@@ -88,6 +156,8 @@ static void *alloc_checked(size_t size, uint32_t caps, const char *caps_name)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
     }
 
+    exec_track_add(p, size);
+
     return p;
 }
 
@@ -129,6 +199,12 @@ void *espb_exec_realloc(void *ptr, size_t size)
             heap_caps_free(ptr);
         }
     }
+    if (p != ptr) {
+        exec_track_remove(ptr);
+        exec_track_add(p, size);
+    } else {
+        exec_track_add(p, size);
+    }
     /* TEMP EXEC-POOL DIAG: the shrink-to-fit realloc may MOVE the buffer; a
        move out of esp_ptr_in_iram explains the precompile -33 gate. */
     if (p != ptr && size >= 256u) {
@@ -147,5 +223,8 @@ void *espb_exec_realloc(void *ptr, size_t size)
 void espb_exec_free(void *ptr)
 {
     if (ptr)
+    {
+        exec_track_remove(ptr);
         heap_caps_free(ptr);
+    }
 }

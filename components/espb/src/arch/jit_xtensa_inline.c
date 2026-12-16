@@ -24570,6 +24570,18 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 
+    if (!espb_exec_ptr_valid(buffer)) {
+        ESP_LOGE(TAG, "[EXEC-POOL-DIAG] final JIT buffer %p not owned by exec allocator; discarding",
+                 (void*)buffer);
+        heap_caps_free(fixups);
+        heap_caps_free(ctx.call_fixups);
+        heap_caps_free(bc_to_native);
+        xtensa_free_nospill_map(xtensa_nospill_map);
+        xtensa_free_literal_pool(litpool);
+        espb_exec_free(buffer);
+        return ESPB_ERR_INVALID_STATE;
+    }
+
     // The shrink realloc above may have MOVED the code buffer. Direct CALL8
     // helper branches were resolved against the emission-time buffer address,
     // so re-resolve every recorded call against the final address before the

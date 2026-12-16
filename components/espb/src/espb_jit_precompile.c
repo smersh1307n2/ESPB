@@ -21,6 +21,7 @@
 #include "esp_log.h"
 #include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
+#include "espb_exec_memory.h"
 #include <string.h>
 
 #ifndef ESPB_JIT_DEBUG
@@ -119,8 +120,8 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
                          (unsigned)(total_jit_size += jit_size),
                          (int)heap_caps_check_integrity_all(true));
 
-                if (!esp_ptr_in_iram(jit_code)) {
-                    ESP_LOGE(TAG, "[XTENSA-PRECOMPILE-BAD] func=%u jit=%p size=%zu not in IRAM pool",
+                if (!espb_exec_ptr_valid(jit_code)) {
+                    ESP_LOGE(TAG, "[XTENSA-PRECOMPILE-BAD] func=%u jit=%p size=%zu not owned by exec allocator",
                              (unsigned)i, jit_code, jit_size);
                 }
 

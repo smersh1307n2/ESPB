@@ -22,7 +22,7 @@
 
 #include "espb_jit.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"  // heap_caps_free for MALLOC_CAP_EXEC allocations
+#include "espb_exec_memory.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,8 +74,7 @@ void espb_jit_cache_free(EspbJitCache* cache) {
     // Освобождаем все скомпилированные JIT-коды (выделены из heap_caps с MALLOC_CAP_EXEC)
     for (size_t i = 0; i < cache->count; i++) {
         if (cache->entries[i].is_valid && cache->entries[i].jit_code) {
-            // JIT code is allocated from executable-capable heap (MALLOC_CAP_EXEC), so free via heap_caps_free.
-            heap_caps_free(cache->entries[i].jit_code);
+            espb_exec_free(cache->entries[i].jit_code);
         }
     }
 
@@ -155,8 +154,7 @@ void espb_jit_cache_remove(EspbJitCache* cache, uint32_t func_idx) {
         if (cache->entries[i].is_valid && cache->entries[i].func_idx == func_idx) {
             // Освобождаем скомпилированный код
             if (cache->entries[i].jit_code) {
-                // See espb_jit_cache_free(): JIT code must be freed with heap_caps_free.
-                heap_caps_free(cache->entries[i].jit_code);
+                espb_exec_free(cache->entries[i].jit_code);
             }
 
             // Сдвигаем остальные записи
