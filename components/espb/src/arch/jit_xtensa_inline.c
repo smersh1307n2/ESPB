@@ -46,6 +46,12 @@
 #ifndef ESPB_JIT_DIRECT_CALL_ABI
 #define ESPB_JIT_DIRECT_CALL_ABI 1
 #endif
+/* General Value[]-frame direct path for non-leaf compiled callees
+   (espb_jit_call_frame_entry trampoline). Bisects the direct-call crash:
+   0 keeps only the leaf register-ABI path live. */
+#ifndef ESPB_JIT_DIRECT_FRAME_ABI
+#define ESPB_JIT_DIRECT_FRAME_ABI 0
+#endif
 
 #if ESPB_JIT_DEBUG
 #define JIT_LOGI ESP_LOGI
@@ -22060,10 +22066,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * frame path through espb_jit_call_frame_entry: the
                          * generated caller stages the arguments and builds the
                          * callee frame, and the trampoline only swaps the TLS
-                         * active-Value[] view around the callee entry.
+                         * active-Value[] view around the callee entry. It is
+                         * gated behind ESPB_JIT_DIRECT_FRAME_ABI until its own
+                         * paired run proves correctness and speed.
                          */
                         direct_candidate =
-                            ESPB_JIT_DIRECT_CALL_ABI && direct_types_supported &&
+                            ESPB_JIT_DIRECT_CALL_ABI &&
+                            (direct_register_abi ||
+                             (ESPB_JIT_DIRECT_FRAME_ABI && direct_jit_code_valid)) &&
+                            direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
