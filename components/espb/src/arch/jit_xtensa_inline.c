@@ -13066,7 +13066,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
     } while (0)
 
+    /* TEMP SIZE-HIST: per-opcode emitted-byte histogram, compile-time only. */
+    static uint32_t xtensa_size_hist[256];
+    memset(xtensa_size_hist, 0, sizeof(xtensa_size_hist));
+    size_t xtensa_size_mark = (size_t)ctx.offset;
+    uint8_t xtensa_size_pending = 0xFFu;
+    const size_t xtensa_size_prologue = (size_t)ctx.offset;
+
     while (pc < end && !ctx.error) {
+        if (xtensa_size_pending != 0xFFu) {
+            xtensa_size_hist[xtensa_size_pending] +=
+                (uint32_t)((size_t)ctx.offset - xtensa_size_mark);
+        }
+        xtensa_size_mark = (size_t)ctx.offset;
+        xtensa_size_pending = pc[0];
         last_op = *pc;
         last_off = (size_t)(pc - start);
         /*
@@ -24379,6 +24392,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
     // Ensure any buffered bytes are committed to memory
     emit_flush_words(&ctx);
+
+    /* TEMP SIZE-HIST: flush the last instruction and print the histogram. */
+    if (xtensa_size_pending != 0xFFu) {
+        xtensa_size_hist[xtensa_size_pending] +=
+            (uint32_t)((size_t)ctx.offset - xtensa_size_mark);
+    }
+    if (code_size > 300 && !ctx.error) {
+        printf("[XTENSA-SIZE-HIST] func=%u total=%u prologue=%u\n",
+               (unsigned)func_idx, (unsigned)ctx.offset,
+               (unsigned)xtensa_size_prologue);
+        for (unsigned h = 0; h < 256u; ++h) {
+            if (xtensa_size_hist[h] != 0u) {
+                printf("[XTENSA-SIZE-HIST] op=0x%02x bytes=%u\n",
+                       h, (unsigned)xtensa_size_hist[h]);
+            }
+        }
+    }
 
 #if ESPB_JIT_DEBUG_OPTOCODES
     // Debug (BR_TABLE): dump bc_to_native mapping for selected targets
