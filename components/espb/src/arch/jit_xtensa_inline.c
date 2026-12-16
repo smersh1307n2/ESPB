@@ -6583,6 +6583,18 @@ typedef struct {
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[512], frontier_marks[64];
     uint64_t use_masks[64], live_in_masks[64];
+    /*
+     * SSA records are build outputs whose post-build footprint is the used
+     * prefix only, so the fixed-capacity arrays live here and the caller
+     * copies value_count/phi_count/phi_input_count entries into an
+     * exact-size block before this one is freed. Keeping them out of the
+     * analysis scratch removes ~9 KiB from the resident set during the
+     * per-instruction map allocation on every function.
+     */
+    uint16_t phi_regs[512];
+    EspbJitIRPhi phis[512];
+    EspbJitIRPhiInput phi_inputs[512];
+    EspbJitIRValue values[512];
 } XtensaSsaBuildScratch;
 
 typedef struct {
@@ -6600,9 +6612,15 @@ typedef struct {
      */
     EspbJitIRInsn *ir_insns;
     EspbJitIRInsnSemantics *semantics;
-    EspbJitIRPhi phis[512];
-    EspbJitIRPhiInput phi_inputs[512];
-    EspbJitIRValue values[512];
+    /*
+     * SSA records point into a post-build exact-size block: the fixed
+     * 512-entry arrays live in the build scratch and only the used prefix
+     * survives it.
+     */
+    EspbJitIRPhi *phis;
+    EspbJitIRPhiInput *phi_inputs;
+    EspbJitIRValue *values;
+    uint16_t *phi_regs;
     uint8_t register_types[64], register_widths[64];
     uint32_t block_positions[64];
     /* Value-bound allocator arrays point into a post-build heap block. */
@@ -9605,7 +9623,7 @@ static bool xtensa_try_ssa_allocate_map(
         .insn_to_block = scratch->insn_to_block,
         .rpo_index = scratch->rpo_index, .idom = scratch->idom,
         .def_mask = build->def_mask, .phi_mask = build->phi_mask,
-        .phi_worklist = build->phi_worklist, .phi_regs = scratch->phi_regs,
+        .phi_worklist = build->phi_worklist, .phi_regs = build->phi_regs,
         .current = build->current, .out_values = scratch->out_values,
         .frontier_offsets = build->frontier_offsets,
         .frontier_cursor = build->frontier_cursor,
@@ -9613,9 +9631,9 @@ static bool xtensa_try_ssa_allocate_map(
         .frontier_marks = build->frontier_marks,
         .use_masks = build->use_masks, .live_in_masks = build->live_in_masks,
         .insns = scratch->ir_insns, .semantics = scratch->semantics,
-        .phis = scratch->phis, .phi_capacity = 512u,
-        .phi_inputs = scratch->phi_inputs, .phi_input_capacity = 512u,
-        .values = scratch->values, .value_capacity = 512u
+        .phis = build->phis, .phi_capacity = 512u,
+        .phi_inputs = build->phi_inputs, .phi_input_capacity = 512u,
+        .values = build->values, .value_capacity = 512u
     };
 
     uint16_t block_count = 0u, value_count = 0u;
@@ -9680,11 +9698,56 @@ static bool xtensa_try_ssa_allocate_map(
         legacy_map->ssa_phi_count = ir.phi_count;
     }
     /*
-     * The IR build is the only user of the build-phase arrays; free the
-     * block before allocation starts so the map allocation runs against
-     * the smaller resident set. The ws failure fields live in the scratch
-     * itself and stay readable for the diagnostics below.
+     * The IR build is the only writer of the build-phase arrays; the SSA
+     * records it produced are copied into an exact-size block first so the
+     * map allocation below runs against the smaller resident set. The ws
+     * failure fields live in the scratch itself and stay readable for the
+     * diagnostics below.
      */
+    uint8_t *post_mem = NULL;
+    if (ready) {
+        const size_t post_bytes =
+            (size_t)value_count * sizeof(EspbJitIRValue) +
+            (size_t)ir.phi_count * sizeof(EspbJitIRPhi) +
+            (size_t)ir.phi_count * sizeof(uint16_t) +
+            (size_t)ir.phi_input_count * sizeof(EspbJitIRPhiInput);
+        post_mem = (uint8_t *)heap_caps_calloc(
+            1u, post_bytes != 0u ? post_bytes : 1u, MALLOC_CAP_8BIT);
+        if (!post_mem) {
+            printf("[XTENSA-SSA-POST-REJECT] func=%u bytes=%u values=%u phis=%u free=%u largest=%u\n",
+                   (unsigned)func_idx, (unsigned)post_bytes,
+                   (unsigned)value_count, (unsigned)ir.phi_count,
+                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            heap_caps_free(build);
+            heap_caps_free(ir_mem);
+            heap_caps_free(scratch);
+            return false;
+        }
+        uint8_t *post_cursor = post_mem;
+        EspbJitIRValue *post_values = (EspbJitIRValue *)post_cursor;
+        post_cursor += (size_t)value_count * sizeof(EspbJitIRValue);
+        EspbJitIRPhi *post_phis = (EspbJitIRPhi *)post_cursor;
+        post_cursor += (size_t)ir.phi_count * sizeof(EspbJitIRPhi);
+        uint16_t *post_phi_regs = (uint16_t *)post_cursor;
+        post_cursor += (size_t)ir.phi_count * sizeof(uint16_t);
+        EspbJitIRPhiInput *post_phi_inputs = (EspbJitIRPhiInput *)post_cursor;
+        memcpy(post_values, build->values,
+               (size_t)value_count * sizeof(EspbJitIRValue));
+        memcpy(post_phis, build->phis,
+               (size_t)ir.phi_count * sizeof(EspbJitIRPhi));
+        memcpy(post_phi_regs, build->phi_regs,
+               (size_t)ir.phi_count * sizeof(uint16_t));
+        memcpy(post_phi_inputs, build->phi_inputs,
+               (size_t)ir.phi_input_count * sizeof(EspbJitIRPhiInput));
+        scratch->values = post_values;
+        scratch->phis = post_phis;
+        scratch->phi_regs = post_phi_regs;
+        scratch->phi_inputs = post_phi_inputs;
+        ir.values = post_values;
+        ir.phis = post_phis;
+        ir.phi_inputs = post_phi_inputs;
+    }
     heap_caps_free(build);
     build = NULL;
     if (!ready && scratch->ws.failure_stage == 2u &&
@@ -9934,6 +9997,7 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)legacy_map->ssa_spill_count,
                      (unsigned)legacy_map->phys_count);
             heap_caps_free(alloc_state);
+            heap_caps_free(post_mem);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
             return true;
@@ -10005,6 +10069,7 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     heap_caps_free(alloc_state);
+    heap_caps_free(post_mem);
     heap_caps_free(ir_mem);
     heap_caps_free(scratch);
     return false;
