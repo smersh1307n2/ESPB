@@ -12817,11 +12817,17 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 bool supported = sig->num_params <= 3 && sig->num_returns <= 1;
                 /* Call-aware maps may place values live across CALLX8 in a3-a7.
                    Keep register-only entry only when every live-in argument maps
-                   outside the incoming a2-a7 window, avoiding parallel-copy cycles. */
+                   outside the incoming a2-a7 window, avoiding parallel-copy cycles.
+                   A NO_PHYS (>=16) home also disqualifies: the register-only
+                   entry would emit a mov with an invalid register number. */
                 for (uint8_t a = 0; a < sig->num_params; ++a) {
                     const uint8_t bit = (uint8_t)(1u << a);
-                    if ((xtensa_nospill_map->livein_lo & bit) && xtensa_nospill_map->phys_lo[a] < 8u) supported = false;
-                    if ((xtensa_nospill_map->livein_hi & bit) && xtensa_nospill_map->phys_hi[a] < 8u) supported = false;
+                    if ((xtensa_nospill_map->livein_lo & bit) &&
+                        (xtensa_nospill_map->phys_lo[a] < 8u ||
+                         xtensa_nospill_map->phys_lo[a] >= 16u)) supported = false;
+                    if ((xtensa_nospill_map->livein_hi & bit) &&
+                        (xtensa_nospill_map->phys_hi[a] < 8u ||
+                         xtensa_nospill_map->phys_hi[a] >= 16u)) supported = false;
                 }
                 for (uint8_t i = 0; i < sig->num_params; ++i) {
                     const EspbValueType t = sig->param_types ? sig->param_types[i] : ESPB_TYPE_UNKNOWN;
@@ -12849,8 +12855,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_internal_num_returns = sig->num_returns;
                     for (uint8_t r = xtensa_internal_num_args; r < 8; ++r) {
                         const uint8_t bit = (uint8_t)(1u << r);
-                        if ((xtensa_nospill_map->livein_lo | xtensa_nospill_map->livein_hi) & bit)
-                            xtensa_internal_zero_mask |= bit;
+                        const bool lo_live =
+                            (xtensa_nospill_map->livein_lo & bit) != 0;
+                        const bool hi_live =
+                            (xtensa_nospill_map->livein_hi & bit) != 0;
+                        if (!lo_live && !hi_live) continue;
+                        /* A live-in half without a register home cannot be
+                           supplied by the register-only entry: it has no
+                           Value[] frame to zero and no spill to reload. */
+                        if ((lo_live && xtensa_nospill_map->phys_lo[r] >= 16u) ||
+                            (hi_live && xtensa_nospill_map->phys_hi[r] >= 16u)) {
+                            xtensa_internal_abi = false;
+                            break;
+                        }
+                        xtensa_internal_zero_mask |= bit;
                     }
                     xtensa_jit_body->jit_internal_abi =
                         xtensa_internal_abi ? 1u : 0u;
