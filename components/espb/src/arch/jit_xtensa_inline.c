@@ -10122,6 +10122,54 @@ static inline bool xtensa_opcode_is_call8_free(uint8_t op)
  * remembered so the caller can retry the decode with the widened window
  * instead of rejecting the whole native SSA map.
  */
+/*
+ * Pre-count the decoded instruction stream with the shared authoritative
+ * operand-size table so the decode scratch is sized exactly instead of to
+ * the 512-instruction worst case. Returns 0 when the count cannot be
+ * proven (variable-length 0xFC helper family, malformed tail, over
+ * capacity): the caller then keeps the conservative cap. The decode loop
+ * guards its own array bound, so a drift can only cost a reject, never a
+ * buffer overflow, and the post-decode cross-check already proves the
+ * table exact for every non-variable opcode.
+ */
+static uint16_t xtensa_xns_precount_insns(const uint8_t* code, uint16_t code_size)
+{
+    const uint8_t* pc = code;
+    const uint8_t* end = code + code_size;
+    uint16_t count = 0;
+    while (pc < end) {
+        if (count >= 512u) return 0;
+        const uint8_t op = *pc++;
+        if (op == 0xFCu) return 0;
+        if (op == 0x04u) { /* BR_TABLE: Ridx(u8) num_targets(u16) targets default */
+            if ((size_t)(end - pc) < 3u) return 0;
+            uint16_t num_targets;
+            memcpy(&num_targets, pc + 1, sizeof(num_targets));
+            const size_t tail = 3u + (size_t)num_targets * 2u + 2u;
+            if ((size_t)(end - pc) < tail) return 0;
+            pc += tail;
+        } else if (op == 0x09u) { /* CALL_IMPORT: idx(u16) [0xAA count args] */
+            if ((size_t)(end - pc) < 2u) return 0;
+            pc += 2u;
+            if (pc < end && *pc == 0xAAu) {
+                ++pc;
+                if (pc >= end) return 0;
+                const uint8_t args = *pc++;
+                if ((size_t)(end - pc) < (size_t)args) return 0;
+                pc += args;
+            }
+        } else {
+            const uint8_t operand_bytes = espb_jit_opcode_operand_size(op);
+            if (operand_bytes == ESPB_JIT_OPCODE_OPERAND_UNKNOWN) return 0;
+            if ((size_t)(end - pc) < (size_t)operand_bytes) return 0;
+            pc += operand_bytes;
+        }
+        ++count;
+    }
+    if (pc != end) return 0;
+    return count;
+}
+
 static inline bool xtensa_xns_reg_ok(uint8_t reg, uint8_t max_reg,
                                      uint16_t num_regs, XtensaNoSpillMap* out)
 {
@@ -10200,7 +10248,10 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  (unsigned)code_size, (unsigned)heap_ok, (unsigned)stack_free_before_scratch);
     }
 #endif
-    const uint16_t insns_cap = (uint16_t)(code_size < 512u ? code_size : 512u);
+    const uint16_t precount = xtensa_xns_precount_insns(body->code, code_size);
+    const uint16_t insns_cap = precount != 0u
+        ? precount
+        : (uint16_t)(code_size < 512u ? code_size : 512u);
     const size_t xns_scratch_bytes = sizeof(XtensaNoSpillScratch) +
         (size_t)insns_cap * sizeof(XtensaNoSpillInsn);
     XtensaNoSpillScratch* scratch = heap_caps_calloc(1, xns_scratch_bytes, MALLOC_CAP_8BIT);
@@ -10233,8 +10284,8 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
 
     bool saw_end = false;
     while (pc < end) {
-        if (count >= MAX_INSNS) {
-            if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] instruction count exceeds %u", (unsigned)MAX_INSNS);
+        if (count >= insns_cap) {
+            if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] instruction count exceeds %u", (unsigned)insns_cap);
             XNS_RETURN_FALSE();
         }
         XtensaNoSpillInsn* in = &insns[count++];
