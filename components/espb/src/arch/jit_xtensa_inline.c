@@ -3401,6 +3401,15 @@ static void patch_call8_at(XtensaJitContext* ctx, uint32_t pos, int32_t delta_by
 #define XTENSA_CALL8_SAFE_MIN_WORDS (-98304LL)
 #define XTENSA_CALL8_SAFE_MAX_WORDS (98303LL)
 
+/* Self-recursive direct calls have no published entry during their own
+   compilation. The call site loads this marker literal as the entry address;
+   the call fixup carries the marker as its target and the post-shrink repatch
+   pass writes the final buffer address into the marker's litpool word. The
+   value is far from any bytecode constant so lit_find dedup can never merge
+   it with a real constant. */
+#define XTENSA_SELF_ENTRY_LIT_MARKER 0xECB1A7E5u
+#define XTENSA_CALL_FIXUP_SELF_ENTRY ((uintptr_t)0xECB1A7E5u)
+
 static void emit_call8_rel(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t target_abs) {
     /* CALL8 displacement is signed 18-bit words from PC+4. */
     const int64_t delta = (int64_t)target_abs - ((int64_t)pc_abs + 4);
@@ -21955,16 +21964,21 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             direct_entry = direct_callee->jit_code_internal;
                             direct_register_abi = true;
                         }
-                        /* A self-recursive function can target its own code buffer
-                           before jit_code is published in the module. The buffer
-                           address is stable for the lifetime of this compilation. */
-                        /* Self-recursive CALL8 currently re-enters the same generated
-                           frame while its outgoing window/Value[] area overlaps the
-                           caller's live frame. Keep recursion on the ABI-safe dispatcher
-                           until recursive frame ownership is explicitly modelled. */
+                        /*
+                         * Self-recursive callees have no published jit_code
+                         * during their own compilation. The frame-ABI path
+                         * can still take them: load a unique marker literal
+                         * as the entry address and record a fixup on its
+                         * litpool word, so the post-shrink repatch pass bakes
+                         * the final buffer address (the same pass that
+                         * re-resolves direct CALL8 displacements). The
+                         * trampoline's alloca frame makes the re-entry
+                         * ABI-identical to a dispatcher call. The
+                         * register-only ABI stays excluded: a self-recursive
+                         * function is never a leaf, and the internal entry
+                         * needs a published address.
+                         */
                         const bool direct_self_recursive = (direct_callee == body);
-                        if (!direct_entry && direct_self_recursive)
-                            direct_entry = buffer;
                         /*
                          * The register-only entry is a distinct, verified ABI:
                          * it is emitted only for leaf functions with no barriers
@@ -21982,12 +21996,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             direct_register_abi && direct_num_args <= 3u;
                         const bool direct_frame_ok =
                             ESPB_JIT_DIRECT_FRAME_ABI && !direct_register_abi &&
-                            direct_jit_code_valid && direct_num_args <= 6u;
+                            (direct_jit_code_valid || direct_self_recursive) &&
+                            direct_num_args <= 6u;
                         direct_candidate =
                             ESPB_JIT_DIRECT_CALL_ABI &&
                             (direct_reg_ok || direct_frame_ok) &&
                             direct_types_supported &&
-                            !direct_self_recursive && direct_entry != NULL &&
+                            (direct_entry != NULL || direct_self_recursive) &&
                             direct_call_sites < 6u && direct_needed_regs <= 128u &&
                             direct_num_returns <= 1u;
                         /*
@@ -22190,8 +22205,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ((uint32_t)direct_num_args << 16) |
                         ((uint32_t)direct_num_returns << 24);
                     emit_l32i(&ctx, 10, 1, 32);
-                    emit_load_imm32(&ctx, litpool, 11,
-                                    (uint32_t)(uintptr_t)direct_entry);
+                    if (direct_self_recursive) {
+                        /* The entry address of this very function is not
+                           published yet: emit a unique marker literal and
+                           record a fixup on its litpool word, so the
+                           post-shrink repatch pass bakes the final buffer
+                           address. The marker is deliberately far from any
+                           bytecode constant, and lit_find dedup keeps every
+                           self-call site pointed at the same word. */
+                        emit_load_imm32(&ctx, litpool, 11,
+                                        XTENSA_SELF_ENTRY_LIT_MARKER);
+                        if (!ctx.error) {
+                            const int self_lit =
+                                lit_find(litpool, XTENSA_SELF_ENTRY_LIT_MARKER);
+                            if (self_lit < 0 ||
+                                litpool->entries[self_lit].offset == 0xFFFFFFFFu) {
+                                ctx.error = true;
+                            } else {
+                                record_call_fixup(
+                                    &ctx, litpool->entries[self_lit].offset,
+                                    XTENSA_CALL_FIXUP_SELF_ENTRY);
+                            }
+                        }
+                    } else {
+                        emit_load_imm32(&ctx, litpool, 11,
+                                        (uint32_t)(uintptr_t)direct_entry);
+                    }
                     emit_load_imm32(&ctx, litpool, 12, frame_spec);
                     if (direct_needed_regs <= 15u)
                         emit_movi_n(&ctx, 13, (int8_t)direct_needed_regs);
@@ -24359,6 +24398,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     // so re-resolve every recorded call against the final address before the
     // generated code is executed.
     for (uint32_t i = 0; i < ctx.call_fixup_count && !ctx.error; i++) {
+        if (ctx.call_fixups[i].target == XTENSA_CALL_FIXUP_SELF_ENTRY) {
+            /* Literal-word fixup for a self-recursive entry: bake the final
+               (post-shrink) buffer address into the marker litpool word. */
+            const uint32_t self_addr = (uint32_t)(uintptr_t)buffer;
+            xtensa_patch_byte_at(&ctx, ctx.call_fixups[i].pos + 0,
+                                 (uint8_t)(self_addr & 0xFFu));
+            xtensa_patch_byte_at(&ctx, ctx.call_fixups[i].pos + 1,
+                                 (uint8_t)((self_addr >> 8) & 0xFFu));
+            xtensa_patch_byte_at(&ctx, ctx.call_fixups[i].pos + 2,
+                                 (uint8_t)((self_addr >> 16) & 0xFFu));
+            xtensa_patch_byte_at(&ctx, ctx.call_fixups[i].pos + 3,
+                                 (uint8_t)((self_addr >> 24) & 0xFFu));
+            continue;
+        }
         const uintptr_t call_pc = (uintptr_t)buffer + ctx.call_fixups[i].pos;
         const int64_t delta = (int64_t)ctx.call_fixups[i].target - ((int64_t)call_pc + 4);
         if ((delta & 3) != 0 || delta < -524288LL || delta > 524284LL) {
