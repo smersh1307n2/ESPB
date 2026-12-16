@@ -21904,6 +21904,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 bool direct_register_abi = false;
                 bool abi_result_published = false;
                 void* direct_entry = NULL;
+                /* Callee of this CALL is the function being compiled; the
+                   entry address is patched post-shrink (frame ABI only). */
+                bool direct_self_recursive = false;
                 /* Callee analysis has large barrier tables; keep this temporary map off-stack.
                    Allocation failure only disables the direct-call fast path. */
                 XtensaNoSpillMap* direct_callee_map = NULL;
@@ -21978,7 +21981,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * function is never a leaf, and the internal entry
                          * needs a published address.
                          */
-                        const bool direct_self_recursive = (direct_callee == body);
+                        direct_self_recursive = (direct_callee == body);
                         /*
                          * The register-only entry is a distinct, verified ABI:
                          * it is emitted only for leaf functions with no barriers
