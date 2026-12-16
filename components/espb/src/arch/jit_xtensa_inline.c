@@ -3728,7 +3728,16 @@ typedef struct {
     uint8_t decode_complete;
     uint8_t decode_temp_overflow;
     uint8_t reserve_a8;
-    XtensaNoSpillCallSite calls[32];
+    /*
+     * Call-site records live in a growable heap array, not a fixed member:
+     * call-heavy corpus functions have more than 32 call sites, and a fixed
+     * array silently overflowed into the barrier bookkeeping that follows
+     * it, surfacing later as heap corruption during map teardown.
+     * call_index is a u8 with 0xFF reserved as "not a call", so the record
+     * count is capped at 254.
+     */
+    XtensaNoSpillCallSite *calls;
+    uint16_t calls_capacity;
     uint16_t barrier_count;
     uint16_t barrier_offsets[512];
     uint8_t barrier_save_lo[512];
@@ -4151,9 +4160,9 @@ static inline uint64_t xtensa_ssa_barrier_mask_get(
  * Return the five-slot mask block for an instruction, creating its barrier
  * ordinal on first touch. Returns false only on allocation failure; callers
  * inside the allocator treat that like any other analysis failure.
- * Storage is chunked (32 ordinals per block): the per-insn maps fragment
- * the heap below the size of one flat array, so growth must never ask for
- * a single large contiguous block.
+ * Storage is chunked (4 ordinals per block) and pre-reserved up front by
+ * xtensa_ssa_barrier_reserve_chunks once decode has fixed barrier_count;
+ * growth here is only a backstop for ordinals beyond that reservation.
  */
 static bool xtensa_ssa_barrier_mask_ensure(
     XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
@@ -6474,13 +6483,27 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
                  ~(size_t)3u)))
             heap_caps_free(map->ssa_insn_spill_slots);
     }
+    map->ssa_insn_phys_maps = NULL;
+    map->ssa_insn_spill_slots = NULL;
+    map->ssa_insn_map_chunks = NULL;
+    map->ssa_insn_spill_chunks = NULL;
+    map->ssa_insn_map_chunk_count = 0u;
+    map->ssa_insn_spill_chunk_count = 0u;
     heap_caps_free(map->ssa_insn_map_rows);
+    map->ssa_insn_map_rows = NULL;
     heap_caps_free(map->ssa_insn_spill_rows);
+    map->ssa_insn_spill_rows = NULL;
     heap_caps_free(map->ssa_meta_tail);
     map->ssa_meta_tail = NULL;
     map->ssa_meta_count = 0u;
-    for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2)
+    for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
+        map->ssa_barrier_chunks[bc2] = NULL;
+    }
+    heap_caps_free(map->calls);
+    map->calls = NULL;
+    map->calls_capacity = 0u;
+    map->call_count = 0u;
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
@@ -9438,6 +9461,54 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
  * Production SSA bridge: build exact per-instruction physical/spill maps.
  * Unsupported shapes use the generic Value[] compatibility JIT.
  */
+static bool xtensa_nospill_push_call(XtensaNoSpillMap *map,
+                                     XtensaNoSpillCallSite site)
+{
+    if (!map) return false;
+    if (map->call_count >= 254u) return false;
+    if (map->call_count >= map->calls_capacity) {
+        const uint16_t grow = map->calls_capacity ?
+            (uint16_t)(map->calls_capacity * 2u) : 32u;
+        XtensaNoSpillCallSite *grown = (XtensaNoSpillCallSite *)heap_caps_realloc(
+            map->calls, (size_t)grow * sizeof(XtensaNoSpillCallSite),
+            MALLOC_CAP_8BIT);
+        if (!grown) return false;
+        map->calls = grown;
+        map->calls_capacity = grow;
+    }
+    map->calls[map->call_count++] = site;
+    return true;
+}
+
+/*
+ * Pre-create every barrier mask chunk up front. Decode has already fixed
+ * barrier_count, so reserving the chunks before the map's large allocations
+ * run removes the mid-walk 80/160-byte requests that used to fire at the
+ * most fragmented moment of the compile and reject call-heavy functions
+ * with [XTENSA-SSA-BARRIER-MASK-HEAP]. xtensa_ssa_barrier_mask_ensure still
+ * grows on demand as a correctness backstop for ordinals beyond
+ * barrier_count.
+ */
+static bool xtensa_ssa_barrier_reserve_chunks(XtensaNoSpillMap *map,
+                                              uint16_t ordinal_count)
+{
+    if (!map) return false;
+    const uint16_t chunks =
+        (uint16_t)((ordinal_count + XTENSA_SSA_BARRIER_CHUNK_ENTRIES - 1u) /
+                   XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
+    if (chunks > XTENSA_SSA_BARRIER_MAX_CHUNKS) return false;
+    for (uint16_t c = 0; c < chunks; ++c) {
+        if (map->ssa_barrier_chunks[c]) continue;
+        uint64_t *block = (uint64_t *)heap_caps_calloc(
+            XTENSA_SSA_BARRIER_CHUNK_ENTRIES,
+            XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t),
+            MALLOC_CAP_8BIT);
+        if (!block) return false;
+        map->ssa_barrier_chunks[c] = block;
+    }
+    return true;
+}
+
 static bool xtensa_try_ssa_allocate_map(
     uint32_t func_idx, const XtensaNoSpillScratch *legacy,
     uint16_t instruction_count, uint8_t max_reg,
@@ -9457,6 +9528,14 @@ static bool xtensa_try_ssa_allocate_map(
         printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\n",
                (unsigned)func_idx, (unsigned)instruction_count, (unsigned)max_reg,
                (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
+        return false;
+    }
+    if (!xtensa_ssa_barrier_reserve_chunks(legacy_map,
+                                           legacy_map->barrier_count)) {
+        printf("[XTENSA-SSA-BARRIER-RESERVE-REJECT] func=%u barriers=%u free=%u largest=%u\n",
+               (unsigned)func_idx, (unsigned)legacy_map->barrier_count,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         return false;
     }
     const uint8_t register_count = (uint8_t)(max_reg + 1u);
@@ -10459,7 +10538,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x24: /* REMS.I32 */
             case 0x26: /* DIVU.I32 */
             case 0x27: /* REMU.I32 */
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2]) || out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_count = 2;
                 /*
                  * These helper-backed opcodes still define a new I32 SSA
@@ -10486,10 +10565,11 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                  * rotation, and the allocator applies the callee-saved pool.
                  * Without this the unaudited barrier rejected the whole map.
                  */
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){
                     .offset = in->offset, .arg_count = 2, .has_result = 1
-                };
+                }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
             case 0x30: /* ADD.I64 */
@@ -10521,7 +10601,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x3B: /* SHL.I64 helper */
             case 0x3C: /* SHR.I64 helper */
             case 0x3D: /* USHR.I64 helper */
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2]) || out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] = 64u;
@@ -10529,8 +10609,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1;
                 break;
             case 0x38: /* AND.I64 */
@@ -10571,15 +10652,16 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x54: /* DIVU.I64.IMM8 helper */
             case 0x55: /* REMS.I64.IMM8 helper */
             case 0x56: /* REMU.I64.IMM8 helper */
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || out->call_count >= 32) XNS_RETURN_FALSE();
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; pc++;
                 in->decoded.result_reg[0] = rd;
                 in->decoded.result_width[0] = 64u;
                 in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* keep I64 IMM8 helpers on proven general path */
                 break;
             case 0x58: /* SHRU.I64.IMM8 */
@@ -10598,7 +10680,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 pc += 2;
                 const EspbModule* module = instance->module;
                 if (import_idx >= module->num_imports || !module->imports ||
-                    !module->signatures || out->call_count >= 32 ||
+                    !module->signatures ||
                     module->imports[import_idx].kind != ESPB_IMPORT_KIND_FUNC) XNS_RETURN_FALSE();
                 const uint16_t sig_idx = module->imports[import_idx].desc.func.type_idx;
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
@@ -10696,12 +10778,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->decoded.result_width[0] = width;
                     in->decoded.result_count = 1u;
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){
                     .offset = in->offset, .arg_count = args,
                     .has_result = (uint8_t)(sig->num_returns > 0),
                     .is_import = 1u
-                };
+                }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 break;
             }
             case 0x0A: { /* CALL local_func_idx(u16) */
@@ -10710,8 +10793,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 pc += 2;
                 const EspbModule* module = instance->module;
                 if (local_func_idx >= module->num_functions ||
-                    !module->function_signature_indices || !module->signatures ||
-                    out->call_count >= 32) XNS_RETURN_FALSE();
+                    !module->function_signature_indices || !module->signatures ||) XNS_RETURN_FALSE();
                 const uint16_t sig_idx = module->function_signature_indices[local_func_idx];
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
@@ -10767,16 +10849,17 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->decoded.result_width[0] = width;
                     in->decoded.result_count = 1u;
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){
                     .offset = in->offset,
                     .arg_count = args,
                     .has_result = (uint8_t)(sig->num_returns > 0)
-                };
+                }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 break;
             }
             case 0x0D: { /* CALL_INDIRECT_PTR Rfunc_ptr(u8), type_idx(u16) */
-                if ((size_t)(end - pc) < 3 || out->call_count >= 32)
+                if ((size_t)(end - pc) < 3)
                     XNS_RETURN_FALSE();
                 const uint8_t rptr = pc[0];
                 const uint16_t type_idx =
@@ -10861,12 +10944,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->decoded.result_width[0] = ret_width;
                     in->decoded.result_count = 1u;
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){
                     .offset = in->offset,
                     .arg_count = (uint8_t)(args + 1u),
                     .has_result = (uint8_t)(sig->num_returns > 0)
-                };
+                }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* helper call: round-trip live mapped values */
                 break;
             }
@@ -11030,7 +11114,6 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 in->barrier = 1;
                 break;
             case 0x36: /* DIVU.I64 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
@@ -11040,8 +11123,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1;
                 break;
             case 0x60: /* ADD.F32 */
@@ -11050,7 +11134,6 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             case 0x63: /* DIV.F32 */
             case 0x64: /* MIN.F32 */
             case 0x65: /* MAX.F32 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 32u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 32u; in->decoded.operand_count = 2;
@@ -11066,13 +11149,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->write_hi |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
             case 0x66: /* ABS.F32 */
             case 0x67: /* SQRT.F32 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++;
@@ -11086,15 +11169,15 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->write_hi |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
             case 0x68: /* ADD.F64 */
             case 0x69: /* SUB.F64 */
             case 0x6A: /* MUL.F64 */
             case 0x6B: /* DIV.F64 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
@@ -11104,13 +11187,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
             case 0x6C: /* MIN.F64 */
             case 0x6D: /* MAX.F64 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1]) || !XNS_VALID_REG(pc[2])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; in->decoded.operand_reg[0] = r1; in->decoded.operand_width[0] = 64u; in->decoded.operand_count = 1; r2 = *pc++; in->decoded.operand_reg[1] = r2; in->decoded.operand_width[1] = 64u; in->decoded.operand_count = 2;
@@ -11120,13 +11203,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (r2 < 8) { in->read_lo |= (uint8_t)(1u << r2); in->read_hi |= (uint8_t)(1u << r2); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 4, .has_result = 0 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 4, .has_result = 0 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed store-helper writes Value[] directly */
                 break;
             case 0x6E: /* ABS.F64 */
             case 0x6F: /* SQRT.F64 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++;
@@ -11136,12 +11219,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 in->decoded.result_count = 1u;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 3, .has_result = 0 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 3, .has_result = 0 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed store-helper writes Value[] directly */
                 break;
             case 0xA4: /* FPROUND F64 -> F32 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++;
@@ -11155,12 +11238,12 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                     in->write_hi |= (uint8_t)(1u << rd);
                     in->i32_write |= (uint8_t)(1u << rd);
                 }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
             case 0xA5: /* FPROMOTE F32 -> F64 */
-                if (out->call_count >= 32) XNS_RETURN_FALSE();
                 if ((size_t)(end - pc) < 2 || !XNS_VALID_REG(pc[0]) ||
                     !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++;
@@ -11170,8 +11253,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 in->decoded.result_count = 1u;
                 if (r1 < 8) in->read_lo |= (uint8_t)(1u << r1);
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                in->call_index = out->call_count;
-                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 };
+                if (!xtensa_nospill_push_call(out, (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 2, .has_result = 1 }))
+                    XNS_RETURN_FALSE();
+                in->call_index = (uint8_t)(out->call_count - 1u);
                 in->barrier = 1; /* windowed soft-float helper round trip */
                 break;
             case 0x78: /* STORE.F32 */
