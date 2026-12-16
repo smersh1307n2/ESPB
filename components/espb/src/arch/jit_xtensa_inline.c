@@ -22089,7 +22089,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             (direct_reg_ok || direct_frame_ok) &&
                             direct_types_supported &&
                             (direct_entry != NULL || direct_self_recursive) &&
-                            direct_call_sites < 6u && direct_needed_regs <= 128u &&
+                            direct_call_sites < 12u && direct_needed_regs <= 128u &&
                             direct_num_returns <= 1u;
                         /*
                          * The callee NO_SPILL probe runs a full decode plus a
