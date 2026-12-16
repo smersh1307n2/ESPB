@@ -6480,7 +6480,7 @@ static void xtensa_ssa_barrier_move_direct(
     }
 }
 
-static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
+static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
 {
     if (!map) return;
     JIT_LOGD(TAG, "[SSA-MAP-FREE] map=%p phys=%p spills=%p insns=%u phys_dram=%u phys_ext=%u spills_dram=%u spills_ext=%u",
@@ -6518,6 +6518,12 @@ static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
     map->ssa_meta_count = 0u;
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2)
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
+}
+
+static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
+{
+    if (!map) return;
+    xtensa_free_nospill_map_storage(map);
     heap_caps_free(map);
 }
 
@@ -12223,10 +12229,11 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
      * Attempt 1 may have populated `out` with map storage (meta tail,
      * barrier mask chunks) before failing; the windowed retry memsets the
      * struct and would orphan every allocated chunk until the end of the
-     * compile. Release the partial map so the retry runs against a clean
-     * heap instead of one already narrowed by the first attempt.
+     * compile. Release the partial map storage so the retry runs against a
+     * clean heap instead of one already narrowed by the first attempt. The
+     * map struct itself stays caller-owned.
      */
-    xtensa_free_nospill_map(out);
+    xtensa_free_nospill_map_storage(out);
     memset(out, 0, sizeof(*out));
     return xtensa_try_build_nospill_map_windowed(instance, body, out, true);
 }
