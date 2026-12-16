@@ -3661,13 +3661,16 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 
 /*
  * Barrier mask chunks are small on purpose: they grow on demand in the
- * middle of the walk, when the heap is at its most fragmented. Two
- * ordinals per chunk cost 80 bytes per request, which places into the
- * sub-160-byte holes that remain once the metadata tail and the map rows
- * are in; 256 chunks still cover the 512-ordinal capacity.
+ * middle of the walk, when the heap is at its most fragmented. Four
+ * ordinals per chunk cost 160 bytes per request, which places into the
+ * sub-KiB holes that remain once the metadata tail and the map rows are
+ * in; 128 chunks still cover the 512-ordinal capacity. Do not shrink the
+ * chunk size: the 2-ordinal/80-byte geometry trips a tlsf free-list cycle
+ * in xtensa_free_nospill_map_storage (teardown hang / "block already
+ * marked as free") even with an intact heap, reproducible on jit__08.
  */
-#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 2u
-#define XTENSA_SSA_BARRIER_MAX_CHUNKS 256u
+#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 4u
+#define XTENSA_SSA_BARRIER_MAX_CHUNKS 128u
 
 typedef struct {
     uint16_t offset;
@@ -6456,23 +6459,11 @@ static void xtensa_ssa_barrier_move_direct(
 static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
 {
     if (!map) return;
-    printf("[SSA-FREE] enter map=%p calls=%p rows=%p spill=%p chunks=%p/%p mc=%u sc=%u\n",
-           (void *)map, (void *)map->calls,
-           (void *)map->ssa_insn_map_rows, (void *)map->ssa_insn_spill_rows,
-           (void *)map->ssa_insn_map_chunks, (void *)map->ssa_insn_spill_chunks,
-           (unsigned)map->ssa_insn_map_chunk_count,
-           (unsigned)map->ssa_insn_spill_chunk_count);
     if (map->ssa_insn_map_chunks || map->ssa_insn_spill_chunks) {
-        for (uint16_t c = 0; c < map->ssa_insn_map_chunk_count; ++c) {
+        for (uint16_t c = 0; c < map->ssa_insn_map_chunk_count; ++c)
             heap_caps_free(map->ssa_insn_map_chunks[c]);
-            if ((c & 63u) == 63u)
-                printf("[SSA-FREE] map_chunk %u\n", (unsigned)c);
-        }
-        for (uint16_t c = 0; c < map->ssa_insn_spill_chunk_count; ++c) {
+        for (uint16_t c = 0; c < map->ssa_insn_spill_chunk_count; ++c)
             heap_caps_free(map->ssa_insn_spill_chunks[c]);
-            if ((c & 63u) == 63u)
-                printf("[SSA-FREE] spill_chunk %u\n", (unsigned)c);
-        }
         heap_caps_free(map->ssa_insn_map_chunks);
         heap_caps_free(map->ssa_insn_spill_chunks);
     } else {
@@ -6483,7 +6474,6 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
                  ~(size_t)3u)))
             heap_caps_free(map->ssa_insn_spill_slots);
     }
-    printf("[SSA-FREE] rows-done\n");
     map->ssa_insn_phys_maps = NULL;
     map->ssa_insn_spill_slots = NULL;
     map->ssa_insn_map_chunks = NULL;
@@ -6497,22 +6487,14 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
     heap_caps_free(map->ssa_meta_tail);
     map->ssa_meta_tail = NULL;
     map->ssa_meta_count = 0u;
-    printf("[SSA-FREE] meta-done\n");
-    printf("[SSA-FREE] heap_ok=%u\n",
-           (unsigned)heap_caps_check_integrity_all(true));
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
-        if (map->ssa_barrier_chunks[bc2] && (bc2 & 7u) == 0u)
-            printf("[SSA-FREE] chunk %u ptr=%p\n", (unsigned)bc2,
-                   (void *)map->ssa_barrier_chunks[bc2]);
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
         map->ssa_barrier_chunks[bc2] = NULL;
     }
-    printf("[SSA-FREE] barrier-chunks-done\n");
     heap_caps_free(map->calls);
     map->calls = NULL;
     map->calls_capacity = 0u;
     map->call_count = 0u;
-    printf("[SSA-FREE] calls-done\n");
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
@@ -9954,13 +9936,6 @@ static bool xtensa_try_ssa_allocate_map(
             heap_caps_free(alloc_state);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
-            printf("[SSA-CHUNKDIR-POSTALLOC] func=%u mask_count=%u:",
-                   (unsigned)func_idx,
-                   (unsigned)legacy_map->ssa_barrier_mask_count);
-            for (uint8_t dc = 14; dc < 28; ++dc)
-                printf(" %u=%p", (unsigned)dc,
-                       (void *)legacy_map->ssa_barrier_chunks[dc]);
-            printf("\n");
             return true;
         }
         printf("[XTENSA-SSA-REJECT] func=%u detail=0x%04x insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u\n",
@@ -12530,9 +12505,6 @@ static void xtensa_verify_branch_targets(const uint8_t *code, uint32_t size,
     if (failures != 0u || unknowns != 0u)
         ESP_LOGW(TAG, "[XTENSA-BRANCH-VERIFY] func=%u flagged %u bad target(s), %u unknown encodings",
                  (unsigned)func_idx, (unsigned)failures, (unsigned)unknowns);
-    printf("[XTENSA-VERIFY-DONE] func=%u size=%u failures=%u unknowns=%u ranges=%u\n",
-           (unsigned)func_idx, (unsigned)size, (unsigned)failures,
-           (unsigned)unknowns, (unsigned)pool->range_count);
 }
 
 
@@ -24591,16 +24563,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
     const uint8_t use_telemetry_ssa_regs =
         xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
-    printf("[XTENSA-TEARDOWN-BEGIN] func=%u calls=%u barriers=%u mask_count=%u:",
-           (unsigned)func_idx, (unsigned)use_telemetry_calls,
-           (unsigned)use_telemetry_barriers,
-           (unsigned)xtensa_nospill_map->ssa_barrier_mask_count);
-    for (uint8_t dc = 14; dc < 28; ++dc)
-        printf(" %u=%p", (unsigned)dc,
-               (void *)xtensa_nospill_map->ssa_barrier_chunks[dc]);
-    printf("\n");
     xtensa_free_nospill_map(xtensa_nospill_map);
-    printf("[XTENSA-TEARDOWN-DONE] func=%u\n", (unsigned)func_idx);
 
     JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
