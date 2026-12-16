@@ -6043,14 +6043,6 @@ static void xtensa_ssa_barrier_save_to_vregs(
         if (exact_operand) {
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            else
-                printf("[SSA-BAR-SAVE-GAP] idx=%u vreg=%u op=%u width=%u spilled=%u hi=%u\n",
-                       (unsigned)index, (unsigned)r,
-                       (unsigned)exact_operand_idx,
-                       (unsigned)map->ssa_insn_operand_widths[index][
-                           exact_operand_idx],
-                       (unsigned)exact_operand_spilled,
-                       (unsigned)phys_hi);
             if ((i64_mask & bit) &&
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
