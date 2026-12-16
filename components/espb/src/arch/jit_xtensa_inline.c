@@ -24591,6 +24591,24 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     heap_caps_free(fixups);
     heap_caps_free(ctx.call_fixups);
     heap_caps_free(bc_to_native);
+    /*
+     * Capture the function-level telemetry before the map is released:
+     * the [XTENSA-SSA-USE] line below is parsed by CI to verify native
+     * SSA ran with its barrier/CALL coverage, so it must read live values
+     * instead of post-free memory.
+     */
+    const uint16_t use_telemetry_barriers =
+        xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u;
+    const uint8_t use_telemetry_calls =
+        xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u;
+    const uint16_t use_telemetry_spills =
+        xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u;
+    const bool use_telemetry_chunked_rows =
+        xtensa_nospill_map && xtensa_nospill_map->ssa_insn_map_rows;
+    const bool use_telemetry_spill_rows =
+        xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
+    const uint8_t use_telemetry_ssa_regs =
+        xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
     xtensa_free_nospill_map(xtensa_nospill_map);
 
     JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
@@ -24729,10 +24747,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * Value[] frame (dispatcher alloca, direct-call outgoing frame, host
      * entry buffer) must be sized from this count, not from the header.
      */
-    if (xtensa_nospill_fastpath && xtensa_nospill_map &&
-        xtensa_nospill_map->ssa_register_count > 0u) {
+    if (xtensa_nospill_fastpath && use_telemetry_ssa_regs > 0u) {
         xtensa_jit_body->jit_ssa_frame_regs =
-            xtensa_nospill_map->ssa_register_count;
+            use_telemetry_ssa_regs;
     }
     /* Function-level summary, always on: CI parses these lines from the QEMU
      * logs to verify the native SSA allocator actually ran, including its
@@ -24740,14 +24757,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     printf("[XTENSA-SSA-USE] func=%u path=%s barriers=%u calls=%u bytes=%u spill=%u rows=%s spillrows=%u\n",
            (unsigned)func_idx,
            xtensa_nospill_fastpath ? "ssa_native" : "legacy",
-           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->barrier_count : 0u),
-           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->call_count : 0u),
+           (unsigned)use_telemetry_barriers,
+           (unsigned)use_telemetry_calls,
            (unsigned)ctx.offset,
-           (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->ssa_spill_count : 0u),
-           (xtensa_nospill_map && xtensa_nospill_map->ssa_insn_map_rows)
-               ? "chunked" : "flat",
-           (unsigned)(xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows
-               ? 1u : 0u));
+           (unsigned)use_telemetry_spills,
+           use_telemetry_chunked_rows ? "chunked" : "flat",
+           (unsigned)(use_telemetry_spill_rows ? 1u : 0u));
     xtensa_free_literal_pool(litpool);
     return ESPB_OK;
 }
