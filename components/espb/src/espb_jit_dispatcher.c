@@ -63,19 +63,45 @@ Value *espb_jit_set_active_vregs(Value *v_regs) {
 }
 
 /*
- * Lean frame-ABI trampoline for direct local CALL emission. The generated
- * caller stages arguments into the callee Value[] frame itself; this helper
- * only keeps the TLS active-Value[] view in sync across the JIT callee, so
- * dispatcher-mediated calls inside a non-leaf callee keep the boundary
- * recovery consistent. Everything the dispatcher does per call (scratch
- * frame, tail clear, argument copy, signature lookup) stays in the
- * generated code.
+ * Lean frame-ABI trampoline for direct local CALL emission. Called from the
+ * generated caller at the original sp, exactly like
+ * jit_call_espb_function_xtensa: the generated code must not lower sp around
+ * a raw CALL8 because the outgoing area has no ENTRY frame and corrupts the
+ * Xtensa window-save chain. This helper builds the callee Value[] frame via
+ * alloca, copies the staged arguments, keeps the TLS active-Value[] view in
+ * sync across the JIT callee, and publishes the result to Value[0]. It skips
+ * the dispatcher's signature lookup, pointer validation, and heap-branch
+ * overhead; everything else stays identical to the dispatcher flow.
+ *
+ * frame_spec packs frame_bytes (bits 0-15), num_args (16-23) and
+ * num_returns (24-31); needed_regs is the callee's Value[] width.
  */
-void espb_jit_call_frame_entry(EspbInstance *instance, Value *frame, void *jit_code) {
+void espb_jit_call_frame_entry(EspbInstance *instance, void *jit_code,
+                               uint32_t frame_spec, uint32_t needed_regs,
+                               Value *v_regs) {
     typedef void (*XtensaFrameJitFunc)(EspbInstance *, Value *);
+    const uint32_t frame_bytes = frame_spec & 0xFFFFu;
+    const uint32_t num_args = (frame_spec >> 16) & 0xFFu;
+    const uint32_t num_returns = (frame_spec >> 24) & 0xFFu;
+    const size_t alloc_bytes = (size_t)frame_bytes + 7u;
+    uintptr_t stack_raw = (uintptr_t)__builtin_alloca(alloc_bytes);
+    Value *frame = (Value *)((stack_raw + 7u) & ~(uintptr_t)7u);
+    uint32_t zero_regs = needed_regs;
+    if (zero_regs < num_args) zero_regs = num_args;
+    if (zero_regs == 0) zero_regs = 1;
+    if (zero_regs > num_args) {
+        memset(frame + num_args, 0,
+               (size_t)(zero_regs - num_args) * sizeof(Value));
+    }
+    for (uint32_t i = 0; i < num_args; ++i) {
+        frame[i] = v_regs[i];
+    }
     Value *previous = espb_jit_set_active_vregs(frame);
     ((XtensaFrameJitFunc)jit_code)(instance, frame);
     (void)espb_jit_set_active_vregs(previous);
+    if (num_returns > 0) {
+        v_regs[0] = frame[0];
+    }
 }
 
 static uint8_t espb_get_declared_num_args_for_local(const EspbInstance *instance, uint32_t local_func_idx) {

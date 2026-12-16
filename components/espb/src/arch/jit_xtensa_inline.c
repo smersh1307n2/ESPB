@@ -102,7 +102,9 @@ static const char* TAG = "espb_jit_xtensa_inline";
 extern EspbInstance *espb_jit_get_active_instance(void);
 extern Value *espb_jit_get_active_vregs(void);
 extern Value *espb_jit_set_active_vregs(Value *v_regs);
-extern void espb_jit_call_frame_entry(EspbInstance *instance, Value *frame, void *jit_code);
+extern void espb_jit_call_frame_entry(EspbInstance *instance, void *jit_code,
+                                      uint32_t frame_spec, uint32_t needed_regs,
+                                      Value *v_regs);
 
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
@@ -22341,66 +22343,32 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                               : 0u),
                                (unsigned)abi_result_published);
                     } else {
-                    const uint16_t direct_stack_bytes = (uint16_t)(direct_frame_bytes + 32u);
-                    /* Xtensa windowed ABI: reserve the 32-byte call8 spill area below the outgoing argument area, as libffi's ffi_call_SYSV does. */
-                    emit_addi_large(&ctx, 1, -(int32_t)direct_stack_bytes);
-                    emit_addi(&ctx, 11, 1, 32);
-                    /* Caller A10 is saved above the original SP. Include the complete
-                       outgoing frame and call window when reloading it before CALLX8. */
-                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_stack_bytes + 32u));
-                    emit_movi_n(&ctx, 9, 0);
-                    /* Clear only NO_SPILL live-ins not supplied as arguments.
-                       All other slots are provably overwritten before use. */
-                    if (direct_callee_map && xtensa_ssa_have_insn_maps(direct_callee_map)) {
-                        for (uint16_t r = direct_num_args;
-                             r < direct_needed_regs && r < 64u; ++r) {
-                            const uint64_t bit = UINT64_C(1) << r;
-                            if (!(direct_callee_map->ssa_entry_arg_mask & bit)) continue;
-                            emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));
-                            emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value) + 4u));
-                        }
-                    } else {
-                        for (uint16_t r = direct_num_args;
-                             r < direct_needed_regs && r < 8u; ++r) {
-                            const uint8_t bit = (uint8_t)(1u << r);
-                            if (direct_callee_map->livein_lo & bit)
-                                emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value)));
-                            if (direct_callee_map->livein_hi & bit)
-                                emit_s32i(&ctx, 9, 11, (uint16_t)(r * sizeof(Value) + 4u));
-                        }
-                    }
-                    for (uint8_t a = 0; a < direct_num_args; ++a) {
-                        const uint16_t off = (uint16_t)(a * sizeof(Value));
-                        emit_l32i(&ctx, 8, 6, off);
-                        emit_s32i(&ctx, 8, 11, off);
-                        emit_l32i(&ctx, 8, 6, (uint16_t)(off + 4u));
-                        emit_s32i(&ctx, 8, 11, (uint16_t)(off + 4u));
-                    }
-                    /* Keep the 32-byte CALLX8 register-window spill area at
-                       [SP, SP+31]. The callee Value[] frame starts at SP+32.
-                       Moving SP up before CALLX8 aliases the spill area with
-                       Value[0] and corrupts both arguments and return data. */
-                    /* The frame-ABI trampoline receives (instance, frame,
-                       jit_code) in a10-a12 and keeps the TLS active-Value[]
-                       view consistent for dispatcher calls inside the callee.
-                       The sp is lowered here, so the call must not use
-                       emit_call_helper: its Value[] snapshot assumes the
-                       original frame layout. */
-                    emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)direct_entry);
-                    emit_mov_n(&ctx, 12, 8);
-                    emit_call_direct_entry(&ctx, litpool, (void*)&espb_jit_call_frame_entry);
-                    /* The caller's original A10/A11 are above the frame and
-                       the 32-byte outgoing window area. */
-                    emit_l32i(&ctx, 10, 1, (uint16_t)(direct_frame_bytes + 64u));
-                    emit_l32i(&ctx, 11, 1, (uint16_t)(direct_frame_bytes + 68u));
-                    if (direct_num_returns > 0) {
-                        emit_l32i(&ctx, 8, 1, 32);
-                        emit_l32i(&ctx, 9, 1, 36);
-                        emit_s32i(&ctx, 8, 6, 0);
-                        emit_s32i(&ctx, 9, 6, 4);
-                    }
-                    emit_addi_large(&ctx, 1, (int32_t)direct_frame_bytes + 32);
-                    emit_l32i(&ctx, 6, 1, 36);
+                    /*
+                     * Frame-ABI trampoline, called at the original sp exactly
+                     * like the dispatcher: lowering sp around a raw CALL8 has
+                     * no ENTRY frame and corrupts the Xtensa window-save
+                     * chain. The trampoline builds the callee Value[] frame
+                     * via alloca, copies the staged arguments from Value[],
+                     * keeps the TLS active-Value[] view consistent, and
+                     * publishes the result to Value[0] for the barrier
+                     * reload below.
+                     */
+                    const uint32_t frame_spec =
+                        (uint32_t)direct_frame_bytes |
+                        ((uint32_t)direct_num_args << 16) |
+                        ((uint32_t)direct_num_returns << 24);
+                    emit_l32i(&ctx, 10, 1, 32);
+                    emit_load_imm32(&ctx, litpool, 11,
+                                    (uint32_t)(uintptr_t)direct_entry);
+                    emit_load_imm32(&ctx, litpool, 12, frame_spec);
+                    if (direct_needed_regs <= 15u)
+                        emit_movi_n(&ctx, 13, (int8_t)direct_needed_regs);
+                    else
+                        emit_load_imm32(&ctx, litpool, 13, direct_needed_regs);
+                    emit_mov_n(&ctx, 14, 6);
+                    emit_call_helper(&ctx, litpool,
+                                     (void*)&espb_jit_call_frame_entry);
+                    emit_l32i(&ctx, 11, 1, 36);
                     }
                 } else {
                     emit_l32i(&ctx, 10, 1, 32);
