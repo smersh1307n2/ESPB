@@ -50,7 +50,7 @@
    (espb_jit_call_frame_entry trampoline). Bisects the direct-call crash:
    0 keeps only the leaf register-ABI path live. */
 #ifndef ESPB_JIT_DIRECT_FRAME_ABI
-#define ESPB_JIT_DIRECT_FRAME_ABI 0
+#define ESPB_JIT_DIRECT_FRAME_ABI 1
 #endif
 
 #if ESPB_JIT_DEBUG
