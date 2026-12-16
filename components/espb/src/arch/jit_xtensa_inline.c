@@ -3661,13 +3661,13 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 
 /*
  * Barrier mask chunks are small on purpose: they grow on demand in the
- * middle of the walk, when the heap is at its most fragmented. Four
- * ordinals per chunk cost 160 bytes per request, which places into the
- * sub-KiB holes that remain once the metadata tail and the map rows are
- * in; 128 chunks still cover the 512-ordinal capacity.
+ * middle of the walk, when the heap is at its most fragmented. Two
+ * ordinals per chunk cost 80 bytes per request, which places into the
+ * sub-160-byte holes that remain once the metadata tail and the map rows
+ * are in; 256 chunks still cover the 512-ordinal capacity.
  */
-#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 4u
-#define XTENSA_SSA_BARRIER_MAX_CHUNKS 128u
+#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 2u
+#define XTENSA_SSA_BARRIER_MAX_CHUNKS 256u
 
 typedef struct {
     uint16_t offset;
@@ -11917,16 +11917,16 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
     for (uint16_t i = 0; i < count; ++i) {
         if (insns[i].decoded.branch_kind != ESPB_JIT_IR_BRANCH_KIND_TABLE) continue;
         const uint16_t br_off = insns[i].offset;
-        if ((size_t)br_off + 3u > code_size) XNS_RETURN_FALSE();
+        if ((size_t)br_off + 4u > code_size) XNS_RETURN_FALSE();
         uint16_t num_targets;
-        memcpy(&num_targets, &body->code[br_off + 1u], sizeof(num_targets));
+        memcpy(&num_targets, &body->code[br_off + 2u], sizeof(num_targets));
         if (num_targets > ESPB_JIT_IR_MAX_BRANCH_TARGETS ||
-            (size_t)br_off + 3u + (size_t)num_targets * 2u + 2u > code_size)
+            (size_t)br_off + 4u + (size_t)num_targets * 2u + 2u > code_size)
             XNS_RETURN_FALSE();
         const uint32_t source_bc =
-            (uint32_t)br_off + 3u + (uint32_t)num_targets * 2u + 2u;
+            (uint32_t)br_off + 4u + (uint32_t)num_targets * 2u + 2u;
         for (uint8_t k = 0; k <= num_targets; ++k) {
-            const size_t off_pos = (size_t)br_off + 3u + (size_t)k * 2u;
+            const size_t off_pos = (size_t)br_off + 4u + (size_t)k * 2u;
             int16_t rel;
             memcpy(&rel, &body->code[off_pos], sizeof(rel));
             const int32_t target_signed = (int32_t)source_bc + (int32_t)rel;

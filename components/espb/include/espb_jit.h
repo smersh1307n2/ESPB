@@ -71,11 +71,6 @@ void* espb_jit_cache_lookup(EspbJitCache* cache, uint32_t func_idx);
 EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size);
 
 /**
- * @brief Удаляет запись из cache
- */
-void espb_jit_cache_remove(EspbJitCache* cache, uint32_t func_idx);
-
-/**
  * @brief Компилирует одну функцию ESPB в нативный код.
  *
  * @param instance Указатель на экземпляр ESPB.
@@ -87,30 +82,6 @@ void espb_jit_cache_remove(EspbJitCache* cache, uint32_t func_idx);
  * @return EspbResult ESPB_OK в случае успеха, или код ошибки.
  */
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size);
-
-/**
- * @brief Компилирует JIT-регион (часть функции) в нативный код.
- *
- * @param instance Указатель на экземпляр ESPB.
- * @param func_idx Индекс функции, содержащей регион (для контекста).
- * @param region_bytecode Указатель на начало байткода региона (после заголовка JIT_REGION_START).
- * @param region_len Длина тела региона в байтах.
- * @param region_id ID региона (для кеширования/отладки).
- * @param num_virtual_regs Количество виртуальных регистров в функции.
- * @param out_code Выходной указатель на буфер с скомпилированным кодом региона.
- * @param out_size Выходной размер скомпилированного кода.
- * @return EspbResult ESPB_OK в случае успеха, или код ошибки.
- */
-EspbResult espb_jit_compile_region(
-    EspbInstance* instance,
-    uint32_t func_idx,
-    const uint8_t* region_bytecode,
-    uint16_t region_len,
-    uint16_t region_id,
-    uint16_t num_virtual_regs,
-    void** out_code,
-    size_t* out_size
-);
 
 #ifdef __cplusplus
 }

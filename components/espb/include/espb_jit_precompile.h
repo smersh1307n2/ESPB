@@ -56,15 +56,6 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
 EspbResult espb_jit_precompile_function(EspbInstance* instance, uint32_t func_idx);
 
 /**
- * @brief Предварительно компилирует функцию по имени (если есть экспорт)
- * 
- * @param instance Экземпляр ESPB модуля
- * @param func_name Имя функции для компиляции
- * @return ESPB_OK в случае успеха, ESPB_ERR_NOT_FOUND если функция не найдена
- */
-EspbResult espb_jit_precompile_by_name(EspbInstance* instance, const char* func_name);
-
-/**
  * @brief Получить статистику JIT компиляции
  * 
  * @param instance Экземпляр ESPB модуля

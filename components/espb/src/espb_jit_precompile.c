@@ -193,28 +193,6 @@ EspbResult espb_jit_precompile_function(EspbInstance* instance, uint32_t func_id
     return res;
 }
 
-EspbResult espb_jit_precompile_by_name(EspbInstance* instance, const char* func_name) {
-    if (!instance || !instance->module || !func_name) {
-        ESP_LOGE(TAG, "Invalid parameters");
-        return ESPB_ERR_INVALID_OPERAND;
-    }
-    
-    const EspbModule* module = instance->module;
-    
-    // Ищем функцию по имени в экспортах
-    for (uint32_t i = 0; i < module->num_exports; i++) {
-        if (module->exports[i].kind == ESPB_IMPORT_KIND_FUNC) {
-            if (strcmp(module->exports[i].name, func_name) == 0) {
-                uint32_t func_idx = module->exports[i].index;
-                JIT_LOGI(TAG, "Found function '%s' at index %u", func_name, func_idx);
-                return espb_jit_precompile_function(instance, func_idx);
-            }
-        }
-    }
-    
-    ESP_LOGE(TAG, "Function '%s' not found in exports", func_name);
-    return ESPB_ERR_UNKNOWN_OPCODE; // Используем существующую константу вместо ESPB_ERR_NOT_FOUND
-}
 
 EspbResult espb_jit_get_stats(EspbInstance* instance, uint32_t* out_total, uint32_t* out_hot, 
                                uint32_t* out_compiled, size_t* out_jit_size) {

@@ -60,10 +60,6 @@ const void* espb_lookup_symbol_in_table(const EspbSymbol *symbols, const char *n
  */
 const void* espb_lookup_host_symbol(uint8_t module_num, const char *entity_name);
 
-// Fast lookup helper used by the runtime to resolve index-based imports.
-// Returns NULL if the table is not registered, index is out of range, or the slot is disabled (NULL).
-const void* espb_lookup_fast_symbol(uint8_t import_flags, uint16_t symbol_index);
-
 // Resolve-time helper: get pointers to currently registered fast tables.
 // This is intended to be called once during module instantiation.
 void espb_get_fast_tables(const EspbSymbolFast **idf_tbl, uint32_t *idf_cnt,

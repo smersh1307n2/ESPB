@@ -141,33 +141,3 @@ EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* j
              func_idx, code_size, cache->count, cache->capacity);
     return ESPB_OK;
 }
-
-/**
- * @brief Удаляет запись из cache
- */
-void espb_jit_cache_remove(EspbJitCache* cache, uint32_t func_idx) {
-    if (!cache || !cache->entries) {
-        return;
-    }
-
-    for (size_t i = 0; i < cache->count; i++) {
-        if (cache->entries[i].is_valid && cache->entries[i].func_idx == func_idx) {
-            // Освобождаем скомпилированный код
-            if (cache->entries[i].jit_code) {
-                espb_exec_free(cache->entries[i].jit_code);
-            }
-
-            // Сдвигаем остальные записи
-            if (i < cache->count - 1) {
-                memmove(&cache->entries[i], &cache->entries[i + 1], 
-                        (cache->count - i - 1) * sizeof(EspbJitCacheEntry));
-            }
-
-            cache->count--;
-            JIT_LOGI(TAG, "Removed func_idx=%u from cache", func_idx);
-            return;
-        }
-    }
-
-    JIT_LOGD(TAG, "func_idx=%u not found in cache", func_idx);
-}

@@ -28,7 +28,7 @@
 #include <stdio.h>
 
 #if defined(ESPB_JIT_ALLOCA_TRACE) && ESPB_JIT_ALLOCA_TRACE
-static const char *TAG = "espb_jit_alloca";
+static const char *TAG = "espb_jit_alloca_ex";
 #endif
 
 // JIT helper for ALLOCA opcode (0x8F).
@@ -76,9 +76,4 @@ void* espb_jit_heap_calloc(EspbInstance *instance, uint32_t count, uint32_t size
         memset(ptr, 0, total);
     }
     return ptr;
-}
-
-void espb_jit_alloca(EspbInstance *instance, Value *v_regs, uint8_t rd, uint8_t rs_size, uint8_t align) {
-    // Backward-compatible wrapper
-    espb_jit_alloca_ex(instance, v_regs, 256, rd, rs_size, align);
 }

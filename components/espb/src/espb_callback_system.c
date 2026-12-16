@@ -106,13 +106,6 @@ EspbResult espb_callback_system_init(void) {
     return ESPB_OK;
 }
 
-EspbResult espb_get_active_closures(EspbClosureCtx **out_active_closures) {
-    if (out_active_closures) {
-        *out_active_closures = (EspbClosureCtx*)g_callback_system.active_closures;
-    }
-
-    return ESPB_OK;
-}
 
 void espb_callback_system_deinit(void) {
     if (!g_callback_system.initialized) {
@@ -151,47 +144,6 @@ void espb_callback_system_deinit(void) {
    ESP_LOGD(TAG, "Callback system deinitialized");
 }
 
-bool espb_callback_get_iram_pool_stats(size_t *out_total_size, size_t *out_used_size, size_t *out_free_size) {
-#if defined(CONFIG_LIBFFI_USE_IRAM_POOL)
-    // Проверяем, есть ли реальная реализация IRAM pool или только заглушка
-    // Если есть реальная реализация в libffi/src/common/iram_pool.c
-    extern size_t iram_pool_get_total_size(void) __attribute__((weak));
-    extern size_t iram_pool_get_used_size(void) __attribute__((weak));
-    extern size_t iram_pool_get_free_size(void) __attribute__((weak));
-    
-    if (iram_pool_get_total_size && iram_pool_get_used_size && iram_pool_get_free_size) {
-        // Реальная реализация IRAM pool доступна
-        if (out_total_size) {
-            *out_total_size = iram_pool_get_total_size();
-        }
-        
-        if (out_used_size) {
-            *out_used_size = iram_pool_get_used_size();
-        }
-        
-        if (out_free_size) {
-            *out_free_size = iram_pool_get_free_size();
-        }
-        
-        return true;
-    } else {
-        // Только заглушка в main.cpp, возвращаем примерные значения
-        ESP_LOGW(TAG, "Using stub IRAM pool implementation - statistics not available");
-        if (out_total_size) *out_total_size = 8192;  // Примерный размер
-        if (out_used_size) *out_used_size = 0;       // Неизвестно
-        if (out_free_size) *out_free_size = 8192;    // Примерный размер
-        
-        return false; // Указываем, что статистика неточная
-    }
-#else
-    // IRAM pool не включен
-    if (out_total_size) *out_total_size = 0;
-    if (out_used_size) *out_used_size = 0;
-    if (out_free_size) *out_free_size = 0;
-    
-    return false;
-#endif
-}
 
 ESPB_CALLBACK_CRITICAL
 void espb_universal_callback_handler(ffi_cif *cif, void *ret_value, void **ffi_args, void *user_data) {
@@ -627,69 +579,6 @@ EspbResult espb_create_callback_closure(
     return ESPB_OK;
 }
 
-EspbResult espb_free_callback_closure(void *closure_ptr) {
-    if (!closure_ptr || !g_callback_system.initialized) {
-        return ESPB_ERR_INVALID_OPERAND;
-    }
-
-    EspbCallbackClosure *found_closure = NULL;
-    EspbCallbackClosure *prev_closure = NULL;
-
-    // Ищем замыкание в списке активных (потокобезопасно)
-    if (xSemaphoreTake(g_callback_system.mutex, portMAX_DELAY) == pdTRUE) {
-        EspbCallbackClosure *current = g_callback_system.active_closures;
-        
-        while (current) {
-            if (current->executable_code == closure_ptr) {
-                found_closure = current;
-                
-                // Удаляем из списка
-                if (prev_closure) {
-                    prev_closure->next = current->next;
-                } else {
-                    g_callback_system.active_closures = current->next;
-                }
-                break;
-            }
-            prev_closure = current;
-            current = current->next;
-        }
-        
-        xSemaphoreGive(g_callback_system.mutex);
-    }
-
-    if (!found_closure) {
-        ESP_LOGW(TAG, "Callback closure not found: %p", closure_ptr);
-        return ESPB_ERR_INVALID_OPERAND;
-    }
-
-    // Native callback source must already be stopped; reclaim any invocation
-    // contexts left by tasks deleted while executing this closure.
-    espb_free_closure_execution_contexts(found_closure);
-
-    // Освобождаем ресурсы
-    if (found_closure->closure_ptr) {
-       ESP_LOGD(TAG, "Freeing closure: closure=%p, exec=%p", 
-                 found_closure->closure_ptr, found_closure->executable_code);
-        ffi_closure_free(found_closure->closure_ptr);
-        
-        // Диагностика состояния IRAM pool после освобождения
-#if defined(CONFIG_LIBFFI_USE_IRAM_POOL)
-        extern void iram_pool_debug(void);
-        // ESP_LOGD(TAG, "IRAM pool status after freeing closure:");
-        // iram_pool_debug();
-#endif
-    }
-    
-    if (found_closure->callback_info) {
-        free(found_closure->callback_info);
-    }
-    
-    free(found_closure);
-
-   ESP_LOGD(TAG, "Freed callback closure: %p", closure_ptr);
-    return ESPB_OK;
-}
 
 /* Release only closures owned by this module instance.
  * Detach the complete matching set while holding the registry lock, then

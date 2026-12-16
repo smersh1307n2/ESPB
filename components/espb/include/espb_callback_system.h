@@ -82,23 +82,6 @@ EspbResult espb_callback_system_init(void);
 void espb_callback_system_deinit(void);
 
 /**
- * Получение статуса активных замыканий
- * @param instance ESPB инстанс
- * @param out_active_closures Выходной указатель на активные замыкания (может быть NULL)
- * @return ESPB_OK при успехе
- */
-EspbResult espb_get_active_closures(EspbClosureCtx **out_active_closures);
-
-/**
- * Получение статистики использования IRAM pool для замыканий
- * @param out_total_size Общий размер IRAM pool (может быть NULL)
- * @param out_used_size Используемый размер (может быть NULL)
- * @param out_free_size Свободный размер (может быть NULL)
- * @return true если IRAM pool включен и статистика доступна
- */
-bool espb_callback_get_iram_pool_stats(size_t *out_total_size, size_t *out_used_size, size_t *out_free_size);
-
-/**
  * Создание callback замыкания для указанной функции
  * @param instance Экземпляр ESPB модуля
  * @param exec_ctx Контекст выполнения
@@ -119,13 +102,6 @@ EspbResult espb_create_callback_closure(
     void *original_user_data,
     void **out_closure_ptr
 );
-
-/**
- * Освобождение callback замыкания
- * @param closure_ptr Указатель на исполняемый код замыкания
- * @return ESPB_OK при успехе
- */
-EspbResult espb_free_callback_closure(void *closure_ptr);
 /* Quiesce native callback sources before releasing closures for an instance. */
 void espb_free_callback_closures_for_instance(EspbInstance *instance);
 

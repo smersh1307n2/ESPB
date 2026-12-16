@@ -32,40 +32,6 @@ extern "C" {
 #define ESPB_FFI_MAX_ARGS 32
 #endif
 
-/**
- * @brief Pack arguments from VM registers into libffi arg_types/arg_values arrays.
- *
- * The caller provides:
- * - regs: VM registers array
- * - num_regs_allocated: length of regs array
- * - start_reg: first register index to read arguments from
- * - arg_count: number of arguments
- * - arg_types_es: ESPB types for each argument
- *
- * The function fills:
- * - out_arg_types[i]
- * - out_arg_values[i]
- *
- * Notes:
- * - For 32-bit values we pass &V_I32/&V_F32 directly.
- * - For 64-bit values we copy to per-call scratch arrays (out_tmp_i64/out_tmp_u64)
- *   to guarantee proper storage/alignment.
- */
-// Generic packer (used e.g. for CALL_INDIRECT_PTR native calls)
-EspbResult espb_runtime_ffi_pack_args_from_regs(const Value *regs,
-                                               uint16_t num_regs_allocated,
-                                               uint16_t start_reg,
-                                               uint32_t arg_count,
-                                               const EspbValueType *arg_types_es,
-                                               ffi_type **out_arg_types,
-                                               void **out_arg_values,
-                                               int8_t *tmp_i8,
-                                               uint8_t *tmp_u8,
-                                               int16_t *tmp_i16,
-                                               uint16_t *tmp_u16,
-                                               int64_t *tmp_i64,
-                                               uint64_t *tmp_u64);
-
 #ifdef __cplusplus
 }
 #endif

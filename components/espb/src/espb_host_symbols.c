@@ -179,15 +179,3 @@ void espb_get_fast_tables(const EspbSymbolFast **idf_tbl, uint32_t *idf_cnt,
         }
     }
 }
-
-const void* espb_lookup_fast_symbol(uint8_t import_flags, uint16_t symbol_index) {
-    // Compatibility helper (not used in hot code): linear scan.
-    for (int i = 0; i < g_num_symbol_tables; i++) {
-        const EspbSymbolFast *tbl = g_symbol_tables[i].fast_symbols;
-        if (!tbl) continue;
-        if ((import_flags & g_symbol_tables[i].fast_flags) == 0) continue;
-        if (symbol_index >= g_symbol_tables[i].fast_count) return NULL;
-        return tbl[symbol_index].address;
-    }
-    return NULL;
-}
