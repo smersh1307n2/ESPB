@@ -3498,6 +3498,7 @@ static void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool,
         emit_callx8_a8(ctx);
     }
     if (context_repair)
+        emit_l32i(ctx, 6, 1, 36);
 }
 
 // ===== Helper: Sync code cache =====
