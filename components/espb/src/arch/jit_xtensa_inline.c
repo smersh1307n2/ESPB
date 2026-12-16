@@ -12705,7 +12705,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_candidate &&
         xtensa_ssa_have_insn_maps(xtensa_nospill_map) &&
         xtensa_nospill_map->ssa_insn_count != 0u;
-    const bool xtensa_nospill_fastpath = xtensa_nospill_has_full_ssa_map;
+    /* TEMP SIZE-HIST: force legacy for big functions to profile legacy bytes. */
+    const bool xtensa_size_hist_force_legacy = body->code_size > 1024u;
+    const bool xtensa_nospill_fastpath =
+        xtensa_nospill_has_full_ssa_map && !xtensa_size_hist_force_legacy;
 
 
     /*
@@ -24399,9 +24402,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             (uint32_t)((size_t)ctx.offset - xtensa_size_mark);
     }
     if (code_size > 300 && !ctx.error) {
-        printf("[XTENSA-SIZE-HIST] func=%u total=%u prologue=%u\n",
+        printf("[XTENSA-SIZE-HIST] func=%u total=%u prologue=%u fp=%u\n",
                (unsigned)func_idx, (unsigned)ctx.offset,
-               (unsigned)xtensa_size_prologue);
+               (unsigned)xtensa_size_prologue,
+               (unsigned)xtensa_nospill_fastpath);
         for (unsigned h = 0; h < 256u; ++h) {
             if (xtensa_size_hist[h] != 0u) {
                 printf("[XTENSA-SIZE-HIST] op=0x%02x bytes=%u\n",
