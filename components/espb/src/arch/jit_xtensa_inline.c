@@ -4461,38 +4461,6 @@ static bool xtensa_ssa_fc_arg_loc(
     return map->ssa_insn_operand_widths[si][*operand] != 64u;
 }
 
-/* Diagnostic: locate the reaching definition of a 0xFC helper argument and
-   log its SSA location next to the use location, so a def/use location
-   mismatch (the suspected cause of corrupted helper arguments) is visible
-   directly in CI logs. */
-static void xtensa_ssa_fc_arg_log_def(
-    const XtensaNoSpillMap* map, uint8_t vreg, uint8_t operand,
-    uint32_t bc, uint8_t use_phys, uint16_t use_spill)
-{
-    if (!map || !map->ssa_current_valid || !xtensa_ssa_have_insn_maps(map)) return;
-    const uint16_t si = map->ssa_current_index;
-    for (uint16_t di = si; di > 0u; ) {
-        --di;
-        uint8_t rc = map->ssa_insn_result_count[di];
-        if (rc > 2u) rc = 2u;
-        for (uint8_t ri = 0; ri < rc; ++ri) {
-            if (map->ssa_insn_result_regs[di][ri] != vreg) continue;
-            const uint8_t *def_row = xtensa_ssa_insn_row(map, di) +
-                map->ssa_insn_result_offset + (size_t)ri * 2u;
-            JIT_LOGD(TAG, "[SSA-FC-DEF] bc=%u vreg=%u operand=%u use=a%u/%u def_bc=%u def_index=%u def=a%u/%u",
-                     (unsigned)bc, (unsigned)vreg, (unsigned)operand,
-                     (unsigned)use_phys, (unsigned)use_spill,
-                     (unsigned)map->ssa_insn_offsets[di], (unsigned)di,
-                     (unsigned)def_row[0],
-                     (unsigned)def_row[1]);
-            return;
-        }
-    }
-    JIT_LOGD(TAG, "[SSA-FC-DEF] bc=%u vreg=%u operand=%u use=a%u/%u def=livein",
-             (unsigned)bc, (unsigned)vreg, (unsigned)operand,
-             (unsigned)use_phys, (unsigned)use_spill);
-}
-
 static void xtensa_ssa_load_fc_args(
     XtensaJitContext* ctx, XtensaNoSpillMap* map,
     uint64_t* used_mask,
@@ -4509,10 +4477,6 @@ static void xtensa_ssa_load_fc_args(
         done[i] = false;
         described[i] = xtensa_ssa_fc_arg_loc(map, used_mask, vregs[i],
                                              &operand[i], &spill[i], &phys[i]);
-        if (described[i])
-            xtensa_ssa_fc_arg_log_def(map, vregs[i], operand[i],
-                                      (uint32_t)ctx->current_bc_off,
-                                      phys[i], spill[i]);
     }
     for (uint8_t placed = 0; placed < count; ) {
         uint8_t chosen = 0xFFu;
