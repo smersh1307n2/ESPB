@@ -252,7 +252,6 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
     // пределами окна esp_ptr_in_iram() (DIRAM-алиасы на ESP32), поэтому
     // принадлежность проверяем у аллокатора, а не по SOC-диапазонам.
     if (!espb_exec_ptr_valid(jit_code)) {
-        /* TEMP EXEC-POOL DIAG: classify the rejected pointer before failing. */
         printf("[JIT ERROR] JIT code at %p was not allocated by the exec allocator! "
                "(iram=%d rom=%d exec=%d dram=%d)\n",
                jit_code,

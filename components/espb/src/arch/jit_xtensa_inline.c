@@ -12608,6 +12608,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 #endif
 
     // Bytecode dump for debugging control-flow / decoding issues.
+#if ESPB_JIT_DEBUG
     {
         uint32_t dump_n = (code_size < 96) ? (uint32_t)code_size : 96u;
         char line[3 * 16 + 16];
@@ -12620,6 +12621,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             JIT_LOGI(TAG, "[bc] %s", line);
         }
     }
+#endif
 
 
 
@@ -13074,42 +13076,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         if (xtensa_nospill_fastpath) xtensa_ssa_value_mirror_written = true; \
     } while (0)
 
-    /* TEMP SIZE-HIST: per-opcode emitted-byte histogram, compile-time only. */
-    static uint32_t xtensa_size_hist[256];
-    memset(xtensa_size_hist, 0, sizeof(xtensa_size_hist));
-    size_t xtensa_size_mark = (size_t)ctx.offset;
-    uint8_t xtensa_size_pending = 0xFFu;
-    size_t xtensa_size_pending_off = 0u;
-    unsigned xtensa_size_heavy = 0u;
-    const size_t xtensa_size_prologue = (size_t)ctx.offset;
-
     while (pc < end && !ctx.error) {
-        if (xtensa_size_pending != 0xFFu) {
-            const uint32_t emitted =
-                (uint32_t)((size_t)ctx.offset - xtensa_size_mark);
-            xtensa_size_hist[xtensa_size_pending] += emitted;
-            if (emitted > 24u && xtensa_size_heavy < 150u) {
-                bool is_bar = false;
-                if (xtensa_nospill_fastpath && xtensa_nospill_map) {
-                    for (uint16_t bi = 0;
-                         bi < xtensa_nospill_map->barrier_count; ++bi) {
-                        if (xtensa_nospill_map->barrier_offsets[bi] ==
-                            (uint16_t)xtensa_size_pending_off) {
-                            is_bar = true;
-                            break;
-                        }
-                    }
-                }
-                printf("[XTENSA-SIZE-INSN] func=%u off=%u op=0x%02x bytes=%u bar=%u\n",
-                       (unsigned)func_idx, (unsigned)xtensa_size_pending_off,
-                       (unsigned)xtensa_size_pending, (unsigned)emitted,
-                       (unsigned)is_bar);
-                ++xtensa_size_heavy;
-            }
-        }
-        xtensa_size_mark = (size_t)ctx.offset;
-        xtensa_size_pending = pc[0];
-        xtensa_size_pending_off = (size_t)(pc - start);
         last_op = *pc;
         last_off = (size_t)(pc - start);
         /*
@@ -13474,10 +13441,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              xtensa_native_sub64_imm_no_sync ||
              xtensa_native_add64_imm_no_sync ||
              xtensa_native_shru64_imm_no_sync)) {
-            /* TEMP BRIDGE-DIAG */
-            if (body->code_size > 300u)
-                printf("[XTENSA-BAR-DOWN] func=%u off=%u op=0x%02x\n",
-                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op);
             xtensa_nospill_barrier = false;
         }
 
@@ -13769,20 +13732,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          */
         if (xtensa_nospill_fastpath &&
             (xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge)) {
-            /* TEMP BRIDGE-DIAG */
-            if (body->code_size > 300u)
-                printf("[XTENSA-BAR-BRIDGE] func=%u off=%u op=0x%02x nb=%u spillbr=%u save=%llx reload=%llx\n",
-                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op,
-                       (unsigned)xtensa_ssa_native_bridge,
-                       (unsigned)xtensa_ssa_spill_live_bridge,
-                       (unsigned long long)(xtensa_nospill_barrier ?
-                           xtensa_ssa_barrier_mask_get(xtensa_nospill_map,
-                               xtensa_nospill_map->ssa_current_index,
-                               XTENSA_SSA_BARRIER_MASK_SAVE) : 0u),
-                       (unsigned long long)(xtensa_nospill_barrier ?
-                           xtensa_ssa_barrier_mask_get(xtensa_nospill_map,
-                               xtensa_nospill_map->ssa_current_index,
-                               XTENSA_SSA_BARRIER_MASK_RELOAD) : 0u));
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_ssa_have_insn_maps(xtensa_nospill_map)) {
                 /* Native execution clobbers no live-through home, so the
@@ -24461,30 +24410,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
     // Ensure any buffered bytes are committed to memory
     emit_flush_words(&ctx);
-
-    /* TEMP SIZE-HIST: flush the last instruction and print the histogram. */
-    if (xtensa_size_pending != 0xFFu) {
-        const uint32_t emitted =
-            (uint32_t)((size_t)ctx.offset - xtensa_size_mark);
-        xtensa_size_hist[xtensa_size_pending] += emitted;
-        if (emitted > 24u && xtensa_size_heavy < 150u && !ctx.error) {
-            printf("[XTENSA-SIZE-INSN] func=%u off=%u op=0x%02x bytes=%u bar=?\n",
-                   (unsigned)func_idx, (unsigned)xtensa_size_pending_off,
-                   (unsigned)xtensa_size_pending, (unsigned)emitted);
-        }
-    }
-    if (code_size > 300 && !ctx.error) {
-        printf("[XTENSA-SIZE-HIST] func=%u total=%u prologue=%u fp=%u\n",
-               (unsigned)func_idx, (unsigned)ctx.offset,
-               (unsigned)xtensa_size_prologue,
-               (unsigned)xtensa_nospill_fastpath);
-        for (unsigned h = 0; h < 256u; ++h) {
-            if (xtensa_size_hist[h] != 0u) {
-                printf("[XTENSA-SIZE-HIST] op=0x%02x bytes=%u\n",
-                       h, (unsigned)xtensa_size_hist[h]);
-            }
-        }
-    }
 
 #if ESPB_JIT_DEBUG_OPTOCODES
     // Debug (BR_TABLE): dump bc_to_native mapping for selected targets

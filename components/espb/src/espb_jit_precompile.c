@@ -109,14 +109,10 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
                    pool exhaustion and heap integrity per compiled function. */
                 ESP_LOGW(TAG,
                          "[EXEC-POOL-DIAG] compiled func=%u jit=%p size=%zu "
-                         "iram=%d exec=%d dram=%d free(exec)=%u largest(exec)=%u "
-                         "total_jit=%zu heap_ok=%d",
+                         "iram=%d free(exec)=%u total_jit=%zu heap_ok=%d",
                          (unsigned)i, jit_code, jit_size,
                          esp_ptr_in_iram(jit_code),
-                         esp_ptr_executable(jit_code),
-                         esp_ptr_in_dram(jit_code),
                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
-                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC),
                          (unsigned)(total_jit_size += jit_size),
                          (int)heap_caps_check_integrity_all(true));
 
