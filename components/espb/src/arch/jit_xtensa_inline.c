@@ -12454,6 +12454,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint16_t num_vregs = header->num_virtual_regs;
     const uint8_t* code = body->code;
     size_t code_size = body->code_size;
+    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
+    if (code_size > 1500u) {
+        printf("[HEAP-DIAG] enter func=%u code=%u free=%u largest=%u\n",
+               (unsigned)func_idx, (unsigned)code_size,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    }
     
 #if ESPB_JIT_DEBUG
     JIT_LOGI(TAG, "Starting inline Xtensa JIT compilation for func_idx=%u (code_size=%zu, num_vregs=%u)", 
@@ -12614,6 +12621,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const uint32_t jit_stack_before_analysis = uxTaskGetStackHighWaterMark(NULL);
 #endif
     const bool xtensa_nospill_candidate = xtensa_try_build_nospill_map(instance, body, xtensa_nospill_map);
+    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
+    if (code_size > 1500u) {
+        printf("[HEAP-DIAG] analyzed func=%u cand=%u free=%u largest=%u\n",
+               (unsigned)func_idx, (unsigned)xtensa_nospill_candidate,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    }
 #if ESPB_JIT_DEBUG
     const uint32_t jit_stack_after_analysis = uxTaskGetStackHighWaterMark(NULL);
     if (code_size > 300u) {
@@ -24608,5 +24622,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
            (unsigned)(xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows
                ? 1u : 0u));
     xtensa_free_literal_pool(litpool);
+    /* TEMP HEAP-DIAG: compile-time printf, remove after root-causing. */
+    if (code_size > 1500u) {
+        printf("[HEAP-DIAG] done func=%u free=%u largest=%u\n",
+               (unsigned)func_idx,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    }
     return ESPB_OK;
 }
