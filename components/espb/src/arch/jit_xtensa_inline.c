@@ -10793,7 +10793,9 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
                 pc += 2;
                 const EspbModule* module = instance->module;
                 if (local_func_idx >= module->num_functions ||
-                    !module->function_signature_indices || !module->signatures ||) XNS_RETURN_FALSE();
+                    !module->function_signature_indices ||
+                    !module->signatures)
+                    XNS_RETURN_FALSE();
                 const uint16_t sig_idx = module->function_signature_indices[local_func_idx];
                 if (sig_idx >= module->num_signatures) XNS_RETURN_FALSE();
                 const EspbFuncSignature* sig = &module->signatures[sig_idx];
