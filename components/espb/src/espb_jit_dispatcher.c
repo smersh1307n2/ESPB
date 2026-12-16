@@ -62,6 +62,22 @@ Value *espb_jit_set_active_vregs(Value *v_regs) {
     return previous;
 }
 
+/*
+ * Lean frame-ABI trampoline for direct local CALL emission. The generated
+ * caller stages arguments into the callee Value[] frame itself; this helper
+ * only keeps the TLS active-Value[] view in sync across the JIT callee, so
+ * dispatcher-mediated calls inside a non-leaf callee keep the boundary
+ * recovery consistent. Everything the dispatcher does per call (scratch
+ * frame, tail clear, argument copy, signature lookup) stays in the
+ * generated code.
+ */
+void espb_jit_call_frame_entry(EspbInstance *instance, Value *frame, void *jit_code) {
+    typedef void (*XtensaFrameJitFunc)(EspbInstance *, Value *);
+    Value *previous = espb_jit_set_active_vregs(frame);
+    ((XtensaFrameJitFunc)jit_code)(instance, frame);
+    (void)espb_jit_set_active_vregs(previous);
+}
+
 static uint8_t espb_get_declared_num_args_for_local(const EspbInstance *instance, uint32_t local_func_idx) {
     if (!instance || !instance->module) return 0;
     const EspbModule *m = instance->module;

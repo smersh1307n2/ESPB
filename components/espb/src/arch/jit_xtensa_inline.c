@@ -40,10 +40,11 @@
 #define ESPB_JIT_CALL_TRACE 0
 #endif
 
-/* Temporary diagnosis switch: route every local call through the Value[]
-   dispatcher so the C-level CALL traces observe the boundary. */
+/* Direct local-call ABI: generated callers call compiled callees without the
+   Value[] dispatcher. 0 routes every local call through
+   jit_call_espb_function_xtensa. */
 #ifndef ESPB_JIT_DIRECT_CALL_ABI
-#define ESPB_JIT_DIRECT_CALL_ABI 0
+#define ESPB_JIT_DIRECT_CALL_ABI 1
 #endif
 
 #if ESPB_JIT_DEBUG
@@ -95,6 +96,7 @@ static const char* TAG = "espb_jit_xtensa_inline";
 extern EspbInstance *espb_jit_get_active_instance(void);
 extern Value *espb_jit_get_active_vregs(void);
 extern Value *espb_jit_set_active_vregs(Value *v_regs);
+extern void espb_jit_call_frame_entry(EspbInstance *instance, Value *frame, void *jit_code);
 
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
@@ -22021,7 +22023,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (direct_needed_regs < direct_num_args) direct_needed_regs = direct_num_args;
                         if (direct_needed_regs == 0) direct_needed_regs = 1;
                         direct_frame_bytes = (uint16_t)((direct_needed_regs * sizeof(Value) + 15u) & ~15u);
-                        direct_entry = direct_callee->is_jit_compiled ? direct_callee->jit_code : NULL;
+                        /* A JIT entry must live in the executable IRAM pool; a
+                           corrupted jit_code pointer would fault on the direct
+                           CALL8 the same way it faults in the dispatcher. */
+                        const bool direct_jit_code_valid =
+                            direct_callee->is_jit_compiled &&
+                            direct_callee->jit_code != NULL &&
+                            (uintptr_t)direct_callee->jit_code >= 0x40080000u &&
+                            (uintptr_t)direct_callee->jit_code < 0x400A0000u;
+                        direct_entry = direct_jit_code_valid ? direct_callee->jit_code : NULL;
                         if (direct_callee->is_jit_compiled && direct_callee->jit_internal_abi &&
                             direct_callee->jit_code_internal &&
                             direct_callee->jit_num_args == direct_num_args &&
@@ -22046,15 +22056,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * frame entirely, so it is profitable even though the
                          * older stack-frame CALL8 path was not.
                          *
-                         * Keep the general frame path disabled until its own
-                         * paired benchmark demonstrates a win.
+                         * Non-leaf compiled callees take the general Value[]
+                         * frame path through espb_jit_call_frame_entry: the
+                         * generated caller stages the arguments and builds the
+                         * callee frame, and the trampoline only swaps the TLS
+                         * active-Value[] view around the callee entry.
                          */
-                        /* Only the register-only ABI has a demonstrated safe
-                           win. The general Value[] CALL8 frame path remains disabled
-                           until its own paired benchmark proves correctness and speed. */
                         direct_candidate =
-                            ESPB_JIT_DIRECT_CALL_ABI &&
-                            direct_register_abi && direct_types_supported &&
+                            ESPB_JIT_DIRECT_CALL_ABI && direct_types_supported &&
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
@@ -22282,7 +22291,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                        [SP, SP+31]. The callee Value[] frame starts at SP+32.
                        Moving SP up before CALLX8 aliases the spill area with
                        Value[0] and corrupts both arguments and return data. */
-                    emit_call_direct_entry(&ctx, litpool, direct_entry);
+                    /* The frame-ABI trampoline receives (instance, frame,
+                       jit_code) in a10-a12 and keeps the TLS active-Value[]
+                       view consistent for dispatcher calls inside the callee.
+                       The sp is lowered here, so the call must not use
+                       emit_call_helper: its Value[] snapshot assumes the
+                       original frame layout. */
+                    emit_load_u32_to_a8(&ctx, litpool, (uint32_t)(uintptr_t)direct_entry);
+                    emit_mov_n(&ctx, 12, 8);
+                    emit_call_direct_entry(&ctx, litpool, (void*)&espb_jit_call_frame_entry);
                     /* The caller's original A10/A11 are above the frame and
                        the 32-byte outgoing window area. */
                     emit_l32i(&ctx, 10, 1, (uint16_t)(direct_frame_bytes + 64u));
