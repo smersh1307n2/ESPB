@@ -13466,6 +13466,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              xtensa_native_sub64_imm_no_sync ||
              xtensa_native_add64_imm_no_sync ||
              xtensa_native_shru64_imm_no_sync)) {
+            /* TEMP BRIDGE-DIAG */
+            if (body->code_size > 300u)
+                printf("[XTENSA-BAR-DOWN] func=%u off=%u op=0x%02x\n",
+                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op);
             xtensa_nospill_barrier = false;
         }
 
@@ -13757,6 +13761,20 @@ EspbResult espb_jit_compile_function_xtensa_inline(
          */
         if (xtensa_nospill_fastpath &&
             (xtensa_nospill_barrier || xtensa_ssa_spill_live_bridge)) {
+            /* TEMP BRIDGE-DIAG */
+            if (body->code_size > 300u)
+                printf("[XTENSA-BAR-BRIDGE] func=%u off=%u op=0x%02x nb=%u spillbr=%u save=%llx reload=%llx\n",
+                       (unsigned)func_idx, (unsigned)last_off, (unsigned)op,
+                       (unsigned)xtensa_ssa_native_bridge,
+                       (unsigned)xtensa_ssa_spill_live_bridge,
+                       (unsigned long long)(xtensa_nospill_barrier ?
+                           xtensa_ssa_barrier_mask_get(xtensa_nospill_map,
+                               xtensa_nospill_map->ssa_current_index,
+                               XTENSA_SSA_BARRIER_MASK_SAVE) : 0u),
+                       (unsigned long long)(xtensa_nospill_barrier ?
+                           xtensa_ssa_barrier_mask_get(xtensa_nospill_map,
+                               xtensa_nospill_map->ssa_current_index,
+                               XTENSA_SSA_BARRIER_MASK_RELOAD) : 0u));
             if (xtensa_nospill_map->ssa_current_valid &&
                 xtensa_ssa_have_insn_maps(xtensa_nospill_map)) {
                 /* Native execution clobbers no live-through home, so the
