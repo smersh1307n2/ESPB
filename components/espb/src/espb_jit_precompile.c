@@ -20,6 +20,7 @@
 #include "espb_interpreter.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_heap_caps.h"
 #include <string.h>
 
 #ifndef ESPB_JIT_DEBUG
@@ -48,6 +49,7 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
     EspbResult last_error = ESPB_OK;
     uint32_t hot_count = 0;
     uint32_t compiled_count = 0;
+    size_t total_jit_size = 0;
     
     // Первый проход: подсчитываем количество HOT функций
     for (uint32_t i = 0; i < module->num_functions; i++) {
@@ -101,6 +103,21 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
                 body->jit_code_size = jit_size;
                 body->is_jit_compiled = true;
                 compiled_count++;
+
+                /* TEMP EXEC-POOL DIAG: track true-IRAM vs non-IRAM exec use,
+                   pool exhaustion and heap integrity per compiled function. */
+                ESP_LOGW(TAG,
+                         "[EXEC-POOL-DIAG] compiled func=%u jit=%p size=%zu "
+                         "iram=%d exec=%d dram=%d free(exec)=%u largest(exec)=%u "
+                         "total_jit=%zu heap_ok=%d",
+                         (unsigned)i, jit_code, jit_size,
+                         esp_ptr_in_iram(jit_code),
+                         esp_ptr_executable(jit_code),
+                         esp_ptr_in_dram(jit_code),
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC),
+                         (unsigned)(total_jit_size += jit_size),
+                         (int)heap_caps_check_integrity_all(true));
 
                 if (!esp_ptr_in_iram(jit_code)) {
                     ESP_LOGE(TAG, "[XTENSA-PRECOMPILE-BAD] func=%u jit=%p size=%zu not in IRAM pool",

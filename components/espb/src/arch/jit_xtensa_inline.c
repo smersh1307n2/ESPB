@@ -12639,7 +12639,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_OUT_OF_MEMORY;
     }
     
-    JIT_LOGI(TAG, "Allocated JIT buffer at %p (size=%zu)", (void*)buffer, max_size);
+    ESP_LOGW(TAG,
+             "[EXEC-POOL-DIAG] jit buffer alloc func=%u at %p size=%zu "
+             "iram=%d exec=%d dram=%d free(exec)=%u largest(exec)=%u",
+             (unsigned)func_idx, (void*)buffer, max_size,
+             esp_ptr_in_iram(buffer),
+             esp_ptr_executable(buffer),
+             esp_ptr_in_dram(buffer),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
 
     // Basic writable self-test (word store only; IRAM may not support byte stores)
     *(uint32_t*)buffer = 0x00000000u;

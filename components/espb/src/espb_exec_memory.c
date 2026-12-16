@@ -71,6 +71,23 @@ static void *alloc_checked(size_t size, uint32_t caps, const char *caps_name)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
 
+    /* TEMP EXEC-POOL DIAG: every non-IRAM exec result is the anomaly behind
+       warmup_failed=... error=-33 (JIT code outside esp_ptr_in_iram). */
+    if (!esp_ptr_in_iram(p) && size >= 256u) {
+        ESP_LOGW(TAG,
+                 "[EXEC-POOL-DIAG] non-iram exec alloc p=%p size=%u caps=%s "
+                 "iram=%d exec=%d dram=%d rom=%d free(exec)=%u largest(exec)=%u",
+                 p,
+                 (unsigned)size,
+                 caps_name,
+                 esp_ptr_in_iram(p),
+                 esp_ptr_executable(p),
+                 esp_ptr_in_dram(p),
+                 esp_ptr_in_rom(p),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
+    }
+
     return p;
 }
 
@@ -111,6 +128,18 @@ void *espb_exec_realloc(void *ptr, size_t size)
             memcpy(p, ptr, size);
             heap_caps_free(ptr);
         }
+    }
+    /* TEMP EXEC-POOL DIAG: the shrink-to-fit realloc may MOVE the buffer; a
+       move out of esp_ptr_in_iram explains the precompile -33 gate. */
+    if (p != ptr && size >= 256u) {
+        ESP_LOGW(TAG,
+                 "[EXEC-POOL-DIAG] realloc moved exec buffer %p -> %p size=%u "
+                 "iram(old)=%d iram(new)=%d exec(new)=%d dram(new)=%d",
+                 ptr, p, (unsigned)size,
+                 ptr ? esp_ptr_in_iram(ptr) : -1,
+                 esp_ptr_in_iram(p),
+                 esp_ptr_executable(p),
+                 esp_ptr_in_dram(p));
     }
     return p;
 }
