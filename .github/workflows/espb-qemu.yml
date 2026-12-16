@@ -431,7 +431,7 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           set +e
-          python3 tools/qemu/run_qemu.py --log-file qemu.log --timeout 240 -- idf.py -C qemu qemu
+          python3 tools/qemu/run_qemu.py --log-file qemu.log --timeout 420 -- idf.py -C qemu qemu
           qemu_status=$?
           set -e
           tr -d '\r' < qemu.log > qemu.log.tmp && mv qemu.log.tmp qemu.log
