@@ -12159,6 +12159,11 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
     }
     JIT_LOGI(TAG, "[SSA-FALLBACK] Xtensa func=%u: SSA physical map unavailable; use Value[] compatibility JIT",
              (unsigned)func_idx);
+    /* TEMP SSA-DIAG: compile-time printf, remove after root-causing. */
+    printf("[SSA-DIAG] declined func=%u insns=%u max_reg=%u calls=%u barriers=%u spill=%u\n",
+           (unsigned)func_idx, (unsigned)count, (unsigned)max_reg,
+           (unsigned)out->call_count, (unsigned)out->barrier_count,
+           (unsigned)out->ssa_spill_count);
     XNS_RETURN_FALSE();
 #undef XNS_BIT_SET
 #undef XNS_BIT_TEST
