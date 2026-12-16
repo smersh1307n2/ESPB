@@ -13559,10 +13559,57 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 }
                 if (nb_result) continue;
                 const bool nb_wide = (nb_i64 & bit) != 0u;
+                uint8_t nb_post_lo = nb_post[r];
+                uint8_t nb_post_hi = xtensa_ssa_row_hi(xtensa_nospill_map, nb_post, r);
+                uint16_t nb_post_slot = ESPB_XTENSA_SSA_NO_SPILL;
+                bool nb_exact = false;
+                for (uint8_t oi = 0;
+                     oi < xtensa_nospill_map->ssa_insn_operand_count[nb_next];
+                     ++oi) {
+                    if (xtensa_nospill_map->ssa_insn_operand_regs[nb_next][oi] != r)
+                        continue;
+                    nb_exact = true;
+                    const uint8_t *nb_row = xtensa_ssa_insn_row(
+                        xtensa_nospill_map, nb_next) +
+                        xtensa_nospill_map->ssa_insn_operand_offset +
+                        (size_t)oi * 2u;
+                    nb_post_lo = nb_row[0];
+                    nb_post_hi = nb_row[1];
+                    nb_post_slot =
+                        xtensa_nospill_map->ssa_insn_operand_spills[nb_next][oi];
+                    break;
+                }
+                if (!nb_exact && nb_post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                    nb_post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
+                    nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_post_slots, r);
+                    if (nb_post_slot == ESPB_XTENSA_SSA_NO_SPILL)
+                        nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_cur_slots, r);
+                }
                 if (nb_cur[r] == ESPB_XTENSA_SSA_NO_PHYS ||
                     (nb_wide &&
                      xtensa_ssa_row_hi(xtensa_nospill_map, nb_cur, r) ==
                          ESPB_XTENSA_SSA_NO_PHYS)) {
+                    /*
+                     * The value is homed in its spill slot across this
+                     * barrier. Spill slots are stable per value family, so
+                     * a slot-homed value whose post-barrier home is the
+                     * same slot needs no bridge code at all: neither the
+                     * direct move path (which cannot read a slot) nor the
+                     * Value[] round trip. Only an unspill into a physical
+                     * register or a slot migration still requires the full
+                     * Value[] bridge.
+                     */
+                    const uint16_t nb_cur_slot =
+                        xtensa_ssa_spill_get(xtensa_nospill_map,
+                                             nb_cur_slots, r);
+                    const bool nb_post_slot_only =
+                        nb_post_slot != ESPB_XTENSA_SSA_NO_SPILL ||
+                        (nb_post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
+                         nb_post_hi == ESPB_XTENSA_SSA_NO_PHYS);
+                    if (nb_post_slot_only &&
+                        nb_post_slot == nb_cur_slot) {
+                        continue;
+                    }
                     xtensa_ssa_native_bridge = false;
                     break;
                 }
@@ -13589,32 +13636,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (nb_hits_result) {
                     xtensa_ssa_native_bridge = false;
                     break;
-                }
-                uint8_t nb_post_lo = nb_post[r];
-                uint8_t nb_post_hi = xtensa_ssa_row_hi(xtensa_nospill_map, nb_post, r);
-                uint16_t nb_post_slot = ESPB_XTENSA_SSA_NO_SPILL;
-                bool nb_exact = false;
-                for (uint8_t oi = 0;
-                     oi < xtensa_nospill_map->ssa_insn_operand_count[nb_next];
-                     ++oi) {
-                    if (xtensa_nospill_map->ssa_insn_operand_regs[nb_next][oi] != r)
-                        continue;
-                    nb_exact = true;
-                    const uint8_t *nb_row = xtensa_ssa_insn_row(
-                        xtensa_nospill_map, nb_next) +
-                        xtensa_nospill_map->ssa_insn_operand_offset +
-                        (size_t)oi * 2u;
-                    nb_post_lo = nb_row[0];
-                    nb_post_hi = nb_row[1];
-                    nb_post_slot =
-                        xtensa_nospill_map->ssa_insn_operand_spills[nb_next][oi];
-                    break;
-                }
-                if (!nb_exact && nb_post_lo == ESPB_XTENSA_SSA_NO_PHYS &&
-                    nb_post_hi == ESPB_XTENSA_SSA_NO_PHYS) {
-                    nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_post_slots, r);
-                    if (nb_post_slot == ESPB_XTENSA_SSA_NO_SPILL)
-                        nb_post_slot = xtensa_ssa_spill_get(xtensa_nospill_map, nb_cur_slots, r);
                 }
                 bool nb_has_post;
                 if (nb_post_slot != ESPB_XTENSA_SSA_NO_SPILL)
