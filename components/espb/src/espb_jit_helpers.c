@@ -61,14 +61,6 @@ void espb_jit_alloca_ex(EspbInstance *instance, Value *v_regs, uint16_t num_regs
                                             num_regs_allocated, rd, rs_size, align);
     (void)result;
 }
-#if defined(ESPB_JIT_ALLOCA_TRACE) && ESPB_JIT_ALLOCA_TRACE
-    if ((rd == 17 && rs_size == 18) || (rd == 16 && rs_size == 19)) {
-        ESP_LOGI(TAG, "[JIT_ALLOCA_RESULT] rc=%d rd=%u ptr=%p",
-                 (int)result, (unsigned)rd,
-                 result == ESPB_OK ? V_PTR(v_regs[rd]) : NULL);
-    }
-#endif
-}
 
 
 __attribute__((noinline))
