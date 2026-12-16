@@ -12855,6 +12855,23 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     xtensa_jit_body->jit_internal_abi =
                         xtensa_internal_abi ? 1u : 0u;
                     xtensa_jit_body->jit_num_args = xtensa_internal_num_args;
+                    /* TEMP IABI DIAGNOSIS */
+                    printf("[SSA-IABI] func=%u args=%u rets=%u iabi=%u livein_lo=0x%x livein_hi=0x%x zero=0x%x plo=%u,%u,%u,%u phi=%u,%u,%u,%u\n",
+                           (unsigned)func_idx,
+                           (unsigned)xtensa_internal_num_args,
+                           (unsigned)xtensa_internal_num_returns,
+                           (unsigned)xtensa_jit_body->jit_internal_abi,
+                           (unsigned)xtensa_nospill_map->livein_lo,
+                           (unsigned)xtensa_nospill_map->livein_hi,
+                           (unsigned)xtensa_internal_zero_mask,
+                           (unsigned)xtensa_nospill_map->phys_lo[0],
+                           (unsigned)xtensa_nospill_map->phys_lo[1],
+                           (unsigned)xtensa_nospill_map->phys_lo[2],
+                           (unsigned)xtensa_nospill_map->phys_lo[3],
+                           (unsigned)xtensa_nospill_map->phys_hi[0],
+                           (unsigned)xtensa_nospill_map->phys_hi[1],
+                           (unsigned)xtensa_nospill_map->phys_hi[2],
+                           (unsigned)xtensa_nospill_map->phys_hi[3]);
                     xtensa_jit_body->jit_max_reg_used = (uint8_t)body->header.max_reg_used;
                     xtensa_jit_body->jit_call_zero_mask = xtensa_internal_zero_mask;
                     for (uint8_t r = 0; r < 8; ++r) {
@@ -22078,6 +22095,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             !direct_self_recursive && direct_entry != NULL &&
                             direct_call_sites < 2u && direct_needed_regs <= 128u &&
                             direct_num_args <= 3u && direct_num_returns <= 1u;
+                        /* TEMP DIRECT DIAGNOSIS */
+                        printf("[SSA-DIRECT] caller=%u callee=%u reg_abi=%u cand=%u args=%u rets=%u entry=%p\n",
+                               (unsigned)func_idx, (unsigned)local_func_idx,
+                               (unsigned)direct_register_abi,
+                               (unsigned)direct_candidate,
+                               (unsigned)direct_num_args,
+                               (unsigned)direct_num_returns,
+                               direct_entry);
                         /*
                          * The callee NO_SPILL probe runs a full decode plus a
                          * per-instruction map build (tens of KiB transient on
@@ -22262,6 +22287,41 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_s32i(&ctx, 10, 6, 0);
                             emit_s32i(&ctx, 11, 6, 4);
                         }
+                        /* TEMP DPUB DIAGNOSIS */
+                        printf("[SSA-DPUB] caller=%u callee=%u bc=%u args_ssa=%u rcount=%u slot=%u w=%u lo=%u hi=%u pub=%u\n",
+                               (unsigned)func_idx, (unsigned)local_func_idx,
+                               (unsigned)xtensa_nospill_map->ssa_current_index,
+                               (unsigned)abi_args_ssa,
+                               (unsigned)(xtensa_nospill_map->ssa_current_valid &&
+                                          xtensa_nospill_map->ssa_insn_result_count[
+                                              xtensa_nospill_map->ssa_current_index]),
+                               (unsigned)(direct_num_returns > 0 &&
+                                          xtensa_nospill_map->ssa_current_valid
+                                              ? xtensa_nospill_map->ssa_insn_result_spills[
+                                                    xtensa_nospill_map->ssa_current_index][0]
+                                              : 0u),
+                               (unsigned)(direct_num_returns > 0 &&
+                                          xtensa_nospill_map->ssa_current_valid
+                                              ? xtensa_nospill_map->ssa_insn_result_widths[
+                                                    xtensa_nospill_map->ssa_current_index][0]
+                                              : 0u),
+                               (unsigned)(direct_num_returns > 0 &&
+                                          xtensa_nospill_map->ssa_current_valid &&
+                                          xtensa_nospill_map->ssa_insn_result_count[
+                                              xtensa_nospill_map->ssa_current_index] > 0u
+                                              ? (xtensa_ssa_insn_row(xtensa_nospill_map,
+                                                     xtensa_nospill_map->ssa_current_index) +
+                                                 xtensa_nospill_map->ssa_insn_result_offset)[0]
+                                              : 0u),
+                               (unsigned)(direct_num_returns > 0 &&
+                                          xtensa_nospill_map->ssa_current_valid &&
+                                          xtensa_nospill_map->ssa_insn_result_count[
+                                              xtensa_nospill_map->ssa_current_index] > 0u
+                                              ? (xtensa_ssa_insn_row(xtensa_nospill_map,
+                                                     xtensa_nospill_map->ssa_current_index) +
+                                                 xtensa_nospill_map->ssa_insn_result_offset)[1]
+                                              : 0u),
+                               (unsigned)abi_result_published);
                     } else {
                     const uint16_t direct_stack_bytes = (uint16_t)(direct_frame_bytes + 32u);
                     /* Xtensa windowed ABI: reserve the 32-byte call8 spill area below the outgoing argument area, as libffi's ffi_call_SYSV does. */
