@@ -9481,13 +9481,14 @@ static bool xtensa_nospill_push_call(XtensaNoSpillMap *map,
 }
 
 /*
- * Pre-create every barrier mask chunk up front. Decode has already fixed
- * barrier_count, so reserving the chunks before the map's large allocations
- * run removes the mid-walk 80/160-byte requests that used to fire at the
- * most fragmented moment of the compile and reject call-heavy functions
- * with [XTENSA-SSA-BARRIER-MASK-HEAP]. xtensa_ssa_barrier_mask_ensure still
- * grows on demand as a correctness backstop for ordinals beyond
- * barrier_count.
+ * Pre-create the barrier mask chunks for the decode-time ordinal demand up
+ * front: barrier instructions plus call sites are the dominant ordinal
+ * sources, and decode has already fixed both counts. Reserving before the
+ * map's large allocations run removes the mid-walk 160-byte requests that
+ * used to fire at the most fragmented moment of the compile and reject
+ * call-heavy functions with [XTENSA-SSA-BARRIER-MASK-HEAP]. Spill-bridge
+ * ordinals discovered during allocation grow on demand through
+ * xtensa_ssa_barrier_mask_ensure as before.
  */
 static bool xtensa_ssa_barrier_reserve_chunks(XtensaNoSpillMap *map,
                                               uint16_t ordinal_count)
@@ -9530,8 +9531,10 @@ static bool xtensa_try_ssa_allocate_map(
                (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
         return false;
     }
-    if (!xtensa_ssa_barrier_reserve_chunks(legacy_map,
-                                           legacy_map->barrier_count)) {
+    if (!xtensa_ssa_barrier_reserve_chunks(
+            legacy_map,
+            (uint16_t)(legacy_map->barrier_count +
+                       legacy_map->call_count))) {
         printf("[XTENSA-SSA-BARRIER-RESERVE-REJECT] func=%u barriers=%u free=%u largest=%u\n",
                (unsigned)func_idx, (unsigned)legacy_map->barrier_count,
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
