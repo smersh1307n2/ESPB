@@ -6456,24 +6456,23 @@ static void xtensa_ssa_barrier_move_direct(
 static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
 {
     if (!map) return;
-    JIT_LOGD(TAG, "[SSA-MAP-FREE] map=%p phys=%p spills=%p insns=%u phys_dram=%u phys_ext=%u spills_dram=%u spills_ext=%u",
-             (void *)map, (void *)map->ssa_insn_phys_maps,
-             (void *)map->ssa_insn_spill_slots, (unsigned)map->ssa_insn_count,
-             (unsigned)(xtensa_ssa_have_insn_maps(map) &&
-                 (esp_ptr_in_dram(map->ssa_insn_phys_maps) ||
-                  esp_ptr_external_ram(map->ssa_insn_phys_maps))),
-             (unsigned)(xtensa_ssa_have_insn_maps(map) &&
-                 esp_ptr_external_ram(map->ssa_insn_phys_maps)),
-             (unsigned)(map->ssa_insn_spill_slots &&
-                 (esp_ptr_in_dram(map->ssa_insn_spill_slots) ||
-                  esp_ptr_external_ram(map->ssa_insn_spill_slots))),
-             (unsigned)(map->ssa_insn_spill_slots &&
-                 esp_ptr_external_ram(map->ssa_insn_spill_slots)));
+    printf("[SSA-FREE] enter map=%p calls=%p rows=%p spill=%p chunks=%p/%p mc=%u sc=%u\n",
+           (void *)map, (void *)map->calls,
+           (void *)map->ssa_insn_map_rows, (void *)map->ssa_insn_spill_rows,
+           (void *)map->ssa_insn_map_chunks, (void *)map->ssa_insn_spill_chunks,
+           (unsigned)map->ssa_insn_map_chunk_count,
+           (unsigned)map->ssa_insn_spill_chunk_count);
     if (map->ssa_insn_map_chunks || map->ssa_insn_spill_chunks) {
-        for (uint16_t c = 0; c < map->ssa_insn_map_chunk_count; ++c)
+        for (uint16_t c = 0; c < map->ssa_insn_map_chunk_count; ++c) {
             heap_caps_free(map->ssa_insn_map_chunks[c]);
-        for (uint16_t c = 0; c < map->ssa_insn_spill_chunk_count; ++c)
+            if ((c & 63u) == 63u)
+                printf("[SSA-FREE] map_chunk %u\n", (unsigned)c);
+        }
+        for (uint16_t c = 0; c < map->ssa_insn_spill_chunk_count; ++c) {
             heap_caps_free(map->ssa_insn_spill_chunks[c]);
+            if ((c & 63u) == 63u)
+                printf("[SSA-FREE] spill_chunk %u\n", (unsigned)c);
+        }
         heap_caps_free(map->ssa_insn_map_chunks);
         heap_caps_free(map->ssa_insn_spill_chunks);
     } else {
@@ -6484,6 +6483,7 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
                  ~(size_t)3u)))
             heap_caps_free(map->ssa_insn_spill_slots);
     }
+    printf("[SSA-FREE] rows-done\n");
     map->ssa_insn_phys_maps = NULL;
     map->ssa_insn_spill_slots = NULL;
     map->ssa_insn_map_chunks = NULL;
@@ -6497,14 +6497,17 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
     heap_caps_free(map->ssa_meta_tail);
     map->ssa_meta_tail = NULL;
     map->ssa_meta_count = 0u;
+    printf("[SSA-FREE] meta-done\n");
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
         map->ssa_barrier_chunks[bc2] = NULL;
     }
+    printf("[SSA-FREE] barrier-chunks-done\n");
     heap_caps_free(map->calls);
     map->calls = NULL;
     map->calls_capacity = 0u;
     map->call_count = 0u;
+    printf("[SSA-FREE] calls-done\n");
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
