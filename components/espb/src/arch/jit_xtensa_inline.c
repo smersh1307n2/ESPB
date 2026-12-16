@@ -3661,13 +3661,13 @@ static uint32_t espb_jit_xtensa_debug_op_len(uint8_t o, const uint8_t* p, const 
 
 /*
  * Barrier mask chunks are small on purpose: they grow on demand in the
- * middle of the walk, when the heap is at its most fragmented. Two
- * ordinals per chunk cost 80 bytes per request, which places into the
- * sub-160-byte holes that remain once the metadata tail and the map rows
- * are in; 256 chunks still cover the 512-ordinal capacity.
+ * middle of the walk, when the heap is at its most fragmented. Four
+ * ordinals per chunk cost 160 bytes per request, which places into the
+ * sub-KiB holes that remain once the metadata tail and the map rows are
+ * in; 128 chunks still cover the 512-ordinal capacity.
  */
-#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 2u
-#define XTENSA_SSA_BARRIER_MAX_CHUNKS 256u
+#define XTENSA_SSA_BARRIER_CHUNK_ENTRIES 4u
+#define XTENSA_SSA_BARRIER_MAX_CHUNKS 128u
 
 typedef struct {
     uint16_t offset;
