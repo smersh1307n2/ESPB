@@ -4849,8 +4849,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     memcpy(&cib_type_idx, opc_bytes + 2, sizeof(cib_type_idx));
                     const uint8_t cib_func_reg = an->decoded.operand_reg[0];
                     const uint8_t cib_args = (uint8_t)(an->decoded.operand_count - 1u);
-                    const uint8_t pf_val = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                    emit_addi_phys(ctx, 12, pf_val, 0);
                     for (uint8_t ai = 0; ai < cib_args; ++ai) {
                         const uint16_t av = in->operand[ai + 1u];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
@@ -4862,6 +4860,8 @@ static bool jit_riscv_try_compile_ssa_native(
                             emit_sw_phys(ctx, 0, (int16_t)(ai * 8u + 4u), 31);
                         }
                     }
+                    const uint8_t pf_val = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 12, pf_val, 0);
                     uint16_t cib_num_regs = body->header.num_virtual_regs;
                     if (cib_num_regs == 0u || cib_num_regs > 256u) cib_num_regs = 256u;
                     if ((uint16_t)(max_reg_used + 1u) > cib_num_regs)
