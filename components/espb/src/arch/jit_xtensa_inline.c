@@ -8863,11 +8863,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 legacy_insn->decoded.opcode == 0x09u ||
                 legacy_insn->decoded.opcode == 0x0Au ||
                 legacy_insn->decoded.opcode == 0x0Du;
-            uint8_t boundary_lt_count[8u];
-            bool boundary_lt_preserved[8u];
-            uint8_t boundary_lt_home_lo[8u];
-            uint8_t boundary_lt_home_hi[8u];
-            for (uint8_t r = 0; r < 8u; ++r) {
+            uint8_t boundary_lt_count[ESPB_JIT_REG_MASK_REGS];
+            bool boundary_lt_preserved[ESPB_JIT_REG_MASK_REGS];
+            uint8_t boundary_lt_home_lo[ESPB_JIT_REG_MASK_REGS];
+            uint8_t boundary_lt_home_hi[ESPB_JIT_REG_MASK_REGS];
+            for (uint16_t r = 0; r < ESPB_JIT_REG_MASK_REGS; ++r) {
                 boundary_lt_count[r] = 0u;
                 boundary_lt_preserved[r] = false;
                 boundary_lt_home_lo[r] = ESPB_XTENSA_SSA_NO_PHYS;
@@ -9201,7 +9201,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * consumed from Value[] and the result is published there.
              */
             if (signature_call_boundary && !has_helper_boundary) {
-                for (uint8_t r = 0; r < 8u; ++r) {
+                for (uint16_t r = 0; r < ESPB_JIT_REG_MASK_REGS; ++r) {
                     if (boundary_lt_count[r] == 0u ||
                         !boundary_lt_preserved[r])
                         continue;
