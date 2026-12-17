@@ -2129,7 +2129,7 @@ static bool jit_riscv_try_compile_ssa_native(
     uint8_t reg_count = (uint8_t)(body->header.max_reg_used + 1u);
     if (num_args > reg_count) reg_count = num_args;
     if (reg_count == 0u || reg_count > RISCV_SSA_MAX_REGS) RISCV_SSA_REJECT();
-    const uint8_t max_reg_used = (uint8_t)(reg_count - 1u);
+    uint8_t max_reg_used = (uint8_t)(reg_count - 1u);
 
     RiscvSsaCompileScratch *sc = (RiscvSsaCompileScratch *)heap_caps_calloc(
         1u, sizeof(*sc), MALLOC_CAP_8BIT);
@@ -2167,7 +2167,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.branch_kind = 1u;
                 break;
             case 0x03:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 r1 = *pc++;
                 in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
@@ -2177,7 +2177,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.branch_kind = 2u;
                 break;
             case 0x04: { /* BR_TABLE Ridx(u8), count(u16), [(count+1) x i16], last = default */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 const uint8_t ridx = pc[0];
                 uint16_t num_targets;
                 memcpy(&num_targets, pc + 1u, sizeof(num_targets));
@@ -2203,7 +2203,7 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x96: case 0x97: case 0x99:
             case 0x9C: case 0x9D: case 0x9F:
             case 0xBC: case 0xBD:
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2215,7 +2215,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x13:
             case 0x3E:
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2227,7 +2227,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
                 break;
             case 0x1E: { /* LD_GLOBAL Rd(u8), global_idx(u16) */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 sc->has_call = 1u;
                 rd = *pc++;
                 in->decoded.result_reg[0] = rd;
@@ -2238,7 +2238,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x1F: { /* ST_GLOBAL global_idx(u16), Rs(u8) */
-                if ((size_t)(end - pc) < 3u || pc[2] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 3u || pc[2] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 sc->has_call = 1u;
                 r1 = pc[2];
                 in->read_mask |= (UINT64_C(1) << r1);
@@ -2248,7 +2248,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x90: /* TRUNC.I64.I32 Rd, Rs */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2265,7 +2265,7 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x9E:
             case 0xA0:
             case 0xA1: /* I32 -> I64 */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2276,20 +2276,20 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x16: /* LDC.I16.IMM Rd, imm16 */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 rd = *pc++; pc += 2;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x18: /* LDC.I32.IMM Rd, imm32 */
             case 0x1C: /* LDC.PTR.IMM Rd, ptr32 */
-                if ((size_t)(end - pc) < 5u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                if ((size_t)(end - pc) < 5u || pc[0] >= RISCV_SSA_MAX_REGS) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
                 rd = *pc++; pc += 4;
                 in->write_mask |= (UINT64_C(1) << rd);
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x19: /* LDC.I64.IMM Rd, imm64 */
-                if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used ) {
+                if ((size_t)(end - pc) < 9u || pc[0] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 8;
@@ -2301,8 +2301,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x2B: case 0x2C: case 0x2D:
             case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
             case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2316,8 +2316,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x30: case 0x31: case 0x32: case 0x38: case 0x39: case 0x3A:
             case 0x3B: case 0x3C: case 0x3D:
             case 0x33: case 0x34: case 0x36: case 0x37:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used ) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2333,8 +2333,8 @@ static bool jit_riscv_try_compile_ssa_native(
                     sc->has_call = 1u;
                 break;
             case 0xCA: case 0xCB:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used ) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2350,7 +2350,7 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
             case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
             case 0x4A: case 0x4B:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc++;
@@ -2362,7 +2362,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x50: case 0x51: case 0x52: case 0x58:
             case 0x53: case 0x54: case 0x55: case 0x56:
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc++;
@@ -2378,7 +2378,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x80: case 0x81: case 0x82: case 0x83:
             case 0x84: case 0x88: case 0x89:
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
@@ -2389,7 +2389,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x85: /* LOAD.I64 */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
@@ -2400,8 +2400,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= (UINT64_C(1) << rd);
                 break;
             case 0x8F: /* ALLOCA Rd, size_reg, alignment */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++;
@@ -2419,7 +2419,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
 
             case 0x70: case 0x71: case 0x72: case 0x73: case 0x74:
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2; /* Rs, Ra, offset */
@@ -2429,7 +2429,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_count = 2u;
                 break;
             case 0x76: /* STORE.I64 */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used || pc[1] > max_reg_used ) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS || pc[1] >= RISCV_SSA_MAX_REGS ) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2;
@@ -2441,8 +2441,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i64_mask |= (UINT64_C(1) << r1);
                 break;
             case 0xBE: case 0xD4: case 0xD6: /* SELECT.I32/F32/PTR */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used || pc[3] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS || pc[3] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
@@ -2455,8 +2455,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->i32_write_mask |= (UINT64_C(1) << rd);
                 break;
             case 0xBF: case 0xD5: /* SELECT.I64/F64: low/high halves share vreg ids */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used || pc[3] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS || pc[3] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
@@ -2492,7 +2492,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 if (call_sig->num_params > ESPB_JIT_IR_MAX_OPERANDS ||
                     call_sig->num_returns > 1u ||
                     (call_sig->num_params != 0u &&
-                     call_sig->num_params - 1u > max_reg_used)) {
+                     call_sig->num_params - 1u >= RISCV_SSA_MAX_REGS)) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 sc->has_call = 1u;
@@ -2511,8 +2511,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0xD7: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC:
             case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: {
                 /* ATOMIC.RMW.*: Rd(u8), Ra(u8), Rv(u8) — helper call. */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2531,8 +2531,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0xDE: case 0xEC: { /* ATOMIC.LOAD Rd(u8), Ra(u8) — helper call */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2548,8 +2548,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0xDF: case 0xED: { /* ATOMIC.STORE Rs(u8), Ra(u8) — helper call */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++;   /* r1 = value, r2 = address */
@@ -2565,7 +2565,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x1A: { /* LDC.F32.IMM Rd, f32-bits — inline constant */
-                if ((size_t)(end - pc) < 5u || pc[0] > max_reg_used) {
+                if ((size_t)(end - pc) < 5u || pc[0] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 4;
@@ -2574,7 +2574,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x1B: { /* LDC.F64.IMM Rd, f64-bits — inline constant */
-                if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used) {
+                if ((size_t)(end - pc) < 9u || pc[0] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 8;
@@ -2583,7 +2583,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x1D: { /* LD_GLOBAL_ADDR Rd(u8), symbol_idx(u16): helper call */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; pc += 2;
@@ -2619,7 +2619,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                 }
                 if (ci_num_args > ESPB_JIT_IR_MAX_OPERANDS ||
-                    (ci_num_args != 0u && ci_num_args - 1u > max_reg_used)) {
+                    (ci_num_args != 0u && ci_num_args - 1u >= RISCV_SSA_MAX_REGS)) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 sc->has_call = 1u;
@@ -2633,7 +2633,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0x0B: case 0x0D: { /* CALL_INDIRECT[_PTR] Rfunc(u8), type_idx(u16) */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++;
@@ -2647,7 +2647,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 const uint8_t ci_args =
                     ci_module->signatures[ci_type_idx].num_params;
                 if (ci_args > (ESPB_JIT_IR_MAX_OPERANDS - 1u) ||
-                    (ci_args != 0u && ci_args - 1u > max_reg_used)) {
+                    (ci_args != 0u && ci_args - 1u >= RISCV_SSA_MAX_REGS)) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 in->read_mask |= (UINT64_C(1) << r1);
@@ -2665,8 +2665,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
             case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: {
                 /* binary float arithmetic: Rd, Ra, Rb — helper call */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2689,8 +2689,8 @@ static bool jit_riscv_try_compile_ssa_native(
             }
             case 0x66: case 0x67: case 0x6E: case 0x6F: {
                 /* unary float: Rd, Rs — ABS inline, SQRT via helper */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2710,8 +2710,8 @@ static bool jit_riscv_try_compile_ssa_native(
             }
             case 0x78: case 0x79: case 0x7A: {
                 /* STORE.F32/F64/PTR Rs, Ra, offset(i16) — inline */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 r1 = *pc++; r2 = *pc++; pc += 2;
@@ -2727,8 +2727,8 @@ static bool jit_riscv_try_compile_ssa_native(
             }
             case 0x86: case 0x87: {
                 /* LOAD.F32/F64 Rd, Ra, offset(i16) — inline */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; pc += 2;
@@ -2743,8 +2743,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0xA4: case 0xA5: case 0xA6: case 0xAA: case 0xAC: case 0xAE:
             case 0xB2: {
                 /* float/int conversions used by the corpus: Rd, Rs — helper call */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2764,8 +2764,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0xB1: { /* CVT I64->F64: Rd, Rs — I64 source, F64-bits result */
-                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used) {
+                if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++;
@@ -2780,8 +2780,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0xCC: { /* CMP.LTS.I64 Rd, Ra, Rb -> 0/1 — helper call */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2799,8 +2799,8 @@ static bool jit_riscv_try_compile_ssa_native(
             case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
             case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB: {
                 /* CMP.F32/F64 Rd, Ra, Rb -> 0/1 — helper call */
-                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++;
@@ -2825,8 +2825,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 const uint8_t fc_sub = *pc++;
                 switch (fc_sub) {
                     case 0x02: case 0x03: { /* MEMORY.COPY/FILL Rd, Rs, Rn */
-                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                        if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                            pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = pc[0]; r2 = pc[1]; r3 = pc[2]; pc += 3;
@@ -2839,8 +2839,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x04: { /* TABLE.INIT table_idx(u8), elem_seg(u32), Rd, Rs, Rn */
-                        if ((size_t)(end - pc) < 8u || pc[5] > max_reg_used ||
-                            pc[6] > max_reg_used || pc[7] > max_reg_used) {
+                        if ((size_t)(end - pc) < 8u || pc[5] >= RISCV_SSA_MAX_REGS ||
+                            pc[6] >= RISCV_SSA_MAX_REGS || pc[7] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = pc[5]; r2 = pc[6]; r3 = pc[7]; pc += 8;
@@ -2853,8 +2853,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x06: { /* HEAP_REALLOC Rd, Rptr, Rsize */
-                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                        if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                            pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         rd = pc[0]; r1 = pc[1]; r2 = pc[2]; pc += 3;
@@ -2867,7 +2867,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x07: { /* HEAP_FREE Rp */
-                        if ((size_t)(end - pc) < 1u || pc[0] > max_reg_used) {
+                        if ((size_t)(end - pc) < 1u || pc[0] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = *pc++;
@@ -2877,7 +2877,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x08: { /* TABLE.SIZE Rd, table_idx(u8) */
-                        if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used) {
+                        if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         rd = pc[0]; pc += 2;
@@ -2886,8 +2886,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x09: { /* HEAP_CALLOC Rd, Rcount, Rsize */
-                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                        if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                            pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         rd = pc[0]; r1 = pc[1]; r2 = pc[2]; pc += 3;
@@ -2900,8 +2900,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x0B: { /* HEAP_MALLOC Rd, Rs */
-                        if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
-                            pc[1] > max_reg_used) {
+                        if ((size_t)(end - pc) < 2u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                            pc[1] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         rd = pc[0]; r1 = pc[1]; pc += 2;
@@ -2913,8 +2913,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x16: { /* TABLE.COPY tD(u8), tS(u8), Rd, Rs, Rn */
-                        if ((size_t)(end - pc) < 5u || pc[2] > max_reg_used ||
-                            pc[3] > max_reg_used || pc[4] > max_reg_used) {
+                        if ((size_t)(end - pc) < 5u || pc[2] >= RISCV_SSA_MAX_REGS ||
+                            pc[3] >= RISCV_SSA_MAX_REGS || pc[4] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = pc[2]; r2 = pc[3]; r3 = pc[4]; pc += 5;
@@ -2927,8 +2927,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x17: { /* TABLE.FILL t(u8), Rd, Rval, Rn */
-                        if ((size_t)(end - pc) < 4u || pc[1] > max_reg_used ||
-                            pc[2] > max_reg_used || pc[3] > max_reg_used) {
+                        if ((size_t)(end - pc) < 4u || pc[1] >= RISCV_SSA_MAX_REGS ||
+                            pc[2] >= RISCV_SSA_MAX_REGS || pc[3] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = pc[1]; r2 = pc[2]; r3 = pc[3]; pc += 4;
@@ -2941,8 +2941,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x18: { /* TABLE.GET Rd, t(u8), Rs */
-                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
-                            pc[2] > max_reg_used) {
+                        if ((size_t)(end - pc) < 3u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                            pc[2] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         rd = pc[0]; r1 = pc[2]; pc += 3;
@@ -2954,8 +2954,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         break;
                     }
                     case 0x19: { /* TABLE.SET t(u8), Rd, Rval */
-                        if ((size_t)(end - pc) < 3u || pc[1] > max_reg_used ||
-                            pc[2] > max_reg_used) {
+                        if ((size_t)(end - pc) < 3u || pc[1] >= RISCV_SSA_MAX_REGS ||
+                            pc[2] >= RISCV_SSA_MAX_REGS) {
                             heap_caps_free(sc); RISCV_SSA_REJECT();
                         }
                         r1 = pc[1]; r2 = pc[2]; pc += 3;
@@ -2972,9 +2972,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             }
             case 0xDD: case 0xF6: { /* ATOMIC.RMW.CMPXCHG Rd, Ra, Rexp, Rdes */
-                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
-                    pc[1] > max_reg_used || pc[2] > max_reg_used ||
-                    pc[3] > max_reg_used) {
+                if ((size_t)(end - pc) < 4u || pc[0] >= RISCV_SSA_MAX_REGS ||
+                    pc[1] >= RISCV_SSA_MAX_REGS || pc[2] >= RISCV_SSA_MAX_REGS ||
+                    pc[3] >= RISCV_SSA_MAX_REGS) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
                 }
                 rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
@@ -3024,7 +3024,28 @@ static bool jit_riscv_try_compile_ssa_native(
                 }
             }
         }
-        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) {
+    }
+    /* Legacy modules may reference registers beyond header max_reg_used
+     * (old translators under-reported metadata); the decode guards above
+     * only enforce the RISCV_SSA_MAX_REGS array bound. Derive the real
+     * register count from the decoded masks before width materialization. */
+    uint64_t seen_regs = 0u;
+    for (uint16_t ii = 0; ii < insn_count; ++ii) {
+        seen_regs |= sc->insns[ii].read_mask | sc->insns[ii].write_mask |
+                     sc->insns[ii].high_read_mask | sc->insns[ii].i32_write_mask |
+                     sc->insns[ii].i64_mask;
+    }
+    uint8_t true_max = 0u;
+    while (true_max < (RISCV_SSA_MAX_REGS - 1u) &&
+           (seen_regs >> (true_max + 1u)) != 0u) {
+        ++true_max;
+    }
+    if ((uint16_t)(true_max + 1u) > reg_count) {
+        reg_count = (uint8_t)(true_max + 1u);
+        max_reg_used = (uint8_t)(reg_count - 1u);
+    }
+    for (uint16_t ii = 0; ii < insn_count; ++ii) {
+        if (!espb_jit_analysis_materialize_widths(&sc->insns[ii], max_reg_used)) {
             heap_caps_free(sc);
             RISCV_SSA_REJECT();
         }
