@@ -6601,7 +6601,6 @@ typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitIRBlock blocks[64];
     uint16_t rpo_index[64], idom[64];
-    uint16_t phi_regs[512];
     uint16_t *out_values;
     /* Instruction-bound arrays live in the heap tail behind this struct. */
     uint16_t *insn_to_block;
