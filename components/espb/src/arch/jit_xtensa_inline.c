@@ -6627,7 +6627,7 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
     map->ssa_meta_tail = NULL;
     map->ssa_meta_count = 0u;
     XTENSA_SSA_DBG("[SSA-FREE] meta done\n");
-    for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
+    for (uint16_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
         map->ssa_barrier_chunks[bc2] = NULL;
     }
