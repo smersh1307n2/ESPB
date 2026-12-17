@@ -2001,6 +2001,108 @@ static void ssa_commit_hi(JitContext *ctx, const RiscvSsaCompileScratch *sc,
     }
 }
 
+/* Uncompressed 8-bit load (LBU): addr = rs1 + offset, zero-extends into rd.
+   Used only with small literal offsets (0/4) produced by the emitter itself. */
+static void emit_lbu_phys(JitContext *ctx, uint8_t rd, int16_t offset, uint8_t rs1) {
+    uint32_t imm_bits = ((uint32_t)offset & 0xFFF) << 20;
+    emit_instr(ctx, imm_bits | (rs1 << 15) | (0b100 << 12) | (rd << 7) | 0b0000011);
+}
+
+/* Uncompressed 16-bit load (LHU): zero-extends into rd. */
+static void emit_lhu_phys(JitContext *ctx, uint8_t rd, int16_t offset, uint8_t rs1) {
+    uint32_t imm_bits = ((uint32_t)offset & 0xFFF) << 20;
+    emit_instr(ctx, imm_bits | (rs1 << 15) | (0b101 << 12) | (rd << 7) | 0b0000011);
+}
+
+/* Uncompressed 8-bit store (SB). */
+static void emit_sb_phys(JitContext *ctx, uint8_t rs2, int16_t offset, uint8_t rs1) {
+    const uint32_t off = (uint32_t)offset & 0xFFF;
+    emit_instr(ctx, ((off >> 5) << 25) | (rs2 << 20) | (rs1 << 15) |
+               (0b000 << 12) | ((off & 0x1F) << 7) | 0b0100011);
+}
+
+/* Uncompressed 16-bit store (SH). */
+static void emit_sh_phys(JitContext *ctx, uint8_t rs2, int16_t offset, uint8_t rs1) {
+    const uint32_t off = (uint32_t)offset & 0xFFF;
+    emit_instr(ctx, ((off >> 5) << 25) | (rs2 << 20) | (rs1 << 15) |
+               (0b001 << 12) | ((off & 0x1F) << 7) | 0b0100011);
+}
+
+/* Byte width of a global's value type, mirroring espb_value_size(). */
+static uint8_t riscv_ssa_global_size(EspbValueType t) {
+    switch (t) {
+        case ESPB_TYPE_I8: case ESPB_TYPE_U8: return 1u;
+        case ESPB_TYPE_I16: case ESPB_TYPE_U16: return 2u;
+        case ESPB_TYPE_I64: case ESPB_TYPE_U64: case ESPB_TYPE_F64:
+        case ESPB_TYPE_UNKNOWN: case ESPB_TYPE_V128: return 8u;
+        default: return 4u;
+    }
+}
+
+/*
+ * Emit the runtime address of a global into x5 using only scratch registers
+ * (x5/x6/x10/x11, none of which belong to the allocator pool). The global
+ * descriptor was resolved at compile time, so the address kind is baked in
+ * and only the per-instance base pointers are loaded at run time.
+ */
+static bool riscv_ssa_emit_global_addr(JitContext *ctx, const EspbInstance *instance,
+                                       const EspbGlobalDesc *g, uint16_t global_idx,
+                                       int16_t call_inst_off) {
+    if (g->init_kind == ESPB_INIT_KIND_DATA_OFFSET) {
+        const uint32_t dso = g->initializer.data_section_offset;
+        emit_lw_phys(ctx, 10, call_inst_off, 2);
+        emit_lw_phys(ctx, 5, (int16_t)offsetof(EspbInstance, memory_data), 10);
+        if (dso != 0u) {
+            if (dso <= 2047u) {
+                emit_addi_phys(ctx, 5, 5, (int16_t)dso);
+            } else {
+                ssa_emit_li32(ctx, 6, (int32_t)dso);
+                emit_add_phys(ctx, 5, 5, 6);
+            }
+        }
+        return true;
+    }
+    if (g->init_kind != ESPB_INIT_KIND_CONST && g->init_kind != ESPB_INIT_KIND_ZERO)
+        return false;
+    emit_lw_phys(ctx, 10, call_inst_off, 2);
+    emit_lw_phys(ctx, 5, (int16_t)offsetof(EspbInstance, globals_data), 10);
+    emit_lw_phys(ctx, 6, (int16_t)offsetof(EspbInstance, global_offsets), 10);
+    const uint32_t idx4 = (uint32_t)global_idx * 4u;
+    if (idx4 == 0u) {
+        emit_lw_phys(ctx, 11, 0, 6);
+    } else if (idx4 <= 2047u) {
+        emit_addi_phys(ctx, 11, 6, (int16_t)idx4);
+        emit_lw_phys(ctx, 11, 0, 11);
+    } else {
+        ssa_emit_li32(ctx, 11, (int32_t)idx4);
+        emit_add_phys(ctx, 6, 6, 11);
+        emit_lw_phys(ctx, 11, 0, 6);
+    }
+    emit_add_phys(ctx, 5, 5, 11);
+    return true;
+}
+
+/*
+ * Compile-time decision for inlining LD_GLOBAL/ST_GLOBAL against physical
+ * registers. When this returns false the legacy v_regs helper path is kept
+ * and the function stays out of the internal register ABI.
+ */
+static bool riscv_ssa_global_op_inline(const EspbInstance *instance, uint8_t op,
+                                       const uint8_t *opc) {
+    const EspbModule *mod = instance ? instance->module : NULL;
+    if (!mod || !mod->globals) return false;
+    uint16_t global_idx;
+    if (op == 0x1Eu) memcpy(&global_idx, opc + 2, sizeof(global_idx));
+    else memcpy(&global_idx, opc + 1, sizeof(global_idx));
+    if (global_idx >= mod->num_globals) return false;
+    const EspbGlobalDesc *g = &mod->globals[global_idx];
+    if (op == 0x1Fu && !g->mutability) return false;
+    if (g->init_kind == ESPB_INIT_KIND_DATA_OFFSET ||
+        g->init_kind == ESPB_INIT_KIND_CONST ||
+        g->init_kind == ESPB_INIT_KIND_ZERO) return true;
+    return false;
+}
+
 static bool ssa_add_patch(RiscvSsaCompileScratch *sc, uint32_t patch_off,
                           uint16_t target_block, uint8_t is_cond,
                           uint8_t funct3, uint8_t rs1, uint8_t rs2) {
@@ -3379,13 +3481,23 @@ static bool jit_riscv_try_compile_ssa_native(
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
         if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
-            dop == 0x1Du || dop == 0x1Eu || dop == 0x1Fu || dop == 0x8Fu) {
+            dop == 0x1Du || dop == 0x8Fu) {
             /* These opcodes read/write Value[] slots through x31 (t6), which
                is 0 in internal mode: CALL/CALL_IMPORT/CALL_INDIRECT stage
-               arguments and results via v_regs, ALLOCA/LD_GLOBAL/
-               LD_GLOBAL_ADDR/ST_GLOBAL pass &v_regs[] to their helpers. */
+               arguments and results via v_regs, ALLOCA/LD_GLOBAL_ADDR pass
+               &v_regs[] to their helpers. */
             body_touches_vregs = true;
             break;
+        }
+        if (dop == 0x1Eu || dop == 0x1Fu) {
+            /* LD/ST_GLOBAL run inline from physical registers only when the
+               global descriptor resolves at compile time; otherwise the
+               legacy helper path stages through v_regs and x31. */
+            if (!riscv_ssa_global_op_inline(instance, dop,
+                                            body->code + sc->insns[ii].offset)) {
+                body_touches_vregs = true;
+                break;
+            }
         }
     }
     bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
@@ -3928,10 +4040,52 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                     break;
                 }
-                case 0x1E: { /* LD_GLOBAL Rd(u8), global_idx(u16) via the Value[] helper */
+                case 0x1E: { /* LD_GLOBAL Rd(u8), global_idx(u16) */
                     const uint8_t rd_byte = an->decoded.result_reg[0];
                     uint16_t global_idx;
                     memcpy(&global_idx, opc_bytes + 2, sizeof(global_idx));
+                    const EspbModule *cmod = instance->module;
+                    const EspbGlobalDesc *cg =
+                        (cmod && global_idx < cmod->num_globals)
+                            ? &cmod->globals[global_idx] : NULL;
+                    if (cg &&
+                        riscv_ssa_emit_global_addr(ctx, instance, cg, global_idx,
+                                                   call_inst_off)) {
+                        /* Inline path: address in x5, loaded/stored directly
+                           from SSA physical registers; no v_regs, no helper. */
+                        const bool ptr_addr = (cg->type == ESPB_TYPE_PTR &&
+                                               cg->init_kind == ESPB_INIT_KIND_DATA_OFFSET);
+                        const uint8_t gsz = ptr_addr ? 4u : riscv_ssa_global_size(cg->type);
+                        if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                            const bool w64 =
+                                (sc->intervals[in->result].width == 64u);
+                            const bool lo_spill =
+                                (sc->physical_lo[in->result] == ESPB_RISCV_SSA_NO_PHYS);
+                            const uint8_t t_lo = lo_spill ? 6u : sc->physical_lo[in->result];
+                            if (ptr_addr) {
+                                /* PTR over a data section resolves to the
+                                   address itself, not to a loaded value. */
+                                if (t_lo != 5u) emit_addi_phys(ctx, t_lo, 5, 0);
+                            } else {
+                                switch (gsz) {
+                                    case 1u: emit_lbu_phys(ctx, t_lo, 0, 5); break;
+                                    case 2u: emit_lhu_phys(ctx, t_lo, 0, 5); break;
+                                    default: emit_lw_phys(ctx, t_lo, 0, 5); break;
+                                }
+                            }
+                            if (w64) {
+                                const uint8_t t_hi = lo_spill ? 7u : sc->physical_hi[in->result];
+                                if (!ptr_addr && gsz == 8u) {
+                                    emit_lw_phys(ctx, t_hi, 4, 5);
+                                } else {
+                                    emit_addi_phys(ctx, t_hi, 0, 0);
+                                }
+                                ssa_commit_hi(ctx, sc, in->result, t_hi);
+                            }
+                            ssa_commit_lo(ctx, sc, in->result, t_lo);
+                        }
+                        break;
+                    }
                     uint16_t num_regs_allocated = body->header.num_virtual_regs;
                     if (num_regs_allocated == 0u || num_regs_allocated > 256u) {
                         num_regs_allocated = 256u;
@@ -3958,11 +4112,37 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                     break;
                 }
-                case 0x1F: { /* ST_GLOBAL global_idx(u16), Rs(u8) via the Value[] helper */
+                case 0x1F: { /* ST_GLOBAL global_idx(u16), Rs(u8) */
                     const uint8_t rs_byte = an->decoded.operand_reg[0];
                     uint16_t global_idx;
                     memcpy(&global_idx, opc_bytes + 1, sizeof(global_idx));
                     const uint16_t sv = in->operand[0];
+                    const EspbModule *cmod = instance->module;
+                    const EspbGlobalDesc *cg =
+                        (cmod && global_idx < cmod->num_globals)
+                            ? &cmod->globals[global_idx] : NULL;
+                    if (cg && cg->mutability &&
+                        riscv_ssa_emit_global_addr(ctx, instance, cg, global_idx,
+                                                   call_inst_off)) {
+                        /* Inline path: address in x5, source read from its
+                           SSA home (scratch x7 when spilled); stores only the
+                           global's declared width. */
+                        const uint8_t gsz = riscv_ssa_global_size(cg->type);
+                        const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, 7);
+                        switch (gsz) {
+                            case 1u: emit_sb_phys(ctx, s_lo, 0, 5); break;
+                            case 2u: emit_sh_phys(ctx, s_lo, 0, 5); break;
+                            case 4u: emit_sw_phys(ctx, s_lo, 0, 5); break;
+                            default: {
+                                emit_sw_phys(ctx, s_lo, 0, 5);
+                                const uint8_t s_hi = (sc->intervals[sv].width == 64u)
+                                    ? ssa_read_hi(ctx, sc, sv, 11) : 0u;
+                                emit_sw_phys(ctx, s_hi, 4, 5);
+                                break;
+                            }
+                        }
+                        break;
+                    }
                     const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, 5);
                     emit_sw_phys(ctx, s_lo, (int16_t)(rs_byte * 8u), 31);
                     if (sc->intervals[sv].width == 64u) {
