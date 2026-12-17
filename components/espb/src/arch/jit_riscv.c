@@ -3371,9 +3371,11 @@ static bool jit_riscv_try_compile_ssa_native(
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
         if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
-            dop == 0x8Fu || dop == 0x1Du) {
+            dop == 0x1Du || dop == 0x1Eu || dop == 0x1Fu || dop == 0x8Fu) {
             /* These opcodes read/write Value[] slots through x31 (t6), which
-               is 0 in internal mode. */
+               is 0 in internal mode: CALL/CALL_IMPORT/CALL_INDIRECT stage
+               arguments and results via v_regs, ALLOCA/LD_GLOBAL/
+               LD_GLOBAL_ADDR/ST_GLOBAL pass &v_regs[] to their helpers. */
             body_touches_vregs = true;
             break;
         }
