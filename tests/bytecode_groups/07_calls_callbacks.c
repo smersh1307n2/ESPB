@@ -140,6 +140,13 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
              native_callback_result == (0x2468ace0u ^ 0x13579bdfu) &&
              native_callback2_result == 0x10cu;
 
+    printf("[ESPB_DETAIL] direct=%d recursive=%d indirect_add=%d "
+           "indirect_mul=%d indirect_sub=%d table_ok=%d\n",
+           direct, recursive, indirect_add, indirect_mul, indirect_sub,
+           table_ok);
+    printf("[ESPB_DETAIL] ncb1=%08x ncb1_exp=%08x ncb2=%08x ncb2_exp=%08x\n",
+           native_callback_result, 0x2468ace0u ^ 0x13579bdfu,
+           native_callback2_result, 0x10cu);
     printf("[ESPB_GROUP] calls_callbacks=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;
