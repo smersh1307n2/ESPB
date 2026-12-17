@@ -11004,6 +11004,41 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         }
     }
 
+    /* TEMP DIAGNOSTIC: dump no-spill map + generated code for offline analysis. */
+    if (xtensa_nospill_fastpath && xtensa_nospill_map && !ctx.error) {
+        ESP_LOGI(TAG, "[NSDUMP] func=%u code_bytes=%u livein_lo=0x%02x livein_hi=0x%02x",
+                 (unsigned)func_idx, (unsigned)ctx.offset,
+                 (unsigned)xtensa_nospill_map->livein_lo, (unsigned)xtensa_nospill_map->livein_hi);
+        char phystxt[160]; int poff = 0;
+        for (uint8_t r = 0; r < 8 && poff < (int)sizeof(phystxt) - 12; ++r)
+            poff += snprintf(phystxt + poff, sizeof(phystxt) - poff, "%u/%u ",
+                             (unsigned)xtensa_nospill_map->phys_lo[r], (unsigned)xtensa_nospill_map->phys_hi[r]);
+        ESP_LOGI(TAG, "[NSDUMP] func=%u phys=%s", (unsigned)func_idx, phystxt);
+        for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
+            const XtensaNoSpillCallSite* c = &xtensa_nospill_map->calls[ci];
+            ESP_LOGI(TAG, "[NSDUMP] func=%u call=%u off=%u args=%u res=%u save=%02x/%02x reload=%02x/%02x",
+                     (unsigned)func_idx, (unsigned)ci, (unsigned)c->offset,
+                     (unsigned)c->arg_count, (unsigned)c->has_result,
+                     (unsigned)c->save_lo, (unsigned)c->save_hi,
+                     (unsigned)c->reload_lo, (unsigned)c->reload_hi);
+        }
+        for (uint16_t bi = 0; bi < xtensa_nospill_map->barrier_count; ++bi) {
+            ESP_LOGI(TAG, "[NSDUMP] func=%u bar=%u off=%u save=%02x/%02x reload=%02x/%02x",
+                     (unsigned)func_idx, (unsigned)bi, (unsigned)xtensa_nospill_map->barrier_offsets[bi],
+                     (unsigned)xtensa_nospill_map->barrier_save_lo[bi], (unsigned)xtensa_nospill_map->barrier_save_hi[bi],
+                     (unsigned)xtensa_nospill_map->barrier_reload_lo[bi], (unsigned)xtensa_nospill_map->barrier_reload_hi[bi]);
+        }
+        for (uint32_t w = 0; w + 4 <= ctx.offset + 3u; w += 32) {
+            char hex[200]; int hoff = 0;
+            for (uint32_t k = 0; k < 32 && w + k < ctx.offset && hoff < (int)sizeof(hex) - 4; k += 4) {
+                const uint8_t* b = ctx.buffer + w + k;
+                hoff += snprintf(hex + hoff, sizeof(hex) - hoff, "%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
+            }
+            hex[hoff] = 0;
+            ESP_LOGI(TAG, "[NSHEX] func=%u @%u %s", (unsigned)func_idx, (unsigned)w, hex);
+        }
+    }
+
 #if ESPB_JIT_DEBUG
     heap_caps_free(opcode_stats);
 #endif
