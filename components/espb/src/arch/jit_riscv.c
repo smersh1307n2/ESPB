@@ -1921,6 +1921,11 @@ static uint16_t ssa_collect_edge_moves(const RiscvSsaCompileScratch *sc,
 }
 
 static void ssa_emit_parallel_moves(JitContext *ctx, RiscvSsaMove *moves, uint16_t move_count) {
+    uint16_t live = 0u;
+    for (uint16_t i = 0; i < move_count; ++i) {
+        if (!ssa_loc_eq(moves[i].dst, moves[i].src)) moves[live++] = moves[i];
+    }
+    move_count = live;
     while (move_count > 0u) {
         int ready_idx = -1;
         for (uint16_t i = 0; i < move_count; ++i) {
@@ -5164,46 +5169,43 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (fc_sub) {
                         case 0x02: { /* MEMORY.COPY -> memcpy(dst, src, n) */
-                            const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 10, pa, 0);
-                            const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 11, pb, 0);
-                            const uint8_t pcn = ssa_read_lo(ctx, sc, in->operand[2], 7);
-                            emit_addi_phys(ctx, 12, pcn, 0);
+                            RiscvSsaMove tm[3];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 10u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            tm[2] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[2], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 3u);
                             emit_call_helper(ctx, (uintptr_t)&memcpy);
                             break;
                         }
                         case 0x03: { /* MEMORY.FILL -> memset(dst, val, n) */
-                            const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 10, pa, 0);
-                            const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 11, pb, 0);
-                            const uint8_t pcn = ssa_read_lo(ctx, sc, in->operand[2], 7);
-                            emit_addi_phys(ctx, 12, pcn, 0);
+                            RiscvSsaMove tm[3];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 10u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            tm[2] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[2], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 3u);
                             emit_call_helper(ctx, (uintptr_t)&memset);
                             break;
                         }
                         case 0x04: { /* TABLE.INIT table_idx, elem_seg, Rd, Rs, Rn */
                             uint32_t fc_eseg;
                             memcpy(&fc_eseg, opc_bytes + 3, sizeof(fc_eseg));
+                            RiscvSsaMove tm[3];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 13u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 14u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            tm[2] = (RiscvSsaMove){(RiscvSsaLoc){0u, 15u, 0u}, ssa_val_loc(sc, in->operand[2], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 3u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
                             ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
                             ssa_emit_li32(ctx, 12, (int32_t)fc_eseg);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 13, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 14, p1, 0);
-                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
-                            emit_addi_phys(ctx, 15, p2, 0);
                             emit_call_helper(ctx, (uintptr_t)&jit_helper_table_init);
                             break;
                         }
                         case 0x06: { /* HEAP_REALLOC Rd, Rptr, Rsize */
+                            RiscvSsaMove tm[2];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 2u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 11, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 12, p1, 0);
                             emit_call_helper(ctx, (uintptr_t)&espb_heap_realloc);
                             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                 const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
@@ -5213,9 +5215,10 @@ static bool jit_riscv_try_compile_ssa_native(
                             break;
                         }
                         case 0x07: { /* HEAP_FREE Rp */
+                            RiscvSsaMove tm[1];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 1u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 11, p0, 0);
                             emit_call_helper(ctx, (uintptr_t)&espb_heap_free);
                             break;
                         }
@@ -5230,11 +5233,11 @@ static bool jit_riscv_try_compile_ssa_native(
                             break;
                         }
                         case 0x09: { /* HEAP_CALLOC Rd, Rcount, Rsize */
+                            RiscvSsaMove tm[2];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 2u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 11, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 12, p1, 0);
                             emit_call_helper(ctx, (uintptr_t)&espb_jit_heap_calloc);
                             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                 const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
@@ -5244,9 +5247,10 @@ static bool jit_riscv_try_compile_ssa_native(
                             break;
                         }
                         case 0x0B: { /* HEAP_MALLOC Rd, Rs */
+                            RiscvSsaMove tm[1];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 11u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 1u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 11, p0, 0);
                             emit_call_helper(ctx, (uintptr_t)&espb_heap_malloc);
                             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                 const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
@@ -5256,35 +5260,34 @@ static bool jit_riscv_try_compile_ssa_native(
                             break;
                         }
                         case 0x16: { /* TABLE.COPY tD, tS, Rd, Rs, Rn */
+                            RiscvSsaMove tm[3];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 13u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 14u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            tm[2] = (RiscvSsaMove){(RiscvSsaLoc){0u, 15u, 0u}, ssa_val_loc(sc, in->operand[2], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 3u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
                             ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
                             ssa_emit_li32(ctx, 12, (int32_t)body->code[an->offset + 3u]);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 13, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 14, p1, 0);
-                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
-                            emit_addi_phys(ctx, 15, p2, 0);
                             emit_call_helper(ctx, (uintptr_t)&jit_helper_table_copy);
                             break;
                         }
                         case 0x17: { /* TABLE.FILL t, Rd, Rval, Rn */
+                            RiscvSsaMove tm[3];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 13u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            tm[2] = (RiscvSsaMove){(RiscvSsaLoc){0u, 14u, 0u}, ssa_val_loc(sc, in->operand[2], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 3u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
                             ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 12, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 13, p1, 0);
-                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
-                            emit_addi_phys(ctx, 14, p2, 0);
                             emit_call_helper(ctx, (uintptr_t)&jit_helper_table_fill);
                             break;
                         }
                         case 0x18: { /* TABLE.GET Rd, t, Rs */
+                            RiscvSsaMove tm[1];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 1u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
                             ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 3u]);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 12, p0, 0);
                             emit_call_helper(ctx, (uintptr_t)&jit_helper_table_get);
                             if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                 const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
@@ -5294,12 +5297,12 @@ static bool jit_riscv_try_compile_ssa_native(
                             break;
                         }
                         case 0x19: { /* TABLE.SET t, Rd, Rval */
+                            RiscvSsaMove tm[2];
+                            tm[0] = (RiscvSsaMove){(RiscvSsaLoc){0u, 12u, 0u}, ssa_val_loc(sc, in->operand[0], false)};
+                            tm[1] = (RiscvSsaMove){(RiscvSsaLoc){0u, 13u, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                            ssa_emit_parallel_moves(ctx, tm, 2u);
                             emit_lw_phys(ctx, 10, call_inst_off, 2);
                             ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
-                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
-                            emit_addi_phys(ctx, 12, p0, 0);
-                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
-                            emit_addi_phys(ctx, 13, p1, 0);
                             emit_call_helper(ctx, (uintptr_t)&jit_helper_table_set);
                             break;
                         }
