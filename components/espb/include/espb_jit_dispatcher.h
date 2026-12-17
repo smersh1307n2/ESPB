@@ -63,6 +63,22 @@ EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionConte
  */
 EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value *args, uint8_t num_args, Value *results, uint16_t frame_size);
 
+/**
+ * @brief Быстрый путь для espb_call_function_sync.
+ *
+ * Выполняет уже скомпилированную JIT-функцию напрямую, без создания
+ * ExecutionContext. Если функция не скомпилирована JIT, возвращает false
+ * и вызывающий код должен отработать по общей схеме.
+ *
+ * @param instance Указатель на инстанс модуля ESPB.
+ * @param func_idx Индекс функции для выполнения.
+ * @param args Указатель на массив аргументов для функции.
+ * @param results Указатель на Value для сохранения результата.
+ * @param out_result Код результата выполнения JIT-вызова.
+ * @return true, если функция была выполнена через JIT.
+ */
+bool espb_try_call_jit_compiled(EspbInstance *instance, uint32_t func_idx, const Value *args, Value *results, EspbResult *out_result);
+
 
 #ifdef __cplusplus
 }

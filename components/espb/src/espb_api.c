@@ -35,6 +35,9 @@ struct espb_module_handle_t {
     EspbInstance *instance;
     EspbModule *module;
     uint32_t num_func_imports;
+    // Кэш последнего разрешения экспорта (сравнение указателей строк).
+    const char *cached_export_name;
+    uint32_t cached_export_func_idx;
 };
 
 
@@ -78,6 +81,8 @@ EspbResult espb_load_module(const uint8_t *espb_data, size_t espb_size, espb_han
     handle->module = module;
     handle->instance = instance;
     handle->num_func_imports = 0;
+    handle->cached_export_name = NULL;
+    handle->cached_export_func_idx = 0;
     for (uint32_t i = 0; i < module->num_imports; ++i) {
         if (module->imports[i].kind == ESPB_IMPORT_KIND_FUNC) {
             ++handle->num_func_imports;
@@ -110,19 +115,34 @@ void espb_unload_module(espb_handle_t handle) {
 EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_name, const Value *args, uint32_t num_args, Value *results) {
     if (!handle) return ESPB_ERR_INVALID_STATE;
 
-    // Поиск функции
-    uint32_t func_idx_to_call = 0;
-    bool found_func = false;
-    for (uint32_t i = 0; i < handle->module->num_exports; ++i) {
-        if (handle->module->exports[i].kind == ESPB_IMPORT_KIND_FUNC &&
-            strcmp(handle->module->exports[i].name, function_name) == 0) {
-            func_idx_to_call = handle->module->exports[i].index + handle->num_func_imports;
-            found_func = true;
-            break;
+    // Поиск функции. Повторные вызовы с той же строкой разрешаются по указателю.
+    uint32_t func_idx_to_call;
+    if (function_name != NULL && function_name == handle->cached_export_name) {
+        func_idx_to_call = handle->cached_export_func_idx;
+    } else {
+        bool found_func = false;
+        func_idx_to_call = 0;
+        for (uint32_t i = 0; i < handle->module->num_exports; ++i) {
+            if (handle->module->exports[i].kind == ESPB_IMPORT_KIND_FUNC &&
+                strcmp(handle->module->exports[i].name, function_name) == 0) {
+                func_idx_to_call = handle->module->exports[i].index + handle->num_func_imports;
+                found_func = true;
+                break;
+            }
         }
+
+        if (!found_func) return ESPB_ERR_INVALID_FUNC_INDEX;
+
+        handle->cached_export_name = function_name;
+        handle->cached_export_func_idx = func_idx_to_call;
     }
 
-    if (!found_func) return ESPB_ERR_INVALID_FUNC_INDEX;
+    // БЫСТРЫЙ ПУТЬ: уже скомпилированная JIT-функция выполняется без
+    // выделения ExecutionContext (calloc + стеки), который JIT-пути не нужен.
+    EspbResult jit_result;
+    if (espb_try_call_jit_compiled(handle->instance, func_idx_to_call, args, results, &jit_result)) {
+        return jit_result;
+    }
 
     ExecutionContext *exec_ctx = init_execution_context();
     if (!exec_ctx) {

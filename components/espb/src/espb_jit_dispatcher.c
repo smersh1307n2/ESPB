@@ -62,6 +62,72 @@ static inline uint16_t espb_jit_frame_regs(const EspbFunctionBody *body) {
     return regs;
 }
 
+#if CONFIG_ESPB_JIT_ENABLED
+/* Выполнение уже скомпилированной функции. Вызов-свободные SSA-тела обращаются
+   к v_regs[0..jit_max_reg_used]: только аргументы входа и запись результата в
+   v_regs[0], поэтому им достаточно минимального кадра без обнуления.
+   Остальные тела выполняются через execute_jit_code с полным обнулением. */
+static EspbResult execute_jit_compiled(EspbInstance *instance, EspbFunctionBody *body, const Value *args, uint8_t num_args, Value *results) {
+    void *jit_code = body->jit_code;
+    if (!jit_code || !instance || !instance->module) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (!esp_ptr_in_iram(jit_code) && !esp_ptr_in_rom(jit_code)) {
+        printf("[JIT ERROR] JIT code at %p is not in IRAM/ROM!\n", jit_code);
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+
+    if (body->jit_compact_call_frame && body->jit_call_zero_mask == 0u) {
+        uint16_t frame_regs = (uint16_t)body->jit_max_reg_used + 1u;
+        if (frame_regs < num_args) frame_regs = num_args;
+        if (frame_regs < 1u) frame_regs = 1u;
+        Value v_regs[frame_regs] __attribute__((aligned(8)));
+        uint8_t copied = (num_args < frame_regs) ? num_args : (uint8_t)frame_regs;
+        for (uint8_t i = 0; i < copied; ++i) {
+            v_regs[i] = args[i];
+        }
+        typedef void (*JitFunc)(EspbInstance *instance, Value *v_regs);
+        ((JitFunc)jit_code)(instance, v_regs);
+        if (results) {
+            *results = v_regs[0];
+        }
+        return ESPB_OK;
+    }
+
+    return execute_jit_code(instance, jit_code, args, num_args, results, espb_jit_frame_regs(body));
+}
+
+/* Быстрый путь espb_call_function_sync: выполняет уже скомпилированную HOT-функцию
+   без создания ExecutionContext. Возвращает false, если функция не скомпилирована JIT
+   (вызывающий код обязан отработать по общей схеме). */
+bool espb_try_call_jit_compiled(EspbInstance *instance, uint32_t func_idx, const Value *args, Value *results, EspbResult *out_result) {
+    if (!out_result || !instance || !instance->module || instance->jit_hot_function_count == 0) {
+        return false;
+    }
+    const uint32_t num_imported_funcs = instance->module->num_imported_funcs;
+    if (func_idx < num_imported_funcs ||
+        func_idx >= num_imported_funcs + instance->module->num_functions) {
+        return false;
+    }
+    EspbFunctionBody *body = &instance->module->function_bodies[func_idx - num_imported_funcs];
+    if (!body->is_jit_compiled || body->jit_code == NULL) {
+        return false;
+    }
+    uint8_t num_args = espb_get_declared_num_args_for_local(instance, func_idx - num_imported_funcs);
+    *out_result = execute_jit_compiled(instance, body, args, num_args, results);
+    return true;
+}
+#else
+bool espb_try_call_jit_compiled(EspbInstance *instance, uint32_t func_idx, const Value *args, Value *results, EspbResult *out_result) {
+    (void)instance;
+    (void)func_idx;
+    (void)args;
+    (void)results;
+    (void)out_result;
+    return false;
+}
+#endif
+
 EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
 #if CONFIG_ESPB_JIT_ENABLED
     if (!instance || !instance->module) {
@@ -92,7 +158,7 @@ EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_
     if (body->is_jit_compiled && body->jit_code != NULL) {
         // JIT-путь
         uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
-        return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
+        return execute_jit_compiled(instance, body, args, num_args, results);
     }
     
     // Функция НЕ скомпилирована
@@ -122,7 +188,7 @@ EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_
 
             // Выполняем через JIT
             uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
-            return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
+            return execute_jit_compiled(instance, body, args, num_args, results);
         }
     }
     // JIT недоступен (SSA отклонил или не HOT) - выполняем в интерпретаторе
@@ -151,7 +217,7 @@ EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionConte
     // Если уже скомпилировано — сразу выполняем.
     if (body->is_jit_compiled && body->jit_code != NULL) {
         uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
-        return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
+        return execute_jit_compiled(instance, body, args, num_args, results);
     }
 
     // Пытаемся скомпилировать (если SSA ранее не отклонил). Если не вышло — возвращаем ошибку (без interpreter fallback).
@@ -172,7 +238,7 @@ EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionConte
     body->is_jit_compiled = true;
 
     uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
-    return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
+    return execute_jit_compiled(instance, body, args, num_args, results);
 #else
     return ESPB_ERR_UNSUPPORTED; // JIT is disabled
 #endif
