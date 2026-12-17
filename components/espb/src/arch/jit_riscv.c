@@ -4932,6 +4932,18 @@ static bool jit_riscv_try_compile_ssa_native(
     printf("[RISCV-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u direct=%u bytes=%u\n",
            (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
            (unsigned)sc->has_call, (unsigned)sc->direct_call_sites, (unsigned)ctx->offset);
+    {
+        /* TEMP DEBUG: dump generated SSA machine code for offline diffing. */
+        printf("[SSA-CODE] func=%u bytes=%u\n", (unsigned)func_idx, (unsigned)ctx->offset);
+        for (uint32_t off = 0; off < ctx->offset; off += 16) {
+            printf("[SSA-BYTES] func=%u off=%04x", (unsigned)func_idx, off);
+            for (uint32_t k = off; k < ctx->offset && k < off + 16; ++k) {
+                printf(" %02x", exec_buffer[k]);
+            }
+            printf("\n");
+        }
+        fflush(stdout);
+    }
     heap_caps_free(sc);
     return true;
 }
