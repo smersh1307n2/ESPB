@@ -6620,6 +6620,8 @@ typedef struct {
     EspbJitIRPhiInput *phi_inputs;
     EspbJitIRValue *values;
     uint16_t *phi_regs;
+    /* END reaching definitions, precomputed before the boundary walk. */
+    uint16_t *end_reaching;
     uint8_t register_types[64], register_widths[64];
     uint32_t block_positions[64];
     /* Value-bound allocator arrays point into a post-build heap block. */
@@ -6801,7 +6803,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     uint16_t instruction_count,
     uint8_t register_count, const EspbJitIR *ir,
     XtensaSsaAnalysisScratch *scratch, XtensaNoSpillMap *map,
-    uint16_t *out_failure_detail)
+    uint16_t **out_values_mem, uint16_t *out_failure_detail)
 {
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
@@ -8066,6 +8068,40 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      */
     uint8_t lo_stage[64], hi_stage[64];
     uint16_t spill_stage[64];
+    /*
+     * END reaching definitions come from the builder's block-out state.
+     * Resolve them for every END instruction once here, then release the
+     * out_values block: the walk below grows barrier-mask chunks on demand
+     * and needs the sub-KiB holes a resident out_values plane keeps
+     * occupied on the largest functions.
+     */
+    if (*out_values_mem) {
+        for (uint16_t i = 0; i < instruction_count; ++i) {
+            const EspbJitIRDecodedInsn *ed = &legacy->insns[i].decoded;
+            if (ed->opcode != 0x0Fu) continue;
+            const uint8_t return_reg =
+                (ed->operand_count != 0u) ? ed->operand_reg[0] : 0u;
+            uint16_t return_block =
+                scratch->insn_to_block[i] != ESPB_JIT_IR_NO_BLOCK
+                    ? scratch->insn_to_block[i]
+                    : ((i != 0u) ? scratch->insn_to_block[i - 1u]
+                                : ESPB_JIT_IR_NO_BLOCK);
+            if (return_block == ESPB_JIT_IR_NO_BLOCK && ir->block_count == 1u)
+                return_block = 0u;
+            uint16_t reaching = ESPB_JIT_IR_NO_VALUE;
+            if (return_block != ESPB_JIT_IR_NO_BLOCK) {
+                const size_t return_state_index =
+                    (size_t)return_block * register_count + return_reg;
+                if (return_state_index <
+                    (size_t)ir->block_count * register_count)
+                    reaching = scratch->out_values[return_state_index];
+            }
+            scratch->end_reaching[i] = reaching;
+        }
+        heap_caps_free(*out_values_mem);
+        *out_values_mem = NULL;
+        scratch->out_values = NULL;
+    }
     for (uint16_t i = 0; i < instruction_count && valid; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         uint8_t *insn_map = map_rows ?
@@ -8154,13 +8190,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              */
             const size_t return_state_index =
                 (size_t)return_block * register_count + return_reg;
-            if (return_state_index <
-                    (size_t)ir->block_count * register_count) {
-                const uint16_t reaching =
-                    scratch->out_values[return_state_index];
-                if (reaching < ir->value_count)
-                    return_value = reaching;
-            }
+            (void)return_state_index;
+            const uint16_t precomputed_reaching = scratch->end_reaching ?
+                scratch->end_reaching[i] : ESPB_JIT_IR_NO_VALUE;
+            if (precomputed_reaching < ir->value_count)
+                return_value = precomputed_reaching;
             /*
              * Some legacy END encodings omit an explicit operand. Resolve
              * those from the return block's PHI first, then its dominator
@@ -8222,7 +8256,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                              (size_t)ir->block_count * register_count),
                          (unsigned)(return_state_index <
                              (size_t)ir->block_count * register_count
-                                 ? scratch->out_values[return_state_index]
+                                 ? precomputed_reaching
                                  : ESPB_JIT_IR_NO_VALUE),
                          (unsigned)ir->value_count);
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x6300u | i);
@@ -9532,8 +9566,15 @@ static bool xtensa_try_ssa_allocate_map(
      * smoke functions even though the total fit.
      */
     const size_t scratch_bytes =
-        sizeof(XtensaSsaAnalysisScratch) + out_value_count * sizeof(uint16_t) +
+        sizeof(XtensaSsaAnalysisScratch) +
         (size_t)instruction_count * 2u * sizeof(uint16_t);
+    /*
+     * out_values is a separate block: the boundary walk precomputes the END
+     * reaching definitions from it and frees the block before the walk's
+     * barrier-mask chunks grow, which need the sub-KiB holes a resident
+     * out_values plane keeps occupied on the largest functions.
+     */
+    const size_t out_values_bytes = out_value_count * sizeof(uint16_t);
     const size_t ir_bytes =
         ir_insn_capacity * (sizeof(EspbJitIRInsn) +
                             sizeof(EspbJitIRInsnSemantics));
@@ -9551,23 +9592,27 @@ static bool xtensa_try_ssa_allocate_map(
     uint8_t *alloc_state = NULL;
     uint8_t *ir_mem = scratch ?
         (uint8_t *)heap_caps_calloc(1u, ir_bytes, MALLOC_CAP_8BIT) : NULL;
-    if (!scratch || !build || !ir_mem) {
+    uint16_t *out_values_mem = scratch ?
+        (uint16_t *)heap_caps_calloc(
+            1u, out_values_bytes != 0u ? out_values_bytes : 1u,
+            MALLOC_CAP_8BIT) : NULL;
+    if (!scratch || !build || !ir_mem || !out_values_mem) {
         printf("[XTENSA-SSA-SCRATCH-REJECT] func=%u bytes=%u+%u+%u out_values=%u ir_insns=%u free=%u largest=%u\n",
                (unsigned)func_idx,
                (unsigned)scratch_bytes, (unsigned)sizeof(XtensaSsaBuildScratch),
                (unsigned)ir_bytes,
-               (unsigned)out_value_count, (unsigned)ir_insn_capacity,
+               (unsigned)out_values_bytes, (unsigned)ir_insn_capacity,
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        heap_caps_free(out_values_mem);
         heap_caps_free(ir_mem);
         heap_caps_free(build);
         heap_caps_free(scratch);
         return false;
     }
     uint8_t *scratch_tail = (uint8_t *)scratch + sizeof(*scratch);
-    scratch->out_values = (uint16_t *)scratch_tail;
-    scratch->insn_to_block = (uint16_t *)(scratch_tail +
-        out_value_count * sizeof(uint16_t));
+    scratch->out_values = out_values_mem;
+    scratch->insn_to_block = (uint16_t *)scratch_tail;
     scratch->ir_insns = (EspbJitIRInsn *)ir_mem;
     scratch->semantics = (EspbJitIRInsnSemantics *)(ir_mem +
         ir_insn_capacity * sizeof(EspbJitIRInsn));
@@ -9709,7 +9754,8 @@ static bool xtensa_try_ssa_allocate_map(
             (size_t)value_count * sizeof(EspbJitIRValue) +
             (size_t)ir.phi_count * sizeof(EspbJitIRPhi) +
             (size_t)ir.phi_count * sizeof(uint16_t) +
-            (size_t)ir.phi_input_count * sizeof(EspbJitIRPhiInput);
+            (size_t)ir.phi_input_count * sizeof(EspbJitIRPhiInput) +
+            (size_t)instruction_count * sizeof(uint16_t);
         post_mem = (uint8_t *)heap_caps_calloc(
             1u, post_bytes != 0u ? post_bytes : 1u, MALLOC_CAP_8BIT);
         if (!post_mem) {
@@ -9719,6 +9765,7 @@ static bool xtensa_try_ssa_allocate_map(
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
             heap_caps_free(build);
+            heap_caps_free(out_values_mem);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
             return false;
@@ -9731,6 +9778,10 @@ static bool xtensa_try_ssa_allocate_map(
         uint16_t *post_phi_regs = (uint16_t *)post_cursor;
         post_cursor += (size_t)ir.phi_count * sizeof(uint16_t);
         EspbJitIRPhiInput *post_phi_inputs = (EspbJitIRPhiInput *)post_cursor;
+        post_cursor += (size_t)ir.phi_input_count * sizeof(EspbJitIRPhiInput);
+        uint16_t *post_end_reaching = (uint16_t *)post_cursor;
+        memset(post_end_reaching, 0xFF,
+               (size_t)instruction_count * sizeof(uint16_t));
         memcpy(post_values, build->values,
                (size_t)value_count * sizeof(EspbJitIRValue));
         memcpy(post_phis, build->phis,
@@ -9743,6 +9794,7 @@ static bool xtensa_try_ssa_allocate_map(
         scratch->phis = post_phis;
         scratch->phi_regs = post_phi_regs;
         scratch->phi_inputs = post_phi_inputs;
+        scratch->end_reaching = post_end_reaching;
         ir.values = post_values;
         ir.phis = post_phis;
         ir.phi_inputs = post_phi_inputs;
@@ -9987,7 +10039,7 @@ static bool xtensa_try_ssa_allocate_map(
         if (per_value_barriers_supported &&
             xtensa_try_ssa_allocate_per_insn_map(
                 func_idx, legacy, instruction_count, register_count, &ir,
-                scratch, legacy_map, &per_value_failure)) {
+                scratch, legacy_map, &out_values_mem, &per_value_failure)) {
             JIT_LOGI(TAG, "[SSA-NATIVE] Xtensa SSA per-value map selected func=%u insns=%u blocks=%u values=%u phis=%u calls=%u barriers=%u spills=%u phys=%u",
                      (unsigned)func_idx, (unsigned)instruction_count,
                      (unsigned)block_count, (unsigned)value_count,
@@ -9996,6 +10048,7 @@ static bool xtensa_try_ssa_allocate_map(
                      (unsigned)legacy_map->ssa_spill_count,
                      (unsigned)legacy_map->phys_count);
             heap_caps_free(alloc_state);
+            heap_caps_free(out_values_mem);
             heap_caps_free(post_mem);
             heap_caps_free(ir_mem);
             heap_caps_free(scratch);
@@ -10068,6 +10121,7 @@ static bool xtensa_try_ssa_allocate_map(
         }
     }
     heap_caps_free(alloc_state);
+    heap_caps_free(out_values_mem);
     heap_caps_free(post_mem);
     heap_caps_free(ir_mem);
     heap_caps_free(scratch);
