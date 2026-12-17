@@ -1120,7 +1120,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         /* Temporary bounded trace for the two isolated arithmetic/control-flow probes. */
         const bool oc_vtrace_dump = (instructions_size == 639u || instructions_size == 73u);
         uint16_t bench_opcode_trace_budget =
-            oc_vtrace_dump ? ((instructions_size == 639u) ? 220u : 30u) :
+            oc_vtrace_dump ? ((instructions_size == 639u) ? 520u : 60u) :
             (instructions_size == 396u || instructions_size == 292u || instructions_size == 198u) ? 160u : 0u;
         
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG

@@ -4831,8 +4831,8 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
    against [OC-VTRACE]. token packs code_size and bytecode offset. */
 void jit_xtensa_vtrace(uint32_t token, const Value* v_regs, uint32_t nregs)
 {
-    static uint16_t budget_639 = 220;
-    static uint16_t budget_73 = 30;
+    static uint16_t budget_639 = 620;
+    static uint16_t budget_73 = 170;
     const uint16_t cs = (uint16_t)(token >> 16);
     uint16_t* budget = (cs == 639u) ? &budget_639 : (cs == 73u) ? &budget_73 : NULL;
     if (!budget || *budget == 0u || !v_regs) return;
