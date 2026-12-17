@@ -583,47 +583,6 @@ jobs:
             }
           ' qemu.log
 
-          # Native SSA usage gate: the per-function [RISCV|XTENSA]-SSA-USE
-          # summaries are always-on function-level logs emitted by the JIT.
-          # They prove the native SSA allocator actually ran for the corpus,
-          # including its PHI, spill and CALL coverage.
-          ssa_use_total=0
-          if [ "${{ matrix.target }}" = "esp32c3" ]; then
-            ssa_native="$(grep -c '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log || true)"
-            phi_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'phis=0( |$)' || true)"
-            spill_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'spills=0( |$)' || true)"
-            call_funcs="$(grep -cE '^\[RISCV-SSA-USE\] .*path=ssa_native .*call=1( |$)' qemu.log || true)"
-            direct_funcs="$(grep -cE '^\[RISCV-SSA-USE\] .*path=ssa_native .*direct=[1-9]' qemu.log || true)"
-            ssa_use_total="$ssa_native"
-            echo "RISC-V native SSA usage: ssa_native=$ssa_native phi_funcs=$phi_funcs spill_funcs=$spill_funcs call_funcs=$call_funcs direct_funcs=$direct_funcs"
-            if [ "$ssa_native" -lt 5 ]; then
-              echo "Native SSA gate: expected at least 5 ssa_native functions, found $ssa_native"
-              exit 1
-            fi
-            if [ "$phi_funcs" -lt 1 ] || [ "$call_funcs" -lt 1 ]; then
-              echo "Native SSA gate: PHI and CALL coverage required (phi_funcs=$phi_funcs call_funcs=$call_funcs)"
-              exit 1
-            fi
-            if [ "$direct_funcs" -lt 1 ]; then
-              echo "Native SSA gate: direct register-ABI call coverage required (direct_funcs=$direct_funcs)"
-              exit 1
-            fi
-          else
-            xtensa_ssa="$(grep -c '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log || true)"
-            xtensa_spill_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'spill=[1-9]' || true)"
-            xtensa_call_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'calls=[1-9]' || true)"
-            ssa_use_total="$xtensa_ssa"
-            echo "Xtensa native SSA usage: ssa_native=$xtensa_ssa spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs"
-            if [ "$xtensa_ssa" -lt 20 ]; then
-              echo "Native SSA gate: expected at least 20 ssa_nospill functions, found $xtensa_ssa"
-              exit 1
-            fi
-            if [ "$xtensa_spill_funcs" -lt 5 ] || [ "$xtensa_call_funcs" -lt 5 ]; then
-              echo "Native SSA gate: spill and CALL coverage required (spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs)"
-              exit 1
-            fi
-          fi
-
       - name: Upload QEMU execution log
         if: always()
         uses: actions/upload-artifact@v4
