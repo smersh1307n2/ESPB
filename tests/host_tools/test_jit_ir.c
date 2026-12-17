@@ -12,6 +12,39 @@ static bool has(const uint64_t *bits, uint16_t value)
     return (bits[value >> 6] & (UINT64_C(1) << (value & 63u))) != 0;
 }
 
+static EspbJitRegMask mask_zero_v(void)
+{
+    EspbJitRegMask m;
+    espb_jit_reg_mask_zero(&m);
+    return m;
+}
+
+static EspbJitRegMask mask_one(unsigned reg)
+{
+    EspbJitRegMask m = mask_zero_v();
+    espb_jit_reg_mask_set(&m, reg);
+    return m;
+}
+
+static EspbJitRegMask mask_two(unsigned a, unsigned b)
+{
+    EspbJitRegMask m = mask_one(a);
+    espb_jit_reg_mask_set(&m, b);
+    return m;
+}
+
+static EspbJitRegMask mask_three(unsigned a, unsigned b, unsigned c)
+{
+    EspbJitRegMask m = mask_two(a, b);
+    espb_jit_reg_mask_set(&m, c);
+    return m;
+}
+
+static bool mask_eq_v(EspbJitRegMask a, EspbJitRegMask b)
+{
+    return espb_jit_reg_mask_equal(&a, &b);
+}
+
 int main(void)
 {
     /* END's ABI high-word observation must not turn an I32 SSA value into I64. */
@@ -252,11 +285,10 @@ int main(void)
             {.result = 63u, .result2 = ESPB_JIT_IR_NO_VALUE},
             {.result = 63u, .result2 = ESPB_JIT_IR_NO_VALUE}
         };
-        uint64_t defs[4], phi_masks[4];
+        EspbJitRegMask defs[4], phi_masks[4];
         uint64_t frontier[4] = {0};
         uint8_t queued[4] = {0};
         uint16_t worklist[4];
-        const uint64_t high_reg = UINT64_C(1) << 63;
         blocks[0].succ0 = 1u; blocks[0].succ1 = 2u;
         blocks[1].first_insn = 0u; blocks[1].insn_count = 1u;
         blocks[1].succ0 = 3u;
@@ -267,21 +299,23 @@ int main(void)
         frontier[2] |= UINT64_C(1) << 3;
         assert(espb_jit_ir_collect_def_masks(
             blocks, 4u, insns, 2u, 64u, defs));
-        assert(defs[1] == high_reg && defs[2] == high_reg);
+        assert(espb_jit_reg_mask_test(&defs[1], 63u) &&
+               espb_jit_reg_mask_test(&defs[2], 63u));
         assert(espb_jit_ir_place_phis(
             4u, 64u, defs, frontier, phi_masks, worklist, queued));
-        assert((phi_masks[3] & high_reg) != 0u);
+        assert(espb_jit_reg_mask_test(&phi_masks[3], 63u));
     }
 
     /* Iterated dominance-frontier placement for diamond and loop variables. */
     {
-        const uint64_t defs[] = {0, 0x02u, 0x02u, 0};
-        uint64_t phi_masks[4]; uint16_t worklist[4];
+        const EspbJitRegMask defs[] = {mask_zero_v(), mask_one(1u),
+                                       mask_one(1u), mask_zero_v()};
+        EspbJitRegMask phi_masks[4]; uint16_t worklist[4];
         uint8_t queued[4];
         assert(espb_jit_ir_place_phis(4, 2, defs, frontier,
                                      phi_masks, worklist, queued));
-        assert((phi_masks[3] & 0x02u) != 0u);
-        assert((phi_masks[1] & 0x02u) == 0u);
+        assert(espb_jit_reg_mask_test(&phi_masks[3], 1u));
+        assert(!espb_jit_reg_mask_test(&phi_masks[1], 1u));
     }
 
     /* A definition from one arm must not be used in the other arm. */
@@ -367,12 +401,13 @@ int main(void)
         assert((loop_frontier[1] & (UINT64_C(1) << 1)) != 0);
 
         {
-            const uint64_t loop_defs[] = {0x01u, 0, 0x01u, 0};
-            uint64_t loop_phi_masks[4]; uint16_t loop_worklist[4];
+            const EspbJitRegMask loop_defs[] = {mask_one(0u), mask_zero_v(),
+                                                mask_one(0u), mask_zero_v()};
+            EspbJitRegMask loop_phi_masks[4]; uint16_t loop_worklist[4];
             uint8_t loop_queued[4];
             assert(espb_jit_ir_place_phis(4, 1, loop_defs, loop_frontier,
                 loop_phi_masks, loop_worklist, loop_queued));
-            assert((loop_phi_masks[1] & 0x01u) != 0u);
+            assert(espb_jit_reg_mask_test(&loop_phi_masks[1], 0u));
         }
 
 
@@ -615,8 +650,8 @@ int main(void)
         };
         EspbJitIRPhi rename_phis[1];
         EspbJitIRPhiInput rename_inputs[2];
-        uint64_t rename_defs[4];
-        uint64_t rename_phi_mask[4]; uint16_t rename_work[4];
+        EspbJitRegMask rename_defs[4];
+        EspbJitRegMask rename_phi_mask[4]; uint16_t rename_work[4];
         uint8_t rename_queued[4];
         uint16_t rename_phi_count, rename_input_count;
         EspbJitIRValue rename_values[4];
@@ -634,19 +669,22 @@ int main(void)
 
         assert(espb_jit_ir_collect_def_masks(
             rename_blocks, 4, rename_insns, 3, 2, rename_defs));
-        assert(rename_defs[0] == 0u && rename_defs[1] == 1u &&
-               rename_defs[2] == 1u && rename_defs[3] == 2u);
+        assert(!espb_jit_reg_mask_any(&rename_defs[0]) &&
+               mask_eq_v(rename_defs[1], mask_one(0u)) &&
+               mask_eq_v(rename_defs[2], mask_one(0u)) &&
+               mask_eq_v(rename_defs[3], mask_one(1u)));
         assert(espb_jit_ir_place_phis(4, 2, rename_defs, frontier,
                                      rename_phi_mask, rename_work,
                                      rename_queued));
-        assert(rename_phi_mask[3] == 1u);
+        assert(mask_eq_v(rename_phi_mask[3], mask_one(0u)));
         assert(espb_jit_ir_build_phi_layout(
             rename_blocks, 4, 2, rename_phi_mask, rename_phis, 1,
             rename_inputs, 2, &rename_phi_count, &rename_input_count));
         assert(rename_phi_count == 1 && rename_input_count == 2);
         assert(espb_jit_ir_rename_registers(
             rename_blocks, 4, rename_insns, 3, rename_phis, rename_phi_count,
-            rename_inputs, rename_input_count, rename_values, 4, 2, 0,
+            rename_inputs, rename_input_count, rename_values, 4, 2,
+            mask_zero_v(),
             rename_types, rename_widths, rename_idom, rename_phi_regs, rename_current,
             rename_out, rename_processed, &rename_value_count, &renamed, NULL));
         assert(rename_value_count == 4);
@@ -702,7 +740,7 @@ int main(void)
 
         assert(espb_jit_ir_rename_registers(
             loop_blocks, 4, loop_insns, 4, loop_phis, 1,
-            loop_inputs, 2, loop_values, 4, 1, 0,
+            loop_inputs, 2, loop_values, 4, 1, mask_zero_v(),
             loop_types, loop_widths, loop_idom, loop_phi_regs, loop_current,
             loop_out, loop_processed, &loop_value_count, &loop_ir, NULL));
         assert(loop_value_count == 3);
@@ -793,7 +831,7 @@ int main(void)
         uint16_t queue[6], insn_to_block[6], block_count = 0;
         uint64_t frontier[4];
         uint8_t reachable_blocks[1];
-        uint16_t idom[6], phi_work[6]; uint64_t def_mask[6], phi_mask[6];
+        uint16_t idom[6], phi_work[6]; EspbJitRegMask def_mask[6], phi_mask[6];
         uint8_t phi_queued[6];
         EspbJitIRPhi phis[6];
         EspbJitIRPhiInput phi_inputs[12];
@@ -819,7 +857,7 @@ int main(void)
         assert(espb_jit_ir_place_phis(
             block_count, 2, def_mask, frontier, phi_mask, phi_work,
             phi_queued));
-        assert(phi_mask[3] == 2u);
+        assert(mask_eq_v(phi_mask[3], mask_one(1u)));
         assert(espb_jit_ir_build_phi_layout(
             blocks, block_count, 2, phi_mask, phis, 6, phi_inputs, 12,
             &phi_count, &phi_input_count));
@@ -831,7 +869,7 @@ int main(void)
                 blocks[b].first_phi = first_phi;
                 blocks[b].phi_count = 0;
                 for (uint8_t reg = 0; reg < 2; ++reg)
-                    if (phi_mask[b] & (uint16_t)(1u << reg))
+                    if (espb_jit_reg_mask_test(&phi_mask[b], reg))
                         ++blocks[b].phi_count;
                 first_phi = (uint16_t)(first_phi + blocks[b].phi_count);
             }
@@ -839,7 +877,7 @@ int main(void)
         }
         assert(espb_jit_ir_rename_registers(
             blocks, block_count, ir_insns, 6, phis, phi_count,
-            phi_inputs, phi_input_count, values, 8, 2, 1u,
+            phi_inputs, phi_input_count, values, 8, 2, mask_one(0u),
             reg_types, reg_widths, idom, phi_regs, current, out_values, processed,
             &value_count, &ir, NULL));
         assert(value_count == 4);
@@ -878,7 +916,7 @@ int main(void)
         uint8_t reachable_insns[1], leaders[1], reachable_blocks[1];
         uint16_t queue[7], insn_to_block[7], block_count = 0;
         uint64_t dom_scratch[8], frontier[4];
-        uint16_t idom[7], phi_work[7]; uint64_t def_mask[7], phi_mask[7];
+        uint16_t idom[7], phi_work[7]; EspbJitRegMask def_mask[7], phi_mask[7];
         uint8_t phi_queued[7];
         EspbJitIRPhi phis[7];
         EspbJitIRPhiInput phi_inputs[14];
@@ -905,7 +943,7 @@ int main(void)
         assert(espb_jit_ir_place_phis(
             block_count, 1, def_mask, frontier, phi_mask, phi_work,
             phi_queued));
-        assert(phi_mask[1] == 1u);
+        assert(mask_eq_v(phi_mask[1], mask_one(0u)));
         assert(espb_jit_ir_build_phi_layout(
             blocks, block_count, 1, phi_mask, phis, 7, phi_inputs, 14,
             &phi_count, &phi_input_count));
@@ -914,14 +952,15 @@ int main(void)
             uint16_t first_phi = 0;
             for (uint16_t b = 0; b < block_count; ++b) {
                 blocks[b].first_phi = first_phi;
-                blocks[b].phi_count = (phi_mask[b] != 0u) ? 1u : 0u;
+                blocks[b].phi_count =
+                    espb_jit_reg_mask_any(&phi_mask[b]) ? 1u : 0u;
                 first_phi = (uint16_t)(first_phi + blocks[b].phi_count);
             }
             assert(first_phi == phi_count);
         }
         assert(espb_jit_ir_rename_registers(
             blocks, block_count, ir_insns, 7, phis, phi_count,
-            phi_inputs, phi_input_count, values, 4, 1, 0,
+            phi_inputs, phi_input_count, values, 4, 1, mask_zero_v(),
             reg_types, reg_widths, idom, phi_regs, current, out_values, processed,
             &value_count, &ir, NULL));
         assert(value_count == 3);
@@ -968,9 +1007,9 @@ int main(void)
         uint16_t queue[6], insn_to_block[6], idom[4];
         uint8_t cfg_visited[4], cfg_stack_edge[4];
         uint16_t cfg_stack[4], cfg_postorder[4], rpo_index[4];
-        uint64_t def_mask[4], phi_mask[4]; uint16_t phi_worklist[4];
+        EspbJitRegMask def_mask[4], phi_mask[4]; uint16_t phi_worklist[4];
         uint16_t phi_regs[4], current[2], out_values[8];
-        uint64_t use_masks[4], live_in_masks[4];
+        EspbJitRegMask use_masks[4], live_in_masks[4];
         EspbJitIRPhi phis[4];
         EspbJitIRPhiInput phi_inputs[8];
         EspbJitIRValue values[8];
@@ -1016,7 +1055,8 @@ int main(void)
         }
         const bool built_cfg = espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, reg_widths, &ws, &block_count, &value_count, &ir);
+            6, 2, mask_one(0u), reg_types, reg_widths, &ws, &block_count,
+            &value_count, &ir);
         if (!built_cfg)
             fprintf(stderr, "SSA builder failure: stage=%u detail=%u\\n",
                     (unsigned)ws.failure_stage, (unsigned)ws.failure_detail);
@@ -1080,7 +1120,7 @@ int main(void)
         block_count = value_count = 99;
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, reg_widths, &ws,
+            6, 2, mask_one(0u), reg_types, reg_widths, &ws,
             &block_count, &value_count, &ir));
         assert(block_count == 0 && value_count == 0);
         ws.reachable_insns_byte_capacity = 1;
@@ -1089,7 +1129,7 @@ int main(void)
         block_count = value_count = 99;
         assert(!espb_jit_ir_build_ssa_strided(
             records, sizeof(records[0]), offsetof(BackendInsn, decoded),
-            6, 2, 1u, reg_types, reg_widths, &ws,
+            6, 2, mask_one(0u), reg_types, reg_widths, &ws,
             &block_count, &value_count, &ir));
         assert(block_count == 0 && value_count == 0);
     }
@@ -1170,7 +1210,9 @@ int main(void)
         };
         uint8_t visited[4], stack_edge[4];
         uint16_t stack[4], postorder[4], rpo_index[4], idom[4], marks[4];
-        uint16_t frontier_blocks[4]; uint64_t phi_mask[4], defs[4] = {0, 0, 1, 0};
+        uint16_t frontier_blocks[4]; EspbJitRegMask phi_mask[4];
+        EspbJitRegMask defs[4] = {mask_zero_v(), mask_zero_v(), mask_one(0u),
+                                  mask_zero_v()};
         uint16_t worklist[4];
         uint8_t queued[4];
         uint32_t offsets[5], cursor[4], edge_count = 0;
@@ -1186,7 +1228,7 @@ int main(void)
         assert(espb_jit_ir_place_phis_sparse(
             4, 1, defs, offsets, frontier_blocks, edge_count,
             phi_mask, worklist, queued));
-        assert(phi_mask[1] == 1u);
+        assert(mask_eq_v(phi_mask[1], mask_one(0u)));
     }
 
     /* RISC-V SSA allocator: ABI reservation, call preservation and spilling. */
@@ -1470,10 +1512,10 @@ int main(void)
         };
         EspbJitIRBlock blocks[4];
         uint8_t reachable[1], leaders[1], phi_queued[4], processed[4];
-        uint16_t queue[4], insn_to_block[3], idom[4], phi_worklist[4]; uint64_t def_mask[4], phi_mask[4];
+        uint16_t queue[4], insn_to_block[3], idom[4], phi_worklist[4]; EspbJitRegMask def_mask[4], phi_mask[4];
         uint16_t build_rpo[4];
         uint16_t phi_regs[8], current[2], out_values[8], frontier_blocks[16], frontier_marks[4];
-        uint64_t use_masks[4], live_in_masks[4];
+        EspbJitRegMask use_masks[4], live_in_masks[4];
         uint32_t frontier_offsets[5], frontier_cursor[4];
         EspbJitIRInsn ir_insns[3];
         EspbJitIRInsnSemantics semantics[3];
@@ -1504,7 +1546,8 @@ int main(void)
         EspbJitIR ir;
         assert(espb_jit_ir_build_ssa_strided(
             leaf_recs, sizeof(leaf_recs[0]), offsetof(SsaLeafRec, decoded),
-            3u, 2u, 3u, reg_types, reg_widths, &ws, &bcount, &vcount, &ir));
+            3u, 2u, mask_two(0u, 1u), reg_types, reg_widths, &ws, &bcount,
+            &vcount, &ir));
         assert(bcount == 1u && vcount == 4u);
         uint8_t visited[4], stack_edge[4];
         uint16_t stack[4], postorder[4], rpo[4];
@@ -1543,10 +1586,10 @@ int main(void)
         };
         EspbJitIRBlock blocks[8];
         uint8_t reachable[1], leaders[1], phi_queued[8], processed[8];
-        uint16_t queue[8], insn_to_block[6], idom[8], phi_worklist[8]; uint64_t def_mask[8], phi_mask[8];
+        uint16_t queue[8], insn_to_block[6], idom[8], phi_worklist[8]; EspbJitRegMask def_mask[8], phi_mask[8];
         uint16_t build_rpo[8];
         uint16_t phi_regs[24], current[3], out_values[24], frontier_blocks[32], frontier_marks[8];
-        uint64_t use_masks[8], live_in_masks[8];
+        EspbJitRegMask use_masks[8], live_in_masks[8];
         uint32_t frontier_offsets[9], frontier_cursor[8];
         EspbJitIRInsn ir_insns[6];
         EspbJitIRInsnSemantics semantics[6];
@@ -1577,7 +1620,8 @@ int main(void)
         EspbJitIR ir;
         assert(espb_jit_ir_build_ssa_strided(
             recs, sizeof(recs[0]), offsetof(LoopRec, decoded),
-            6u, 3u, 0x07u, reg_types, reg_widths, &ws, &bcount, &vcount, &ir));
+            6u, 3u, mask_three(0u, 1u, 2u), reg_types, reg_widths, &ws,
+            &bcount, &vcount, &ir));
         assert(bcount == 4u && ir.phi_count >= 2u);
         uint8_t visited[8], stack_edge[8];
         uint16_t stack[8], postorder[8], rpo[8];

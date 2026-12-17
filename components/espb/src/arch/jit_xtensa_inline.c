@@ -3720,7 +3720,7 @@ typedef struct {
     uint8_t phys_hi[64];
     uint8_t livein_lo;
     uint8_t livein_hi;
-    uint64_t high_clear_mask;
+    EspbJitRegMask high_clear_mask;
     uint16_t used_phys_mask;
     uint8_t phys_count;
     uint8_t max_pressure;
@@ -3782,8 +3782,8 @@ typedef struct {
     uint16_t ssa_insn_result_offset;
     uint8_t ssa_hi_cols;
     uint8_t ssa_spill_cols;
-    uint8_t ssa_hi_col[64];
-    uint8_t ssa_spill_col[64];
+    uint8_t ssa_hi_col[ESPB_JIT_REG_MASK_REGS];
+    uint8_t ssa_spill_col[ESPB_JIT_REG_MASK_REGS];
     /*
      * Chunked fallback storage: when the contiguous map blocks do not fit
      * the fragmented heap, the per-instruction rows live in chunked blocks
@@ -3830,9 +3830,9 @@ typedef struct {
     uint16_t (*ssa_insn_result_spills)[2];
     void *ssa_meta_tail;
     uint16_t ssa_meta_count;
-    uint16_t ssa_entry_spill_slots[64];
-    uint64_t ssa_entry_arg_mask;
-    uint64_t ssa_entry_i64_mask;
+    uint16_t ssa_entry_spill_slots[ESPB_JIT_REG_MASK_REGS];
+    EspbJitRegMask ssa_entry_arg_mask;
+    EspbJitRegMask ssa_entry_i64_mask;
     uint16_t ssa_spill_count;
     uint16_t ssa_frame_size;
     uint16_t ssa_signed_cvt_scratch_offset;
@@ -3866,7 +3866,9 @@ typedef struct {
 #define XTENSA_SSA_BARRIER_MASK_I64 2u
 #define XTENSA_SSA_BARRIER_MASK_SAVE_I64 3u
 #define XTENSA_SSA_BARRIER_MASK_RELOAD_I64 4u
-#define XTENSA_SSA_BARRIER_MASK_STRIDE 5u
+/* Five EspbJitRegMask bitsets (2 x u64 each) per barrier ordinal. */
+#define XTENSA_SSA_BARRIER_MASK_KINDS 5u
+#define XTENSA_SSA_BARRIER_MASK_STRIDE (XTENSA_SSA_BARRIER_MASK_KINDS * 2u)
 
 /*
  * Row directories store 16-bit references instead of 8-byte pointers:
@@ -4133,7 +4135,7 @@ static bool xtensa_ssa_alloc_rows_chunked(
     return false;
 }
 
-static inline uint64_t *xtensa_ssa_barrier_mask_ptr(
+static inline const EspbJitRegMask *xtensa_ssa_barrier_mask_ptr(
     const XtensaNoSpillMap *map, uint16_t ordinal)
 {
     if (!map || ordinal == XTENSA_SSA_BARRIER_NONE ||
@@ -4143,20 +4145,54 @@ static inline uint64_t *xtensa_ssa_barrier_mask_ptr(
     const uint16_t slot =
         (uint16_t)(ordinal % XTENSA_SSA_BARRIER_CHUNK_ENTRIES);
     if (chunk >= XTENSA_SSA_BARRIER_MAX_CHUNKS) return NULL;
-    uint64_t *base = map->ssa_barrier_chunks[chunk];
+    const uint64_t *base = map->ssa_barrier_chunks[chunk];
     if (!base) return NULL;
-    return base + (size_t)slot * XTENSA_SSA_BARRIER_MASK_STRIDE;
+    return (const EspbJitRegMask *)(base +
+        (size_t)slot * XTENSA_SSA_BARRIER_MASK_STRIDE);
 }
 
-static inline uint64_t xtensa_ssa_barrier_mask_get(
+static inline EspbJitRegMask *xtensa_ssa_barrier_mask_ptr_mut(
+    XtensaNoSpillMap *map, uint16_t ordinal)
+{
+    return (EspbJitRegMask *)xtensa_ssa_barrier_mask_ptr(map, ordinal);
+}
+
+/* Copy of a stored barrier mask kind, for full-width mask consumers. */
+static inline EspbJitRegMask xtensa_ssa_barrier_mask_get(
     const XtensaNoSpillMap *map, uint16_t index, uint8_t which)
 {
-    if (!map || which >= XTENSA_SSA_BARRIER_MASK_STRIDE ||
+    EspbJitRegMask m;
+    espb_jit_reg_mask_zero(&m);
+    if (!map || which >= XTENSA_SSA_BARRIER_MASK_KINDS ||
+        index >= map->ssa_insn_count) return m;
+    const uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
+    const EspbJitRegMask *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    if (!masks) return m;
+    return masks[which];
+}
+
+/* Test one vreg bit inside a stored barrier mask kind. */
+static inline bool xtensa_ssa_barrier_mask_test(
+    const XtensaNoSpillMap *map, uint16_t index, uint8_t which, unsigned reg)
+{
+    if (!map || which >= XTENSA_SSA_BARRIER_MASK_KINDS ||
+        index >= map->ssa_insn_count) return false;
+    const uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
+    const EspbJitRegMask *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    if (!masks) return false;
+    return espb_jit_reg_mask_test(&masks[which], reg);
+}
+
+/* Low word of a stored barrier mask kind, for %llx diagnostics only. */
+static inline uint64_t xtensa_ssa_barrier_mask_low(
+    const XtensaNoSpillMap *map, uint16_t index, uint8_t which)
+{
+    if (!map || which >= XTENSA_SSA_BARRIER_MASK_KINDS ||
         index >= map->ssa_insn_count) return 0u;
     const uint16_t ordinal = map->ssa_insn_barrier_ordinal[index];
-    const uint64_t *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    const EspbJitRegMask *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
     if (!masks) return 0u;
-    return masks[which];
+    return masks[which].w[0];
 }
 
 /*
@@ -4169,7 +4205,7 @@ static inline uint64_t xtensa_ssa_barrier_mask_get(
  * sub-160-byte holes left after the row and metadata allocations.
  */
 static bool xtensa_ssa_barrier_mask_ensure(
-    XtensaNoSpillMap *map, uint16_t index, uint64_t **out)
+    XtensaNoSpillMap *map, uint16_t index, EspbJitRegMask **out)
 {
     if (!map || !out ||
         (size_t)index >= (size_t)map->ssa_meta_count)
@@ -4203,7 +4239,7 @@ static bool xtensa_ssa_barrier_mask_ensure(
         memset(xtensa_ssa_barrier_mask_ptr(map, ordinal), 0,
                XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t));
     }
-    uint64_t *masks = xtensa_ssa_barrier_mask_ptr(map, ordinal);
+    EspbJitRegMask *masks = xtensa_ssa_barrier_mask_ptr_mut(map, ordinal);
     if (!masks) return false;
     *out = masks;
     return true;
@@ -4325,15 +4361,19 @@ static inline uint8_t xtensa_ssa_result_phys(
  * Union of every instruction's RELOAD and RELOAD_I64 barrier masks: the
  * set of vregs some barrier reload half actually restores from Value[].
  */
-static uint64_t xtensa_ssa_barrier_reload_union(const XtensaNoSpillMap *map)
+static EspbJitRegMask xtensa_ssa_barrier_reload_union(const XtensaNoSpillMap *map)
 {
-    uint64_t mask = 0u;
-    if (!map || !xtensa_ssa_have_insn_maps(map)) return ~UINT64_C(0);
+    EspbJitRegMask mask;
+    espb_jit_reg_mask_zero(&mask);
+    if (!map || !xtensa_ssa_have_insn_maps(map)) {
+        espb_jit_reg_mask_all(&mask);
+        return mask;
+    }
     for (uint16_t ii = 0; ii < map->ssa_insn_count; ++ii) {
-        mask |= xtensa_ssa_barrier_mask_get(
-            map, ii, XTENSA_SSA_BARRIER_MASK_RELOAD);
-        mask |= xtensa_ssa_barrier_mask_get(
-            map, ii, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
+        const EspbJitRegMask *rm = xtensa_ssa_barrier_mask_ptr(map, ii);
+        if (!rm) continue;
+        espb_jit_reg_mask_or(&mask, &rm[XTENSA_SSA_BARRIER_MASK_RELOAD]);
+        espb_jit_reg_mask_or(&mask, &rm[XTENSA_SSA_BARRIER_MASK_RELOAD_I64]);
     }
     return mask;
 }
@@ -5443,7 +5483,7 @@ static void xtensa_ssa_spill_stage_in(
     const uint8_t *operand_map = insn_map + map->ssa_insn_operand_offset;
     for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
         const uint8_t r = map->ssa_insn_operand_regs[index][oi];
-        if (r >= 64u) continue;
+        if (r >= ESPB_JIT_REG_MASK_REGS) continue;
         const uint16_t slot = map->ssa_insn_operand_spills[index][oi];
         const uint8_t phys_lo = operand_map[(size_t)oi * 2u];
         const uint8_t phys_hi = operand_map[(size_t)oi * 2u + 1u];
@@ -5528,7 +5568,7 @@ static void xtensa_ssa_result_stage_out(
 
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t reg = map->ssa_insn_result_regs[index][ri];
-        if (reg >= 64u) continue;
+        if (reg >= ESPB_JIT_REG_MASK_REGS) continue;
         xtensa_ssa_publish_value_result(
             ctx, reg, map->ssa_insn_result_widths[index][ri],
             map->ssa_insn_result_spills[index][ri],
@@ -5555,7 +5595,7 @@ static void xtensa_ssa_operand_stage_in(
 
     const uint8_t reg = map->ssa_insn_operand_regs[index][operand_index];
     const uint8_t width = map->ssa_insn_operand_widths[index][operand_index];
-    if (reg >= 64u || (width != 32u && width != 64u)) {
+    if (reg >= ESPB_JIT_REG_MASK_REGS || (width != 32u && width != 64u)) {
         ctx->error = true;
         return;
     }
@@ -5596,7 +5636,7 @@ static uint8_t xtensa_ssa_barrier_stage_call_args(
     for (uint8_t oi = 0; oi < map->ssa_insn_operand_count[index]; ++oi) {
         const uint8_t reg = map->ssa_insn_operand_regs[index][oi];
         const uint8_t width = map->ssa_insn_operand_widths[index][oi];
-        if (reg >= 64u || (width != 32u && width != 64u)) continue;
+        if (reg >= ESPB_JIT_REG_MASK_REGS || (width != 32u && width != 64u)) continue;
         if (map->ssa_insn_operand_spills[index][oi] ==
             ESPB_XTENSA_SSA_NO_SPILL) {
             const uint8_t phys = xtensa_ssa_insn_row(map, index)[
@@ -5952,7 +5992,7 @@ static void xtensa_ssa_spill_stage_out(
     }
     for (uint8_t ri = 0; ri < map->ssa_insn_result_count[index]; ++ri) {
         const uint8_t r = map->ssa_insn_result_regs[index][ri];
-        if (r >= 64u) continue;
+        if (r >= ESPB_JIT_REG_MASK_REGS) continue;
         const uint16_t slot = map->ssa_insn_result_spills[index][ri];
         if (map->ssa_insn_count > 15u && map->ssa_insn_count < 40u &&
             map->ssa_register_count <= 12u) {
@@ -5976,9 +6016,9 @@ static void xtensa_ssa_barrier_save_to_vregs(
 {
     if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
         index >= map->ssa_insn_count) return;
-    const uint64_t mask =
+    const EspbJitRegMask mask =
         xtensa_ssa_barrier_mask_get(map, index, XTENSA_SSA_BARRIER_MASK_SAVE);
-    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+    const EspbJitRegMask i64_mask = xtensa_ssa_barrier_mask_get(
         map, index, XTENSA_SSA_BARRIER_MASK_SAVE_I64);
     const uint8_t *slots =
         xtensa_ssa_insn_spill_row(map, index);
@@ -5987,8 +6027,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
     const uint8_t *phys = insn_map;
     const uint8_t *operand_map = insn_map + map->ssa_insn_operand_offset;
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
-        const uint64_t bit = UINT64_C(1) << r;
-        if (!(mask & bit)) continue;
+        if (!espb_jit_reg_mask_test(&mask, r)) continue;
         const uint16_t slot = xtensa_ssa_spill_get(map, slots, r);
         uint8_t phys_lo = phys[r];
         uint8_t phys_hi = xtensa_ssa_row_hi(map, phys, r);
@@ -6027,7 +6066,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
         if (exact_operand) {
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            if ((i64_mask & bit) &&
+            if (espb_jit_reg_mask_test(&i64_mask, r) &&
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
@@ -6113,7 +6152,7 @@ static void xtensa_ssa_barrier_save_to_vregs(
             }
             if (phys_lo != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            if ((i64_mask & bit) &&
+            if (espb_jit_reg_mask_test(&i64_mask, r) &&
                 phys_hi != ESPB_XTENSA_SSA_NO_PHYS)
                 emit_s32i(ctx, phys_hi, 6u,
                           (uint16_t)(r * 8u + 4u));
@@ -6139,9 +6178,9 @@ static void xtensa_ssa_barrier_reload_from_vregs(
      * between adjacent instructions, so using barrier_index for both sides
      * silently restores values into stale registers.
      */
-    const uint64_t mask = xtensa_ssa_barrier_mask_get(
+    const EspbJitRegMask mask = xtensa_ssa_barrier_mask_get(
         map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD);
-    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+    const EspbJitRegMask i64_mask = xtensa_ssa_barrier_mask_get(
         map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
     const uint8_t *slots =
         xtensa_ssa_insn_spill_row(map, reload_index);
@@ -6150,8 +6189,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
     const uint8_t *phys =
         xtensa_ssa_insn_row(map, reload_index);
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
-        const uint64_t bit = UINT64_C(1) << r;
-        if (!(mask & bit)) continue;
+        if (!espb_jit_reg_mask_test(&mask, r)) continue;
         /*
          * The exact next instruction operand is the authoritative SSA use.
          * Its spill slot can differ from the compatibility per-vreg slot
@@ -6334,7 +6372,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                          (unsigned)barrier_index, (unsigned)reload_index,
                          (unsigned)r, (unsigned)home_lo, (unsigned)home_hi);
                 emit_l32i(ctx, home_lo, 6u, (uint16_t)(r * 8u));
-                if ((i64_mask & bit) &&
+                if (espb_jit_reg_mask_test(&i64_mask, r) &&
                     home_hi != ESPB_XTENSA_SSA_NO_PHYS)
                     emit_l32i(ctx, home_hi, 6u,
                               (uint16_t)(r * 8u + 4u));
@@ -6353,7 +6391,7 @@ static void xtensa_ssa_barrier_reload_from_vregs(
                      (unsigned)exact_result,
                      (unsigned)phys_lo, (unsigned)phys_hi, (unsigned)slot);
             emit_l32i(ctx, phys_lo, 6u, (uint16_t)(r * 8u));
-            if (i64_mask & bit) {
+            if (espb_jit_reg_mask_test(&i64_mask, r)) {
                 /*
                  * The width-based walk mask can flag a 64-bit live-through
                  * value whose high half the post-call allocation dropped as
@@ -6392,9 +6430,9 @@ static void xtensa_ssa_barrier_move_direct(
     if (!ctx || !map || !xtensa_ssa_have_insn_maps(map) ||
         barrier_index >= map->ssa_insn_count ||
         reload_index >= map->ssa_insn_count) return;
-    const uint64_t mask = xtensa_ssa_barrier_mask_get(
+    const EspbJitRegMask mask = xtensa_ssa_barrier_mask_get(
         map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD);
-    const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+    const EspbJitRegMask i64_mask = xtensa_ssa_barrier_mask_get(
         map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
     const uint8_t *pre_map =
         xtensa_ssa_insn_row(map, barrier_index);
@@ -6405,8 +6443,7 @@ static void xtensa_ssa_barrier_move_direct(
     const uint8_t *post_slots =
         xtensa_ssa_insn_spill_row(map, reload_index);
     for (uint8_t r = 0; r < map->ssa_register_count; ++r) {
-        const uint64_t bit = UINT64_C(1) << r;
-        if (!(mask & bit)) continue;
+        if (!espb_jit_reg_mask_test(&mask, r)) continue;
         bool exact_result = false;
         for (uint8_t ri = 0;
              ri < map->ssa_insn_result_count[barrier_index]; ++ri) {
@@ -6415,7 +6452,7 @@ static void xtensa_ssa_barrier_move_direct(
             break;
         }
         if (exact_result) continue;
-        const bool wide = (i64_mask & bit) != 0u;
+        const bool wide = espb_jit_reg_mask_test(&i64_mask, r) != 0u;
         const uint8_t pre_lo = pre_map[r];
         const uint8_t pre_hi = xtensa_ssa_row_hi(map, pre_map, r);
         if (pre_lo == ESPB_XTENSA_SSA_NO_PHYS) continue;
@@ -6578,11 +6615,11 @@ static void xtensa_ssa_publish_call_result_spill(
 typedef struct {
     uint8_t reachable_insns[64], leaders[64], phi_queued[64], processed[64];
     uint16_t queue[512];
-    uint64_t def_mask[64], phi_mask[64];
-    uint16_t phi_worklist[64], current[64];
+    EspbJitRegMask def_mask[64], phi_mask[64];
+    uint16_t phi_worklist[64], current[128];
     uint32_t frontier_offsets[65], frontier_cursor[64];
     uint16_t frontier_blocks[512], frontier_marks[64];
-    uint64_t use_masks[64], live_in_masks[64];
+    EspbJitRegMask use_masks[64], live_in_masks[64];
     /*
      * SSA records are build outputs whose post-build footprint is the used
      * prefix only, so the fixed-capacity arrays live here and the caller
@@ -6622,7 +6659,7 @@ typedef struct {
     uint16_t *phi_regs;
     /* END reaching definitions, precomputed before the boundary walk. */
     uint16_t *end_reaching;
-    uint8_t register_types[64], register_widths[64];
+    uint8_t register_types[128], register_widths[128];
     uint32_t block_positions[64];
     /* Value-bound allocator arrays point into a post-build heap block. */
     EspbJitIRLiveInterval *intervals;
@@ -6807,7 +6844,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
 {
     if (out_failure_detail) *out_failure_detail = 0u;
     if (!legacy || !ir || !scratch || !map || instruction_count == 0u ||
-        instruction_count > 512u || register_count == 0u || register_count > 64u ||
+        instruction_count > 512u || register_count == 0u || register_count > ESPB_JIT_REG_MASK_REGS ||
         ir->block_count == 0u || ir->block_count > 64u) {
         if (out_failure_detail) *out_failure_detail = 0x1000u;
         return false;
@@ -7005,17 +7042,23 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * I64. Value widths are already represented on their exact SSA identities
      * by the IR builder; the legacy mask is only for entry/high-clear needs.
      */
-    uint64_t force_pair_mask =
-        (uint64_t)map->livein_hi | (uint64_t)map->high_clear_mask;
+    EspbJitRegMask force_pair_mask;
+    espb_jit_reg_mask_zero(&force_pair_mask);
+    for (uint8_t r = 0; r < 16u; ++r) {
+        const uint8_t hi_bit =
+            (uint8_t)(((uint64_t)map->livein_hi >> r) & 1u);
+        if (hi_bit) espb_jit_reg_mask_set(&force_pair_mask, r);
+    }
+    espb_jit_reg_mask_or(&force_pair_mask, &map->high_clear_mask);
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const EspbJitIRDecodedInsn *d = &legacy->insns[i].decoded;
         const EspbJitIRInsn *in = &ir->insns[i];
-        if (d->opcode == 0x0Fu) force_pair_mask |= UINT64_C(1);
+        if (d->opcode == 0x0Fu) espb_jit_reg_mask_set(&force_pair_mask, 0u);
         for (uint8_t op = 0; op < d->operand_count; ++op) {
             if (d->operand_reg[op] == 0u && d->operand_width[op] == 64u &&
                 (d->opcode == 0x0Fu || d->opcode == 0x02u ||
                  d->opcode == 0x03u))
-                force_pair_mask |= UINT64_C(1);
+                espb_jit_reg_mask_set(&force_pair_mask, 0u);
             /* The decoded width is authoritative for this exact SSA use.
              * Keep it attached to the reaching value, never widen every
              * definition sharing the same bytecode vreg: mixed I32/I64
@@ -7055,7 +7098,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x3000u | v);
             return false;
         }
-        if (reg < 64u && (force_pair_mask & (UINT64_C(1) << reg)))
+        if (espb_jit_reg_mask_test(&force_pair_mask, reg))
             scratch->intervals[v].width = 64u;
     }
 
@@ -7169,8 +7212,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     scratch->intervals[input].width = 64u;
                     const uint8_t result_reg = scratch->value_reg[phi->result];
                     const uint8_t input_reg = scratch->value_reg[input];
-                    map->high_clear_mask |=
-                        (UINT64_C(1) << result_reg) | (UINT64_C(1) << input_reg);
+                    espb_jit_reg_mask_set(&map->high_clear_mask, result_reg);
+                    espb_jit_reg_mask_set(&map->high_clear_mask, input_reg);
                 }
                 const uint16_t input_root = scratch->value_family[input];
                 if (input_root != result_root) {
@@ -7236,11 +7279,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     scratch->intervals[v].width == 64u)
                     continue;
                 const uint8_t reg = scratch->value_reg[v];
-                if (reg >= 64u) {
+                if (reg >= ESPB_JIT_REG_MASK_REGS) {
                     family_widths_valid = false;
                     break;
                 }
-                map->high_clear_mask |= UINT64_C(1) << reg;
+                espb_jit_reg_mask_set(&map->high_clear_mask, reg);
                 scratch->intervals[v].width = 64u;
             }
         }
@@ -7765,7 +7808,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     memset(map->ssa_spill_col, 0xFFu, sizeof(map->ssa_spill_col));
     for (uint16_t v = 0; v < ir->value_count; ++v) {
         const uint8_t r = scratch->value_reg[v];
-        if (r >= 64u) continue;
+        if (r >= ESPB_JIT_REG_MASK_REGS) continue;
         if (scratch->intervals[v].width == 64u &&
             map->ssa_hi_col[r] == 0xFFu)
             map->ssa_hi_col[r] = hi_cols++;
@@ -7890,15 +7933,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         memset(insn_spills, 0xFFu, (size_t)instruction_count * spill_stride);
     }
 
-    uint8_t entry_lo[64], entry_hi[64];
+    uint8_t entry_lo[ESPB_JIT_REG_MASK_REGS], entry_hi[ESPB_JIT_REG_MASK_REGS];
     memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
     memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
-    for (uint8_t r = 0; r < 64u; ++r)
+    for (uint8_t r = 0; r < ESPB_JIT_REG_MASK_REGS; ++r)
         map->ssa_entry_spill_slots[r] = ESPB_XTENSA_SSA_NO_SPILL;
     bool valid = true;
     bool livein_phys[16] = {false};
-    map->ssa_entry_arg_mask = 0u;
-    map->ssa_entry_i64_mask = 0u;
+    espb_jit_reg_mask_zero(&map->ssa_entry_arg_mask);
+    espb_jit_reg_mask_zero(&map->ssa_entry_i64_mask);
     for (uint16_t v = 0; v < ir->value_count && valid; ++v) {
         if (!(ir->values[v].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) continue;
         /*
@@ -7909,7 +7952,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (scratch->intervals[v].first == scratch->intervals[v].last)
             continue;
         const uint8_t r = scratch->value_reg[v];
-        if (r >= register_count || r >= 64u) {
+        if (r >= register_count || r >= ESPB_JIT_REG_MASK_REGS) {
             if (out_failure_detail) *out_failure_detail = (uint16_t)(0x5000u | (r & 0x3Fu));
             valid = false;
             break;
@@ -7917,10 +7960,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         if (scratch->physical_map[v] == ESPB_XTENSA_SSA_NO_PHYS &&
             scratch->spill_slots[v] == ESPB_XTENSA_SSA_NO_SPILL)
             continue; /* Dead entry value: no materialization is required. */
-        const uint64_t bit = UINT64_C(1) << r;
-        map->ssa_entry_arg_mask |= bit;
+        espb_jit_reg_mask_set(&map->ssa_entry_arg_mask, r);
         if (scratch->intervals[v].width == 64u)
-            map->ssa_entry_i64_mask |= bit;
+            espb_jit_reg_mask_set(&map->ssa_entry_i64_mask, r);
         uint8_t phys = scratch->physical_map[v];
         uint8_t high = scratch->physical_hi[v];
         const uint16_t spill = scratch->spill_slots[v];
@@ -8066,8 +8108,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      * ever-spilled vregs, so stored rows stay minimal while all of the
      * row-write logic below keeps indexing vregs directly.
      */
-    uint8_t lo_stage[64], hi_stage[64];
-    uint16_t spill_stage[64];
+    uint8_t lo_stage[ESPB_JIT_REG_MASK_REGS], hi_stage[ESPB_JIT_REG_MASK_REGS];
+    uint16_t spill_stage[ESPB_JIT_REG_MASK_REGS];
     /*
      * END reaching definitions come from the builder's block-out state.
      * Resolve them for every END instruction once here, then release the
@@ -8120,7 +8162,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         const bool spill_row_present = spill_row != NULL;
         memset(lo_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(lo_stage));
         memset(hi_stage, ESPB_XTENSA_SSA_NO_PHYS, sizeof(hi_stage));
-        for (size_t sr = 0; sr < 64u; ++sr)
+        for (size_t sr = 0; sr < ESPB_JIT_REG_MASK_REGS; ++sr)
             spill_stage[sr] = ESPB_XTENSA_SSA_NO_SPILL;
         uint8_t *lo_map = lo_stage;
         uint8_t *hi_map = hi_stage;
@@ -8582,10 +8624,19 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             boundary_reload_hi |= map->barrier_reload_hi[bi];
         }
 
-        uint64_t boundary_save_mask =
-            (uint64_t)boundary_save_lo | (uint64_t)boundary_save_hi;
-        uint64_t boundary_reload_mask =
-            (uint64_t)boundary_reload_lo | (uint64_t)boundary_reload_hi;
+        EspbJitRegMask boundary_save_mask, boundary_reload_mask;
+        espb_jit_reg_mask_zero(&boundary_save_mask);
+        espb_jit_reg_mask_zero(&boundary_reload_mask);
+        for (uint8_t r = 0; r < 8u; ++r) {
+            if ((boundary_save_lo >> r) & 1u)
+                espb_jit_reg_mask_set(&boundary_save_mask, r);
+            if ((boundary_save_hi >> r) & 1u)
+                espb_jit_reg_mask_set(&boundary_save_mask, r);
+            if ((boundary_reload_lo >> r) & 1u)
+                espb_jit_reg_mask_set(&boundary_reload_mask, r);
+            if ((boundary_reload_hi >> r) & 1u)
+                espb_jit_reg_mask_set(&boundary_reload_mask, r);
+        }
         /*
          * Legacy high-word liveness is not a reliable type signal: a 32-bit
          * Value can still carry metadata in the upper slot at a helper
@@ -8593,9 +8644,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * below (live-through values, call arguments, and explicit operands
          * / results), not from the legacy read_hi/write_hi masks.
          */
-        uint64_t boundary_i64_mask = 0u;
-        uint64_t boundary_save_i64_mask = 0u;
-        uint64_t boundary_reload_i64_mask = 0u;
+        EspbJitRegMask boundary_i64_mask, boundary_save_i64_mask;
+        EspbJitRegMask boundary_reload_i64_mask;
+        espb_jit_reg_mask_zero(&boundary_i64_mask);
+        espb_jit_reg_mask_zero(&boundary_save_i64_mask);
+        espb_jit_reg_mask_zero(&boundary_reload_i64_mask);
         /*
          * Live-through generations at this boundary, tracked separately so
          * the exact-operand mask strip below can restore them: a callx8
@@ -8604,13 +8657,20 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * there must keep its save/reload bits even when its bytecode
          * register is also the instruction's exact operand.
          */
-        uint64_t boundary_live_through_mask = 0u;
-        uint64_t boundary_live_through_i64_mask = 0u;
+        EspbJitRegMask boundary_live_through_mask, boundary_live_through_i64_mask;
+        espb_jit_reg_mask_zero(&boundary_live_through_mask);
+        espb_jit_reg_mask_zero(&boundary_live_through_i64_mask);
         if (has_call_boundary || has_helper_boundary) {
-            boundary_save_mask |= (uint64_t)legacy_insn->read_lo |
-                                  (uint64_t)legacy_insn->read_hi;
-            boundary_reload_mask |= (uint64_t)legacy_insn->write_lo |
-                                    (uint64_t)legacy_insn->write_hi;
+            for (uint8_t r = 0; r < 8u; ++r) {
+                if ((legacy_insn->read_lo >> r) & 1u)
+                    espb_jit_reg_mask_set(&boundary_save_mask, r);
+                if ((legacy_insn->read_hi >> r) & 1u)
+                    espb_jit_reg_mask_set(&boundary_save_mask, r);
+                if ((legacy_insn->write_lo >> r) & 1u)
+                    espb_jit_reg_mask_set(&boundary_reload_mask, r);
+                if ((legacy_insn->write_hi >> r) & 1u)
+                    espb_jit_reg_mask_set(&boundary_reload_mask, r);
+            }
         }
         /*
          * CALL helpers read their arguments from Value[] rather than decoded
@@ -8633,13 +8693,13 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             for (uint8_t a = 0; a < legacy_insn->decoded.operand_count; ++a) {
                 const uint8_t arg_reg = legacy_insn->decoded.operand_reg[a];
-                if (arg_reg >= register_count || arg_reg >= 64u) {
+                if (arg_reg >= register_count || arg_reg >= ESPB_JIT_REG_MASK_REGS) {
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7D00u | i);
                     valid = false;
                     break;
                 }
-                boundary_save_mask |= UINT64_C(1) << arg_reg;
+                espb_jit_reg_mask_set(&boundary_save_mask, arg_reg);
             }
         }
         if (!valid) break;
@@ -8684,17 +8744,16 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 }
                 for (uint8_t a = 0; a < legacy_insn->decoded.operand_count; ++a) {
                     const uint8_t reg = legacy_insn->decoded.operand_reg[a];
-                    if (reg >= register_count || reg >= 64u) {
+                    if (reg >= register_count || reg >= ESPB_JIT_REG_MASK_REGS) {
                         if (out_failure_detail)
                             *out_failure_detail = (uint16_t)(0x7D00u | i);
                         valid = false;
                         break;
                     }
-                    const uint64_t bit = UINT64_C(1) << reg;
-                    boundary_save_mask |= bit;
+                    espb_jit_reg_mask_set(&boundary_save_mask, reg);
                     if (legacy_insn->decoded.operand_width[a] == 64u) {
-                        boundary_i64_mask |= bit;
-                        boundary_save_i64_mask |= bit;
+                        espb_jit_reg_mask_set(&boundary_i64_mask, reg);
+                        espb_jit_reg_mask_set(&boundary_save_i64_mask, reg);
                     }
                 }
             }
@@ -8705,7 +8764,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     scratch->intervals[v].last > pos &&
                     ir->values[v].def_insn != i) {
                     const uint8_t reg = scratch->value_reg[v];
-                    if (reg >= register_count || reg >= 64u) {
+                    if (reg >= register_count || reg >= ESPB_JIT_REG_MASK_REGS) {
                         printf("[XTENSA-SSA-BOUNDARY-REJECT] kind=live-through func=%u insn=%u offset=%u opcode=0x%02x value=%u vreg=%u regs=%u\n",
                                (unsigned)func_idx, (unsigned)i,
                                (unsigned)legacy_insn->offset,
@@ -8717,10 +8776,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         valid = false;
                         break;
                     }
-                    const uint64_t bit = UINT64_C(1) << reg;
-                    boundary_save_mask |= bit;
-                    boundary_reload_mask |= bit;
-                    boundary_live_through_mask |= bit;
+                    espb_jit_reg_mask_set(&boundary_save_mask, reg);
+                    espb_jit_reg_mask_set(&boundary_reload_mask, reg);
+                    espb_jit_reg_mask_set(&boundary_live_through_mask, reg);
                     /*
                      * Width must come from the interval as well as the value
                      * flag: the flag is not set for every I64 definition the
@@ -8729,10 +8787,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                      */
                     if ((ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) ||
                         scratch->intervals[v].width == 64u) {
-                        boundary_i64_mask |= bit;
-                        boundary_save_i64_mask |= bit;
-                        boundary_reload_i64_mask |= bit;
-                        boundary_live_through_i64_mask |= bit;
+                        espb_jit_reg_mask_set(&boundary_i64_mask, reg);
+                        espb_jit_reg_mask_set(&boundary_save_i64_mask, reg);
+                        espb_jit_reg_mask_set(&boundary_reload_i64_mask, reg);
+                        espb_jit_reg_mask_set(&boundary_live_through_i64_mask, reg);
                     }
                 }
             }
@@ -8760,9 +8818,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 boundary_opcode == 0x09u || boundary_opcode == 0x0Au;
             if (!signature_typed_call) {
                 for (uint8_t reg = 0; reg < register_count && valid; ++reg) {
-                    const uint64_t bit = UINT64_C(1) << reg;
-                    if (!(boundary_reload_mask & bit) ||
-                        (boundary_i64_mask & bit))
+                    if (!espb_jit_reg_mask_test(&boundary_reload_mask, reg) ||
+                        espb_jit_reg_mask_test(&boundary_i64_mask, reg))
                         continue;
                     /*
                      * The current helper's explicit result width is
@@ -8796,8 +8853,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                                  prior_decoded->opcode <= 0x12u)
                             prior_width = 32u;
                         if (prior_width == 64u) {
-                            boundary_i64_mask |= bit;
-                            boundary_reload_i64_mask |= bit;
+                            espb_jit_reg_mask_set(&boundary_i64_mask, reg);
+                            espb_jit_reg_mask_set(&boundary_reload_i64_mask, reg);
                             JIT_LOGI(TAG, "[SSA-BOUNDARY-WIDTH-FALLBACK] insn=%u reg=%u def=%u width=64",
                                      (unsigned)i, (unsigned)reg, (unsigned)j);
                         }
@@ -8809,7 +8866,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
             }
             for (uint8_t oi = 0; oi < d->operand_count && valid; ++oi) {
                 const uint8_t reg = d->operand_reg[oi];
-                if (reg >= register_count || reg >= 64u) {
+                if (reg >= register_count || reg >= ESPB_JIT_REG_MASK_REGS) {
                     printf("[XTENSA-SSA-BOUNDARY-REJECT] kind=operand func=%u insn=%u offset=%u opcode=0x%02x op=%u reg=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)i,
                            (unsigned)legacy_insn->offset,
@@ -8820,16 +8877,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     valid = false;
                     break;
                 }
-                const uint64_t bit = UINT64_C(1) << reg;
-                boundary_save_mask |= bit;
+                espb_jit_reg_mask_set(&boundary_save_mask, reg);
                 if (d->operand_width[oi] == 64u) {
-                    boundary_i64_mask |= bit;
-                    boundary_save_i64_mask |= bit;
+                    espb_jit_reg_mask_set(&boundary_i64_mask, reg);
+                    espb_jit_reg_mask_set(&boundary_save_i64_mask, reg);
                 }
             }
             for (uint8_t ri = 0; ri < d->result_count && valid; ++ri) {
                 const uint8_t reg = d->result_reg[ri];
-                if (reg >= register_count || reg >= 64u) {
+                if (reg >= register_count || reg >= ESPB_JIT_REG_MASK_REGS) {
                     printf("[XTENSA-SSA-BOUNDARY-REJECT] kind=result func=%u insn=%u offset=%u opcode=0x%02x res=%u reg=%u regs=%u\n",
                            (unsigned)func_idx, (unsigned)i,
                            (unsigned)legacy_insn->offset,
@@ -8840,11 +8896,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                     valid = false;
                     break;
                 }
-                const uint64_t bit = UINT64_C(1) << reg;
-                boundary_reload_mask |= bit;
+                espb_jit_reg_mask_set(&boundary_reload_mask, reg);
                 if (d->result_width[ri] == 64u) {
-                    boundary_i64_mask |= bit;
-                    boundary_reload_i64_mask |= bit;
+                    espb_jit_reg_mask_set(&boundary_i64_mask, reg);
+                    espb_jit_reg_mask_set(&boundary_reload_i64_mask, reg);
                 }
             }
             /*
@@ -8921,20 +8976,18 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              */
             if (instruction_location_bridge && !has_call_boundary) {
                 for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
-                    const uint64_t bit = UINT64_C(1) << d->operand_reg[oi];
-                    boundary_save_mask &= ~bit;
-                    boundary_reload_mask &= ~bit;
-                    boundary_i64_mask &= ~bit;
-                    boundary_save_i64_mask &= ~bit;
-                    boundary_reload_i64_mask &= ~bit;
+                    espb_jit_reg_mask_clear_bit(&boundary_save_mask, d->operand_reg[oi]);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_mask, d->operand_reg[oi]);
+                    espb_jit_reg_mask_clear_bit(&boundary_i64_mask, d->operand_reg[oi]);
+                    espb_jit_reg_mask_clear_bit(&boundary_save_i64_mask, d->operand_reg[oi]);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_i64_mask, d->operand_reg[oi]);
                 }
                 for (uint8_t ri = 0; ri < d->result_count; ++ri) {
-                    const uint64_t bit = UINT64_C(1) << d->result_reg[ri];
-                    boundary_save_mask &= ~bit;
-                    boundary_reload_mask &= ~bit;
-                    boundary_i64_mask &= ~bit;
-                    boundary_save_i64_mask &= ~bit;
-                    boundary_reload_i64_mask &= ~bit;
+                    espb_jit_reg_mask_clear_bit(&boundary_save_mask, d->result_reg[ri]);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_mask, d->result_reg[ri]);
+                    espb_jit_reg_mask_clear_bit(&boundary_i64_mask, d->result_reg[ri]);
+                    espb_jit_reg_mask_clear_bit(&boundary_save_i64_mask, d->result_reg[ri]);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_i64_mask, d->result_reg[ri]);
                 }
             }
             /*
@@ -8952,11 +9005,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 boundary_opcode == 0x36u || boundary_opcode == 0x37u ||
                 boundary_opcode == 0x3Bu || boundary_opcode == 0x3Cu ||
                 boundary_opcode == 0x3Du) {
-                boundary_save_mask |= boundary_live_through_mask;
-                boundary_reload_mask |= boundary_live_through_mask;
-                boundary_i64_mask |= boundary_live_through_i64_mask;
-                boundary_save_i64_mask |= boundary_live_through_i64_mask;
-                boundary_reload_i64_mask |= boundary_live_through_i64_mask;
+                espb_jit_reg_mask_or(&boundary_save_mask, &boundary_live_through_mask);
+                espb_jit_reg_mask_or(&boundary_reload_mask, &boundary_live_through_mask);
+                espb_jit_reg_mask_or(&boundary_i64_mask, &boundary_live_through_i64_mask);
+                espb_jit_reg_mask_or(&boundary_save_i64_mask, &boundary_live_through_i64_mask);
+                espb_jit_reg_mask_or(&boundary_reload_i64_mask, &boundary_live_through_i64_mask);
             }
         }
 
@@ -8989,14 +9042,15 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 const uint32_t bridge_pos =
                     scratch->block_positions[bridge_block] + 1u +
                     (uint32_t)(i - bridge_bb->first_insn);
-                uint64_t bridge_mask = 0u;
-                uint64_t bridge_i64_mask = 0u;
+                EspbJitRegMask bridge_mask, bridge_i64_mask;
+                espb_jit_reg_mask_zero(&bridge_mask);
+                espb_jit_reg_mask_zero(&bridge_i64_mask);
                 for (uint16_t v = 0; v < ir->value_count; ++v) {
                     if (scratch->intervals[v].first >= bridge_pos ||
                         scratch->intervals[v].last <= bridge_pos)
                         continue;
                     const uint8_t reg = scratch->value_reg[v];
-                    if (reg >= register_count || reg >= 64u) continue;
+                    if (reg >= register_count || reg >= ESPB_JIT_REG_MASK_REGS) continue;
                     bool explicit_result = false;
                     for (uint8_t ri = 0; ri < d->result_count; ++ri) {
                         if (d->result_reg[ri] == reg) {
@@ -9019,23 +9073,22 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         (phys_lo >= 8u && phys_lo <= 15u) ||
                         (phys_hi >= 8u && phys_hi <= 15u);
                     if (!scratch_live) continue;
-                    const uint64_t bit = UINT64_C(1) << reg;
-                    bridge_mask |= bit;
+                    espb_jit_reg_mask_set(&bridge_mask, reg);
                     if (scratch->intervals[v].width == 64u)
-                        bridge_i64_mask |= bit;
+                        espb_jit_reg_mask_set(&bridge_i64_mask, reg);
                 }
-                uint64_t *barrier_masks = NULL;
+                EspbJitRegMask *barrier_masks = NULL;
                 if (!xtensa_ssa_barrier_mask_ensure(map, i,
                                                     &barrier_masks)) {
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7E00u | (i & 0xFFu));
                     valid = false;
                 } else {
-                    barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE] |= bridge_mask;
-                    barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] |= bridge_mask;
-                    barrier_masks[XTENSA_SSA_BARRIER_MASK_I64] |= bridge_i64_mask;
-                    barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |= bridge_i64_mask;
-                    barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |= bridge_i64_mask;
+                    espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE], &bridge_mask);
+                    espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD], &bridge_mask);
+                    espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_I64], &bridge_i64_mask);
+                    espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64], &bridge_i64_mask);
+                    espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64], &bridge_i64_mask);
                 }
             }
         }
@@ -9048,27 +9101,26 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * masks here drops unrelated SSA values resident in a8-a15 when
              * a spill bridge coincides with a helper boundary.
              */
-            uint64_t *barrier_masks = NULL;
+            EspbJitRegMask *barrier_masks = NULL;
             if (!xtensa_ssa_barrier_mask_ensure(map, i,
                                                 &barrier_masks)) {
                 if (out_failure_detail)
                     *out_failure_detail = (uint16_t)(0x7E00u | (i & 0xFFu));
                 valid = false;
             } else {
-                barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE] |= boundary_save_mask;
-                barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD] |= boundary_reload_mask;
-                barrier_masks[XTENSA_SSA_BARRIER_MASK_I64] |= boundary_i64_mask;
-                barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |= boundary_save_i64_mask;
-                barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |= boundary_reload_i64_mask;
+                espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE], &boundary_save_mask);
+                espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD], &boundary_reload_mask);
+                espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_I64], &boundary_i64_mask);
+                espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64], &boundary_save_i64_mask);
+                espb_jit_reg_mask_or(&barrier_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64], &boundary_reload_i64_mask);
             }
         }
 
-        const uint64_t boundary_mask =
-            boundary_save_mask | boundary_reload_mask;
+        EspbJitRegMask boundary_mask = boundary_save_mask;
+        espb_jit_reg_mask_or(&boundary_mask, &boundary_reload_mask);
         for (uint8_t r = 0; r < register_count && valid; ++r) {
-            const uint64_t bit = UINT64_C(1) << r;
-            if (!(boundary_mask & bit)) continue;
-            bool needs_hi = (boundary_i64_mask & bit) != 0u;
+            if (!espb_jit_reg_mask_test(&boundary_mask, r)) continue;
+            bool needs_hi = espb_jit_reg_mask_test(&boundary_i64_mask, r) != 0u;
             /*
              * Re-resolve every boundary vreg from its exact reaching SSA
              * definition. lo_map/reg_spills are only the legacy one-location
@@ -9097,8 +9149,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 uint32_t best_order = 0u;
                 bool ambiguous = false;
                 const bool reload_only =
-                    (boundary_reload_mask & bit) != 0u &&
-                    (boundary_save_mask & bit) == 0u;
+                    espb_jit_reg_mask_test(&boundary_reload_mask, r) != 0u &&
+                    espb_jit_reg_mask_test(&boundary_save_mask, r) == 0u;
                 /*
                  * For an explicit operand, the SSA IR already identifies the
                  * exact reaching definition. Prefer it over reconstructing a
@@ -9106,7 +9158,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                  * coexist around a helper and the newest definition may not
                  * be the value consumed by this instruction.
                  */
-                if (boundary_save_mask & bit) {
+                if (espb_jit_reg_mask_test(&boundary_save_mask, r)) {
                     for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
                         if (d->operand_reg[oi] != r) continue;
                         const uint16_t operand = in->operand[oi];
@@ -9234,15 +9286,12 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         }
                         if (resolve_hi != ESPB_XTENSA_SSA_NO_PHYS &&
                             resolve_spill == ESPB_XTENSA_SSA_NO_SPILL) {
-                            uint64_t *resolve_masks = NULL;
+                            EspbJitRegMask *resolve_masks = NULL;
                             if (xtensa_ssa_barrier_mask_ensure(
                                     map, i, &resolve_masks)) {
-                                resolve_masks[XTENSA_SSA_BARRIER_MASK_I64] |=
-                                    bit;
-                                resolve_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64] |=
-                                    bit;
-                                resolve_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64] |=
-                                    bit;
+                                espb_jit_reg_mask_set(&resolve_masks[XTENSA_SSA_BARRIER_MASK_I64], r);
+                                espb_jit_reg_mask_set(&resolve_masks[XTENSA_SSA_BARRIER_MASK_SAVE_I64], r);
+                                espb_jit_reg_mask_set(&resolve_masks[XTENSA_SSA_BARRIER_MASK_RELOAD_I64], r);
                             }
                         }
                         continue;
@@ -9312,7 +9361,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
          * represented by the SSA record rejects this optional fast path.
          */
         const XtensaNoSpillInsn *legacy_check_insn = &legacy->insns[i];
-        uint64_t decoded_i64_mask = 0u;
+        EspbJitRegMask decoded_i64_mask;
+        espb_jit_reg_mask_zero(&decoded_i64_mask);
         for (uint8_t oi = 0; oi < d->operand_count; ++oi) {
             /*
              * MOV.I8/I16/I32 copies a narrow Value. The legacy high-word
@@ -9321,11 +9371,11 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              */
             if (d->opcode >= 0x10u && d->opcode <= 0x12u) continue;
             if (d->operand_width[oi] == 64u)
-                decoded_i64_mask |= UINT64_C(1) << d->operand_reg[oi];
+                espb_jit_reg_mask_set(&decoded_i64_mask, d->operand_reg[oi]);
         }
         for (uint8_t ri = 0; ri < d->result_count; ++ri) {
             if (d->result_width[ri] == 64u)
-                decoded_i64_mask |= UINT64_C(1) << d->result_reg[ri];
+                espb_jit_reg_mask_set(&decoded_i64_mask, d->result_reg[ri]);
         }
         for (uint8_t r = 0; r < register_count && valid; ++r) {
             if (r >= 8u) continue; /* Legacy implicit masks cover vregs 0..7 only. */
@@ -9369,7 +9419,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
              * a 64-bit value; otherwise the mask is not a numeric pair use.
              */
             if (((legacy_check_insn->read_hi | legacy_check_insn->write_hi) & bit) &&
-                (decoded_i64_mask & (UINT64_C(1) << r)) &&
+                espb_jit_reg_mask_test(&decoded_i64_mask, r) &&
                 hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
                 reg_spills[r] == ESPB_XTENSA_SSA_NO_SPILL) {
                 if (out_failure_detail) *out_failure_detail = (uint16_t)(0x7000u | i);
@@ -9537,7 +9587,7 @@ static bool xtensa_try_ssa_allocate_map(
      */
     /* All supported CALL/import and barrier shapes are validated by the
      * per-instruction allocator; no bytecode-vreg family map is retained. */
-    if (instruction_count == 0u || instruction_count > 512u || max_reg > 63u) {
+    if (instruction_count == 0u || instruction_count > 512u || max_reg > 127u) {
         printf("[XTENSA-SSA-SIZE-REJECT] func=%u insns=%u max_reg=%u calls=%u barriers=%u\n",
                (unsigned)func_idx, (unsigned)instruction_count, (unsigned)max_reg,
                (unsigned)legacy_map->call_count, (unsigned)legacy_map->barrier_count);
@@ -9656,7 +9706,8 @@ static bool xtensa_try_ssa_allocate_map(
         .instruction_capacity = instruction_count,
         .reachable_insns_byte_capacity = 64u, .leaders_byte_capacity = 64u,
         .queue_capacity = 512u,
-        .register_capacity = 64u, .out_value_capacity = (uint32_t)out_value_count,
+        .register_capacity = ESPB_JIT_REG_MASK_REGS,
+        .out_value_capacity = (uint32_t)out_value_count,
         .frontier_offset_capacity = 65u,
         .frontier_edge_capacity = 512u,
         .frontier_cursor_capacity = 64u,
@@ -9711,8 +9762,15 @@ static bool xtensa_try_ssa_allocate_map(
             }
         }
     }
-    uint64_t argument_mask =
-        (uint64_t)legacy_map->livein_lo | (uint64_t)legacy_map->livein_hi;
+    EspbJitRegMask argument_mask;
+    espb_jit_reg_mask_zero(&argument_mask);
+    for (uint8_t r = 0; r < 16u && r < register_count; ++r) {
+        const uint8_t lo_bit = (uint8_t)(legacy_map->livein_lo >> r);
+        const uint8_t hi_bit = r < 8u
+            ? (uint8_t)(legacy_map->livein_hi >> r)
+            : 0u;
+        if ((lo_bit | hi_bit) & 1u) espb_jit_reg_mask_set(&argument_mask, r);
+    }
     bool ready = false;
     for (uint8_t attempt = 0; attempt <= register_count; ++attempt) {
         scratch->ws.failure_stage = 0u;
@@ -9733,9 +9791,9 @@ static bool xtensa_try_ssa_allocate_map(
             break;
         const uint8_t missing_reg = (uint8_t)(detail & 0x3Fu);
         if (missing_reg >= register_count) break;
-        const uint64_t bit = UINT64_C(1) << missing_reg;
-        if (argument_mask & bit) break;
-        argument_mask |= bit; /* High vreg is read before any local definition. */
+        if (espb_jit_reg_mask_test(&argument_mask, missing_reg)) break;
+        espb_jit_reg_mask_set(&argument_mask, missing_reg);
+        /* High vreg is read before any local definition. */
     }
     if (ready) {
         legacy_map->ssa_block_count = block_count;
@@ -9908,7 +9966,7 @@ static bool xtensa_try_ssa_allocate_map(
     uint16_t arg_value = 0u;
     if (ready) {
         for (uint8_t r = 0; r < register_count; ++r) {
-            if (!(argument_mask & (UINT64_C(1) << r))) continue;
+            if (!espb_jit_reg_mask_test(&argument_mask, r)) continue;
             while (arg_value < value_count &&
                    !(ir.values[arg_value].flags & ESPB_JIT_IR_VALUE_ARGUMENT))
                 ++arg_value;
@@ -10004,7 +10062,7 @@ static bool xtensa_try_ssa_allocate_map(
                  * relying on an unrelated pre-existing high_clear analysis
                  * incorrectly rejected otherwise valid mixed-width PHIs.
                  */
-                legacy_map->high_clear_mask |= UINT64_C(1) << reg;
+                espb_jit_reg_mask_set(&legacy_map->high_clear_mask, reg);
             }
             if (!ready) break;
         }
@@ -12210,8 +12268,13 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
     /* The full liveness pass computes the same high-word live-out set that
        the earlier high-only pass used. Reuse it instead of keeping a second
        256-byte per-instruction array in compiler scratch. */
-    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i))
-        out->high_clear_mask |= (uint8_t)(insns[i].i32_write & call_hi_live_out[i]);
+    for (uint16_t i = 0; i < count; ++i) if (XNS_BIT_TEST(reachable, i)) {
+        const uint8_t clear_bits =
+            (uint8_t)(insns[i].i32_write & call_hi_live_out[i]);
+        for (uint8_t r = 0; r < 8u; ++r)
+            if (clear_bits & (1u << r))
+                espb_jit_reg_mask_set(&out->high_clear_mask, r);
+    }
 
     /* Mark safe CMP + BR_IF pairs for direct conditional-branch lowering.
        The result vreg must be dead after BR_IF and that BR_IF must have no
@@ -12317,7 +12380,7 @@ static bool xtensa_try_build_nospill_map_windowed(const EspbInstance* instance,
             out->reserve_a8 = 1u;
         }
     }
-    if (count <= 512u && max_reg <= 63u) {
+    if (count <= 512u && max_reg <= 127u) {
         if (xtensa_try_ssa_allocate_map(func_idx, scratch, count, max_reg, out)) {
             heap_caps_free(scratch);
 #if ESPB_JIT_DEBUG
@@ -13089,7 +13152,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
      * themselves, so def-site syncs can be limited to this set. All-ones
      * on the Value[] compatibility path keeps mirrors fully coherent.
      */
-    uint64_t xtensa_val_sync_mask = ~UINT64_C(0);
+    EspbJitRegMask xtensa_val_sync_mask;
+    espb_jit_reg_mask_all(&xtensa_val_sync_mask);
     if (xtensa_nospill_fastpath && xtensa_ssa_have_insn_maps(xtensa_nospill_map)) {
         xtensa_val_sync_mask =
             xtensa_ssa_barrier_reload_union(xtensa_nospill_map);
@@ -13097,8 +13161,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
 
     if (xtensa_nospill_fastpath && xtensa_ssa_have_insn_maps(xtensa_nospill_map)) {
         for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count; ++r) {
-            const uint64_t bit = UINT64_C(1) << r;
-            if (!(xtensa_nospill_map->ssa_entry_arg_mask & bit)) continue;
+            if (!espb_jit_reg_mask_test(&xtensa_nospill_map->ssa_entry_arg_mask, r)) continue;
             const uint16_t spill = xtensa_nospill_map->ssa_entry_spill_slots[r];
             if (spill != ESPB_XTENSA_SSA_NO_SPILL) {
                 const uint16_t off = (uint16_t)(64u + spill * 8u);
@@ -13110,7 +13173,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             } else {
                 emit_l32i(&ctx, xtensa_nospill_map->phys_lo[r], 6,
                           (uint16_t)(r * 8u));
-                if (xtensa_nospill_map->ssa_entry_i64_mask & bit)
+                if (espb_jit_reg_mask_test(&xtensa_nospill_map->ssa_entry_i64_mask, r))
                     emit_l32i(&ctx, xtensa_nospill_map->phys_hi[r], 6,
                               (uint16_t)(r * 8u + 4u));
             }
@@ -13305,10 +13368,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 &ctx, xtensa_nospill_map, found_ssa_index, false);
             const uint16_t ssa_barrier_index =
                 xtensa_nospill_map->ssa_current_index;
-            const uint64_t ssa_barrier_save = xtensa_ssa_barrier_mask_get(
+            const EspbJitRegMask ssa_barrier_save = xtensa_ssa_barrier_mask_get(
                 xtensa_nospill_map, ssa_barrier_index,
                 XTENSA_SSA_BARRIER_MASK_SAVE);
-            const uint64_t ssa_barrier_reload = xtensa_ssa_barrier_mask_get(
+            const EspbJitRegMask ssa_barrier_reload = xtensa_ssa_barrier_mask_get(
                 xtensa_nospill_map, ssa_barrier_index,
                 XTENSA_SSA_BARRIER_MASK_RELOAD);
             /*
@@ -13318,11 +13381,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
              * If SSA has live values crossing this instruction, force both
              * save and post-call reload even when the legacy list omitted it.
              */
-            if (ssa_barrier_save != 0u || ssa_barrier_reload != 0u)
+            if (espb_jit_reg_mask_any(&ssa_barrier_save) ||
+                espb_jit_reg_mask_any(&ssa_barrier_reload))
                 xtensa_nospill_barrier = true;
             xtensa_ssa_spill_live_bridge =
                 xtensa_nospill_map->ssa_current_spill &&
-                ssa_barrier_save != 0u;
+                espb_jit_reg_mask_any(&ssa_barrier_save);
 #if ESPB_JIT_DEBUG_SSA_INSN
             {
                 /* Compact per-instruction line: spill/bridge state, barrier
@@ -13334,8 +13398,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          (unsigned)xtensa_nospill_map->ssa_current_spill,
                          (unsigned)(xtensa_nospill_map->ssa_insn_bridge[
                              found_ssa_index]),
-                         (unsigned long long)ssa_barrier_save,
-                         (unsigned long long)ssa_barrier_reload,
+                         xtensa_ssa_barrier_mask_low(xtensa_nospill_map, ssa_barrier_index, XTENSA_SSA_BARRIER_MASK_SAVE),
+                         xtensa_ssa_barrier_mask_low(xtensa_nospill_map, ssa_barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD),
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_count[found_ssa_index],
                          (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[found_ssa_index][0],
                          (unsigned)xtensa_ssa_insn_row(xtensa_nospill_map, found_ssa_index)[xtensa_nospill_map->ssa_insn_operand_offset],
@@ -13623,10 +13687,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             if (nb_call_barrier) {
                 xtensa_ssa_native_bridge = false;
             } else {
-            const uint64_t nb_reload = xtensa_ssa_barrier_mask_get(
+            const EspbJitRegMask nb_reload = xtensa_ssa_barrier_mask_get(
                 xtensa_nospill_map, nb_bar,
                 XTENSA_SSA_BARRIER_MASK_RELOAD);
-            const uint64_t nb_i64 = xtensa_ssa_barrier_mask_get(
+            const EspbJitRegMask nb_i64 = xtensa_ssa_barrier_mask_get(
                 xtensa_nospill_map, nb_bar,
                 XTENSA_SSA_BARRIER_MASK_RELOAD_I64);
             const uint8_t *nb_cur =
@@ -13642,8 +13706,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             uint8_t nb_dest_count = 0;
             for (uint8_t r = 0; r < xtensa_nospill_map->ssa_register_count;
                  ++r) {
-                const uint64_t bit = UINT64_C(1) << r;
-                if (!(nb_reload & bit)) continue;
+                if (!espb_jit_reg_mask_test(&nb_reload, r)) continue;
                 bool nb_result = false;
                 for (uint8_t ri = 0;
                      ri < xtensa_nospill_map->ssa_insn_result_count[nb_bar];
@@ -13654,7 +13717,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     break;
                 }
                 if (nb_result) continue;
-                const bool nb_wide = (nb_i64 & bit) != 0u;
+                const bool nb_wide = espb_jit_reg_mask_test(&nb_i64, r) != 0u;
                 uint8_t nb_post_lo = nb_post[r];
                 uint8_t nb_post_hi = xtensa_ssa_row_hi(xtensa_nospill_map, nb_post, r);
                 uint16_t nb_post_slot = ESPB_XTENSA_SSA_NO_SPILL;
@@ -13782,8 +13845,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 for (uint8_t d = 0; d < nb_dest_count; ++d) {
                     for (uint8_t r2 = 0;
                          r2 < xtensa_nospill_map->ssa_register_count; ++r2) {
-                        const uint64_t bit2 = UINT64_C(1) << r2;
-                        if (!(nb_reload & bit2)) continue;
+                        if (!espb_jit_reg_mask_test(&nb_reload, r2)) continue;
                         bool r2_result = false;
                         for (uint8_t ri = 0;
                              ri < xtensa_nospill_map->ssa_insn_result_count[nb_bar];
@@ -13795,7 +13857,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         if (r2_result) continue;
                         if (nb_cur[r2] == nb_dests[d] ||
-                            ((nb_i64 & bit2) &&
+                            ((espb_jit_reg_mask_test(&nb_i64, r2)) &&
                              xtensa_ssa_row_hi(xtensa_nospill_map, nb_cur, r2) == nb_dests[d])) {
                             xtensa_ssa_native_bridge = false;
                             break;
@@ -13825,9 +13887,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             JIT_LOGD(TAG, "[SSA-FC-BAR] bc=%u idx=%u barrier=%u save=0x%016llx reload=0x%016llx ops=%u",
                      (unsigned)last_off, (unsigned)fci,
                      (unsigned)xtensa_nospill_barrier,
-                     (unsigned long long)xtensa_ssa_barrier_mask_get(
+                     xtensa_ssa_barrier_mask_low(
                          xtensa_nospill_map, fci, XTENSA_SSA_BARRIER_MASK_SAVE),
-                     (unsigned long long)xtensa_ssa_barrier_mask_get(
+                     xtensa_ssa_barrier_mask_low(
                          xtensa_nospill_map, fci, XTENSA_SSA_BARRIER_MASK_RELOAD),
                      (unsigned)xtensa_nospill_map->ssa_insn_operand_count[fci]);
             for (uint8_t foi = 0; foi < xtensa_nospill_map->ssa_insn_operand_count[fci]; ++foi) {
@@ -14021,7 +14083,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     if (pd >= 16u || ps >= 16u) { ctx.error = true; break; }
                     emit_slli(&ctx, pd, ps, 16);
                     emit_srai(&ctx, pd, pd, 16);
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << pc[-2]))
+                    if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, pc[-2]))
                         emit_s32i(&ctx, pd, 6, (uint16_t)(pc[-2] * 8u));
                     break;
                 }
@@ -14525,8 +14587,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          */
                         emit_load_imm32(&ctx, litpool, pd, imm32);
                         const bool clear_hi =
-                            (xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) != 0u;
+                            espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) != 0u;
                         const uint8_t pd_hi = clear_hi
                             ? xtensa_ssa_result_phys(
                                   xtensa_nospill_map, 0u, true, rd)
@@ -14538,7 +14599,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * Value[], so a native exact-location write must mirror
                          * both halves when a later reload can observe this vreg.
                          */
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                             if (clear_hi) {
                                 if (pd_hi < 16u) {
@@ -14566,7 +14627,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_movi_n(&ctx, 2u, 0u);
                         emit_s32i(&ctx, 2u, 1u, (uint16_t)(spill_off + 4u));
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
                         break;
                     }
@@ -14610,15 +14671,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ptr_spill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, litpool, pd, imm32);
                         const bool clear_ptr_hi =
-                            (xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) != 0u;
+                            espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) != 0u;
                         const uint8_t pd_hi = clear_ptr_hi
                             ? xtensa_ssa_result_phys(
                                   xtensa_nospill_map, 0u, true, rd)
                             : ESPB_XTENSA_SSA_NO_PHYS;
                         if (clear_ptr_hi && pd_hi < 16u)
                             emit_movi_n(&ctx, pd_hi, 0u);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                             if (clear_ptr_hi) {
                                 if (pd_hi < 16u) {
@@ -14638,12 +14698,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint16_t spill_off =
                             (uint16_t)(64u + (uint32_t)ptr_spill * 8u);
                         emit_s32i(&ctx, 8u, 1u, spill_off);
-                        if (xtensa_nospill_map->high_clear_mask &
-                            (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             emit_movi_n(&ctx, 2u, 0u);
                             emit_s32i(&ctx, 2u, 1u,
                                       (uint16_t)(spill_off + 4u));
-                            if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                            if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                                 xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
                         }
                         xtensa_ssa_emit_value_store_raw(&ctx, rd, 8u);
@@ -14689,7 +14748,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         ldc64_rspill == ESPB_XTENSA_SSA_NO_SPILL) {
                         emit_load_imm32(&ctx, litpool, pd_lo, lo);
                         emit_load_imm32(&ctx, litpool, pd_hi, hi);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd_lo, 6u, (uint16_t)(rd * 8u));
                             emit_s32i(&ctx, pd_hi, 6u, (uint16_t)(rd * 8u + 4u));
                         }
@@ -14962,7 +15021,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                          * Gated on the barrier reload read set: vregs no reload
                          * mask reads back never need the mirror.
                          */
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd_lo, 6, (uint16_t)(rd * 8u));
                             if (copy_hi) {
                                 emit_s32i(&ctx, pd_hi, 6, (uint16_t)(rd * 8u + 4u));
@@ -15048,16 +15107,15 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         direct_emitted = true;
                     }
                     if (direct_emitted) {
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                             else ctx.error = true;
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                            if ((xtensa_nospill_map->high_clear_mask &
-                                 (UINT64_C(1) << rd)) &&
+                            if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
                                 xtensa_ssa_result_phys(
                                     xtensa_nospill_map, 0u, true, rd) < 16u) {
                                 emit_s32i(&ctx,
@@ -15221,7 +15279,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         &ctx, xtensa_nospill_map, rd, 8u);
                     if (xtensa_nospill_fastpath &&
                         xtensa_nospill_map != NULL &&
-                        (xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                         emit_movi_n(&ctx, 2u, 0);
                         xtensa_ssa_emit_value_store_hi_raw(&ctx, rd, 2u);
                     }
@@ -15274,15 +15332,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)(p2 << 4));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                         emit_u8(&ctx, op2);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                            if ((xtensa_nospill_map->high_clear_mask &
-                                 (UINT64_C(1) << rd))) {
+                            if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                                 const uint8_t pd_hi = xtensa_ssa_result_phys(
                                     xtensa_nospill_map, 0u, true, rd);
                                 if (pd_hi < 16u)
@@ -15339,7 +15396,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (pd < 16u)
                             emit_s32i(&ctx, pd, 6,
                                 (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
@@ -15437,7 +15494,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint8_t pd_hi =
                             xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                         if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0u);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6u, (uint16_t)(rd * 8u));
                     } else {
                         ESP_LOGE(TAG, "[SSA-NOT-REJECT] missing destination location func=%u bc=%u rd=%u pd=%u slot=%u",
@@ -15505,15 +15562,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_u8(&ctx, (uint8_t)(pd << 4));
                             emit_u8(&ctx, op == 0x2C ? 0xB1u : 0x91u);
                         }
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi =
                                 xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                            if ((xtensa_nospill_map->high_clear_mask &
-                                 (UINT64_C(1) << rd))) {
+                            if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                                 const uint8_t pd_hi =
                                     xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                                 if (pd_hi < 16u)
@@ -15584,7 +15640,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (pd < 16u)
                             emit_s32i(&ctx, pd, 6,
                                 (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
@@ -18120,7 +18176,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)((pd_hi << 4) | p1_hi));
                         emit_u8(&ctx, op2);
                     }
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                    if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                         emit_s32i(&ctx, pd_lo, 6u,
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, pd_hi, 6u,
@@ -18261,7 +18317,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)after_carry);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd_lo, 6,
                                 (uint16_t)(rd * 8u));
                             emit_s32i(&ctx, pd_hi, 6,
@@ -18504,7 +18560,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                    if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                         emit_s32i(&ctx, pd_lo, 6,
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, pd_hi, 6,
@@ -19019,7 +19075,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                     emit_flush_words(&ctx);
                     patch_bgeu_at(&ctx, no_borrow, (int32_t)done);
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                    if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                         emit_s32i(&ctx, pd_lo, 6,
                             (uint16_t)(rd * 8u));
                         emit_s32i(&ctx, pd_hi, 6,
@@ -19392,15 +19448,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && p1 < 16u) {
                         emit_addi(&ctx, pd, p1, imm8);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19438,15 +19493,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && p1 < 16u) {
                         emit_addi(&ctx, pd, p1, (int8_t)(-imm8));
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19501,15 +19555,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             emit_u8(&ctx, (uint8_t)((pd << 4) | p1));
                             emit_u8(&ctx, 0x82u);
                         }
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19602,15 +19655,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && p1 < 16u) {
                         emit_srai(&ctx, pd, p1, (uint8_t)(imm8 & 0x1F));
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19646,15 +19698,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     const uint8_t p1 = xtensa_ssa_operand_phys(xtensa_nospill_map, 0u, false, r1);
                     if (pd < 16u && p1 < 16u) {
                         emit_srli(&ctx, pd, p1, (uint8_t)(imm8 & 0x1F));
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19701,15 +19752,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)(9u << 4));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | ps));
                         emit_u8(&ctx, 0x10);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19751,15 +19801,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)(9u << 4));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | ps));
                         emit_u8(&ctx, 0x20);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19801,15 +19850,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_u8(&ctx, (uint8_t)(9u << 4));
                         emit_u8(&ctx, (uint8_t)((pd << 4) | ps));
                         emit_u8(&ctx, 0x30);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u) emit_movi_n(&ctx, pd_hi, 0);
                         }
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
-                        if ((xtensa_nospill_map->high_clear_mask &
-                             (UINT64_C(1) << rd)) &&
-                            (xtensa_val_sync_mask & (UINT64_C(1) << rd))) {
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
+                            (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))) {
                             const uint8_t pd_hi = xtensa_ssa_result_phys(
                                 xtensa_nospill_map, 0u, true, rd);
                             if (pd_hi < 16u)
@@ -19866,7 +19914,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         }
                         emit_flush_words(&ctx);
                         patch_bgeu_at(&ctx, no_carry, (int32_t)done);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd_lo, 6,
                                 (uint16_t)(rd * 8u));
                             emit_s32i(&ctx, pd_hi, 6,
@@ -20070,11 +20118,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(&ctx, br_true, (int32_t)true_pos);
                         patch_j_at(&ctx, j_done, (int32_t)(done - (j_done + 3u)));
                     }
-                    if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) &&
+                    if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) &&
                         xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd) != ESPB_XTENSA_SSA_NO_PHYS)
                         emit_movi_n(&ctx, xtensa_ssa_result_phys(xtensa_nospill_map, 0u, true, rd), 0);
                     if (rd != 0 &&
-                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)))
+                        (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)))
                         emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     if (rd == 0) {
                         emit_s32i(&ctx, pd, 6, 0);
@@ -20089,7 +20137,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_ssa_emit_cmp32_spill(
                         &ctx, xtensa_nospill_map,
                         rd, r1, r2, 0x9u, false, op,
-                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)) != 0u))
+                        (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) != 0u))
                     break;
 
                 if (rd == 0) {
@@ -20247,13 +20295,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         patch_bcc_reg_at(&ctx, br_true, (int32_t)true_pos);
                         patch_j_at(&ctx, j_done, (int32_t)(done - (j_done + 3u)));
                     }
-                    if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd))) {
+                    if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd)) {
                         const uint8_t pd_hi = xtensa_ssa_result_phys(
                             xtensa_nospill_map, 0u, true, rd);
                         if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                             emit_movi_n(&ctx, pd_hi, 0);
                     }
-                    if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                    if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                         emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                     emit_flush_words(&ctx);
                     break;
@@ -20262,7 +20310,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 if (xtensa_ssa_emit_cmp32_spill(
                         &ctx, xtensa_nospill_map,
                         rd, r1, r2, false_cond, swap, op,
-                        (xtensa_val_sync_mask & (UINT64_C(1) << rd)) != 0u))
+                        (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) != 0u))
                     break;
 
                 uint16_t rd_off = (uint16_t)(rd * 8);
@@ -21046,9 +21094,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         const uint32_t done = (uint32_t)ctx.offset;
                         emit_flush_words(&ctx);
                         patch_bcc_reg_at(&ctx, is_result_true, (int32_t)done);
-                        if ((xtensa_nospill_map->high_clear_mask & (UINT64_C(1) << rd)) && pd_hi != 0xFF)
+                        if (espb_jit_reg_mask_test(&xtensa_nospill_map->high_clear_mask, rd) && pd_hi != 0xFF)
                             emit_movi_n(&ctx, pd_hi, 0);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd))
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd))
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                         emit_flush_words(&ctx);
                         break;
@@ -22908,7 +22956,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         emit_extui(&ctx, pd, ps, 0, 8);
                         if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS && pd_hi != pd)
                             emit_movi_n(&ctx, pd_hi, 0);
-                        if (xtensa_val_sync_mask & (UINT64_C(1) << rd)) {
+                        if (espb_jit_reg_mask_test(&xtensa_val_sync_mask, rd)) {
                             emit_s32i(&ctx, pd, 6, (uint16_t)(rd * 8u));
                             if (pd_hi != ESPB_XTENSA_SSA_NO_PHYS)
                                 emit_s32i(&ctx, pd_hi, 6,
@@ -23073,13 +23121,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                             xtensa_nospill_map, bi);
                         JIT_LOGI(TAG, "[SSA-IMPORT-CALL] func=%u bc=%u index=%u save=0x%llx reload=0x%llx save64=0x%llx reload64=0x%llu op0=%u/%u op0slot=%u op1=%u/%u op1slot=%u res0=%u/%u res0slot=%u res0w=%u",
                                  (unsigned)func_idx, (unsigned)last_off, (unsigned)bi,
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                 xtensa_ssa_barrier_mask_low(
                                      xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE),
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                 xtensa_ssa_barrier_mask_low(
                                      xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD),
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                 xtensa_ssa_barrier_mask_low(
                                      xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_SAVE_I64),
-                                 (unsigned long long)xtensa_ssa_barrier_mask_get(
+                                 xtensa_ssa_barrier_mask_low(
                                      xtensa_nospill_map, bi, XTENSA_SSA_BARRIER_MASK_RELOAD_I64),
                                  (unsigned)xtensa_nospill_map->ssa_insn_operand_regs[bi][0],
                                  (unsigned)co_row[xtensa_nospill_map->ssa_insn_operand_offset],
@@ -24310,13 +24358,13 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     ctx.error = true;
                 } else {
                     if (func_idx <= 3u && (op == 0x53u || op == 0x55u)) {
-                        const uint64_t save_mask = xtensa_ssa_barrier_mask_get(
+                        const EspbJitRegMask save_mask = xtensa_ssa_barrier_mask_get(
                             xtensa_nospill_map, barrier_index,
                             XTENSA_SSA_BARRIER_MASK_SAVE);
-                        const uint64_t reload_mask = xtensa_ssa_barrier_mask_get(
+                        const EspbJitRegMask reload_mask = xtensa_ssa_barrier_mask_get(
                             xtensa_nospill_map, barrier_index,
                             XTENSA_SSA_BARRIER_MASK_RELOAD);
-                        const uint64_t i64_mask = xtensa_ssa_barrier_mask_get(
+                        const EspbJitRegMask i64_mask = xtensa_ssa_barrier_mask_get(
                             xtensa_nospill_map, barrier_index,
                             XTENSA_SSA_BARRIER_MASK_I64);
                         const uint8_t *cur_row = xtensa_ssa_insn_row(
@@ -24327,12 +24375,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                                  (unsigned)func_idx, (unsigned)last_off,
                                  (unsigned)barrier_index, (unsigned)reload_index,
                                  (unsigned)op,
-                                 (unsigned long long)save_mask,
-                                 (unsigned long long)reload_mask,
-                                 (unsigned long long)i64_mask);
+                                 xtensa_ssa_barrier_mask_low(xtensa_nospill_map, barrier_index, XTENSA_SSA_BARRIER_MASK_SAVE),
+                                 xtensa_ssa_barrier_mask_low(xtensa_nospill_map, barrier_index, XTENSA_SSA_BARRIER_MASK_RELOAD),
+                                 xtensa_ssa_barrier_mask_low(xtensa_nospill_map, barrier_index, XTENSA_SSA_BARRIER_MASK_I64));
                         for (uint8_t r = 0; r < 4u; ++r) {
-                            if (!(save_mask & (UINT64_C(1) << r)) &&
-                                !(reload_mask & (UINT64_C(1) << r))) continue;
+                            if (!espb_jit_reg_mask_test(&save_mask, r) &&
+                                !espb_jit_reg_mask_test(&reload_mask, r)) continue;
                             JIT_LOGI(TAG, "[SSA-BARRIER-LOC] reg=%u cur=%u/%u cur_slot=%u next=%u/%u next_slot=%u",
                                      (unsigned)r,
                                      (unsigned)cur_row[r],

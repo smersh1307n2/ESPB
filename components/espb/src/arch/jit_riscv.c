@@ -2444,7 +2444,7 @@ typedef struct {
     uint8_t cfg_visited[RISCV_SSA_MAX_BLOCKS], cfg_stack_edge[RISCV_SSA_MAX_BLOCKS];
     uint16_t cfg_stack[RISCV_SSA_MAX_BLOCKS], cfg_postorder[RISCV_SSA_MAX_BLOCKS];
     uint16_t rpo_index[RISCV_SSA_MAX_BLOCKS];
-    uint64_t def_mask[RISCV_SSA_MAX_BLOCKS], phi_mask[RISCV_SSA_MAX_BLOCKS];
+    EspbJitRegMask def_mask[RISCV_SSA_MAX_BLOCKS], phi_mask[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_worklist[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_regs[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
     uint16_t current[RISCV_SSA_MAX_REGS];
@@ -2453,7 +2453,7 @@ typedef struct {
     uint32_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
     uint16_t frontier_marks[RISCV_SSA_MAX_BLOCKS];
-    uint64_t use_masks[RISCV_SSA_MAX_BLOCKS], live_in_masks[RISCV_SSA_MAX_BLOCKS];
+    EspbJitRegMask use_masks[RISCV_SSA_MAX_BLOCKS], live_in_masks[RISCV_SSA_MAX_BLOCKS];
     EspbJitIRInsn ir_insns[RISCV_SSA_MAX_INSNS];
     EspbJitIRInsnSemantics semantics[RISCV_SSA_MAX_INSNS];
     EspbJitIRPhi phis[RISCV_SSA_MAX_PHIS];
@@ -3292,6 +3292,10 @@ static bool jit_riscv_try_compile_ssa_native(
     zero_mask &= valid_mask;
     /* Only arguments and locals read before a definite write need entry SSA values. */
     const uint64_t entry_mask = arg_mask | zero_mask;
+    EspbJitRegMask ssa_entry_mask;
+    espb_jit_reg_mask_zero(&ssa_entry_mask);
+    for (uint8_t r = 0; r < reg_count; ++r)
+        if ((entry_mask >> r) & 1u) espb_jit_reg_mask_set(&ssa_entry_mask, r);
 
     /* 2. Build pruned SSA IR. */
     sc->ws = (EspbJitIRBuildWorkspace){
@@ -3341,7 +3345,7 @@ static bool jit_riscv_try_compile_ssa_native(
     EspbJitIR ir = {0};
     if (!espb_jit_ir_build_ssa_strided_ex(
             sc->insns, sizeof(sc->insns[0]), offsetof(EspbJitAnalysisInsn, decoded),
-            insn_count, reg_count, entry_mask, sc->register_types, sc->register_widths,
+            insn_count, reg_count, ssa_entry_mask, sc->register_types, sc->register_widths,
             true, &sc->ws, &block_count, &value_count, &ir)) {
         RISCV_JIT_LOGD("[SSA-BUILD-REJECT] func=%u stage=%u detail=%u insns=%u regs=%u\n",
                (unsigned)func_idx, (unsigned)sc->ws.failure_stage,
