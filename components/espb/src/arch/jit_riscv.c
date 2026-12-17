@@ -2940,6 +2940,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 break;
             case 0x1E: { /* LD_GLOBAL Rd(u8), global_idx(u16) */
                 if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                sc->has_call = 1u;
                 rd = *pc++;
                 in->decoded.result_reg[0] = rd;
                 in->write_mask |= (UINT64_C(1) << rd);
@@ -2950,6 +2951,7 @@ static bool jit_riscv_try_compile_ssa_native(
             }
             case 0x1F: { /* ST_GLOBAL global_idx(u16), Rs(u8) */
                 if ((size_t)(end - pc) < 3u || pc[2] > max_reg_used) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                sc->has_call = 1u;
                 r1 = pc[2];
                 in->read_mask |= (UINT64_C(1) << r1);
                 in->decoded.operand_reg[0] = r1;
@@ -3259,7 +3261,11 @@ static bool jit_riscv_try_compile_ssa_native(
         size_t expected_offset = 0u;
         for (uint16_t i = 0; i < insn_count; ++i) {
             const uint8_t table_op = sc->insns[i].decoded.opcode;
-            if (sc->insns[i].offset != expected_offset ||
+            if (sc->insns[i].offset != expected_offset) {
+                heap_caps_free(sc);
+                RISCV_SSA_REJECT();
+            }
+            if (table_op != 0x04u &&
                 espb_jit_opcode_operand_size(table_op) == ESPB_JIT_OPCODE_OPERAND_UNKNOWN) {
                 heap_caps_free(sc);
                 RISCV_SSA_REJECT();
