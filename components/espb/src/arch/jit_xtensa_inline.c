@@ -3628,7 +3628,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     bool* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
@@ -11005,10 +11005,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     }
 
     /* TEMP DIAGNOSTIC: dump no-spill map + generated code for offline analysis. */
-    if (xtensa_nospill_fastpath && xtensa_nospill_map && !ctx.error) {
-        ESP_LOGI(TAG, "[NSDUMP] func=%u code_bytes=%u livein_lo=0x%02x livein_hi=0x%02x",
-                 (unsigned)func_idx, (unsigned)ctx.offset,
-                 (unsigned)xtensa_nospill_map->livein_lo, (unsigned)xtensa_nospill_map->livein_hi);
+    if (!ctx.error) {
+        ESP_LOGI(TAG, "[NSDUMP] func=%u code_bytes=%u nospill=%u livein_lo=0x%02x livein_hi=0x%02x",
+                 (unsigned)func_idx, (unsigned)ctx.offset, (unsigned)xtensa_nospill_fastpath,
+                 (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->livein_lo : 0),
+                 (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->livein_hi : 0));
+        if (xtensa_nospill_fastpath && xtensa_nospill_map) {
         char phystxt[160]; int poff = 0;
         for (uint8_t r = 0; r < 8 && poff < (int)sizeof(phystxt) - 12; ++r)
             poff += snprintf(phystxt + poff, sizeof(phystxt) - poff, "%u/%u ",
@@ -11027,6 +11029,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                      (unsigned)func_idx, (unsigned)bi, (unsigned)xtensa_nospill_map->barrier_offsets[bi],
                      (unsigned)xtensa_nospill_map->barrier_save_lo[bi], (unsigned)xtensa_nospill_map->barrier_save_hi[bi],
                      (unsigned)xtensa_nospill_map->barrier_reload_lo[bi], (unsigned)xtensa_nospill_map->barrier_reload_hi[bi]);
+        }
         }
         for (uint32_t w = 0; w + 4 <= ctx.offset + 3u; w += 32) {
             char hex[200]; int hoff = 0;
