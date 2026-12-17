@@ -4936,362 +4936,6 @@ static bool jit_riscv_try_compile_ssa_native(
     return true;
 }
 #undef RISCV_SSA_REJECT
-static bool jit_riscv_analyze_no_spill_and_allocate(const EspbFunctionBody *body,
-                                                   uint8_t max_reg_used,
-                                                   uint8_t num_args,
-                                                   bool require_i64,
-                                                   uint16_t *out_zero_mask,
-                                                   uint8_t *out_high_clear_mask,
-                                                   uint16_t *out_cmp_fuse_offsets,
-                                                   uint16_t *out_cmp_fuse_count,
-                                                   uint8_t *out_i64_mask,
-                                                   uint8_t *out_phys_map,
-                                                   uint8_t *out_saved_reg_count)
-{
-    enum { MAX_FASTPATH_INSNS = 128 };
-    typedef EspbJitAnalysisInsn FastInsn;
-    if (out_zero_mask) *out_zero_mask = 0xFFFFu;
-    if (out_high_clear_mask) *out_high_clear_mask = 0xFF;
-    if (out_cmp_fuse_count) *out_cmp_fuse_count = 0;
-    if (out_i64_mask) *out_i64_mask = 0xFF;
-    if (!body || !body->code || body->code_size == 0 || body->code_size > 1024 ||
-        max_reg_used > 15 || num_args > 16 || (require_i64 && max_reg_used > 7) || num_args > (uint8_t)(max_reg_used + 1)) {
-        return false;
-    }
-
-    FastInsn *insns = (FastInsn *)heap_caps_calloc(
-        MAX_FASTPATH_INSNS, sizeof(*insns), MALLOC_CAP_8BIT);
-    if (!insns) return false;
-#define FASTPATH_REJECT() do { heap_caps_free(insns); return false; } while (0)
-
-
-    uint16_t count = 0;
-    const uint8_t *pc = body->code;
-    const uint8_t *end = body->code + body->code_size;
-    bool saw_i64 = false;
-
-    while (pc < end) {
-        if (count >= MAX_FASTPATH_INSNS) FASTPATH_REJECT();
-        FastInsn *in = &insns[count++];
-        memset(in, 0, sizeof(*in));
-        in->offset = (uint16_t)(pc - body->code);
-        in->decoded.target_index = -1;
-        const uint8_t op = *pc++;
-        in->decoded.opcode = op;
-        uint8_t rd = 0, rs1 = 0, rs2 = 0;
-        int16_t rel = 0;
-
-        switch (op) {
-            case 0x00: // NOP
-            case 0x01: // NOP
-                break;
-            case 0x0F: // END returns v0; low and high halves are observable
-                in->read_mask |= 0x0001u;
-                in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
-                in->high_read_mask |= 0x01;
-                in->i64_mask |= 0x01;
-                in->decoded.branch_kind = 3;
-                break;
-            case 0x02: // BR offset16
-                if ((size_t)(end - pc) < 2) FASTPATH_REJECT();
-                memcpy(&rel, pc, sizeof(rel));
-                pc += 2;
-                in->decoded.branch_kind = 1;
-                break;
-            case 0x03: // BR_IF Rcond, offset16
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used) FASTPATH_REJECT();
-                rs1 = *pc++;
-                in->read_mask |= (UINT64_C(1) << rs1);
-                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                memcpy(&rel, pc, sizeof(rel));
-                pc += 2;
-                in->decoded.branch_kind = 2;
-                break;
-            case 0x18: // LDC.I32.IMM Rd, imm32
-                if ((size_t)(end - pc) < 5 || pc[0] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++;
-                in->write_mask |= (UINT64_C(1) << rd);
-                in->i32_write_mask |= (UINT64_C(1) << rd);
-                pc += 4;
-                break;
-            case 0x19: // LDC.I64.IMM Rd, imm64
-                if ((size_t)(end - pc) < 9 || pc[0] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++;
-                in->write_mask |= (UINT64_C(1) << rd);
-                in->i64_mask |= (UINT64_C(1) << rd);
-                pc += 8;
-                saw_i64 = true;
-                break;
-            case 0x13: // MOV.64 Rd, Rs
-                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (UINT64_C(1) << rs1);
-                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->high_read_mask |= (UINT64_C(1) << rs1);
-                in->write_mask |= (UINT64_C(1) << rd);
-                in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << rs1));
-                saw_i64 = true;
-                break;
-            case 0x21: // SUB.I32 Rd, Rs1, Rs2
-            case 0x30: // ADD.I64 Rd, Rs1, Rs2
-            case 0xC0: // CMP.EQ.I32 Rd, Rs1, Rs2
-            case 0xC2: // CMP.LTS.I32 Rd, Rs1, Rs2
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used || pc[2] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++; rs1 = *pc++; rs2 = *pc++;
-                in->read_mask |= ((UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
-                in->decoded.operand_reg[0] = rs1; in->decoded.operand_reg[1] = rs2; in->decoded.operand_count = 2;
-                in->write_mask |= (UINT64_C(1) << rd);
-                if (op == 0x30) {
-                    in->high_read_mask |= ((UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
-                    in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << rs1) | (UINT64_C(1) << rs2));
-                    saw_i64 = true;
-                } else {
-                    in->i32_write_mask |= (UINT64_C(1) << rd);
-                }
-                break;
-            case 0x40: // ADD.I32.IMM8 Rd, Rs, imm8
-                if ((size_t)(end - pc) < 3 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (UINT64_C(1) << rs1);
-                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->write_mask |= (UINT64_C(1) << rd);
-                in->i32_write_mask |= (UINT64_C(1) << rd);
-                pc++;
-                break;
-            case 0xA1: // SEXT.I32.I64 Rd, Rs
-                if ((size_t)(end - pc) < 2 || pc[0] > max_reg_used || pc[1] > max_reg_used) FASTPATH_REJECT();
-                rd = *pc++; rs1 = *pc++;
-                in->read_mask |= (UINT64_C(1) << rs1);
-                in->decoded.operand_reg[0] = rs1; in->decoded.operand_count = 1;
-                in->write_mask |= (UINT64_C(1) << rd);
-                in->i64_mask |= (UINT64_C(1) << rd);
-                saw_i64 = true;
-                break;
-            default:
-                FASTPATH_REJECT();
-        }
-
-        in->decoded.result_reg[0] = rd;
-        in->decoded.result_count = (in->write_mask != 0u);
-        in->target_offset = (uint16_t)(pc - body->code);
-        if (in->decoded.branch_kind == 1 || in->decoded.branch_kind == 2) {
-            int32_t target = (int32_t)in->offset + (int32_t)rel;
-            if (target < 0 || target > (int32_t)body->code_size) FASTPATH_REJECT();
-            in->target_offset = (uint16_t)target;
-            if (target == (int32_t)body->code_size) {
-                in->read_mask |= 0x0001u;
-                in->decoded.operand_reg[0] = 0; in->decoded.operand_count = 1;
-                in->high_read_mask |= 0x01;
-            }
-        }
-        /* Materialize widths only after control-flow decoding has added
-           synthetic exit operands. Otherwise a branch to function exit could
-           reach SSA lowering with a source slot whose width is still zero. */
-        if (!espb_jit_analysis_materialize_widths(in, max_reg_used)) FASTPATH_REJECT();
-        /* Validate the persistent shared record in place; do not keep a
-           second normalized instruction stream beside the analysis records. */
-        {
-            EspbJitIRInsn lowered;
-            EspbJitIRInsnSemantics semantics;
-            if (!espb_jit_ir_lower_decoded_insns(
-                    &in->decoded, 1u, (uint8_t)(max_reg_used + 1u),
-                    &lowered, &semantics)) FASTPATH_REJECT();
-        }
-    }
-
-    if ((require_i64 && !saw_i64) || count == 0) FASTPATH_REJECT();
-    if (!espb_jit_analysis_validate_operands(insns, count, max_reg_used)) FASTPATH_REJECT();
-
-    // Resolve branch targets to instruction indices; branches to code end are exits.
-    for (uint16_t i = 0; i < count; i++) {
-        if (insns[i].decoded.branch_kind != 1 && insns[i].decoded.branch_kind != 2) continue;
-        if (insns[i].target_offset == body->code_size) continue;
-        bool found = false;
-        for (uint16_t j = 0; j < count; j++) {
-            if (insns[j].offset == insns[i].target_offset) {
-                insns[i].decoded.target_index = (int16_t)j;
-                found = true;
-                break;
-            }
-        }
-        if (!found) FASTPATH_REJECT();
-    }
-
-    // Forward must-analysis: a bit is set only when the vreg is initialized on
-    // every path reaching the instruction. This permits safe selective zeroing.
-    uint64_t in_mask[MAX_FASTPATH_INSNS] = {0};
-    uint8_t reachable[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
-    uint8_t initialized[(MAX_FASTPATH_INSNS + 7u) / 8u] = {0};
-    uint16_t reach_queue[MAX_FASTPATH_INSNS];
-    if (!espb_jit_analysis_build_reachable(insns, count, reachable, reach_queue)) FASTPATH_REJECT();
-
-    const uint64_t entry_mask = num_args >= 64u
-        ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
-    if (!espb_jit_analysis_definite_init(insns, count, reachable,
-                                         entry_mask, in_mask, initialized)) FASTPATH_REJECT();
-
-    uint64_t zero_mask = 0;
-    for (uint16_t i = 0; i < count; i++) {
-        if (espb_jit_analysis_reachable(reachable, i)) zero_mask |= insns[i].read_mask & ~in_mask[i];
-    }
-    const uint64_t valid_mask = max_reg_used == 63u ? UINT64_MAX : ((UINT64_C(1) << (max_reg_used + 1u)) - 1u);
-    if (out_zero_mask) *out_zero_mask = (uint16_t)(zero_mask & valid_mask);
-
-    // Backward liveness of the high 32-bit word. An I32 write only needs an
-    // explicit high-word clear when that high word is read before the next write.
-    /* The forward definite-init array is dead after zero_mask extraction.
-       Reuse it for high-word liveness instead of another 128-byte stack array. */
-    uint64_t *high_in = in_mask;
-    if (!espb_jit_analysis_high_liveness(insns, count, reachable, high_in)) FASTPATH_REJECT();
-
-    uint8_t high_clear_mask = 0;
-    for (uint16_t i = 0; i < count; i++) {
-        if (!espb_jit_analysis_reachable(reachable, i)) continue;
-        uint64_t high_live_out = 0;
-        if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
-            int16_t dst = insns[i].decoded.target_index;
-            if (dst >= 0 && dst < (int16_t)count &&
-                espb_jit_analysis_reachable(reachable, (uint16_t)dst)) high_live_out |= high_in[dst];
-        }
-        if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) && i + 1 < count &&
-            espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1))) high_live_out |= high_in[i + 1];
-        high_clear_mask |= (uint8_t)(insns[i].i32_write_mask & high_live_out);
-    }
-    if (out_high_clear_mask) *out_high_clear_mask = (uint8_t)(high_clear_mask & valid_mask);
-
-    /* high_in is dead after high_clear_mask extraction; reuse the same storage
-       for full-register liveness. */
-    uint64_t *live_in = in_mask;
-    if (!espb_jit_analysis_liveness(insns, count, reachable, live_in)) FASTPATH_REJECT();
-
-    uint8_t i64_mask = 0;
-    for (uint16_t i = 0; i < count; i++) if (espb_jit_analysis_reachable(reachable, i)) i64_mask |= insns[i].i64_mask;
-    if (out_i64_mask) *out_i64_mask = (uint8_t)(i64_mask & valid_mask);
-
-    /* For the I32-only subset, build a real whole-function register
-       assignment from CFG liveness. Bytecode vreg numbers are names only:
-       simultaneously-live values get distinct physical registers, while
-       disjoint live ranges reuse them. Keep a0 fixed for the ABI return v0. */
-    if (!require_i64 && out_phys_map) {
-        static const uint8_t phys_pool[16] = {
-            10, 11, 12, 13, 14, 15, 16, 17,
-            19, 20, 21, 22, 23, 24, 25, 26
-        };
-        uint16_t interference[16] = {0};
-        uint16_t active_mask = ((UINT64_C(1) << (max_reg_used + 1u)) - 1u);
-        memset(out_phys_map, 0, 16);
-        if (out_saved_reg_count) *out_saved_reg_count = 0;
-        live_in[0] |= (num_args >= 64u) ? UINT64_MAX : ((UINT64_C(1) << num_args) - 1u);
-
-        for (uint16_t i = 0; i < count; ++i) {
-            if (!espb_jit_analysis_reachable(reachable, i)) continue;
-            uint16_t live = live_in[i] & active_mask;
-            for (uint8_t v = 0; v <= max_reg_used; ++v) {
-                if (!(live & (UINT64_C(1) << v))) continue;
-                interference[v] |= (uint16_t)(live & (uint16_t)~(1u << v));
-            }
-            uint64_t live_out = 0;
-            if (insns[i].decoded.branch_kind == 1 || insns[i].decoded.branch_kind == 2) {
-                int16_t dst = insns[i].decoded.target_index;
-                if (dst >= 0 && dst < (int16_t)count &&
-                    espb_jit_analysis_reachable(reachable, (uint16_t)dst)) live_out |= live_in[dst];
-            }
-            if ((insns[i].decoded.branch_kind == 0 || insns[i].decoded.branch_kind == 2) &&
-                i + 1u < count && espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1u))) {
-                live_out |= live_in[i + 1u];
-            }
-            live_out &= active_mask;
-            for (uint8_t d = 0; d <= max_reg_used; ++d) {
-                if (!(insns[i].write_mask & (UINT64_C(1) << d))) continue;
-                uint16_t conflicts = (uint16_t)(live_out & ~(UINT64_C(1) << d));
-                interference[d] |= conflicts;
-                for (uint8_t v = 0; v <= max_reg_used; ++v) {
-                    if (conflicts & (UINT64_C(1) << v))
-                        interference[v] |= (UINT64_C(1) << d);
-                }
-            }
-        }
-
-        uint8_t colored[16] = {0};
-        /* v0 is returned in a0 by the public JIT ABI. */
-        colored[0] = 1u;
-        out_phys_map[0] = phys_pool[0];
-        for (uint8_t pass = 0; pass <= max_reg_used; ++pass) {
-            int best = -1;
-            uint8_t best_sat = 0, best_degree = 0;
-            for (uint8_t v = 1; v <= max_reg_used; ++v) {
-                if (colored[v]) continue;
-                uint16_t neighbor_colors = 0;
-                uint8_t degree = 0;
-                for (uint8_t n = 0; n <= max_reg_used; ++n) {
-                    if (interference[v] & (UINT64_C(1) << n)) {
-                        degree++;
-                        if (colored[n]) {
-                            for (uint8_t c = 0; c < 16; ++c)
-                                if (out_phys_map[n] == phys_pool[c]) neighbor_colors |= (UINT64_C(1) << c);
-                        }
-                    }
-                }
-                uint8_t saturation = 0;
-                for (uint8_t c = 0; c < 16; ++c)
-                    if (neighbor_colors & (UINT64_C(1) << c)) saturation++;
-                if (best < 0 || saturation > best_sat ||
-                    (saturation == best_sat && degree > best_degree)) {
-                    best = v;
-                    best_sat = saturation;
-                    best_degree = degree;
-                }
-            }
-            if (best < 0) break;
-            uint16_t unavailable = 0;
-            for (uint8_t n = 0; n <= max_reg_used; ++n) {
-                if (!(interference[best] & (UINT64_C(1) << n)) || !colored[n]) continue;
-                for (uint8_t c = 0; c < 16; ++c)
-                    if (out_phys_map[n] == phys_pool[c]) unavailable |= (UINT64_C(1) << c);
-            }
-            uint8_t chosen = 0xFF;
-            for (uint8_t c = 0; c < 16; ++c) {
-                if (!(unavailable & (UINT64_C(1) << c))) { chosen = c; break; }
-            }
-            if (chosen == 0xFF) FASTPATH_REJECT();
-            out_phys_map[best] = phys_pool[chosen];
-            colored[best] = 1u;
-        }
-        uint8_t max_saved = 0;
-        for (uint8_t v = 0; v <= max_reg_used; ++v) {
-            if (!colored[v]) FASTPATH_REJECT();
-            if (out_phys_map[v] >= 19u) {
-                const uint8_t count = (uint8_t)(out_phys_map[v] - 18u);
-                if (count > max_saved) max_saved = count;
-            }
-        }
-        if (out_saved_reg_count) *out_saved_reg_count = max_saved;
-    }
-
-    if (out_cmp_fuse_offsets && out_cmp_fuse_count) {
-        uint16_t fused = 0;
-        for (uint16_t i = 0; i + 1 < count; i++) {
-            if (!espb_jit_analysis_reachable(reachable, i) || !espb_jit_analysis_reachable(reachable, (uint16_t)(i + 1)) || insns[i].decoded.opcode != 0xC0 || insns[i + 1].decoded.branch_kind != 2) continue;
-            const uint16_t result_bit = (UINT64_C(1) << insns[i].decoded.result_reg[0]);
-            uint16_t branch_live_out = 0;
-            const FastInsn *branch = &insns[i + 1];
-            if (branch->decoded.branch_kind == 1 || branch->decoded.branch_kind == 2) {
-                int16_t dst = branch->decoded.target_index;
-                if (dst >= 0 && dst < (int16_t)count &&
-                    espb_jit_analysis_reachable(reachable, (uint16_t)dst)) branch_live_out |= live_in[dst];
-            }
-            if ((branch->decoded.branch_kind == 0 || branch->decoded.branch_kind == 2) && i + 2 < count &&
-                espb_jit_analysis_reachable(reachable, (uint16_t)(i + 2))) branch_live_out |= live_in[i + 2];
-            if ((branch->read_mask & result_bit) && !(branch_live_out & result_bit)) {
-                if (fused < MAX_FASTPATH_INSNS) out_cmp_fuse_offsets[fused++] = insns[i].offset;
-            }
-        }
-        *out_cmp_fuse_count = fused;
-    }
-    heap_caps_free(insns);
-#undef FASTPATH_REJECT
-    return true;
-}
 EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
     if (!instance || !body || !out_code || !out_size) {
         return ESPB_ERR_INVALID_OPERAND;
@@ -5367,96 +5011,28 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     // ✅ Вычисляем размер стек фрейма с учетом spill area и saved registers
     // Базовый размер: ra(4) + fp(4) + s1(4) + s2(4) + s9(4) + frame_size (spill area)
     bool is_leaf = (flags & ESPB_FUNC_FLAG_IS_LEAF) != 0;
-    bool no_spill = (flags & ESPB_FUNC_FLAG_NO_SPILL) != 0;  // 🔥 регистры без spill
+    (void)is_leaf;
 
     // NO_SPILL fast-path eligibility: only for leaf + i32-only + small vreg count
-    bool i32_only = true;
-    if (no_spill) {
-        // быстрый скан байткода на наличие 64-bit/F64 опкодов
-        const uint8_t* scan = body->code;
-        const uint8_t* scan_end = body->code + body->code_size;
-        while (scan < scan_end) {
-            uint8_t op = *scan++;
-            switch (op) {
-                case 0x85: // LOAD.I64
-                case 0x76: // STORE.I64
-                case 0x19: // LDC.I64.IMM
-                case 0x1B: // LDC.F64.IMM
-                case 0x30: // ADD.I64
-                case 0x31: // SUB.I64
-                case 0x32: // MUL.I64
-                case 0x33: // DIVS.I64
-                case 0x34: // REMS.I64
-                case 0x36: // DIVU.I64
-                case 0x37: // REMU.I64
-                case 0x38: // AND.I64
-                case 0x39: // OR.I64
-                case 0x3A: // XOR.I64
-                case 0x3B: // SHL.I64
-                case 0x3C: // SHR.I64
-                case 0x3D: // USHR.I64
-                case 0x3E: // NOT.I64
-                case 0x68: // ADD.F64
-                case 0x69: // SUB.F64
-                case 0x6A: // MUL.F64
-                case 0x6B: // DIV.F64
-                case 0xAF: // CVT.U32.F64
-                case 0xB1: // CVT.U64.F64
-                case 0x9B: // ZEXT.I32.I64
-                case 0xA0: // SEXT.I32.I64
-                case 0xA1:
-                case 0x90: // TRUNC.I64.I32
-                    i32_only = false;
-                    scan = scan_end;
-                    break;
-                default:
-                    // skip immediate payloads (minimal, only handle known immediate-length ops)
-                    if (op == 0x18) { // LDC.I32.IMM: op, rd, imm32
-                        scan += 1 + 4;
-                    } else if (op == 0x02) { // BR: op, off16
-                        scan += 2;
-                    } else if (op == 0x03) { // BR_IF: op, r, off16
-                        scan += 1 + 2;
-                    } else if (op == 0x0A) { // CALL: op, u16
-                        scan += 2;
-                    } else if (op == 0x0F) { // END
-                        // no payload
-                    } else {
-                        // fallback: most ops are 3-reg (rd,rs1,rs2)
-                        scan += 3;
-                    }
-                    break;
-            }
-        }
-    }
 
-    // NO_SPILL is deliberately narrow: only verified leaf bytecode with the
-    // exact opcode subset implemented by the I32 or paired-register mixed-I64 path.
-    // The old general NO_SPILL path remains disabled for all other functions.
-    uint16_t no_spill_zero_mask = 0xFFFF;
-    uint8_t no_spill_i32_high_clear_mask = 0xFF;
-    uint16_t no_spill_cmp_fuse_offsets[128] = {0};
-    uint16_t no_spill_cmp_fuse_count = 0;
-    uint8_t no_spill_i64_mask = 0xFF;
-    uint8_t no_spill_phys_map[16] = {0};
-    uint8_t no_spill_i32_saved_reg_count = 0;
+
     // Use the actual function signature: arguments are live at entry; the verifier
     // adds any non-argument vregs that are read before their first definition.
-    uint8_t no_spill_num_args = 0;
-    uint8_t no_spill_num_returns = 0;
+    uint8_t sig_num_args = 0;
+    uint8_t sig_num_returns = 0;
     if (instance && instance->module && instance->module->function_signature_indices &&
         func_idx >= instance->module->num_imported_funcs) {
         const uint32_t local_func_idx = func_idx - instance->module->num_imported_funcs;
         if (local_func_idx < instance->module->num_functions) {
             const uint16_t sig_idx = instance->module->function_signature_indices[local_func_idx];
             if (sig_idx < instance->module->num_signatures) {
-                no_spill_num_args = instance->module->signatures[sig_idx].num_params;
-                no_spill_num_returns = instance->module->signatures[sig_idx].num_returns;
+                sig_num_args = instance->module->signatures[sig_idx].num_params;
+                sig_num_returns = instance->module->signatures[sig_idx].num_returns;
             }
         }
     }
     if (jit_riscv_try_compile_ssa_native(instance, func_idx, body, &ctx, exec_buffer,
-                                         no_spill_num_args, no_spill_num_returns)) {
+                                         sig_num_args, sig_num_returns)) {
         jit_context_free(&ctx);
         if (ctx.offset >= 4) {
             uint32_t first_instr;
@@ -5479,93 +5055,45 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     jit_context_free(&ctx);
     printf("[RISCV-SSA-USE] func=%u path=legacy\n", (unsigned)func_idx);
 
-    bool no_spill_fastpath =
-        no_spill &&
-        is_leaf &&
-        /* I32 values are admitted only after CFG liveness and physical
-           allocation have completed successfully for the whole function. */
-        max_reg_used <= 15 &&
-        num_virtual_regs > max_reg_used &&
-        num_virtual_regs <= 16 &&
-        jit_riscv_analyze_no_spill_and_allocate(body, max_reg_used, no_spill_num_args,
-                                               !i32_only, &no_spill_zero_mask, &no_spill_i32_high_clear_mask,
-                                               no_spill_cmp_fuse_offsets, &no_spill_cmp_fuse_count,
-                                               &no_spill_i64_mask, no_spill_phys_map,
-                                               &no_spill_i32_saved_reg_count);
-    /* I32 values have no live high-word register in this allocation class.
-       The public return materializes a zero high word directly to Value[]. */
-    if (no_spill_fastpath && i32_only) no_spill_i32_high_clear_mask = 0;
-
-    const bool no_spill_stackless = no_spill_fastpath &&
-        (i32_only ? no_spill_i32_saved_reg_count == 0 : max_reg_used <= 6) && frame_size == 0 &&
-        (i32_only || (!(no_spill_i64_mask & 0x40) && !(no_spill_i32_high_clear_mask & 0x40)));
-    const uint8_t no_spill_vregs_base_reg = no_spill_stackless ? 31 : 18;
-    const bool no_spill_internal_abi =
-        no_spill_stackless && max_reg_used <= 7 &&
-        no_spill_num_args <= 4 && no_spill_num_returns <= 1;
-    uint8_t no_spill_saved_reg_count = no_spill_fastpath && !no_spill_stackless ?
-        (i32_only ? no_spill_i32_saved_reg_count :
-         (uint8_t)((max_reg_used >= 6 ? 2 : 0) + (max_reg_used >= 7 ? 2 : 0))) : 0;
-    const uint16_t no_spill_arg_mask = no_spill_num_args >= 16 ? 0xFFFFu : ((UINT64_C(1) << no_spill_num_args) - 1u);
-    const uint16_t no_spill_entry_load_mask = (uint16_t)(no_spill_arg_mask | no_spill_zero_mask);
-
-    if (no_spill_fastpath) {
-        printf("[JIT-OPT] %s NO_SPILL enabled func=%u max_reg=%u vregs=%u zero_mask=0x%02x i32_hi_clear=0x%02x code_bytes=%u\n",
-               i32_only ? "I32" : "mixed-I64", (unsigned)func_idx, (unsigned)max_reg_used,
-               (unsigned)num_virtual_regs, (unsigned)no_spill_zero_mask,
-               (unsigned)no_spill_i32_high_clear_mask, (unsigned)body->code_size);
-    }
-
     // The I32 allocator supplies a whole-function vreg -> physical-GPR map.
     // Mixed-I64 retains its existing paired-register assignment. x18/s2 stays
     // reserved for the Value[] base in framed functions.
     // x18/s2 is reserved for the Value[] frame pointer and must never be allocated.
     // v4/v5 use caller-saved t0/t1 and t2/t3; v6 uses t5/t6 only if its high half is dead.
-    #define FP_I64_LO(v) ((v) < 4 ? (10 + (v) * 2) : ((v) == 4 ? 5 : ((v) == 5 ? 7 : ((v) == 6 ? (no_spill_stackless ? 30 : 19) : 21))))
-    #define FP_I64_HI(v) ((v) < 4 ? (11 + (v) * 2) : ((v) == 4 ? 6 : ((v) == 5 ? 28 : ((v) == 6 ? (no_spill_stackless ? 31 : 20) : 22))))
-    #define FP_MAP_VREG(vreg) (i32_only ? (((vreg) <= max_reg_used) ? no_spill_phys_map[(vreg)] : (uint8_t)0) : (((vreg) <= 7) ? (uint8_t)FP_I64_LO(vreg) : (uint8_t)0))
     EspbFunctionBody *jit_body = (EspbFunctionBody*)body;
     jit_body->jit_code_internal = NULL;
-    jit_body->jit_internal_abi = no_spill_internal_abi ? 1 : 0;
-    jit_body->jit_num_args = no_spill_num_args;
+    jit_body->jit_internal_abi = 0;
+    jit_body->jit_num_args = sig_num_args;
     jit_body->jit_max_reg_used = max_reg_used;
-    jit_body->jit_internal_i32_abi = i32_only ? 1 : 0;
-    /* Store the allocator's final physical assignment for internal calls.
-       Mixed-I64 retains its existing paired-register mapping for now. */
-    for (uint8_t v = 0; v < 16; v++) {
-        jit_body->jit_vreg_phys_lo[v] = (uint8_t)FP_MAP_VREG(v);
-        jit_body->jit_vreg_phys_hi[v] = i32_only ? 0 :
-            ((v < 8) ? (uint8_t)FP_I64_HI(v) : 0);
-    }
+    jit_body->jit_internal_i32_abi = 0;
+    memset(jit_body->jit_vreg_phys_lo, 0, sizeof(jit_body->jit_vreg_phys_lo));
+    memset(jit_body->jit_vreg_phys_hi, 0, sizeof(jit_body->jit_vreg_phys_hi));
     
     // КРИТИЧНО: нужно выделить достаточно места для:
     // 1. Сохраненных callee-saved регистров: s0, s1, s2 = 12 байт
     // 2. ra если не leaf = 4 байта
     // 3. frame_size для spills
     // 4. Временное пространство для CALL_IMPORT (до 60 байт!)
-    bool stable_cache_enabled = !no_spill_fastpath;
+    bool stable_cache_enabled = true;
 
-    // The verified leaf NO_SPILL path only needs s2 (v_regs base); s0/s1 are helper/frame state.
-    uint16_t saved_regs_size = no_spill_stackless ? 0 : (no_spill_fastpath ? 4 : 12);
+    uint16_t saved_regs_size = 12;
     if (stable_cache_enabled) {
         saved_regs_size += 16; // s4..s7 (stable cache regs, 2-entry cache)
     }
     (void)is_leaf;
-    if (!no_spill_fastpath) {
+    
         saved_regs_size += 4; // General JIT paths may call helpers and clobber ra
-    }
+    
 
     // NO_SPILL fast-path: save s3..s10 (8 regs * 4)
-    if (no_spill_fastpath) {
-        saved_regs_size += (uint16_t)no_spill_saved_reg_count * 4;
-    }
+    
     
     // Для функций с вызовами нужно больше места (для сохранения caller-saved регистров).
     // ВАЖНО: ALLOCA тоже вызывает хелперы и сохраняет t0-t6+ra (8 рег * 4 = 32 байта).
     // Минимум 48 байт (с выравниванием до 16) резервируем всегда, чтобы ALLOCA
     // мог безопасно сохранять регистры в JIT-фрейм (s0+offset), а не ниже sp,
     // где располагается массив v_regs вызывающей функции.
-    uint16_t temp_space = no_spill_fastpath ? 0 : ((flags & ESPB_FUNC_FLAG_HAS_CALLS) ? 64 : 48);
+    uint16_t temp_space = (flags & ESPB_FUNC_FLAG_HAS_CALLS) ? 64 : 48;
     
     uint16_t total_frame_size = saved_regs_size + frame_size + temp_space;
     
@@ -5581,31 +5109,26 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
     // NO_SPILL fast-path: сохраняем s3..s10 (callee-saved)
     // Загрузка vregs в физические регистры будет ПОЗЖЕ, после того как s2 (v_regs ptr) установлен.
-    if (no_spill_fastpath) {
-        for (uint8_t i = 0; i < no_spill_saved_reg_count; i++) {
-            offset -= 4;
-            emit_sw_phys(&ctx, (uint8_t)(19 + i), offset, 2);
-        }
-    }
+    
     
     // The verified mixed-I64 leaf subset has no helper/direct calls, so ra stays intact.
-    if (!no_spill_fastpath) {
+    
         offset -= 4;
         emit_sw_phys(&ctx, 1, offset, 2); // sw ra, offset(sp)
-    }
+    
     
     // General path needs s0/s1 for frame and instance/helper state.
     // The verified leaf NO_SPILL subset has no frame accesses or helpers.
-    if (!no_spill_fastpath) {
+    
         offset -= 4;
         emit_sw_phys(&ctx, 8, offset, 2);
         emit_addi_phys(&ctx, 8, 2, 0);
         offset -= 4;
         emit_sw_phys(&ctx, 9, offset, 2);
-    }
+    
 
     // Framed path preserves s2; stackless leaf uses caller-saved t6 as v_regs base.
-    if (!no_spill_stackless) {
+    {
         offset -= 4;
         emit_sw_phys(&ctx, 18, offset, 2);
     }
@@ -5622,49 +5145,16 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         emit_sw_phys(&ctx, 23, offset, 2);
     }
     
-    if (!no_spill_fastpath) emit_addi_phys(&ctx, 9, 10, 0); // s1 = a0 (instance)
-    emit_addi_phys(&ctx, no_spill_vregs_base_reg, 11, 0); // v_regs base
+    emit_addi_phys(&ctx, 9, 10, 0); // s1 = a0 (instance)
+    emit_addi_phys(&ctx, 18, 11, 0); // v_regs base
 
     // NO_SPILL fast-path: загружаем v0..max_reg_used из v_regs[] один раз в физические регистры
     // КРИТИЧНО: После компакции используемые регистры могут быть в диапазоне R8-R15,
     // поэтому загружаем все регистры от 0 до max_reg_used (включительно)
-    if (no_spill_fastpath) {
-        if (i32_only) {
-            // I32: один физический регистр на виртуальный
-            for (uint8_t v = 0; v <= max_reg_used; v++) {
-                uint8_t phys = FP_MAP_VREG(v);
-                if (phys != 0) {
-                    if (no_spill_entry_load_mask & (UINT64_C(1) << v))
-                        emit_lw_phys(&ctx, phys, v * 8, no_spill_vregs_base_reg);  // Load low 32-bit word
-                }
-            }
-        } else {
-            // I64: пара физических регистров на виртуальный
-            // Маппинг: v[i] → {phys[i*2], phys[i*2+1]}
-            for (uint8_t v = 0; v <= max_reg_used && v <= 7; v++) {
-                uint8_t phys_lo, phys_hi;
-                
-                phys_lo = FP_I64_LO(v);
-                phys_hi = FP_I64_HI(v);
-                
-                // Only arguments and verifier-proven read-before-write vregs are live at entry.
-                if (no_spill_entry_load_mask & (UINT64_C(1) << v)) {
-                    emit_lw_phys(&ctx, phys_lo, v * 8 + 0, no_spill_vregs_base_reg);
-                    if (!(no_spill_stackless && v == 6))
-                        emit_lw_phys(&ctx, phys_hi, v * 8 + 4, no_spill_vregs_base_reg);
-                }
-            }
-        }
-    }
+    
 
     size_t internal_entry_offset = SIZE_MAX;
-    if (no_spill_internal_abi) {
-        // Standard ABI entry has loaded vregs from a1's Value[]; skip the internal stub.
-        emit_instr(&ctx, 0x00C0006Fu); // jal x0, +12
-        internal_entry_offset = ctx.offset;
-        emit_instr(&ctx, 0x00000F93u); // addi x31, x0, 0 (internal ABI: no Value[] writeback)
-        emit_instr(&ctx, 0x0040006Fu); // jal x0, +4 to shared body
-    }
+    (void)internal_entry_offset;
 
     const uint8_t* pc = bytecode;
     const uint8_t* bytecode_start = bytecode;
@@ -5802,10 +5292,10 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
         const bool is_block_entry = !block_scan_ok || ((block_map[bytecode_offset] & 0x01u) != 0);
         const bool is_branch = (opcode == 0x02 || opcode == 0x03);
-        const bool is_i32_peephole = !no_spill_fastpath && block_scan_ok &&
+        const bool is_i32_peephole = block_scan_ok &&
             ((opcode == 0x18) || (opcode >= 0x20 && opcode <= 0x24) ||
              (opcode >= 0x26 && opcode <= 0x2E) || (opcode >= 0x40 && opcode <= 0x4B));
-        const bool is_i64_peephole = !no_spill_fastpath && block_scan_ok &&
+        const bool is_i64_peephole = block_scan_ok &&
             (opcode == 0x30 || opcode == 0x31);
         const bool peephole_alu = is_i32_peephole || is_i64_peephole;
 
@@ -6016,40 +5506,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 VCACHE_FLUSH_ALL();
                 // peephole: перед ветвлением делаем selective flush
                 // (но cache в любом случае сбрасываем после BR_IF)
-                if (no_spill_fastpath) {
-                    uint8_t rcond = *pc++;
-                    int16_t offset;
-                    memcpy(&offset, pc, sizeof(offset)); pc += sizeof(offset);
-                    size_t source_bytecode_offset = (pc - bytecode_start) - 4;
-                    size_t target_bytecode_offset = source_bytecode_offset + offset;
-
-                    // Keep the branch path conservative until selective live-in flushing
-                    // is validated against loops and both branch successors.
-                    ph_flush(&ctx, &ph);
-                    ph_reset(&ph);
-
-                    if (ctx.last_cmp_fused && ctx.last_cmp_result_reg == rcond) {
-                        size_t patch_location = ctx.offset;
-                        emit_beq_phys(&ctx, ctx.last_cmp_lhs_phys, ctx.last_cmp_rhs_phys, 0);
-                        jit_context_add_patchpoint(&ctx, patch_location, source_bytecode_offset,
-                                                   target_bytecode_offset, true, ctx.last_cmp_lhs_phys);
-                        ctx.last_cmp_fused = false;
-                        ctx.last_cmp_result_reg = 0xFF;
-                        break;
-                    }
-                    uint8_t pcnd = FP_MAP_VREG(rcond);
-
-                    // If register is out of range (returns 0), fall back to slow path
-                    if (pcnd != 0) {
-                        // bne pcnd, x0, <patch>
-                        size_t patch_location = ctx.offset;
-                        emit_bne_phys(&ctx, pcnd, 0, 0);
-                        jit_context_add_patchpoint(&ctx, patch_location, source_bytecode_offset, target_bytecode_offset, true, pcnd);
-                        break;
-                    }
-                    // Fall through to slow path if register out of range
-                    pc -= 4; // Rewind pc to re-read operands
-                }
+                
                 uint8_t rcond = *pc++;
                 int16_t offset;
                 memcpy(&offset, pc, sizeof(offset)); pc += sizeof(offset);
@@ -6560,16 +6017,9 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 
                 // NO_SPILL fast-path: get address from physical register if in range
                 uint8_t addr_reg = 5;  // default: use t0
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pa = FP_MAP_VREG(ra);
-                    if (pa != 0) {
-                        addr_reg = pa;
-                    } else {
-                        emit_lw_phys(&ctx, 5, ra * 8, 18);
-                    }
-                } else {
+                
                     emit_lw_phys(&ctx, 5, ra * 8, 18);
-                }
+                
 
                 // load pointer-sized value (RV32 => 4 bytes)
                 if (offset >= -2048 && offset < 2048) {
@@ -6585,13 +6035,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 }
 
                 // NO_SPILL fast-path: store result to physical register if in range
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    if (pd != 0) {
-                        emit_addi_phys(&ctx, pd, 6, 0);  // mv pd, t1
-                        break;
-                    }
-                }
+                
 
                 emit_sw_phys(&ctx, 6, rd * 8, 18);
                 // clear high word for ptr
@@ -6981,19 +6425,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
                 break;
             }
             case 0xA1: { // SEXT.I32.I64 alias
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    uint8_t rs = *pc++;
-                    const uint8_t src = FP_MAP_VREG(rs);
-                    const uint8_t dst_lo = FP_I64_LO(rd);
-                    const uint8_t dst_hi = FP_I64_HI(rd);
-                    emit_addi_phys(&ctx, dst_lo, src, 0);
-                    const uint32_t srai_instr =
-                        (0b0100000u << 25) | (31u << 20) | ((uint32_t)src << 15) |
-                        (0b101u << 12) | ((uint32_t)dst_hi << 7) | 0b0010011u;
-                    emit_instr(&ctx, srai_instr);
-                    break;
-                }
+                
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
 
@@ -8344,18 +7776,10 @@ divs_i64_general_case:
                 
                 // NO_SPILL fast-path: get address from physical register if in range
                 uint8_t addr_reg = 5;  // default: use t0
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pa = FP_MAP_VREG(ra);
-                    if (pa != 0) {
-                        addr_reg = pa;  // use physical register directly
-                    } else {
-                        // ra out of range, load from memory
-                        emit_lw_phys(&ctx, 5, ra * 8, 18);
-                    }
-                } else {
+                
                     // Standard path: load address from memory
                     emit_lw_phys(&ctx, 5, ra * 8, 18);  // t0 = v_regs[ra] (address)
-                }
+                
                 
                 // Загружаем байт со знаковым расширением: LB (Load Byte signed)
                 // LB rd, offset(rs1): opcode=0000011, funct3=000
@@ -8377,13 +7801,7 @@ divs_i64_general_case:
                 }
                 
                 // NO_SPILL fast-path: store result to physical register if in range
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    if (pd != 0) {
-                        emit_addi_phys(&ctx, pd, 6, 0);  // mv pd, t1
-                        break;
-                    }
-                }
+                
                 
                 // Standard path: store to memory
                 emit_sw_phys(&ctx, 6, rd * 8, 18);
@@ -8438,16 +7856,9 @@ divs_i64_general_case:
                 
                 // NO_SPILL fast-path: get address from physical register if in range
                 uint8_t addr_reg = 5;  // default: use t0
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pa = FP_MAP_VREG(ra);
-                    if (pa != 0) {
-                        addr_reg = pa;  // use physical register directly
-                    } else {
-                        emit_lw_phys(&ctx, 5, ra * 8, 18);
-                    }
-                } else {
+                
                     emit_lw_phys(&ctx, 5, ra * 8, 18);  // t0 = v_regs[ra] (address)
-                }
+                
                 
                 // Загружаем halfword со знаковым расширением: LH (Load Halfword signed)
                 // LH rd, offset(rs1): opcode=0000011, funct3=001
@@ -8466,13 +7877,7 @@ divs_i64_general_case:
                 }
                 
                 // NO_SPILL fast-path: store result to physical register if in range
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    if (pd != 0) {
-                        emit_addi_phys(&ctx, pd, 6, 0);  // mv pd, t1
-                        break;
-                    }
-                }
+                
                 
                 // Standard path: store to memory
                 emit_sw_phys(&ctx, 6, rd * 8, 18);
@@ -8564,23 +7969,10 @@ divs_i64_general_case:
                 uint8_t addr_reg = 5;  // default: use t0
                 uint8_t val_reg = 6;   // default: use t1
                 
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pa = FP_MAP_VREG(ra);
-                    uint8_t ps = FP_MAP_VREG(rs);
-                    if (pa != 0) {
-                        addr_reg = pa;
-                    } else {
-                        emit_lw_phys(&ctx, 5, ra * 8, 18);
-                    }
-                    if (ps != 0) {
-                        val_reg = ps;
-                    } else {
-                        emit_lw_phys(&ctx, 6, rs * 8, 18);
-                    }
-                } else {
+                
                     emit_lw_phys(&ctx, 5, ra * 8, 18);  // t0 = v_regs[ra] (base address)
                     emit_lw_phys(&ctx, 6, rs * 8, 18);  // t1 = v_regs[rs] (value)
-                }
+                
                 
                 // Сохраняем байт (SB - Store Byte)
                 if (offset >= -2048 && offset < 2048) {
@@ -8638,23 +8030,10 @@ divs_i64_general_case:
                 uint8_t addr_reg = 5;  // default: use t0
                 uint8_t val_reg = 6;   // default: use t1
                 
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pa = FP_MAP_VREG(ra);
-                    uint8_t ps = FP_MAP_VREG(rs);
-                    if (pa != 0) {
-                        addr_reg = pa;
-                    } else {
-                        emit_lw_phys(&ctx, 5, ra * 8, 18);
-                    }
-                    if (ps != 0) {
-                        val_reg = ps;
-                    } else {
-                        emit_lw_phys(&ctx, 6, rs * 8, 18);
-                    }
-                } else {
+                
                     emit_lw_phys(&ctx, 5, ra * 8, 18);  // t0 = v_regs[ra] (base address)
                     emit_lw_phys(&ctx, 6, rs * 8, 18);  // t1 = v_regs[rs] (value)
-                }
+                
                 
                 // SH - Store Halfword (16-bit, funct3=0b001)
                 if (offset >= -2048 && offset < 2048) {
@@ -9115,23 +8494,7 @@ divs_i64_general_case:
                 uint8_t rs = *pc++;
 
                 // NO_SPILL fast-path: use physical register move if both in range
-                if (no_spill_fastpath && i32_only) {
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    uint8_t ps = FP_MAP_VREG(rs);
-                    
-                    if (pd != 0) {
-                        // Destination is in physical register range
-                        if (ps != 0) {
-                            // Both in range - direct register-to-register move
-                            emit_addi_phys(&ctx, pd, ps, 0);  // mv pd, ps
-                        } else {
-                            // Source out of range - load from memory to physical register
-                            emit_lw_phys(&ctx, pd, rs * 8, 18);
-                        }
-                        break;
-                    }
-                    // rd out of range - fall through to memory path
-                }
+                
 
                 // IMPORTANT: interpreter MOV copies the whole Value (8 bytes).
                 // LLVM/translator may emit MOV.32 even when register holds I64/U64/F64.
@@ -9149,11 +8512,7 @@ divs_i64_general_case:
             case 0x13: { // MOV.64 Rd, Rs (64-bit move для I64, U64, F64)
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
-                if (no_spill_fastpath) {
-                    emit_addi_phys(&ctx, FP_I64_LO(rd), FP_I64_LO(rs), 0);
-                    emit_addi_phys(&ctx, FP_I64_HI(rd), FP_I64_HI(rs), 0);
-                    break;
-                }
+                
                 // Загружаем оба 32-bit слова (Value это 64-bit union)
                 // lw t0, rs*8(s2)     -- младшие 32 бита
                 emit_lw_phys(&ctx, 5, rs * 8, 18);
@@ -9184,29 +8543,7 @@ divs_i64_general_case:
             }
             
             case 0x18: { // LDC.I32.IMM Rd, imm32
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    int32_t imm;
-                    memcpy(&imm, pc, sizeof(imm)); pc += sizeof(imm);
-                    
-                    uint8_t phys = FP_MAP_VREG(rd);
-                    if (phys != 0) {
-                        // rd in NO_SPILL range - load to physical register
-                        if (imm >= -2048 && imm < 2048) {
-                            emit_addi_phys(&ctx, phys, 0, (int16_t)imm);
-                        } else {
-                            uint32_t hi = (((uint32_t)imm + 0x800) & 0xFFFFF000);
-                            int16_t lo = (int16_t)(imm - (int32_t)hi);
-                            emit_lui_phys(&ctx, phys, hi);
-                            if (lo != 0) emit_addi_phys(&ctx, phys, phys, lo);
-                        }
-                        if (!i32_only && (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd)))
-                            emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
-                        break;
-                    }
-                    // rd out of range - fall through to slow path (writes to memory)
-                    pc -= 5; // rewind to re-read rd and imm
-                }
+                
                 uint8_t rd = *pc++;
                 int32_t imm;
                 memcpy(&imm, pc, sizeof(imm)); pc += sizeof(imm);
@@ -9227,35 +8564,7 @@ divs_i64_general_case:
             }
             
             case 0x19: { // LDC.I64.IMM Rd, imm64
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    int64_t imm;
-                    memcpy(&imm, pc, sizeof(imm));
-                    pc += sizeof(imm);
-
-                    const uint64_t bits = (uint64_t)imm;
-                    const int32_t words[2] = {
-                        (int32_t)(uint32_t)bits,
-                        (int32_t)(uint32_t)(bits >> 32)
-                    };
-                    const uint8_t dests[2] = {
-                        FP_I64_LO(rd), FP_I64_HI(rd)
-                    };
-
-                    for (uint8_t part = 0; part < 2; ++part) {
-                        const int32_t value = words[part];
-                        const uint8_t dst = dests[part];
-                        if (value >= -2048 && value < 2048) {
-                            emit_addi_phys(&ctx, dst, 0, (int16_t)value);
-                        } else {
-                            const uint32_t hi = (((uint32_t)value + 0x800u) & 0xFFFFF000u);
-                            const int16_t lo = (int16_t)((int64_t)value - (int64_t)(int32_t)hi);
-                            emit_lui_phys(&ctx, dst, hi);
-                            if (lo != 0) emit_addi_phys(&ctx, dst, dst, lo);
-                        }
-                    }
-                    break;
-                }
+                
                 uint8_t rd = *pc++;
                 int64_t imm;
                 memcpy(&imm, pc, sizeof(imm)); pc += sizeof(imm);
@@ -9479,42 +8788,7 @@ divs_i64_general_case:
             }
             
             case 0x20: { // ADD.I32 Rd, Rs1, Rs2
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    uint8_t rs1 = *pc++;
-                    uint8_t rs2 = *pc++;
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    uint8_t p1 = FP_MAP_VREG(rs1);
-                    uint8_t p2 = FP_MAP_VREG(rs2);
-                    
-                    // All in range - pure register operation
-                    if (pd != 0 && p1 != 0 && p2 != 0) {
-                        emit_add_phys(&ctx, pd, p1, p2);
-                        break;
-                    }
-                    
-                    // Handle mixed cases: some in physical regs, some in memory
-                    if (pd != 0) {
-                        // Result goes to physical register
-                        uint8_t src1_reg = p1;
-                        uint8_t src2_reg = p2;
-                        
-                        // Load operands that are out of range from memory
-                        if (p1 == 0) {
-                            emit_lw_phys(&ctx, 5, rs1 * 8, 18);  // t0 = v_regs[rs1]
-                            src1_reg = 5;
-                        }
-                        if (p2 == 0) {
-                            emit_lw_phys(&ctx, 6, rs2 * 8, 18);  // t1 = v_regs[rs2]
-                            src2_reg = 6;
-                        }
-                        
-                        emit_add_phys(&ctx, pd, src1_reg, src2_reg);
-                        break;
-                    }
-                    // rd out of range - fall through to slow path
-                    pc -= 3; // Rewind pc to re-read operands
-                }
+                
                 uint8_t rd = *pc++;
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = *pc++;
@@ -9532,23 +8806,7 @@ divs_i64_general_case:
             }
             
             case 0x21: { // SUB.I32 Rd, Rs1, Rs2
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    uint8_t rs1 = *pc++;
-                    uint8_t rs2 = *pc++;
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    uint8_t p1 = FP_MAP_VREG(rs1);
-                    uint8_t p2 = FP_MAP_VREG(rs2);
-                    // If any register is out of range (returns 0), fall back to slow path
-                    if (pd != 0 && p1 != 0 && p2 != 0) {
-                        emit_sub_phys(&ctx, pd, p1, p2);
-                        if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
-                            emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0); // clear paired high word when live
-                        break;
-                    }
-                    // Fall through to slow path if registers out of range
-                    pc -= 3; // Rewind pc to re-read operands
-                }
+                
                 uint8_t rd = *pc++;
                 uint8_t rs1 = *pc++;
                 uint8_t rs2 = *pc++;
@@ -9988,37 +9246,7 @@ divs_i64_general_case:
                 uint8_t rs2 = *pc++;
                 
                 // Fast Path для I64: работаем с парами регистров, используем FP_I64_LO/HI макросы
-                if (no_spill_fastpath && rd <= 7 && rs1 <= 7 && rs2 <= 7) {
-                    uint8_t pd_lo = FP_I64_LO(rd);
-                    uint8_t pd_hi = FP_I64_HI(rd);
-                    uint8_t p1_lo = FP_I64_LO(rs1);
-                    uint8_t p1_hi = FP_I64_HI(rs1);
-                    uint8_t p2_lo = FP_I64_LO(rs2);
-                    uint8_t p2_hi = FP_I64_HI(rs2);
-                    
-                    // Используем x29 как временный для carry
-                    uint8_t tmp_carry = 29;
-                    
-                    // ADD.I64 с переносом
-                    uint8_t carry_ref = p1_lo;
-                    bool carry_precomputed = false;
-                    if (rd == rs1 && rd == rs2) {
-                        const uint32_t srli = (31u << 20) | ((uint32_t)p1_lo << 15) |
-                                              (0b101u << 12) | ((uint32_t)tmp_carry << 7) | 0b0010011u;
-                        emit_instr(&ctx, srli);
-                        carry_precomputed = true;
-                    } else if (rd == rs1) {
-                        carry_ref = p2_lo;
-                    } else if (rd == rs2) {
-                        carry_ref = p1_lo;
-                    }
-                    emit_add_phys(&ctx, pd_lo, p1_lo, p2_lo);
-                    if (!carry_precomputed) emit_sltu_phys(&ctx, tmp_carry, pd_lo, carry_ref);
-                    emit_add_phys(&ctx, pd_hi, p1_hi, p2_hi);           // hi = p1_hi + p2_hi
-                    emit_add_phys(&ctx, pd_hi, pd_hi, tmp_carry);       // hi = hi + carry
-                    
-                    break;
-                }
+                
                 
                 // Стандартный путь (fallback)
 
@@ -10293,16 +9521,7 @@ divs_i64_general_case:
                 uint8_t rd = *pc++;
                 uint8_t rs = *pc++;
                 int8_t imm = (int8_t)*pc++;
-                if (no_spill_fastpath) {
-                    const uint8_t src = FP_MAP_VREG(rs);
-                    const uint8_t dst = FP_MAP_VREG(rd);
-                    emit_addi_phys(&ctx, dst, src, imm);
-                    if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
-                        emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
-                    ctx.last_cmp_result_reg = 0xFF;
-                    ctx.last_cmp_in_t0 = false;
-                    break;
-                }
+                
                 ctx.last_cmp_result_reg = 0xFF;
 
                 int fr = ph_find(&ph, rs);
@@ -10546,39 +9765,7 @@ divs_i64_general_case:
             // 0x4A/0x4B now handled as I32 IMM8 (OR/XOR) earlier in this switch.
             
             case 0xC0: { // CMP.EQ.I32 Rd, R1, R2 (R1 == R2)
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    uint8_t r1 = *pc++;
-                    uint8_t r2 = *pc++;
-                    const uint8_t pd = FP_MAP_VREG(rd);
-                    const uint8_t p1 = FP_MAP_VREG(r1);
-                    const uint8_t p2 = FP_MAP_VREG(r2);
-
-                    const uint16_t cmp_offset = (uint16_t)((pc - bytecode_start) - 4);
-                    bool fuse_cmp_branch = false;
-                    for (uint16_t fi = 0; fi < no_spill_cmp_fuse_count; fi++) {
-                        if (no_spill_cmp_fuse_offsets[fi] == cmp_offset) { fuse_cmp_branch = true; break; }
-                    }
-                    if (fuse_cmp_branch) {
-                        ctx.last_cmp_result_reg = rd;
-                        ctx.last_cmp_lhs_phys = p1;
-                        ctx.last_cmp_rhs_phys = p2;
-                        ctx.last_cmp_fused = true;
-                    } else {
-                        // Materialize EQ without a dedicated scratch register.
-                        emit_sub_phys(&ctx, pd, p1, p2);
-                        const uint32_t sltiu_instr =
-                            (1u << 20) | ((uint32_t)pd << 15) | (0b011u << 12) |
-                            ((uint32_t)pd << 7) | 0b0010011u;
-                        emit_instr(&ctx, sltiu_instr);
-                        if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
-                            emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
-                        ctx.last_cmp_result_reg = 0xFF;
-                        ctx.last_cmp_in_t0 = false;
-                        ctx.last_cmp_fused = false;
-                    }
-                    break;
-                }
+                
                 uint8_t rd = *pc++;
                 uint8_t r1 = *pc++;
                 uint8_t r2 = *pc++;
@@ -10628,24 +9815,7 @@ divs_i64_general_case:
             }
             
             case 0xC2: { // CMP.LTS.I32 Rd, R1, R2 (signed R1 < R2)
-                if (no_spill_fastpath) {
-                    uint8_t rd = *pc++;
-                    uint8_t r1 = *pc++;
-                    uint8_t r2 = *pc++;
-                    uint8_t pd = FP_MAP_VREG(rd);
-                    uint8_t p1 = FP_MAP_VREG(r1);
-                    uint8_t p2 = FP_MAP_VREG(r2);
-                    // slt pd, p1, p2
-                    uint32_t instr = (0b0000000 << 25) | (p2 << 20) | (p1 << 15) | (0b010 << 12) | (pd << 7) | 0b0110011;
-                    emit_instr(&ctx, instr);
-                    // BOOL: clear high word in memory (v_regs[rd]+4)
-                    if (no_spill_i32_high_clear_mask & (UINT64_C(1) << rd))
-                        emit_addi_phys(&ctx, FP_I64_HI(rd), 0, 0);
-                    // CMP+BR_IF tracking: result in pd, not t0; clear only when live
-                    ctx.last_cmp_result_reg = 0xFF;
-                    ctx.last_cmp_in_t0 = false;
-                    break;
-                }
+                
                 uint8_t rd = *pc++;
                 uint8_t r1 = *pc++;
                 uint8_t r2 = *pc++;
@@ -10909,42 +10079,31 @@ divs_i64_general_case:
                 
                 // Only v0 is externally observable. It is already in a0/a1;
                 // persist its pair for interpreter/runtime callers without reloading it.
-                if (no_spill_fastpath) {
-                    if (no_spill_internal_abi) emit_beq_phys(&ctx, 31, 0, 12); // internal entry skips Value[] writeback
-                    emit_sw_phys(&ctx, 10, 0, no_spill_vregs_base_reg);
-                    emit_sw_phys(&ctx, i32_only ? 0 : 11, 4, no_spill_vregs_base_reg);
-                } else {
+                
                     emit_lw_phys(&ctx, 10, 0, 18);
                     emit_lw_phys(&ctx, 11, 4, 18);
-                }
+                
 
                 
                 // Restore saved regs using the SAME layout/order as prologue (offset walks down)
                 int restore_offset = total_frame_size;
 
                 // NO_SPILL fast-path: restore s3..s10 (callee-saved)
-                if (no_spill_fastpath) {
-                    for (uint8_t i = 0; i < no_spill_saved_reg_count; i++) {
-                        restore_offset -= 4;
-                        emit_lw_phys(&ctx, (uint8_t)(19 + i), restore_offset, 2);
-                    }
-                }
+                
 
-                if (!no_spill_fastpath) {
+                
                     restore_offset -= 4;
                     emit_lw_phys(&ctx, 1, restore_offset, 2);
-                }
+                
 
-                if (!no_spill_fastpath) {
+                
                     restore_offset -= 4;
                     emit_lw_phys(&ctx, 8, restore_offset, 2);
                     restore_offset -= 4;
                     emit_lw_phys(&ctx, 9, restore_offset, 2);
-                }
-                if (!no_spill_stackless) {
-                    restore_offset -= 4;
-                    emit_lw_phys(&ctx, 18, restore_offset, 2);
-                }
+                
+                restore_offset -= 4;
+                emit_lw_phys(&ctx, 18, restore_offset, 2);
 
                 if (stable_cache_enabled) {
                     // s4/s5 (stable cache regs)
@@ -11074,28 +10233,21 @@ divs_i64_general_case:
         int restore_offset = total_frame_size;
 
         // NO_SPILL fast-path: restore s3..s10 (callee-saved)
-        if (no_spill_fastpath) {
-            for (uint8_t i = 0; i < no_spill_saved_reg_count; i++) {
-                restore_offset -= 4;
-                emit_lw_phys(&ctx, (uint8_t)(19 + i), restore_offset, 2);
-            }
-        }
+        
 
-        if (!no_spill_fastpath) {
+        
             restore_offset -= 4;
             emit_lw_phys(&ctx, 1, restore_offset, 2);
-        }
+        
 
-        if (!no_spill_fastpath) {
+        
             restore_offset -= 4;
             emit_lw_phys(&ctx, 8, restore_offset, 2);
             restore_offset -= 4;
             emit_lw_phys(&ctx, 9, restore_offset, 2);
-        }
-        if (!no_spill_stackless) {
-            restore_offset -= 4;
-            emit_lw_phys(&ctx, 18, restore_offset, 2);
-        }
+        
+        restore_offset -= 4;
+        emit_lw_phys(&ctx, 18, restore_offset, 2);
 
         if (stable_cache_enabled) {
             restore_offset -= 4;
@@ -11208,20 +10360,13 @@ divs_i64_general_case:
     }
 #endif
 
-    if (no_spill_fastpath) {
-        printf("[JIT_MACHINE_CODE] func=%u bytes=%u stackless=%u i64_mask=0x%02x saved=%u frame=%u internal=%u args=%u returns=%u internal_off=%u\n",
-               (unsigned)func_idx, (unsigned)ctx.offset, (unsigned)no_spill_stackless,
-               (unsigned)no_spill_i64_mask, (unsigned)no_spill_saved_reg_count, (unsigned)total_frame_size,
-               (unsigned)no_spill_internal_abi, (unsigned)no_spill_num_args,
-               (unsigned)no_spill_num_returns, (unsigned)internal_entry_offset);
-    }
-    jit_body->jit_code_internal = (no_spill_internal_abi && internal_entry_offset != SIZE_MAX) ?
-        (void*)(exec_buffer + internal_entry_offset) : NULL;
+    
+    jit_body->jit_code_internal = NULL;
     *out_code = exec_buffer;
     *out_size = ctx.offset;
-    ((EspbFunctionBody*)body)->jit_compact_call_frame = no_spill_fastpath;
-    ((EspbFunctionBody*)body)->jit_call_zero_mask = no_spill_fastpath ? no_spill_zero_mask : 0xFF;
-    ((EspbFunctionBody*)body)->jit_i32_high_clear_mask = no_spill_fastpath ? no_spill_i32_high_clear_mask : 0xFF;
+    ((EspbFunctionBody*)body)->jit_compact_call_frame = false;
+    ((EspbFunctionBody*)body)->jit_call_zero_mask = 0xFF;
+    ((EspbFunctionBody*)body)->jit_i32_high_clear_mask = 0xFF;
     
     // JIT compilation successful (silent mode)
 
