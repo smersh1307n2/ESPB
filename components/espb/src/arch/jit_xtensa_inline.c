@@ -8850,6 +8850,30 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 (scratch->block_positions[boundary_block] + 1u +
                  (uint32_t)(i - bb->first_insn)) * 2u;
             /*
+             * A signature-typed CALL (CALL/CALL_IMPORT/CALL_INDIRECT) runs
+             * under the windowed ABI: the callee preserves its a12-a15,
+             * which are the JIT caller's a4-a7. A live-through value whose
+             * complete physical home sits in call-preserved GPRs needs no
+             * Value[] staging across such a call; staging it is pure
+             * save/reload overhead on every call site. Track per-vreg
+             * whether every live-through generation is preserved-home so
+             * the legacy-derived mask bits can be dropped afterwards.
+             */
+            const bool signature_call_boundary =
+                legacy_insn->decoded.opcode == 0x09u ||
+                legacy_insn->decoded.opcode == 0x0Au ||
+                legacy_insn->decoded.opcode == 0x0Du;
+            uint8_t boundary_lt_count[8u];
+            bool boundary_lt_preserved[8u];
+            uint8_t boundary_lt_home_lo[8u];
+            uint8_t boundary_lt_home_hi[8u];
+            for (uint8_t r = 0; r < 8u; ++r) {
+                boundary_lt_count[r] = 0u;
+                boundary_lt_preserved[r] = false;
+                boundary_lt_home_lo[r] = ESPB_XTENSA_SSA_NO_PHYS;
+                boundary_lt_home_hi[r] = ESPB_XTENSA_SSA_NO_PHYS;
+            }
+            /*
              * CALL argument widths come from the callee signature, already
              * decoded into this CALL's ordered operand metadata. Do not infer
              * them from the reaching SSA value: a bytecode register can hold
@@ -8913,21 +8937,41 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         valid = false;
                         break;
                     }
+                    const bool width64 =
+                        (ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) != 0u ||
+                        scratch->intervals[v].width == 64u;
+                    const bool lt_spilled =
+                        scratch->spill_slots[v] != ESPB_XTENSA_SSA_NO_SPILL;
+                    const uint8_t home_lo = scratch->physical_map[v];
+                    const uint8_t home_hi = scratch->physical_hi[v];
+                    bool preserved_home = false;
+                    if (signature_call_boundary && !lt_spilled &&
+                        home_lo < 16u &&
+                        (call_preserved & (UINT32_C(1) << home_lo)) != 0u) {
+                        preserved_home = !width64 ||
+                            (home_hi < 16u &&
+                             (call_preserved & (UINT32_C(1) << home_hi)) != 0u);
+                    }
+                    if (boundary_lt_count[reg] == 0u) {
+                        boundary_lt_preserved[reg] = preserved_home;
+                        boundary_lt_home_lo[reg] = home_lo;
+                        boundary_lt_home_hi[reg] = home_hi;
+                    } else {
+                        boundary_lt_preserved[reg] =
+                            boundary_lt_preserved[reg] && preserved_home;
+                    }
+                    boundary_lt_count[reg] += 1u;
+                    espb_jit_reg_mask_set(&boundary_live_through_mask, reg);
+                    if (width64)
+                        espb_jit_reg_mask_set(&boundary_live_through_i64_mask,
+                                              reg);
+                    if (preserved_home) continue;
                     espb_jit_reg_mask_set(&boundary_save_mask, reg);
                     espb_jit_reg_mask_set(&boundary_reload_mask, reg);
-                    espb_jit_reg_mask_set(&boundary_live_through_mask, reg);
-                    /*
-                     * Width must come from the interval as well as the value
-                     * flag: the flag is not set for every I64 definition the
-                     * interval builder marks wide, and a missed hi word here
-                     * leaves the pair's upper half unstaged across the call.
-                     */
-                    if ((ir->values[v].flags & ESPB_JIT_IR_VALUE_WIDTH64) ||
-                        scratch->intervals[v].width == 64u) {
+                    if (width64) {
                         espb_jit_reg_mask_set(&boundary_i64_mask, reg);
                         espb_jit_reg_mask_set(&boundary_save_i64_mask, reg);
                         espb_jit_reg_mask_set(&boundary_reload_i64_mask, reg);
-                        espb_jit_reg_mask_set(&boundary_live_through_i64_mask, reg);
                     }
                 }
             }
@@ -9147,6 +9191,43 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                 espb_jit_reg_mask_or(&boundary_i64_mask, &boundary_live_through_i64_mask);
                 espb_jit_reg_mask_or(&boundary_save_i64_mask, &boundary_live_through_i64_mask);
                 espb_jit_reg_mask_or(&boundary_reload_i64_mask, &boundary_live_through_i64_mask);
+            }
+            /*
+             * Drop the staging obligation for vregs whose every live-through
+             * generation sits in a call-preserved home: the callee restores
+             * those registers per the windowed ABI, so both the legacy
+             * liveness bits and the SSA live-through bits are redundant.
+             * Explicit call operands/results keep their bits — arguments are
+             * consumed from Value[] and the result is published there.
+             */
+            if (signature_call_boundary && !has_helper_boundary) {
+                for (uint8_t r = 0; r < 8u; ++r) {
+                    if (boundary_lt_count[r] == 0u ||
+                        !boundary_lt_preserved[r])
+                        continue;
+                    bool explicit_io = false;
+                    for (uint8_t oi = 0; oi < d->operand_count; ++oi)
+                        if (d->operand_reg[oi] == r) explicit_io = true;
+                    for (uint8_t ri = 0; ri < d->result_count; ++ri)
+                        if (d->result_reg[ri] == r) explicit_io = true;
+                    if (explicit_io) continue;
+                    espb_jit_reg_mask_clear_bit(&boundary_save_mask, r);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_mask, r);
+                    espb_jit_reg_mask_clear_bit(&boundary_save_i64_mask, r);
+                    espb_jit_reg_mask_clear_bit(&boundary_reload_i64_mask, r);
+                    /*
+                     * Keep the per-insn row faithful to the untouched home:
+                     * the resident heuristic in barrier_save scans rows for
+                     * physical presence, and a NO_PHYS call row would make a
+                     * later barrier believe the value left its register.
+                     */
+                    if (lo_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
+                        boundary_lt_home_lo[r] < 16u)
+                        lo_map[r] = boundary_lt_home_lo[r];
+                    if (hi_map[r] == ESPB_XTENSA_SSA_NO_PHYS &&
+                        boundary_lt_home_hi[r] < 16u)
+                        hi_map[r] = boundary_lt_home_hi[r];
+                }
             }
         }
 
@@ -9433,23 +9514,10 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
                         }
                         continue;
                     }
-                    printf("[SSA-BOUNDARY-IMPLICIT-REJECT] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u\n",
-                           (unsigned)func_idx, (unsigned)i, (unsigned)r,
-                           (unsigned)d->opcode, (unsigned)ambiguous,
-                           (unsigned)boundary_block);
-                    for (uint16_t v = 0; v < ir->value_count; ++v) {
-                        if (scratch->value_reg[v] != r) continue;
-                        const EspbJitIRValue *cand = &ir->values[v];
-                        printf("[SSA-BOUNDARY-IMPLICIT-CAND] func=%u insn=%u reg=%u value=%u def_block=%u def_insn=%u interval=%u..%u phys=%u/%u spill=%u\n",
-                               (unsigned)func_idx, (unsigned)i, (unsigned)r,
-                               (unsigned)v, (unsigned)cand->def_block,
-                               (unsigned)cand->def_insn,
-                               (unsigned)scratch->intervals[v].first,
-                               (unsigned)scratch->intervals[v].last,
-                               (unsigned)scratch->physical_map[v],
-                               (unsigned)scratch->physical_hi[v],
-                               (unsigned)scratch->spill_slots[v]);
-                    }
+                    JIT_LOGI(TAG, "[SSA-BOUNDARY-IMPLICIT-REJECT] func=%u insn=%u reg=%u opcode=0x%02x ambiguous=%u block=%u",
+                             (unsigned)func_idx, (unsigned)i, (unsigned)r,
+                             (unsigned)d->opcode, (unsigned)ambiguous,
+                             (unsigned)boundary_block);
                     if (out_failure_detail)
                         *out_failure_detail = (uint16_t)(0x7A00u | i);
                     valid = false;
@@ -12597,84 +12665,6 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
     XTENSA_SSA_DBG("[SSA-BUILD] func=%u retry_ok=%u\n",
                    (unsigned)build_func_idx, (unsigned)retry_ok);
     return retry_ok;
-}
-
-/* True when this HOT body can expose the register-only internal entry.
- * Used by precompile ordering so these leaves are ready before any caller. */
-bool espb_jit_xtensa_is_register_abi_leaf(EspbInstance* instance,
-                                           const EspbFunctionBody* body)
-{
-    if (!instance || !instance->module || !body) return false;
-    XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
-    if (!map) return false;
-    const bool eligible = xtensa_try_build_nospill_map(instance, body, map) &&
-                          map->call_count == 0 && map->barrier_count == 0;
-    XTENSA_SSA_DBG("[SSA-LEAF-PROBE] func=%u eligible=%u\n",
-                   (unsigned)(body - instance->module->function_bodies),
-                   (unsigned)eligible);
-    xtensa_free_nospill_map(map);
-    XTENSA_SSA_DBG("[SSA-LEAF-FREED] func=%u\n",
-                   (unsigned)(body - instance->module->function_bodies));
-    if (!eligible) return false;
-    const EspbModule *module = instance->module;
-    const ptrdiff_t local = body - module->function_bodies;
-    if (local < 0 || (uint32_t)local >= module->num_functions ||
-        !module->function_signature_indices || !module->signatures) return false;
-    const uint16_t sig_idx = module->function_signature_indices[local];
-    if (sig_idx >= module->num_signatures) return false;
-    const EspbFuncSignature *sig = &module->signatures[sig_idx];
-    if (sig->num_params > 3u || sig->num_returns > 1u) return false;
-    for (uint8_t i = 0; i < sig->num_params; ++i) {
-        const EspbValueType t = sig->param_types ? sig->param_types[i] : ESPB_TYPE_UNKNOWN;
-        if (!((t >= ESPB_TYPE_I8 && t <= ESPB_TYPE_U64) ||
-              t == ESPB_TYPE_PTR || t == ESPB_TYPE_BOOL)) return false;
-    }
-    for (uint8_t i = 0; i < sig->num_returns; ++i) {
-        const EspbValueType t = sig->return_types ? sig->return_types[i] : ESPB_TYPE_UNKNOWN;
-        if (!((t >= ESPB_TYPE_I8 && t <= ESPB_TYPE_U64) ||
-              t == ESPB_TYPE_PTR || t == ESPB_TYPE_BOOL)) return false;
-    }
-    return true;
-}
-
-/* Extract local CALL dependencies from any fully decoded function.
- * Barriers disqualify allocator fast paths, not callee-before-caller ordering. */
-bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
-                                                 const EspbFunctionBody* body,
-                                                 uint16_t* targets,
-                                                 uint8_t capacity,
-                                                 uint8_t* out_count)
-{
-    if (!out_count) return false;
-    *out_count = 0;
-    XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
-    if (!map) return false;
-    const bool ssa_ready = xtensa_try_build_nospill_map(instance, body, map);
-    XTENSA_SSA_DBG("[SSA-DEP-PROBE] func=%u ready=%u calls=%u\n",
-                   (unsigned)(body - instance->module->function_bodies),
-                   (unsigned)ssa_ready, (unsigned)map->call_count);
-    if ((!ssa_ready && !map->decode_complete) || map->call_count == 0) {
-        xtensa_free_nospill_map(map);
-        XTENSA_SSA_DBG("[SSA-DEP-FREED] func=%u early\n",
-                       (unsigned)(body - instance->module->function_bodies));
-        return false;
-    }
-    bool deps_ok = true;
-    for (uint8_t i = 0; i < map->call_count; ++i) {
-        const uint16_t off = map->calls[i].offset;
-        if (off >= body->code_size || body->code[off] != 0x0A) continue;
-        if ((size_t)off + 3u > body->code_size || *out_count >= capacity || !targets) {
-            deps_ok = false;
-            break;
-        }
-        targets[(*out_count)++] = (uint16_t)body->code[off + 1u] |
-                                  ((uint16_t)body->code[off + 2u] << 8);
-    }
-    xtensa_free_nospill_map(map);
-    XTENSA_SSA_DBG("[SSA-DEP-FREED] func=%u deps_ok=%u\n",
-                   (unsigned)(body - instance->module->function_bodies),
-                   (unsigned)deps_ok);
-    return deps_ok;
 }
 
 /*
