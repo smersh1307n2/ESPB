@@ -4070,7 +4070,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 case 0x1E: { /* LD_GLOBAL Rd(u8), global_idx(u16) via the Value[] helper */
                     const uint8_t rd_byte = an->decoded.result_reg[0];
                     uint16_t global_idx;
-                    memcpy(&global_idx, opc_bytes + 1, sizeof(global_idx));
+                    memcpy(&global_idx, opc_bytes + 2, sizeof(global_idx));
                     uint16_t num_regs_allocated = body->header.num_virtual_regs;
                     if (num_regs_allocated == 0u || num_regs_allocated > 256u) {
                         num_regs_allocated = 256u;
