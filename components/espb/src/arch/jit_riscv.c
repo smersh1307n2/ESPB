@@ -1683,7 +1683,7 @@ static void jit_context_free(JitContext* ctx) {
  * single-use CMP + BR_IF, and emits compact RV32IMC code.
  */
 enum {
-    RISCV_SSA_MAX_INSNS = 512,
+    RISCV_SSA_MAX_INSNS = 288,
     RISCV_SSA_MAX_BLOCKS = 64,
     RISCV_SSA_MAX_REGS = 64,
     RISCV_SSA_MAX_VALUES = 512,
@@ -1709,7 +1709,7 @@ typedef struct {
     uint16_t rpo_index[RISCV_SSA_MAX_BLOCKS];
     EspbJitRegMask def_mask[RISCV_SSA_MAX_BLOCKS], phi_mask[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_worklist[RISCV_SSA_MAX_BLOCKS];
-    uint16_t phi_regs[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
+    uint16_t phi_regs[RISCV_SSA_MAX_PHIS];
     uint16_t current[RISCV_SSA_MAX_REGS];
     uint16_t out_values[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
     uint32_t frontier_offsets[RISCV_SSA_MAX_BLOCKS + 1u];
