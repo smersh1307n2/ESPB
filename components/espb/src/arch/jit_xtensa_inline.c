@@ -4236,8 +4236,8 @@ static bool xtensa_ssa_barrier_mask_ensure(
         }
         ordinal = map->ssa_barrier_mask_count++;
         map->ssa_insn_barrier_ordinal[index] = ordinal;
-        memset(xtensa_ssa_barrier_mask_ptr(map, ordinal), 0,
-               XTENSA_SSA_BARRIER_MASK_STRIDE * sizeof(uint64_t));
+        EspbJitRegMask *fresh = xtensa_ssa_barrier_mask_ptr_mut(map, ordinal);
+        if (fresh) espb_jit_reg_mask_zero(fresh);
     }
     EspbJitRegMask *masks = xtensa_ssa_barrier_mask_ptr_mut(map, ordinal);
     if (!masks) return false;
@@ -6108,12 +6108,9 @@ static void xtensa_ssa_barrier_save_to_vregs(
                         map->ssa_insn_barrier_ordinal[j];
                     if (j_ordinal == XTENSA_SSA_BARRIER_NONE)
                         continue;
-                    {
-                        const uint64_t *jm =
-                            xtensa_ssa_barrier_mask_ptr(map, j_ordinal);
-                        if (!jm || !(jm[XTENSA_SSA_BARRIER_MASK_RELOAD] & bit))
-                            continue;
-                    }
+                    if (!xtensa_ssa_barrier_mask_test(
+                            map, j, XTENSA_SSA_BARRIER_MASK_RELOAD, r))
+                        continue;
                     resident_start = (uint16_t)(j + 1u);
                     resident = false;
                     if (resident_start == index) {
