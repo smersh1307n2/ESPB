@@ -2103,6 +2103,33 @@ static bool riscv_ssa_global_op_inline(const EspbInstance *instance, uint8_t op,
     return false;
 }
 
+/*
+ * LD_GLOBAL_ADDR resolves to the address of a global (or of a function's
+ * data image when the symbol carries the function-pointer flag). The
+ * function-pointer map is fully resolved during module parsing, so a resolved
+ * entry lets the data offset be baked into the generated code at compile
+ * time; unresolved symbols mirror the helper's silent no-op.
+ */
+static bool riscv_ssa_ld_global_addr_inline(const EspbInstance *instance,
+                                            const uint8_t *opc) {
+    const EspbModule *mod = instance ? instance->module : NULL;
+    if (!mod) return false;
+    uint16_t symbol_idx;
+    memcpy(&symbol_idx, opc + 2, sizeof(symbol_idx));
+    if (symbol_idx & 0x8000u) {
+        const uint32_t func_idx = (uint32_t)(symbol_idx & 0x7FFFu);
+        if (!mod->func_ptr_map_by_index ||
+            func_idx >= mod->func_ptr_map_by_index_size ||
+            mod->func_ptr_map_by_index[func_idx] == UINT32_MAX) return false;
+        return true;
+    }
+    if (!mod->globals || symbol_idx >= mod->num_globals) return false;
+    const EspbGlobalDesc *g = &mod->globals[symbol_idx];
+    return g->init_kind == ESPB_INIT_KIND_DATA_OFFSET ||
+           g->init_kind == ESPB_INIT_KIND_CONST ||
+           g->init_kind == ESPB_INIT_KIND_ZERO;
+}
+
 static bool ssa_add_patch(RiscvSsaCompileScratch *sc, uint32_t patch_off,
                           uint16_t target_block, uint8_t is_cond,
                           uint8_t funct3, uint8_t rs1, uint8_t rs2) {
@@ -3481,11 +3508,11 @@ static bool jit_riscv_try_compile_ssa_native(
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
         if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
-            dop == 0x1Du || dop == 0x8Fu) {
+            dop == 0x8Fu) {
             /* These opcodes read/write Value[] slots through x31 (t6), which
                is 0 in internal mode: CALL/CALL_IMPORT/CALL_INDIRECT stage
-               arguments and results via v_regs, ALLOCA/LD_GLOBAL_ADDR pass
-               &v_regs[] to their helpers. */
+               arguments and results via v_regs, ALLOCA passes &v_regs[] to
+               its helper. */
             body_touches_vregs = true;
             break;
         }
@@ -3498,6 +3525,12 @@ static bool jit_riscv_try_compile_ssa_native(
                 body_touches_vregs = true;
                 break;
             }
+        }
+        if (dop == 0x1Du &&
+            !riscv_ssa_ld_global_addr_inline(instance,
+                                             body->code + sc->insns[ii].offset)) {
+            body_touches_vregs = true;
+            break;
         }
     }
     bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
@@ -5022,9 +5055,48 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     break;
                 }
-                case 0x1D: { /* LD_GLOBAL_ADDR via the Value[] helper */
+                case 0x1D: { /* LD_GLOBAL_ADDR Rd(u8), symbol_idx(u16) */
                     uint16_t ga_symbol_idx;
                     memcpy(&ga_symbol_idx, opc_bytes + 2, sizeof(ga_symbol_idx));
+                    const EspbModule *ga_mod = instance->module;
+                    bool ga_inline = false;
+                    if (ga_symbol_idx & 0x8000u) {
+                        /* Function pointer: the map was resolved at parse
+                           time, so the data offset is baked in here. */
+                        const uint32_t ga_func_idx = (uint32_t)(ga_symbol_idx & 0x7FFFu);
+                        if (ga_mod && ga_mod->func_ptr_map_by_index &&
+                            ga_func_idx < ga_mod->func_ptr_map_by_index_size &&
+                            ga_mod->func_ptr_map_by_index[ga_func_idx] != UINT32_MAX) {
+                            const uint32_t ga_dso =
+                                ga_mod->func_ptr_map_by_index[ga_func_idx];
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            emit_lw_phys(ctx, 5,
+                                         (int16_t)offsetof(EspbInstance, memory_data), 10);
+                            if (ga_dso != 0u) {
+                                if (ga_dso <= 2047u) {
+                                    emit_addi_phys(ctx, 5, 5, (int16_t)ga_dso);
+                                } else {
+                                    ssa_emit_li32(ctx, 6, (int32_t)ga_dso);
+                                    emit_add_phys(ctx, 5, 5, 6);
+                                }
+                            }
+                            ga_inline = true;
+                        }
+                    } else if (ga_mod && ga_symbol_idx < ga_mod->num_globals) {
+                        ga_inline = riscv_ssa_emit_global_addr(
+                            ctx, instance, &ga_mod->globals[ga_symbol_idx],
+                            ga_symbol_idx, call_inst_off);
+                    }
+                    if (ga_inline) {
+                        if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                            const uint8_t ga_t =
+                                (sc->physical_lo[in->result] == ESPB_RISCV_SSA_NO_PHYS)
+                                    ? 6u : sc->physical_lo[in->result];
+                            if (ga_t != 5u) emit_addi_phys(ctx, ga_t, 5, 0);
+                            ssa_commit_lo(ctx, sc, in->result, ga_t);
+                        }
+                        break;
+                    }
                     const uint8_t ga_rd = an->decoded.result_reg[0];
                     uint16_t ga_num_regs = body->header.num_virtual_regs;
                     if (ga_num_regs == 0u || ga_num_regs > 256u) ga_num_regs = 256u;
