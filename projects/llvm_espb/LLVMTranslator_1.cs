@@ -1842,38 +1842,30 @@ namespace ESPB_Runtime
             // ��� ������ ������ ��� ������ � allocationResult ����� ���������.
             // if (EnableRegisterPatching && be != null) { be.ApplyRegisterMap(registerManager.GetRemappedReg); }
 
-            // Safety: ensure header matches actual bytecode.
-            // With compaction enabled, some instructions may still reference higher vreg numbers.
-            // In legacy mode we scan the emitted bytecode to find the maximum register operand.
-            // 
-            // �����: � ������ --patch-regs ������ ScanMaxRegisterOperand ����������� (�� ����� ������� ���� �������
-            // � ����� ������� ����� immediate/offset �� ������ ���������), ��� �������� � max_reg_used=122/146
-            // � �������� �� MCU. ������� � --patch-regs ������ �� �� ������ bytecode-scan.
-            if (!EnableRegisterPatching)
-            {
-                byte maxRegInBytecode = ScanMaxRegisterOperand(output);
-                if (maxRegInBytecode > maxRegUsed)
-                {
-                    _logger.WriteLine($"    [BYTECODE-SCAN] max_reg_used adjusted: allocation={maxRegUsed} -> bytecode={maxRegInBytecode}");
-                    maxRegUsed = maxRegInBytecode;
-                    numVirtualRegs = (ushort)(maxRegUsed + 1);
-                }
-            }
-            else
-            {
-                _logger.WriteLine("    [BYTECODE-SCAN] skipped in --patch-regs mode");
-            }
+            // Peephole cleanup can rewrite register operands. Scan the exact
+            // bytecode that will be serialized, not the pre-cleanup buffer.
+            byte[] finalBytecode = CleanupBytecodeSafe(
+                output, func.Name, codeRelocations, 0);
 
-            // �����: ��������� �������� R16-R23 ������������ ������������
-            const byte TEMP_REGS_START = 16;
-            const byte TEMP_REGS_END = 23;
+            // The function header must cover every register in the final stream.
+            // Decode instruction boundaries so immediate bytes are never mistaken
+            // for register operands.
+            byte maxRegInBytecode = ScanMaxRegisterOperand(finalBytecode);
+            if (maxRegInBytecode > maxRegUsed)
+            {
+                _logger.WriteLine($"    [BYTECODE-SCAN] max_reg_used adjusted: allocation={maxRegUsed} -> bytecode={maxRegInBytecode}");
+                maxRegUsed = maxRegInBytecode;
+                numVirtualRegs = (ushort)(maxRegUsed + 1);
+            }
 
             // Legacy behavior extends vreg count to cover full temp range.
             // In --patch-regs mode we expect temp regs to be compacted away, so do not force-extension.
-            if (!EnableRegisterPatching && maxRegUsed >= TEMP_REGS_START && maxRegUsed <= TEMP_REGS_END)
+            const byte legacyTempRegsStart = 16;
+            const byte legacyTempRegsEnd = 23;
+            if (!EnableRegisterPatching && maxRegUsed >= legacyTempRegsStart && maxRegUsed <= legacyTempRegsEnd)
             {
-                maxRegUsed = TEMP_REGS_END;
-                numVirtualRegs = (ushort)(TEMP_REGS_END + 1);
+                maxRegUsed = legacyTempRegsEnd;
+                numVirtualRegs = (ushort)(legacyTempRegsEnd + 1);
                 _logger.WriteLine($"    [TEMP-REGS] Extended for temporary registers: max_reg_used={maxRegUsed}, num_virtual_regs={numVirtualRegs}");
             }
             else
@@ -1908,7 +1900,7 @@ namespace ESPB_Runtime
                 Reserved = 0,
                 
                 // Bytecode
-                Instructions = CleanupBytecodeSafe(output, func.Name, codeRelocations, 0)
+                Instructions = finalBytecode
             };
         }
         
@@ -2265,14 +2257,7 @@ namespace ESPB_Runtime
                 _logger.WriteLine($"[MOV-TRACE] {funcName}: MOV total={total}, identity={identity} (details hidden)");
         }
 
-        private static bool TryGetInstructionSize(byte[] code, int pc, out int size)
-        {
-            // Convenience wrapper for final opcode counting.
-            // This is not on a hot path, so we reuse the existing List<byte>-based decoder.
-            return TryGetInstructionSize(new List<byte>(code), pc, out size);
-        }
-
-        private static bool TryGetInstructionSize(List<byte> code, int pc, out int size)
+        private static bool TryGetInstructionSize(IReadOnlyList<byte> code, int pc, out int size)
         {
             size = 0;
             if (pc < 0 || pc >= code.Count) return false;
@@ -2486,29 +2471,37 @@ namespace ESPB_Runtime
                 int sizeAfterPrefix;
                 switch (op2)
                 {
+                    // Current ESPB extended-opcode encoding. Lengths include
+                    // the sub-opcode byte and all following operands.
                     case 0x00: sizeAfterPrefix = 1 + 4 + 3; break; // MEMORY.INIT
                     case 0x01: sizeAfterPrefix = 1 + 4; break;     // DATA.DROP
                     case 0x02: sizeAfterPrefix = 1 + 3; break;     // MEMORY.COPY
-                    case 0x03: sizeAfterPrefix = 1 + 2; break;     // MEMORY.FILL
-                    case 0x04: sizeAfterPrefix = 1 + 2; break;     // MEMORY.SIZE
-                    case 0x05: sizeAfterPrefix = 1 + 2; break;     // MEMORY.GROW
-                    
-                    case 0x10: sizeAfterPrefix = 1 + 2; break;     // TABLE.GET
-                    case 0x11: sizeAfterPrefix = 1 + 3; break;     // TABLE.SET
-                    case 0x12: sizeAfterPrefix = 1 + 4 + 2; break; // TABLE.INIT
-                    case 0x13: sizeAfterPrefix = 1 + 2; break;     // ELEM.DROP
-                    case 0x14: sizeAfterPrefix = 1 + 4; break;     // TABLE.COPY
-                    case 0x15: sizeAfterPrefix = 1 + 3; break;     // TABLE.GROW
-                    case 0x16: sizeAfterPrefix = 1 + 2; break;     // TABLE.SIZE
-                    case 0x17: sizeAfterPrefix = 1 + 3; break;     // TABLE.FILL
-                    
-                    case 0x18: sizeAfterPrefix = 1 + 4; break;     // REF.FUNC
-                    case 0x19: sizeAfterPrefix = 1 + 4; break;     // TABLE.GET variant / TABLE.SET variant
-                    
+                    case 0x03: sizeAfterPrefix = 1 + 3; break;     // MEMORY.FILL
+                    case 0x04: sizeAfterPrefix = 1 + 5 + 3; break; // TABLE.INIT
+                    case 0x05: sizeAfterPrefix = 1 + 4; break;     // ELEM.DROP
+                    case 0x06: sizeAfterPrefix = 1 + 3; break;     // HEAP_REALLOC
+                    case 0x07: sizeAfterPrefix = 1 + 1; break;     // HEAP_FREE
+                    case 0x08: sizeAfterPrefix = 1 + 2; break;     // TABLE.SIZE
+                    case 0x09: sizeAfterPrefix = 1 + 3; break;     // HEAP_CALLOC
+                    case 0x0B: sizeAfterPrefix = 1 + 2; break;     // HEAP_MALLOC
+
+                    // Legacy table forms retained for existing modules.
+                    case 0x10: sizeAfterPrefix = 1 + 2; break;
+                    case 0x11: sizeAfterPrefix = 1 + 3; break;
+                    case 0x12: sizeAfterPrefix = 1 + 4 + 2; break;
+                    case 0x13: sizeAfterPrefix = 1 + 2; break;
+                    case 0x14: sizeAfterPrefix = 1 + 4; break;
+                    case 0x15: sizeAfterPrefix = 1 + 3; break;
+
+                    case 0x16: sizeAfterPrefix = 1 + 2 + 3; break; // TABLE.COPY
+                    case 0x17: sizeAfterPrefix = 1 + 1 + 3; break; // TABLE.FILL
+                    case 0x18: sizeAfterPrefix = 1 + 3; break;     // TABLE.GET
+                    case 0x19: sizeAfterPrefix = 1 + 3; break;     // TABLE.SET
+
                     default:
                         return false; // Unknown extended opcode
                 }
-                
+
                 size = 1 + sizeAfterPrefix;
                 return pc + size <= code.Count;
             }
@@ -4383,7 +4376,7 @@ namespace ESPB_Runtime
         /// ��������� ����� ������� ��� JIT-�����������.
         /// �������� ���� NO_SPILL (0x04) �������� JIT, ��� ������� �� ���������� stack spilling.
         /// </summary>
-        private static byte ScanMaxRegisterOperand(List<byte> bytecode)
+        private static byte ScanMaxRegisterOperand(byte[] bytecode)
         {
             byte maxReg = 0;
             int pc = 0;
@@ -4392,16 +4385,21 @@ namespace ESPB_Runtime
                 byte r = bytecode[idx];
                 if (r > maxReg) maxReg = r;
             }
-            while (pc < bytecode.Count)
+            while (pc < bytecode.Length)
             {
                 if (!TryGetInstructionSize(bytecode, pc, out int size))
-                    break;
+                {
+                    byte invalidOpcode = bytecode[pc];
+                    throw new InvalidDataException(
+                        $"Cannot validate register metadata for bytecode at offset {pc}: unsupported or truncated opcode 0x{invalidOpcode:X2}. " +
+                        "Refusing to publish a function header from a partial register scan.");
+                }
                 byte op = bytecode[pc];
 
                 if (op == 0x03 || op == 0x04 || op == 0x08 || op == 0x0C || op == 0x0D ||
                     (op >= 0x18 && op <= 0x1F) || op == 0x8F)
                 {
-                    if (pc + 1 < bytecode.Count) CheckReg(pc + 1);
+                    if (pc + 1 < bytecode.Length) CheckReg(pc + 1);
                 }
                 else if (op == 0x0B || (op >= 0x10 && op <= 0x17) ||
                          op == 0x2E || op == 0x2F || op == 0x3E || op == 0x3F ||
@@ -4410,7 +4408,7 @@ namespace ESPB_Runtime
                          (op >= 0x90 && op <= 0xBD) ||
                          op == 0xDE || op == 0xDF || op == 0xEC || op == 0xED)
                 {
-                    if (pc + 2 < bytecode.Count)
+                    if (pc + 2 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4419,7 +4417,7 @@ namespace ESPB_Runtime
                 else if (op >= 0x40 && op <= 0x5F)
                 {
                     // I32/I64 with imm8: [op][Rd][R1][imm8]
-                    if (pc + 2 < bytecode.Count)
+                    if (pc + 2 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4430,7 +4428,7 @@ namespace ESPB_Runtime
                          (op >= 0xC0 && op <= 0xD3) || (op >= 0xD7 && op <= 0xDC) ||
                          (op >= 0xE0 && op <= 0xEB) || (op >= 0xF0 && op <= 0xF5))
                 {
-                    if (pc + 3 < bytecode.Count)
+                    if (pc + 3 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4439,7 +4437,7 @@ namespace ESPB_Runtime
                 }
                 else if (op == 0xBE || op == 0xBF || (op >= 0xD4 && op <= 0xD6) || op == 0xDD || op == 0xF6)
                 {
-                    if (pc + 4 < bytecode.Count)
+                    if (pc + 4 < bytecode.Length)
                     {
                         CheckReg(pc + 1);
                         CheckReg(pc + 2);
@@ -4447,21 +4445,74 @@ namespace ESPB_Runtime
                         CheckReg(pc + 4);
                     }
                 }
-                else if (op == 0xFC && pc + 1 < bytecode.Count)
+                else if (op == 0xFC && pc + 1 < bytecode.Length)
                 {
                     byte op2 = bytecode[pc + 1];
-                    if (op2 == 0x00 && pc + 8 < bytecode.Count)
+                    // Register-bearing operands are described by the runtime
+                    // decoder. Immediates/table indices are deliberately skipped.
+                    switch (op2)
                     {
-                        CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
-                    }
-                    else if ((op2 == 0x02 || op2 == 0x03) && pc + (op2 == 0x02 ? 4 : 3) < bytecode.Count)
-                    {
-                        CheckReg(pc + 2); CheckReg(pc + 3);
-                        if (op2 == 0x02) CheckReg(pc + 4);
-                    }
-                    else if ((op2 == 0x04 || op2 == 0x05) && pc + 2 < bytecode.Count)
-                    {
-                        CheckReg(pc + 2);
+                        case 0x00: // MEMORY.INIT: data_idx:u32, Rd, Rs, Rn
+                        case 0x06: // HEAP_REALLOC: Rd, Rptr, Rsize
+                        case 0x09: // HEAP_CALLOC: Rd, Rcount, Rsize
+                            if (pc + 8 < bytecode.Length && op2 == 0x00)
+                            {
+                                CheckReg(pc + 6); CheckReg(pc + 7); CheckReg(pc + 8);
+                            }
+                            else if (op2 != 0x00 && pc + 4 < bytecode.Length)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x02: // MEMORY.COPY: Rd, Rs, Rn
+                        case 0x03: // MEMORY.FILL: Rd, Rval, Rn
+                            if (pc + 4 < bytecode.Length)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x04: // TABLE.INIT: table, elem_idx:u32, Rd, Rs, Rn
+                            if (pc + 9 < bytecode.Length)
+                            {
+                                CheckReg(pc + 7); CheckReg(pc + 8); CheckReg(pc + 9);
+                            }
+                            break;
+                        case 0x07: // HEAP_FREE: Rp
+                            if (pc + 2 < bytecode.Length) CheckReg(pc + 2);
+                            break;
+                        case 0x08: // TABLE.SIZE: Rd, table
+                            if (pc + 2 < bytecode.Length) CheckReg(pc + 2);
+                            break;
+                        case 0x0B: // HEAP_MALLOC: Rd, Rsize
+                            if (pc + 3 < bytecode.Length)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 3);
+                            }
+                            break;
+                        case 0x16: // TABLE.COPY: tableD, tableS, Rd, Rs, Rn
+                            if (pc + 6 < bytecode.Length)
+                            {
+                                CheckReg(pc + 4); CheckReg(pc + 5); CheckReg(pc + 6);
+                            }
+                            break;
+                        case 0x17: // TABLE.FILL: table, Rd, Rval, Rn
+                            if (pc + 5 < bytecode.Length)
+                            {
+                                CheckReg(pc + 3); CheckReg(pc + 4); CheckReg(pc + 5);
+                            }
+                            break;
+                        case 0x18: // TABLE.GET: Rd, table, Rs
+                            if (pc + 4 < bytecode.Length)
+                            {
+                                CheckReg(pc + 2); CheckReg(pc + 4);
+                            }
+                            break;
+                        case 0x19: // TABLE.SET: table, Rd, Rval
+                            if (pc + 4 < bytecode.Length)
+                            {
+                                CheckReg(pc + 3); CheckReg(pc + 4);
+                            }
+                            break;
                     }
                 }
 

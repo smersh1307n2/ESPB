@@ -27,6 +27,16 @@ on:
       - completed
     branches:
       - ESPB_WORK
+  workflow_call:
+    inputs:
+      paired_run_id:
+        description: "Translator workflow run that produced the paired corpus artifact."
+        required: true
+        type: string
+      source_sha:
+        description: "Source commit SHA used by the translator workflow."
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       paired_run_id:
@@ -39,7 +49,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: espb-work-qemu-dual-mode-recovered
+  group: espb-work-qemu-dual-mode-${{ github.sha }}
   # Keep the latest test queued instead of cancelling a QEMU run mid-flight.
   cancel-in-progress: false
 
@@ -69,8 +79,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUESTED_RUN_ID: ${{ inputs.paired_run_id }}
-          TRIGGERING_TRANSLATION_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
-          EXPECTED_SOURCE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          TRIGGERING_TRANSLATION_RUN_ID: ${{ inputs.paired_run_id || (github.event_name == 'workflow_run' && github.event.workflow_run.id) || '' }}
+          ALLOW_IN_PROGRESS_TRANSLATION_RUN_ID: ${{ inputs.paired_run_id || '' }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.source_sha || (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha) || github.sha }}
         run: |
           python - <<'PY'
           import json
@@ -110,16 +121,20 @@ jobs:
               candidates = [get_json(f"{api}/actions/runs/{requested}")]
           else:
               payload = get_json(
-                  f"{api}/actions/runs?branch=ESPB_WORK&per_page=100"
+                  f"{api}/actions/workflows/427914720/runs?branch=ESPB_WORK&per_page=100"
               )
               candidates = payload.get("workflow_runs", [])
 
+          allow_in_progress = os.environ.get("ALLOW_IN_PROGRESS_TRANSLATION_RUN_ID", "").strip()
           candidates = [
               run for run in candidates
               if run.get("path") == ".github/workflows/translate_llvm_espb.yml"
               and run.get("head_branch") == "ESPB_WORK"
-              and run.get("status") == "completed"
-              and run.get("conclusion") == "success"
+              and (
+                  (run.get("status") == "completed" and run.get("conclusion") == "success")
+                  or (allow_in_progress and str(run.get("id")) == allow_in_progress
+                      and run.get("status") == "in_progress")
+              )
               and run.get("repository", {}).get("full_name", repository) == repository
           ]
           candidates.sort(key=lambda run: run.get("created_at", ""), reverse=True)
@@ -170,6 +185,39 @@ jobs:
               if not incompatible:
                   compatible_candidates.append(run)
           candidates = compatible_candidates
+
+          # A push starts this QEMU workflow and the translator workflow in
+          # parallel. If this commit changes the bytecode corpus, the previous
+          # translated artifact is intentionally incompatible; wait for the
+          # translator run for this exact SHA instead of silently testing the
+          # stale qemu_seed fallback.
+          if not candidates and not triggering_run and not requested:
+              import time
+              for attempt in range(30):
+                  payload = get_json(
+                      f"{api}/actions/workflows/427914720/runs?branch=ESPB_WORK&per_page=100"
+                  )
+                  exact = [
+                      run for run in payload.get("workflow_runs", [])
+                      if run.get("path") == ".github/workflows/translate_llvm_espb.yml"
+                      and run.get("head_branch") == "ESPB_WORK"
+                      and run.get("head_sha") == expected_source_sha
+                      and run.get("repository", {}).get("full_name", repository) == repository
+                  ]
+                  exact.sort(key=lambda run: run.get("created_at", ""), reverse=True)
+                  if exact and exact[0].get("status") == "completed":
+                      if exact[0].get("conclusion") != "success":
+                          reject(
+                              f"Translation for source SHA {expected_source_sha} "
+                              f"completed with {exact[0].get('conclusion')}."
+                          )
+                      candidates = [exact[0]]
+                      print(
+                          f"Using exact-SHA translation run {exact[0]['id']} "
+                          f"after waiting for parallel workflow."
+                      )
+                      break
+                  time.sleep(20)
 
           for run in candidates:
               try:
@@ -372,6 +420,7 @@ jobs:
           "$nm_tool" -n -S "$elf" | grep -E 'espb_call_function|espb_execute_function' > xtensa-interpreter-symbols.txt
           "$objdump_tool" -d -S --disassemble=espb_execute_function "$elf" > xtensa-espb-execute-function.asm
           "$objdump_tool" -d -S --disassemble=espb_call_function "$elf" > xtensa-espb-call-function.asm
+          "$objdump_tool" -d -S --disassemble=jit_call_espb_function_xtensa "$elf" > xtensa-jit-call-xtensa.asm || true
           test -s xtensa-espb-execute-function.asm
           test -s xtensa-espb-call-function.asm
           echo "Captured Xtensa interpreter dispatch disassembly: $elf"
@@ -382,11 +431,12 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           set +e
-          python3 tools/qemu/run_qemu.py --log-file qemu.log --timeout 120 -- idf.py -C qemu qemu
+          python3 tools/qemu/run_qemu.py --log-file qemu.log --timeout 420 -- idf.py -C qemu qemu
           qemu_status=$?
           set -e
           tr -d '\r' < qemu.log > qemu.log.tmp && mv qemu.log.tmp qemu.log
-          cat qemu.log
+          echo "QEMU log: $(wc -l < qemu.log) lines; full log is uploaded as an artifact"
+          tail -n 2000 qemu.log
 
           if grep -Eq "Guru Meditation Error|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault" qemu.log; then
             if [ "${{ matrix.target }}" = "esp32" ]; then
@@ -533,6 +583,47 @@ jobs:
             }
           ' qemu.log
 
+          # Native SSA usage gate: the per-function [RISCV|XTENSA]-SSA-USE
+          # summaries are always-on function-level logs emitted by the JIT.
+          # They prove the native SSA allocator actually ran for the corpus,
+          # including its PHI, spill and CALL coverage.
+          ssa_use_total=0
+          if [ "${{ matrix.target }}" = "esp32c3" ]; then
+            ssa_native="$(grep -c '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log || true)"
+            phi_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'phis=0( |$)' || true)"
+            spill_funcs="$(grep -E '^\[RISCV-SSA-USE\] .*path=ssa_native' qemu.log | grep -Evc 'spills=0( |$)' || true)"
+            call_funcs="$(grep -cE '^\[RISCV-SSA-USE\] .*path=ssa_native .*call=1( |$)' qemu.log || true)"
+            direct_funcs="$(grep -cE '^\[RISCV-SSA-USE\] .*path=ssa_native .*direct=[1-9]' qemu.log || true)"
+            ssa_use_total="$ssa_native"
+            echo "RISC-V native SSA usage: ssa_native=$ssa_native phi_funcs=$phi_funcs spill_funcs=$spill_funcs call_funcs=$call_funcs direct_funcs=$direct_funcs"
+            if [ "$ssa_native" -lt 5 ]; then
+              echo "Native SSA gate: expected at least 5 ssa_native functions, found $ssa_native"
+              exit 1
+            fi
+            if [ "$phi_funcs" -lt 1 ] || [ "$call_funcs" -lt 1 ]; then
+              echo "Native SSA gate: PHI and CALL coverage required (phi_funcs=$phi_funcs call_funcs=$call_funcs)"
+              exit 1
+            fi
+            if [ "$direct_funcs" -lt 1 ]; then
+              echo "Native SSA gate: direct register-ABI call coverage required (direct_funcs=$direct_funcs)"
+              exit 1
+            fi
+          else
+            xtensa_ssa="$(grep -c '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log || true)"
+            xtensa_spill_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'spill=[1-9]' || true)"
+            xtensa_call_funcs="$(grep -E '^\[XTENSA-SSA-USE\] .*path=ssa_native' qemu.log | grep -cE 'calls=[1-9]' || true)"
+            ssa_use_total="$xtensa_ssa"
+            echo "Xtensa native SSA usage: ssa_native=$xtensa_ssa spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs"
+            if [ "$xtensa_ssa" -lt 20 ]; then
+              echo "Native SSA gate: expected at least 20 ssa_nospill functions, found $xtensa_ssa"
+              exit 1
+            fi
+            if [ "$xtensa_spill_funcs" -lt 5 ] || [ "$xtensa_call_funcs" -lt 5 ]; then
+              echo "Native SSA gate: spill and CALL coverage required (spill_funcs=$xtensa_spill_funcs call_funcs=$xtensa_call_funcs)"
+              exit 1
+            fi
+          fi
+
       - name: Upload QEMU execution log
         if: always()
         uses: actions/upload-artifact@v4
@@ -544,6 +635,7 @@ jobs:
             xtensa-interpreter-symbols.txt
             xtensa-espb-execute-function.asm
             xtensa-espb-call-function.asm
+            xtensa-jit-call-xtensa.asm
           if-no-files-found: ignore
           retention-days: 14
 
@@ -574,6 +666,7 @@ jobs:
           . "$IDF_PATH/export.sh"
           idf.py set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
           idf.py build 2>&1 | tee -a root-build.log
+          idf.py size-components 2>&1 | tee -a root-build.log
 
       - name: Upload root build log and firmware
         if: always()

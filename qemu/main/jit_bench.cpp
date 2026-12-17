@@ -25,6 +25,17 @@ extern "C" uint64_t espb_native_bench_arithmetic(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_branches(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_memory(uint32_t, uint32_t);
 extern "C" uint64_t espb_native_bench_calls(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);
+extern "C" uint32_t espb_native_bench_ssa_leaf_body(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_fibonacci(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_register_pressure(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_i64_register_pressure(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_i64_call_live_through(uint32_t, uint32_t);
+
+static uint64_t espb_native_bench_ssa_leaf(uint32_t left, uint32_t right)
+{
+    return (uint64_t)espb_native_bench_ssa_leaf_body(left, right);
+}
 
 extern const EspbEmbeddedModule espb_bench_modules[];
 extern const size_t espb_bench_module_count;
@@ -46,6 +57,12 @@ const BenchCase kCases[] = {
     {"branches", "02_branches", espb_native_bench_branches},
     {"memory", "03_memory", espb_native_bench_memory},
     {"calls", "04_calls", espb_native_bench_calls},
+    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},
+    {"ssa_leaf", "06_ssa_leaf", espb_native_bench_ssa_leaf},
+    {"register_pressure", "08_register_pressure", espb_native_bench_register_pressure},
+    {"i64_register_pressure", "09_i64_register_pressure", espb_native_bench_i64_register_pressure},
+    {"i64_call_live_through", "10_i64_call_live_through", espb_native_bench_i64_call_live_through},
+    {"fibonacci", "07_fibonacci", espb_native_bench_fibonacci},
 };
 
 uint32_t median_cycles(uint32_t samples[kSamples])
@@ -77,6 +94,7 @@ bool measure_native(const BenchCase &test, uint64_t *result, uint32_t *cycles)
     const uint64_t expected = test.native(kIterations, kSeed);
     uint32_t samples[kSamples] = {};
 
+    /* Same one-call workload and sample count as interpreter/JIT below. */
     /* One untimed warm-up before collecting the median. */
     if (test.native(kIterations, kSeed) != expected) {
         return false;
@@ -273,12 +291,9 @@ extern "C" bool espb_jit_bench_run(void)
             continue;
         }
 
-        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u native_cpi=%u interpreter_cpi=%u jit_cpi=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\n",
+        printf("[ESPB_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu jit_code_bytes=%u interpreter_heap_delta=%ld jit_heap_delta=%ld\\n",
                test.name, (unsigned long long)native_result,
                (unsigned)native_cycles, (unsigned)interpreter_cycles, (unsigned)jit_cycles,
-               (unsigned)(native_cycles / kIterations),
-               (unsigned)(interpreter_cycles / kIterations),
-               (unsigned)(jit_cycles / kIterations),
                (unsigned long long)interpreter_load_us,
                (unsigned long long)jit_load_us,
                (unsigned long long)jit_compile_us,

@@ -139,6 +139,12 @@ set(ESPB_NATIVE_SOURCE_TESTS
     "${ESPB_REPO_ROOT}/tests/jit_bench/02_branches.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/03_memory.c"
     "${ESPB_REPO_ROOT}/tests/jit_bench/04_calls.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/05_mul_imm.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/06_ssa_leaf.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/07_fibonacci.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/08_register_pressure.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/09_i64_register_pressure.c"
+    "${ESPB_REPO_ROOT}/tests/jit_bench/10_i64_call_live_through.c"
 )
 
 idf_component_register(
@@ -177,4 +183,43 @@ set_source_files_properties(
 set_source_files_properties(
     "${ESPB_REPO_ROOT}/tests/jit_bench/04_calls.c"
     PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_calls"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/05_mul_imm.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_mul_imm"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/06_ssa_leaf.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_ssa_leaf_body"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/07_fibonacci.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_fibonacci"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/08_register_pressure.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_register_pressure"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/09_i64_register_pressure.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_i64_register_pressure"
+)
+
+set_source_files_properties(
+    "${ESPB_REPO_ROOT}/tests/jit_bench/10_i64_call_live_through.c"
+    PROPERTIES COMPILE_DEFINITIONS "app_main=espb_native_bench_i64_call_live_through"
+)
+
+# Native baselines must use the same -Og optimization level as the LLVM
+# bitcode pipeline. Otherwise -Os native code makes JIT/Native ratios
+# systematically misleading, especially on short leaf probes.
+file(GLOB ESPB_NATIVE_BENCH_SOURCES "${ESPB_REPO_ROOT}/tests/jit_bench/*.c")
+set_source_files_properties(
+    ${ESPB_NATIVE_BENCH_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-Og"
 )
