@@ -909,6 +909,500 @@ static void emit_jalr_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, int16_t imm
     emit_instr(ctx, imm_bits | (rs1 << 15) | (0b000 << 12) | (rd << 7) | 0b1100111);
 }
 
+/*
+ * Atomic opcode helpers (0xD7..0xF6). ESP32-C3 (RV32IMC) has no A-extension,
+ * so every RMW runs through GCC __atomic builtins. The ABI is kept strictly
+ * 32-bit: each argument is one word, 64-bit values are split lo/hi, and
+ * 64-bit results return in a0:a1.
+ */
+static inline uint64_t jit_atomic_u64_from(uint32_t lo, uint32_t hi) {
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_add_4(volatile void* ptr, uint32_t val) {
+    return __atomic_fetch_add((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_sub_4(volatile void* ptr, uint32_t val) {
+    return __atomic_fetch_sub((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_and_4(volatile void* ptr, uint32_t val) {
+    return __atomic_fetch_and((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_or_4(volatile void* ptr, uint32_t val) {
+    return __atomic_fetch_or((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_xor_4(volatile void* ptr, uint32_t val) {
+    return __atomic_fetch_xor((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_rmw_xchg_4(volatile void* ptr, uint32_t val) {
+    return __atomic_exchange_n((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_load_4(volatile void* ptr) {
+    return __atomic_load_n((volatile uint32_t*)ptr, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static void jit_atomic_store_4(volatile void* ptr, uint32_t val) {
+    __atomic_store_n((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint32_t jit_atomic_cmpxchg_4(volatile void* ptr, uint32_t expected, uint32_t desired) {
+    uint32_t old = expected;
+    __atomic_compare_exchange_n((volatile uint32_t*)ptr, &old, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return old;
+}
+
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_add_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_fetch_add((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_sub_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_fetch_sub((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_and_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_fetch_and((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_or_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_fetch_or((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_xor_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_fetch_xor((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_rmw_xchg_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    return __atomic_exchange_n((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_load_8(volatile void* ptr) {
+    return __atomic_load_n((volatile uint64_t*)ptr, __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static void jit_atomic_store_8(volatile void* ptr, uint32_t val_lo, uint32_t val_hi) {
+    __atomic_store_n((volatile uint64_t*)ptr, jit_atomic_u64_from(val_lo, val_hi), __ATOMIC_SEQ_CST);
+}
+__attribute__((noinline)) static uint64_t jit_atomic_cmpxchg_8(volatile void* ptr, uint32_t exp_lo, uint32_t exp_hi,
+                                                               uint32_t des_lo, uint32_t des_hi) {
+    uint64_t old = jit_atomic_u64_from(exp_lo, exp_hi);
+    __atomic_compare_exchange_n((volatile uint64_t*)ptr, &old, jit_atomic_u64_from(des_lo, des_hi),
+                                false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return old;
+}
+
+/*
+ * Soft-float and table helpers shared by the SSA lowering. Float values
+ * travel as raw IEEE-754 bit patterns in integer argument registers so the
+ * generated code never depends on a hard-float ABI; 64-bit values use the
+ * standard ILP32 pair convention (low word in the first register).
+ */
+static inline uint32_t jit_helper_fadd_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = a + b;
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fsub_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = a - b;
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fmul_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = a * b;
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fdiv_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = a / b;
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fsqrt_f32_bits(uint32_t a_bits) {
+    float a;
+    memcpy(&a, &a_bits, sizeof(a));
+    float r = sqrtf(a);
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fmin_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = fminf(a, b);
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline uint32_t jit_helper_fmax_f32_bits(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    float r = fmaxf(a, b);
+    uint32_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+static inline double jit_helper_add_f64(double a, double b) {
+    return a + b;
+}
+
+static inline double jit_helper_sub_f64(double a, double b) {
+    return a - b;
+}
+
+static inline double jit_helper_mul_f64(double a, double b) {
+    return a * b;
+}
+
+static inline double jit_helper_div_f64(double a, double b) {
+    return a / b;
+}
+
+__attribute__((noinline))
+static uint64_t jit_helper_fsqrt_f64_bits(uint64_t a_bits) {
+    double a;
+    memcpy(&a, &a_bits, sizeof(a));
+    double r = sqrt(a);
+    uint64_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+__attribute__((noinline))
+static uint64_t jit_helper_fmin_f64_bits(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    double r = fmin(a, b);
+    uint64_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+__attribute__((noinline))
+static uint64_t jit_helper_fmax_f64_bits(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    double r = fmax(a, b);
+    uint64_t r_bits;
+    memcpy(&r_bits, &r, sizeof(r));
+    return r_bits;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_eq_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a == b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_ne_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a != b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_lt_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a < b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_gt_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a > b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_le_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a <= b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_ge_f32(uint32_t a_bits, uint32_t b_bits) {
+    float a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a >= b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_eq_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a == b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_ne_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a != b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_lt_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a < b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_gt_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a > b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_le_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a <= b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_ge_f64(uint64_t a_bits, uint64_t b_bits) {
+    double a, b;
+    memcpy(&a, &a_bits, sizeof(a));
+    memcpy(&b, &b_bits, sizeof(b));
+    return (a >= b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cmp_lts_i64(int64_t a, int64_t b) {
+    return (a < b) ? 1 : 0;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_fpround_f64_to_f32_bits(uint64_t a_bits) {
+    double a;
+    memcpy(&a, &a_bits, sizeof(a));
+    float f = (float)a;
+    uint32_t f_bits;
+    memcpy(&f_bits, &f, sizeof(f));
+    return f_bits;
+}
+
+__attribute__((noinline))
+static uint64_t jit_helper_fpromote_f32_to_f64_bits(uint32_t a_bits) {
+    float a;
+    memcpy(&a, &a_bits, sizeof(a));
+    double d = (double)a;
+    uint64_t d_bits;
+    memcpy(&d_bits, &d, sizeof(d));
+    return d_bits;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cvt_f32_u32(uint32_t a_bits) {
+    float a;
+    memcpy(&a, &a_bits, sizeof(a));
+    return (uint32_t)a;
+}
+
+__attribute__((noinline))
+static int32_t jit_helper_cvt_f32_i32(uint32_t a_bits) {
+    float a;
+    memcpy(&a, &a_bits, sizeof(a));
+    return (int32_t)a;
+}
+
+__attribute__((noinline))
+static int32_t jit_helper_cvt_f64_i32(uint64_t a_bits) {
+    double a;
+    memcpy(&a, &a_bits, sizeof(a));
+    return (int32_t)a;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cvt_u32_f32_bits(uint32_t val) {
+    float f = (float)val;
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+__attribute__((noinline))
+static uint32_t jit_helper_cvt_i32_f32_bits(int32_t val) {
+    float f = (float)val;
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+static uint32_t jit_helper_table_size(EspbInstance* instance) {
+    if (!instance) return 0;
+    return instance->table_size;
+}
+
+static uint32_t jit_helper_table_get(EspbInstance* instance, uint32_t table_idx, uint32_t index) {
+    (void)table_idx; // Используется единая таблица
+    if (!instance || !instance->table_data || index >= instance->table_size) return 0;
+    return (uint32_t)(uintptr_t)instance->table_data[index];
+}
+
+static void jit_helper_table_init(EspbInstance* instance, uint32_t table_idx, uint32_t elem_seg_idx, 
+                                   uint32_t dst_index, uint32_t src_offset, uint32_t count) {
+    if (!instance || !instance->module) return;
+    const EspbModule* module = instance->module;
+
+    if (table_idx >= module->num_tables) return;
+    if (elem_seg_idx >= module->num_element_segments) return;
+
+    EspbElementSegment* segment = &module->element_segments[elem_seg_idx];
+    if ((uint64_t)src_offset + (uint64_t)count > (uint64_t)segment->num_elements) return;
+
+    uint32_t required_size = dst_index + count;
+    if (required_size > instance->table_size) {
+        if (required_size > instance->table_max_size) return;
+        void** new_table = (void**)realloc(instance->table_data, required_size * sizeof(void*));
+        if (!new_table) return;
+        for (uint32_t i = instance->table_size; i < required_size; ++i) {
+            new_table[i] = NULL;
+        }
+        instance->table_data = new_table;
+        instance->table_size = required_size;
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        instance->table_data[dst_index + i] = (void*)(uintptr_t)segment->function_indices[src_offset + i];
+    }
+}
+
+static void jit_helper_table_copy(EspbInstance* instance, uint32_t dst_table_idx, uint32_t src_table_idx,
+                                   uint32_t dst_offset, uint32_t src_offset, uint32_t count) {
+    (void)dst_table_idx;
+    (void)src_table_idx;
+    // В текущей реализации используется одна таблица
+    
+    if (!instance || !instance->table_data || count == 0) return;
+    
+    // Проверяем и расширяем таблицу если нужно для обоих offset'ов
+    uint32_t dst_required = dst_offset + count;
+    uint32_t src_required = src_offset + count;
+    uint32_t required_size = (dst_required > src_required) ? dst_required : src_required;
+    
+    if (required_size > instance->table_size) {
+        if (required_size > instance->table_max_size) return;
+        
+        void** new_table = (void**)realloc(instance->table_data, required_size * sizeof(void*));
+        if (!new_table) return;
+        
+        for (uint32_t i = instance->table_size; i < required_size; i++) {
+            new_table[i] = NULL;
+        }
+        
+        instance->table_data = new_table;
+        instance->table_size = required_size;
+    }
+    
+    // Копируем элементы (нужно учитывать направление копирования)
+    if (dst_offset <= src_offset) {
+        // Копируем вперёд
+        for (uint32_t i = 0; i < count; i++) {
+            if (src_offset + i < instance->table_size && dst_offset + i < instance->table_size) {
+                instance->table_data[dst_offset + i] = instance->table_data[src_offset + i];
+            }
+        }
+    } else {
+        // Копируем назад (чтобы избежать перезаписи при перекрытии)
+        for (uint32_t i = count; i > 0; i--) {
+            if (src_offset + i - 1 < instance->table_size && dst_offset + i - 1 < instance->table_size) {
+                instance->table_data[dst_offset + i - 1] = instance->table_data[src_offset + i - 1];
+            }
+        }
+    }
+}
+
+static void jit_helper_table_fill(EspbInstance* instance, uint32_t table_idx, uint32_t start_index, 
+                                   uint32_t fill_value, uint32_t count) {
+    (void)table_idx; // Используется единая таблица
+    if (!instance || !instance->table_data) return;
+    
+    // Проверяем и расширяем таблицу если нужно
+    uint32_t required_size = start_index + count;
+    if (required_size > instance->table_size) {
+        if (required_size > instance->table_max_size) return;
+        
+        void** new_table = (void**)realloc(instance->table_data, required_size * sizeof(void*));
+        if (!new_table) return;
+        
+        for (uint32_t i = instance->table_size; i < required_size; i++) {
+            new_table[i] = NULL;
+        }
+        
+        instance->table_data = new_table;
+        instance->table_size = required_size;
+    }
+    
+    // Заполняем диапазон таблицы
+    void* value = (void*)(uintptr_t)fill_value;
+    for (uint32_t i = 0; i < count; i++) {
+        if (start_index + i < instance->table_size) {
+            instance->table_data[start_index + i] = value;
+        }
+    }
+}
+
+static void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uint32_t index, uint32_t value) {
+    // В текущей реализации ESPB используется одна таблица (table_size, table_data)
+    // table_idx игнорируется, используется единая таблица
+    (void)table_idx;
+    
+    if (!instance || !instance->table_data) return;
+    if (index >= instance->table_size) {
+        // Автоматическое расширение таблицы (как в интерпретаторе)
+        uint32_t required_size = index + 1;
+        if (required_size > instance->table_max_size) return;
+        
+        // Реаллокация таблицы (table_data это void**)
+        void** new_table = (void**)realloc(instance->table_data, required_size * sizeof(void*));
+        if (!new_table) return;
+        
+        // Инициализируем новые элементы нулями
+        for (uint32_t i = instance->table_size; i < required_size; i++) {
+            new_table[i] = NULL;
+        }
+        
+        instance->table_data = new_table;
+        instance->table_size = required_size;
+    }
+    // Преобразуем uint32_t в void*
+    instance->table_data[index] = (void*)(uintptr_t)value;
+}
+
 static void emit_call_helper(JitContext* ctx, uintptr_t func_addr) {
     // NOTE: s1(x9) and s2(x18) are callee-saved by ABI, so helper should preserve them.
     // We rely on this instead of manually saving/restoring, which was causing issues.
@@ -1588,6 +2082,25 @@ static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
         case 0x36: case 0x37: /* DIVU/REMU.I64: division helpers */
         case 0x53: case 0x54: /* DIVS/DIVU.I64.IMM8: division helpers */
         case 0x55: case 0x56: /* REMS/REMU.I64.IMM8: division helpers */
+        case 0xD7: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC:
+        case 0xDD: case 0xDE: case 0xDF: /* ATOMIC I32: helper calls */
+        case 0xEC: case 0xED: /* ATOMIC.LOAD/STORE.I64: helper calls */
+        case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5:
+        case 0xF6: /* ATOMIC I64 RMW/CMPXCHG: helper calls */
+        case 0x09: /* CALL_IMPORT: espb_jit_call_import helper */
+        case 0x0B: case 0x0D: /* CALL_INDIRECT[_PTR]: helper calls */
+        case 0x1D: /* LD_GLOBAL_ADDR: espb_jit_ld_global_addr helper */
+        case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
+        case 0x67: /* F32 arithmetic/sqrt: soft-float helpers */
+        case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:
+        case 0x6F: /* F64 arithmetic/sqrt: soft-float helpers */
+        case 0xA4: case 0xA5: case 0xA6: case 0xAA: case 0xAC: case 0xAE:
+        case 0xB2: /* float/int conversions: helper calls */
+        case 0xCC: /* CMP.LTS.I64: helper call */
+        case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
+        case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB:
+            /* F32/F64 comparisons: helper calls */
+        case 0xFC: /* PREFIX: extended ops all route through helpers */
             return true;
         default:
             return false;
@@ -1982,6 +2495,466 @@ static bool jit_riscv_try_compile_ssa_native(
                     in->write_mask |= (UINT64_C(1) << rd);
                     in->i64_mask |= (UINT64_C(1) << rd);
                 }
+                break;
+            }
+            case 0xD7: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC:
+            case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: {
+                /* ATOMIC.RMW.*: Rd(u8), Ra(u8), Rv(u8) — helper call. */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++;
+                const bool rmw_is64 = (op >= 0xF0u);
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r1;   /* address (low word) */
+                in->decoded.operand_reg[1] = r2;   /* value */
+                in->decoded.operand_count = 2u;
+                if (rmw_is64) in->high_read_mask |= (UINT64_C(1) << r2);
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (rmw_is64) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xDE: case 0xEC: { /* ATOMIC.LOAD Rd(u8), Ra(u8) — helper call */
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++;
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (op == 0xECu) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xDF: case 0xED: { /* ATOMIC.STORE Rs(u8), Ra(u8) — helper call */
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                r1 = *pc++; r2 = *pc++;   /* r1 = value, r2 = address */
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r2;   /* address */
+                in->decoded.operand_reg[1] = r1;   /* value */
+                in->decoded.operand_count = 2u;
+                if (op == 0xEDu) in->high_read_mask |= (UINT64_C(1) << r1);
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xEE: { /* ATOMIC.FENCE — inline fence, no operands */
+                break;
+            }
+            case 0x1A: { /* LDC.F32.IMM Rd, f32-bits — inline constant */
+                if ((size_t)(end - pc) < 5u || pc[0] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; pc += 4;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                break;
+            }
+            case 0x1B: { /* LDC.F64.IMM Rd, f64-bits — inline constant */
+                if ((size_t)(end - pc) < 9u || pc[0] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; pc += 8;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
+                break;
+            }
+            case 0x1D: { /* LD_GLOBAL_ADDR Rd(u8), symbol_idx(u16): helper call */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; pc += 2;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                sc->has_call = 1u;
+                break;
+            }
+            case 0x09: { /* CALL_IMPORT import_idx(u16) [+ 0xAA variadic tail] */
+                if ((size_t)(end - pc) < 2u) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                uint16_t import_idx;
+                memcpy(&import_idx, pc, sizeof(import_idx));
+                pc += 2;
+                uint8_t ci_num_args = 0u;
+                if (pc < end && *pc == 0xAAu) {
+                    ++pc;
+                    if (pc >= end) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+                    ci_num_args = *pc++;
+                    if (ci_num_args > ESPB_JIT_IR_MAX_OPERANDS ||
+                        (size_t)(end - pc) < ci_num_args) {
+                        heap_caps_free(sc); RISCV_SSA_REJECT();
+                    }
+                    pc += ci_num_args;
+                } else if (instance && instance->module &&
+                           import_idx < instance->module->num_imports &&
+                           instance->module->imports[import_idx].kind == ESPB_IMPORT_KIND_FUNC) {
+                    const uint16_t imp_sig =
+                        instance->module->imports[import_idx].desc.func.type_idx;
+                    if (imp_sig < instance->module->num_signatures) {
+                        ci_num_args = instance->module->signatures[imp_sig].num_params;
+                    }
+                }
+                if (ci_num_args > ESPB_JIT_IR_MAX_OPERANDS ||
+                    (ci_num_args != 0u && ci_num_args - 1u > max_reg_used)) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                sc->has_call = 1u;
+                for (uint8_t ai = 0; ai < ci_num_args; ++ai) {
+                    in->read_mask |= (UINT64_C(1) << ai);
+                    in->decoded.operand_reg[ai] = ai;
+                }
+                in->decoded.operand_count = ci_num_args;
+                in->write_mask |= 0x1u;   /* result lands in v_regs[0] */
+                in->i64_mask |= 0x1u;
+                break;
+            }
+            case 0x0B: case 0x0D: { /* CALL_INDIRECT[_PTR] Rfunc(u8), type_idx(u16) */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                r1 = *pc++;
+                uint16_t ci_type_idx;
+                memcpy(&ci_type_idx, pc, sizeof(ci_type_idx));
+                pc += 2;
+                const EspbModule *ci_module = instance ? instance->module : NULL;
+                if (!ci_module || ci_type_idx >= ci_module->num_signatures) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                const uint8_t ci_args =
+                    ci_module->signatures[ci_type_idx].num_params;
+                if (ci_args > (ESPB_JIT_IR_MAX_OPERANDS - 1u) ||
+                    (ci_args != 0u && ci_args - 1u > max_reg_used)) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                for (uint8_t ai = 0; ai < ci_args; ++ai) {
+                    in->read_mask |= (UINT64_C(1) << ai);
+                    in->decoded.operand_reg[ai + 1u] = ai;
+                }
+                in->decoded.operand_count = (uint8_t)(ci_args + 1u);
+                in->write_mask |= 0x1u;   /* result lands in v_regs[0] */
+                in->i64_mask |= 0x1u;
+                sc->has_call = 1u;
+                break;
+            }
+            case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
+            case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: {
+                /* binary float arithmetic: Rd, Ra, Rb — helper call */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++;
+                const bool fbin64 = (op >= 0x68u);
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_count = 2u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (fbin64) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                break;
+            }
+            case 0x66: case 0x67: case 0x6E: case 0x6F: {
+                /* unary float: Rd, Rs — ABS inline, SQRT via helper */
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++;
+                const bool fun64 = (op >= 0x6Eu);
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (fun64) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                if (op == 0x67u || op == 0x6Fu) sc->has_call = 1u;
+                break;
+            }
+            case 0x78: case 0x79: case 0x7A: {
+                /* STORE.F32/F64/PTR Rs, Ra, offset(i16) — inline */
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                r1 = *pc++; r2 = *pc++; pc += 2;
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_count = 2u;
+                if (op == 0x79u) {
+                    in->high_read_mask |= (UINT64_C(1) << r1);
+                    in->i64_mask |= (UINT64_C(1) << r1);
+                }
+                break;
+            }
+            case 0x86: case 0x87: {
+                /* LOAD.F32/F64 Rd, Ra, offset(i16) — inline */
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; pc += 2;
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (op == 0x87u) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                break;
+            }
+            case 0xA4: case 0xA5: case 0xA6: case 0xAA: case 0xAC: case 0xAE:
+            case 0xB2: {
+                /* float/int conversions used by the corpus: Rd, Rs — helper call */
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++;
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (op == 0xA5u) {
+                    in->i64_mask |= (UINT64_C(1) << rd);  /* F64 result */
+                } else {
+                    in->i32_write_mask |= (UINT64_C(1) << rd);
+                }
+                if (op == 0xA4u || op == 0xACu) {
+                    in->i64_mask |= (UINT64_C(1) << r1);  /* F64 source */
+                }
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xCC: { /* CMP.LTS.I64 Rd, Ra, Rb -> 0/1 — helper call */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++;
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->i64_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_count = 2u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
+            case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB: {
+                /* CMP.F32/F64 Rd, Ra, Rb -> 0/1 — helper call */
+                if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++;
+                const bool fcmp64 = (op >= 0xE6u);
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_reg[1] = r2;
+                in->decoded.operand_count = 2u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i32_write_mask |= (UINT64_C(1) << rd);
+                if (fcmp64) {
+                    in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                    in->i64_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                }
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xFC: { /* PREFIX: extended ops — helper calls */
+                if ((size_t)(end - pc) < 1u) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                const uint8_t fc_sub = *pc++;
+                switch (fc_sub) {
+                    case 0x02: case 0x03: { /* MEMORY.COPY/FILL Rd, Rs, Rn */
+                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = pc[0]; r2 = pc[1]; r3 = pc[2]; pc += 3;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) |
+                                          (UINT64_C(1) << r3));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_reg[2] = r3;
+                        in->decoded.operand_count = 3u;
+                        break;
+                    }
+                    case 0x04: { /* TABLE.INIT table_idx(u8), elem_seg(u32), Rd, Rs, Rn */
+                        if ((size_t)(end - pc) < 8u || pc[5] > max_reg_used ||
+                            pc[6] > max_reg_used || pc[7] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = pc[5]; r2 = pc[6]; r3 = pc[7]; pc += 8;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) |
+                                          (UINT64_C(1) << r3));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_reg[2] = r3;
+                        in->decoded.operand_count = 3u;
+                        break;
+                    }
+                    case 0x06: { /* HEAP_REALLOC Rd, Rptr, Rsize */
+                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        rd = pc[0]; r1 = pc[1]; r2 = pc[2]; pc += 3;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_count = 2u;
+                        in->write_mask |= (UINT64_C(1) << rd);
+                        in->i32_write_mask |= (UINT64_C(1) << rd);
+                        break;
+                    }
+                    case 0x07: { /* HEAP_FREE Rp */
+                        if ((size_t)(end - pc) < 1u || pc[0] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = *pc++;
+                        in->read_mask |= (UINT64_C(1) << r1);
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_count = 1u;
+                        break;
+                    }
+                    case 0x08: { /* TABLE.SIZE Rd, table_idx(u8) */
+                        if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        rd = pc[0]; pc += 2;
+                        in->write_mask |= (UINT64_C(1) << rd);
+                        in->i32_write_mask |= (UINT64_C(1) << rd);
+                        break;
+                    }
+                    case 0x09: { /* HEAP_CALLOC Rd, Rcount, Rsize */
+                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                            pc[1] > max_reg_used || pc[2] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        rd = pc[0]; r1 = pc[1]; r2 = pc[2]; pc += 3;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_count = 2u;
+                        in->write_mask |= (UINT64_C(1) << rd);
+                        in->i32_write_mask |= (UINT64_C(1) << rd);
+                        break;
+                    }
+                    case 0x0B: { /* HEAP_MALLOC Rd, Rs */
+                        if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                            pc[1] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        rd = pc[0]; r1 = pc[1]; pc += 2;
+                        in->read_mask |= (UINT64_C(1) << r1);
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_count = 1u;
+                        in->write_mask |= (UINT64_C(1) << rd);
+                        in->i32_write_mask |= (UINT64_C(1) << rd);
+                        break;
+                    }
+                    case 0x16: { /* TABLE.COPY tD(u8), tS(u8), Rd, Rs, Rn */
+                        if ((size_t)(end - pc) < 5u || pc[2] > max_reg_used ||
+                            pc[3] > max_reg_used || pc[4] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = pc[2]; r2 = pc[3]; r3 = pc[4]; pc += 5;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) |
+                                          (UINT64_C(1) << r3));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_reg[2] = r3;
+                        in->decoded.operand_count = 3u;
+                        break;
+                    }
+                    case 0x17: { /* TABLE.FILL t(u8), Rd, Rval, Rn */
+                        if ((size_t)(end - pc) < 4u || pc[1] > max_reg_used ||
+                            pc[2] > max_reg_used || pc[3] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = pc[1]; r2 = pc[2]; r3 = pc[3]; pc += 4;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) |
+                                          (UINT64_C(1) << r3));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_reg[2] = r3;
+                        in->decoded.operand_count = 3u;
+                        break;
+                    }
+                    case 0x18: { /* TABLE.GET Rd, t(u8), Rs */
+                        if ((size_t)(end - pc) < 3u || pc[0] > max_reg_used ||
+                            pc[2] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        rd = pc[0]; r1 = pc[2]; pc += 3;
+                        in->read_mask |= (UINT64_C(1) << r1);
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_count = 1u;
+                        in->write_mask |= (UINT64_C(1) << rd);
+                        in->i32_write_mask |= (UINT64_C(1) << rd);
+                        break;
+                    }
+                    case 0x19: { /* TABLE.SET t(u8), Rd, Rval */
+                        if ((size_t)(end - pc) < 3u || pc[1] > max_reg_used ||
+                            pc[2] > max_reg_used) {
+                            heap_caps_free(sc); RISCV_SSA_REJECT();
+                        }
+                        r1 = pc[1]; r2 = pc[2]; pc += 3;
+                        in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                        in->decoded.operand_reg[0] = r1;
+                        in->decoded.operand_reg[1] = r2;
+                        in->decoded.operand_count = 2u;
+                        break;
+                    }
+                    default:
+                        heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xDD: case 0xF6: { /* ATOMIC.RMW.CMPXCHG Rd, Ra, Rexp, Rdes */
+                if ((size_t)(end - pc) < 4u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used || pc[2] > max_reg_used ||
+                    pc[3] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++; r2 = *pc++; r3 = *pc++;
+                const bool cx_is64 = (op == 0xF6u);
+                in->read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2) | (UINT64_C(1) << r3));
+                in->decoded.operand_reg[0] = r1;   /* address */
+                in->decoded.operand_reg[1] = r2;   /* expected; redefined with the success flag */
+                in->decoded.operand_reg[2] = r3;   /* desired */
+                in->decoded.operand_count = 3u;
+                if (cx_is64) {
+                    in->high_read_mask |= ((UINT64_C(1) << r2) | (UINT64_C(1) << r3));
+                }
+                in->decoded.result_reg[0] = rd;
+                in->decoded.result_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                if (cx_is64) in->i64_mask |= (UINT64_C(1) << rd);
+                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                sc->has_call = 1u;
                 break;
             }
             default:
@@ -3582,6 +4555,698 @@ static bool jit_riscv_try_compile_ssa_native(
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     uint32_t jal_ins = encode_jal_instr(0, (int32_t)(ctx->offset - j_done));
                     memcpy(ctx->buffer + j_done, &jal_ins, sizeof(jal_ins));
+                    break;
+                }
+                case 0xD7: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: {
+                    /* ATOMIC.RMW.*.I32: helper(ptr, val) -> old in a0. */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pv, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0xD7: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_add_4); break;
+                        case 0xD8: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_sub_4); break;
+                        case 0xD9: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_and_4); break;
+                        case 0xDA: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_or_4); break;
+                        case 0xDB: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xor_4); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xchg_4); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xDE: { /* ATOMIC.LOAD.I32: helper(ptr) -> value in a0 */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_atomic_load_4);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xDF: { /* ATOMIC.STORE.I32: helper(ptr, val) */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pv, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_atomic_store_4);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    break;
+                }
+                case 0xEE: { /* ATOMIC.FENCE: fence iorw, iorw */
+                    emit_instr(ctx, 0x0FF0000Fu);
+                    break;
+                }
+                case 0xDD: case 0xF6: {
+                    /* ATOMIC.RMW.CMPXCHG: helper(ptr, exp..., des...) -> old in
+                       a0 (lo) and a1 (hi, I64 only). The success flag (old ==
+                       expected) is written back into the expected register. */
+                    const bool cx64 = (op == 0xF6u);
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pe_lo = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pe_lo, 0);
+                    if (cx64) {
+                        const uint8_t pe_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                        emit_addi_phys(ctx, 12, pe_hi, 0);
+                        const uint8_t pv_lo = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                        emit_addi_phys(ctx, 13, pv_lo, 0);
+                        const uint8_t pv_hi = ssa_read_hi(ctx, sc, in->operand[2], 7);
+                        emit_addi_phys(ctx, 14, pv_hi, 0);
+                    } else {
+                        const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                        emit_addi_phys(ctx, 12, pv, 0);
+                    }
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)(cx64 ? &jit_atomic_cmpxchg_8 : &jit_atomic_cmpxchg_4));
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    if (cx64) {
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                        if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    /* success = (old == expected) -> expected register */
+                    const uint8_t pe_now = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    ssa_emit_xor(ctx, 7, 10, pe_now);
+                    const uint8_t px = ssa_dest_lo(sc, in->operand[1], 6);
+                    ssa_emit_sltiu(ctx, px, 7, 1);
+                    ssa_commit_lo(ctx, sc, in->operand[1], px);
+                    if (cx64) {
+                        const uint8_t px_hi = ssa_dest_hi(sc, in->operand[1], 6);
+                        emit_addi_phys(ctx, px_hi, 0, 0);
+                        ssa_commit_hi(ctx, sc, in->operand[1], px_hi);
+                    }
+                    break;
+                }
+                case 0xEC: { /* ATOMIC.LOAD.I64: helper(ptr) -> value in a0:a1 */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_atomic_load_8);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0xED: { /* ATOMIC.STORE.I64: helper(ptr, val_lo, val_hi) */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pv_lo = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pv_lo, 0);
+                    const uint8_t pv_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 12, pv_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_atomic_store_8);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    break;
+                }
+                case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: {
+                    /* ATOMIC.RMW.*.I64: helper(ptr, val_lo, val_hi) -> old in a0:a1 */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pv_lo = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pv_lo, 0);
+                    const uint8_t pv_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 12, pv_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0xF0: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_add_8); break;
+                        case 0xF1: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_sub_8); break;
+                        case 0xF2: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_and_8); break;
+                        case 0xF3: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_or_8); break;
+                        case 0xF4: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xor_8); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xchg_8); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x1A: { /* LDC.F32.IMM: materialize the bit pattern */
+                    uint32_t f32_bits;
+                    memcpy(&f32_bits, opc_bytes + 2, sizeof(f32_bits));
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    ssa_emit_li32(ctx, pd, (int32_t)f32_bits);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x1B: { /* LDC.F64.IMM: materialize both words */
+                    uint32_t lo_word, hi_word;
+                    memcpy(&lo_word, opc_bytes + 2, sizeof(lo_word));
+                    memcpy(&hi_word, opc_bytes + 6, sizeof(hi_word));
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    ssa_emit_li32(ctx, pd_lo, (int32_t)lo_word);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    ssa_emit_li32(ctx, pd_hi, (int32_t)hi_word);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x1D: { /* LD_GLOBAL_ADDR via the Value[] helper */
+                    uint16_t ga_symbol_idx;
+                    memcpy(&ga_symbol_idx, opc_bytes + 2, sizeof(ga_symbol_idx));
+                    const uint8_t ga_rd = an->decoded.result_reg[0];
+                    uint16_t ga_num_regs = body->header.num_virtual_regs;
+                    if (ga_num_regs == 0u || ga_num_regs > 256u) ga_num_regs = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > ga_num_regs)
+                        ga_num_regs = (uint16_t)(max_reg_used + 1u);
+                    if (ga_num_regs < 24u) ga_num_regs = 24u;
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 10, call_inst_off, 2);
+                    ssa_emit_li32(ctx, 11, (int32_t)ga_symbol_idx);
+                    emit_addi_phys(ctx, 12, 31, 0);
+                    ssa_emit_li32(ctx, 13, (int32_t)ga_num_regs);
+                    ssa_emit_li32(ctx, 14, (int32_t)ga_rd);
+                    emit_call_helper(ctx, (uintptr_t)&espb_jit_ld_global_addr);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                        emit_lw_phys(ctx, pd, (int16_t)(ga_rd * 8u), 31);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    }
+                    break;
+                }
+                case 0x09: { /* CALL_IMPORT: stage args into v_regs, call helper */
+                    uint16_t ci_import_idx;
+                    memcpy(&ci_import_idx, opc_bytes + 1, sizeof(ci_import_idx));
+                    const bool ci_variadic = (an->offset + 3u < body->code_size &&
+                                              body->code[an->offset + 3u] == 0xAAu);
+                    const uint8_t ci_args = in->decoded.operand_count;
+                    for (uint8_t ai = 0; ai < ci_args; ++ai) {
+                        const uint16_t av = in->operand[ai];
+                        const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
+                        emit_sw_phys(ctx, plo, (int16_t)(ai * 8u), 31);
+                        if (sc->intervals[av].width == 64u) {
+                            const uint8_t phi_w = ssa_read_hi(ctx, sc, av, 6);
+                            emit_sw_phys(ctx, phi_w, (int16_t)(ai * 8u + 4u), 31);
+                        } else {
+                            emit_sw_phys(ctx, 0, (int16_t)(ai * 8u + 4u), 31);
+                        }
+                    }
+                    uint16_t ci_num_regs = body->header.num_virtual_regs;
+                    if (ci_num_regs == 0u || ci_num_regs > 256u) ci_num_regs = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > ci_num_regs)
+                        ci_num_regs = (uint16_t)(max_reg_used + 1u);
+                    if (ci_num_regs < 24u) ci_num_regs = 24u;
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 10, call_inst_off, 2);
+                    if (ci_variadic) {
+                        emit_addi_phys(ctx, 2, 2, -16);
+                        const uint8_t tail_args = body->code[an->offset + 4u];
+                        for (uint8_t w = 0; w < 4u; ++w) {
+                            uint32_t packed = 0u;
+                            for (uint8_t b = 0; b < 4u; ++b) {
+                                const uint8_t ti = (uint8_t)(w * 4u + b);
+                                if (ti < tail_args && ti < 16u) {
+                                    packed |=
+                                        (uint32_t)body->code[an->offset + 5u + ti] <<
+                                        (8u * b);
+                                }
+                            }
+                            ssa_emit_li32(ctx, 5, (int32_t)packed);
+                            emit_sw_phys(ctx, 5, (int16_t)(w * 4u), 2);
+                        }
+                        emit_addi_phys(ctx, 16, 2, 0);
+                    } else {
+                        emit_addi_phys(ctx, 16, 0, 0);
+                    }
+                    ssa_emit_li32(ctx, 11, (int32_t)ci_import_idx);
+                    emit_addi_phys(ctx, 12, 31, 0);
+                    ssa_emit_li32(ctx, 13, (int32_t)ci_num_regs);
+                    emit_addi_phys(ctx, 14, 0, ci_variadic ? 1 : 0);
+                    emit_addi_phys(ctx, 15, 0, (int16_t)ci_args);
+                    emit_call_helper(ctx, (uintptr_t)&espb_jit_call_import);
+                    if (ci_variadic) emit_addi_phys(ctx, 2, 2, 16);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                        emit_lw_phys(ctx, pd_lo, 0, 31);
+                        emit_lw_phys(ctx, pd_hi, 4, 31);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x0B: case 0x0D: { /* CALL_INDIRECT[_PTR] via helper */
+                    uint16_t cib_type_idx;
+                    memcpy(&cib_type_idx, opc_bytes + 2, sizeof(cib_type_idx));
+                    const uint8_t cib_func_reg = an->decoded.operand_reg[0];
+                    const uint8_t cib_args = (uint8_t)(in->decoded.operand_count - 1u);
+                    const uint8_t pf_val = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 12, pf_val, 0);
+                    for (uint8_t ai = 0; ai < cib_args; ++ai) {
+                        const uint16_t av = in->operand[ai + 1u];
+                        const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
+                        emit_sw_phys(ctx, plo, (int16_t)(ai * 8u), 31);
+                        if (sc->intervals[av].width == 64u) {
+                            const uint8_t phi_w = ssa_read_hi(ctx, sc, av, 6);
+                            emit_sw_phys(ctx, phi_w, (int16_t)(ai * 8u + 4u), 31);
+                        } else {
+                            emit_sw_phys(ctx, 0, (int16_t)(ai * 8u + 4u), 31);
+                        }
+                    }
+                    uint16_t cib_num_regs = body->header.num_virtual_regs;
+                    if (cib_num_regs == 0u || cib_num_regs > 256u) cib_num_regs = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > cib_num_regs)
+                        cib_num_regs = (uint16_t)(max_reg_used + 1u);
+                    if (cib_num_regs < 24u) cib_num_regs = 24u;
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 10, call_inst_off, 2);
+                    emit_addi_phys(ctx, 11, 12, 0);
+                    ssa_emit_li32(ctx, 12, (int32_t)cib_type_idx);
+                    emit_addi_phys(ctx, 13, 31, 0);
+                    ssa_emit_li32(ctx, 14, (int32_t)cib_num_regs);
+                    ssa_emit_li32(ctx, 15, (int32_t)cib_func_reg);
+                    emit_call_helper(ctx, (uintptr_t)(op == 0x0Bu ?
+                        (const void *)&espb_jit_call_indirect :
+                        (const void *)&espb_jit_call_indirect_ptr));
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                        emit_lw_phys(ctx, pd_lo, 0, 31);
+                        emit_lw_phys(ctx, pd_hi, 4, 31);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: {
+                    /* F32 binary ops: raw bit patterns in a0/a1, result in a0 */
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 11, pb, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0x60: emit_call_helper(ctx, (uintptr_t)&jit_helper_fadd_f32_bits); break;
+                        case 0x61: emit_call_helper(ctx, (uintptr_t)&jit_helper_fsub_f32_bits); break;
+                        case 0x62: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmul_f32_bits); break;
+                        case 0x63: emit_call_helper(ctx, (uintptr_t)&jit_helper_fdiv_f32_bits); break;
+                        case 0x64: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmin_f32_bits); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmax_f32_bits); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x66: case 0x6E: { /* ABS: clear the sign bit inline */
+                    if (op == 0x66u) {
+                        const uint8_t ps = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                        if (pd != ps) emit_addi_phys(ctx, pd, ps, 0);
+                        emit_slli_phys(ctx, pd, pd, 1);
+                        emit_srli_phys(ctx, pd, pd, 1);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    } else {
+                        const uint8_t ps = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                        if (pd != ps) emit_addi_phys(ctx, pd, ps, 0);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                        const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 7);
+                        if (pd_hi != ps_hi) emit_addi_phys(ctx, pd_hi, ps_hi, 0);
+                        emit_slli_phys(ctx, pd_hi, pd_hi, 1);
+                        emit_srli_phys(ctx, pd_hi, pd_hi, 1);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x67: { /* SQRT.F32 via helper */
+                    const uint8_t ps = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, ps, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_helper_fsqrt_f32_bits);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D: {
+                    /* F64 binary ops: pairs in a0:a1 / a2:a3, result in a0:a1 */
+                    const uint8_t pa_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa_lo, 0);
+                    const uint8_t pa_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                    emit_addi_phys(ctx, 11, pa_hi, 0);
+                    const uint8_t pb_lo = ssa_read_lo(ctx, sc, in->operand[1], 5);
+                    emit_addi_phys(ctx, 12, pb_lo, 0);
+                    const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 13, pb_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0x68: emit_call_helper(ctx, (uintptr_t)&jit_helper_add_f64); break;
+                        case 0x69: emit_call_helper(ctx, (uintptr_t)&jit_helper_sub_f64); break;
+                        case 0x6A: emit_call_helper(ctx, (uintptr_t)&jit_helper_mul_f64); break;
+                        case 0x6B: emit_call_helper(ctx, (uintptr_t)&jit_helper_div_f64); break;
+                        case 0x6C: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmin_f64_bits); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmax_f64_bits); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x6F: { /* SQRT.F64 via helper */
+                    const uint8_t ps_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, ps_lo, 0);
+                    const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                    emit_addi_phys(ctx, 11, ps_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_helper_fsqrt_f64_bits);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x78: case 0x7A: { /* STORE.F32/PTR: single word, inline */
+                    int16_t st_off;
+                    memcpy(&st_off, opc_bytes + 3, sizeof(st_off));
+                    const uint8_t paddr = ssa_read_lo(ctx, sc, in->operand[1], 5);
+                    const uint8_t pval = ssa_read_lo(ctx, sc, in->operand[0], 6);
+                    if (st_off >= -2048 && st_off < 2048) {
+                        emit_sw_phys(ctx, pval, st_off, paddr);
+                    } else {
+                        const int32_t st_hi = ((int32_t)st_off + 0x800) & 0xFFFFF000;
+                        emit_lui_phys(ctx, 10, (uint32_t)st_hi);
+                        const int16_t st_lo = (int16_t)((int32_t)st_off - st_hi);
+                        if (st_lo != 0) emit_addi_phys(ctx, 10, 10, st_lo);
+                        emit_add_phys(ctx, 10, paddr, 10);
+                        emit_sw_phys(ctx, pval, 0, 10);
+                    }
+                    break;
+                }
+                case 0x79: { /* STORE.F64: two words, inline */
+                    int16_t st_off;
+                    memcpy(&st_off, opc_bytes + 3, sizeof(st_off));
+                    const uint8_t paddr = ssa_read_lo(ctx, sc, in->operand[1], 5);
+                    const uint8_t pval_lo = ssa_read_lo(ctx, sc, in->operand[0], 6);
+                    const uint8_t pval_hi = ssa_read_hi(ctx, sc, in->operand[0], 7);
+                    if (st_off >= -2044 && st_off < 2044) {
+                        emit_sw_phys(ctx, pval_lo, st_off, paddr);
+                        emit_sw_phys(ctx, pval_hi, (int16_t)(st_off + 4), paddr);
+                    } else {
+                        const int32_t st_hi = ((int32_t)st_off + 0x800) & 0xFFFFF000;
+                        emit_lui_phys(ctx, 10, (uint32_t)st_hi);
+                        const int16_t st_lo = (int16_t)((int32_t)st_off - st_hi);
+                        if (st_lo != 0) emit_addi_phys(ctx, 10, 10, st_lo);
+                        emit_add_phys(ctx, 10, paddr, 10);
+                        emit_sw_phys(ctx, pval_lo, 0, 10);
+                        emit_sw_phys(ctx, pval_hi, 4, 10);
+                    }
+                    break;
+                }
+                case 0x86: case 0x87: { /* LOAD.F32/F64: inline */
+                    int16_t ld_off;
+                    memcpy(&ld_off, opc_bytes + 3, sizeof(ld_off));
+                    const uint8_t paddr = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    const bool ld_pair = (op == 0x87u);
+                    const bool ld_fits = ld_pair
+                        ? (ld_off >= -2044 && ld_off < 2044)
+                        : (ld_off >= -2048 && ld_off < 2048);
+                    uint8_t ld_base = paddr;
+                    int16_t ld_use = ld_off;
+                    if (!ld_fits) {
+                        const int32_t ld_hi = ((int32_t)ld_off + 0x800) & 0xFFFFF000;
+                        emit_lui_phys(ctx, 10, (uint32_t)ld_hi);
+                        const int16_t ld_lo = (int16_t)((int32_t)ld_off - ld_hi);
+                        if (ld_lo != 0) emit_addi_phys(ctx, 10, 10, ld_lo);
+                        emit_add_phys(ctx, 10, paddr, 10);
+                        ld_base = 10;
+                        ld_use = 0;
+                    }
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 6);
+                    emit_lw_phys(ctx, pd, ld_use, ld_base);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    if (ld_pair) {
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 7);
+                        emit_lw_phys(ctx, pd_hi, (int16_t)(ld_use + 4), ld_base);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0xA4: case 0xA5: case 0xA6: case 0xAA: case 0xAC: case 0xAE:
+                case 0xB2: { /* float/int conversions via soft-float helpers */
+                    const bool cvt_src64 = (op == 0xA4u || op == 0xACu);
+                    const uint8_t ps_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, ps_lo, 0);
+                    if (cvt_src64) {
+                        const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                        emit_addi_phys(ctx, 11, ps_hi, 0);
+                    }
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0xA4: emit_call_helper(ctx, (uintptr_t)&jit_helper_fpround_f64_to_f32_bits); break;
+                        case 0xA5: emit_call_helper(ctx, (uintptr_t)&jit_helper_fpromote_f32_to_f64_bits); break;
+                        case 0xA6: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_f32_u32); break;
+                        case 0xAA: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_f32_i32); break;
+                        case 0xAC: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_f64_i32); break;
+                        case 0xAE: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_u32_f32_bits); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_i32_f32_bits); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    if (op == 0xA5u) {
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                        if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0xCC: { /* CMP.LTS.I64 via helper, result 0/1 */
+                    const uint8_t pa_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa_lo, 0);
+                    const uint8_t pa_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                    emit_addi_phys(ctx, 11, pa_hi, 0);
+                    const uint8_t pb_lo = ssa_read_lo(ctx, sc, in->operand[1], 5);
+                    emit_addi_phys(ctx, 12, pb_lo, 0);
+                    const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                    emit_addi_phys(ctx, 13, pb_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_lts_i64);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
+                case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB: {
+                    /* F32/F64 comparisons via helpers, result 0/1 in a0 */
+                    const bool cmp64 = (op >= 0xE6u);
+                    const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, pa, 0);
+                    if (!cmp64) {
+                        const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                        emit_addi_phys(ctx, 11, pb, 0);
+                    } else {
+                        const uint8_t pa_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                        emit_addi_phys(ctx, 11, pa_hi, 0);
+                        const uint8_t pb_lo = ssa_read_lo(ctx, sc, in->operand[1], 5);
+                        emit_addi_phys(ctx, 12, pb_lo, 0);
+                        const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
+                        emit_addi_phys(ctx, 13, pb_hi, 0);
+                    }
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (op) {
+                        case 0xE0: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_eq_f32); break;
+                        case 0xE1: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ne_f32); break;
+                        case 0xE2: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_lt_f32); break;
+                        case 0xE3: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_gt_f32); break;
+                        case 0xE4: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_le_f32); break;
+                        case 0xE5: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ge_f32); break;
+                        case 0xE6: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_eq_f64); break;
+                        case 0xE7: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ne_f64); break;
+                        case 0xE8: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_lt_f64); break;
+                        case 0xE9: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_gt_f64); break;
+                        case 0xEA: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_le_f64); break;
+                        default: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ge_f64); break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                    if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xFC: { /* PREFIX: extended ops via helpers */
+                    const uint8_t fc_sub = body->code[an->offset + 1u];
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    switch (fc_sub) {
+                        case 0x02: { /* MEMORY.COPY -> memcpy(dst, src, n) */
+                            const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 10, pa, 0);
+                            const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 11, pb, 0);
+                            const uint8_t pcn = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                            emit_addi_phys(ctx, 12, pcn, 0);
+                            emit_call_helper(ctx, (uintptr_t)&memcpy);
+                            break;
+                        }
+                        case 0x03: { /* MEMORY.FILL -> memset(dst, val, n) */
+                            const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 10, pa, 0);
+                            const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 11, pb, 0);
+                            const uint8_t pcn = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                            emit_addi_phys(ctx, 12, pcn, 0);
+                            emit_call_helper(ctx, (uintptr_t)&memset);
+                            break;
+                        }
+                        case 0x04: { /* TABLE.INIT table_idx, elem_seg, Rd, Rs, Rn */
+                            uint32_t fc_eseg;
+                            memcpy(&fc_eseg, opc_bytes + 3, sizeof(fc_eseg));
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
+                            ssa_emit_li32(ctx, 12, (int32_t)fc_eseg);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 13, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 14, p1, 0);
+                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                            emit_addi_phys(ctx, 15, p2, 0);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_init);
+                            break;
+                        }
+                        case 0x06: { /* HEAP_REALLOC Rd, Rptr, Rsize */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 11, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 12, p1, 0);
+                            emit_call_helper(ctx, (uintptr_t)&espb_heap_realloc);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                                if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd);
+                            }
+                            break;
+                        }
+                        case 0x07: { /* HEAP_FREE Rp */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 11, p0, 0);
+                            emit_call_helper(ctx, (uintptr_t)&espb_heap_free);
+                            break;
+                        }
+                        case 0x08: { /* TABLE.SIZE Rd, table_idx */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_size);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                                if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd);
+                            }
+                            break;
+                        }
+                        case 0x09: { /* HEAP_CALLOC Rd, Rcount, Rsize */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 11, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 12, p1, 0);
+                            emit_call_helper(ctx, (uintptr_t)&espb_jit_heap_calloc);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                                if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd);
+                            }
+                            break;
+                        }
+                        case 0x0B: { /* HEAP_MALLOC Rd, Rs */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 11, p0, 0);
+                            emit_call_helper(ctx, (uintptr_t)&espb_heap_malloc);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                                if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd);
+                            }
+                            break;
+                        }
+                        case 0x16: { /* TABLE.COPY tD, tS, Rd, Rs, Rn */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
+                            ssa_emit_li32(ctx, 12, (int32_t)body->code[an->offset + 3u]);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 13, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 14, p1, 0);
+                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                            emit_addi_phys(ctx, 15, p2, 0);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_copy);
+                            break;
+                        }
+                        case 0x17: { /* TABLE.FILL t, Rd, Rval, Rn */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 12, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 13, p1, 0);
+                            const uint8_t p2 = ssa_read_lo(ctx, sc, in->operand[2], 7);
+                            emit_addi_phys(ctx, 14, p2, 0);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_fill);
+                            break;
+                        }
+                        case 0x18: { /* TABLE.GET Rd, t, Rs */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 3u]);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 12, p0, 0);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_get);
+                            if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
+                                if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
+                                ssa_commit_lo(ctx, sc, in->result, pd);
+                            }
+                            break;
+                        }
+                        case 0x19: { /* TABLE.SET t, Rd, Rval */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            ssa_emit_li32(ctx, 11, (int32_t)body->code[an->offset + 2u]);
+                            const uint8_t p0 = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                            emit_addi_phys(ctx, 12, p0, 0);
+                            const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[1], 6);
+                            emit_addi_phys(ctx, 13, p1, 0);
+                            emit_call_helper(ctx, (uintptr_t)&jit_helper_table_set);
+                            break;
+                        }
+                        default:
+                            ok = false;
+                            break;
+                    }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     break;
                 }
                 default:
