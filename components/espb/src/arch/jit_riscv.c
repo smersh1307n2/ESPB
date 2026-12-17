@@ -5027,12 +5027,23 @@ static bool jit_riscv_try_compile_ssa_native(
                         ld_use = 0;
                     }
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 6);
-                    emit_lw_phys(ctx, pd, ld_use, ld_base);
-                    ssa_commit_lo(ctx, sc, in->result, pd);
                     if (ld_pair) {
                         const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 7);
-                        emit_lw_phys(ctx, pd_hi, (int16_t)(ld_use + 4), ld_base);
-                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                        if (pd == ld_base && pd_hi != ld_base) {
+                            /* lo load would clobber the address register: load hi word first */
+                            emit_lw_phys(ctx, pd_hi, (int16_t)(ld_use + 4), ld_base);
+                            ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                            emit_lw_phys(ctx, pd, ld_use, ld_base);
+                            ssa_commit_lo(ctx, sc, in->result, pd);
+                        } else {
+                            emit_lw_phys(ctx, pd, ld_use, ld_base);
+                            ssa_commit_lo(ctx, sc, in->result, pd);
+                            emit_lw_phys(ctx, pd_hi, (int16_t)(ld_use + 4), ld_base);
+                            ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                        }
+                    } else {
+                        emit_lw_phys(ctx, pd, ld_use, ld_base);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
                     }
                     break;
                 }
