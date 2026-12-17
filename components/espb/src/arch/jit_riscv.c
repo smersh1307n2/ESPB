@@ -1240,13 +1240,6 @@ static int32_t jit_helper_cvt_f32_i32(uint32_t a_bits) {
 }
 
 __attribute__((noinline))
-static int32_t jit_helper_cvt_f64_i32(uint64_t a_bits) {
-    double a;
-    memcpy(&a, &a_bits, sizeof(a));
-    return (int32_t)a;
-}
-
-__attribute__((noinline))
 static uint32_t jit_helper_cvt_u32_f32_bits(uint32_t val) {
     float f = (float)val;
     uint32_t bits;
@@ -4624,7 +4617,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         emit_addi_phys(ctx, 12, pv, 0);
                     }
                     emit_sw_phys(ctx, 31, call_vregs_off, 2);
-                    emit_call_helper(ctx, (uintptr_t)(cx64 ? &jit_atomic_cmpxchg_8 : &jit_atomic_cmpxchg_4));
+                    emit_call_helper(ctx, (uintptr_t)(cx64 ? (const void *)&jit_atomic_cmpxchg_8 : (const void *)&jit_atomic_cmpxchg_4));
                     emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
@@ -4748,7 +4741,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     memcpy(&ci_import_idx, opc_bytes + 1, sizeof(ci_import_idx));
                     const bool ci_variadic = (an->offset + 3u < body->code_size &&
                                               body->code[an->offset + 3u] == 0xAAu);
-                    const uint8_t ci_args = in->decoded.operand_count;
+                    const uint8_t ci_args = an->decoded.operand_count;
                     for (uint8_t ai = 0; ai < ci_args; ++ai) {
                         const uint16_t av = in->operand[ai];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
@@ -4809,7 +4802,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     uint16_t cib_type_idx;
                     memcpy(&cib_type_idx, opc_bytes + 2, sizeof(cib_type_idx));
                     const uint8_t cib_func_reg = an->decoded.operand_reg[0];
-                    const uint8_t cib_args = (uint8_t)(in->decoded.operand_count - 1u);
+                    const uint8_t cib_args = (uint8_t)(an->decoded.operand_count - 1u);
                     const uint8_t pf_val = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     emit_addi_phys(ctx, 12, pf_val, 0);
                     for (uint8_t ai = 0; ai < cib_args; ++ai) {
