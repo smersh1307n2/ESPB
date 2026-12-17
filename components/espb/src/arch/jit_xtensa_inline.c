@@ -4827,6 +4827,24 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     return true;
 }
 
+/* TEMP DIAGNOSTIC: per-bytecode-instruction Value[] trace for offline diffing
+   against [OC-VTRACE]. token packs code_size and bytecode offset. */
+void jit_xtensa_vtrace(uint32_t token, const Value* v_regs, uint32_t nregs)
+{
+    static uint16_t budget_639 = 220;
+    static uint16_t budget_73 = 30;
+    const uint16_t cs = (uint16_t)(token >> 16);
+    uint16_t* budget = (cs == 639u) ? &budget_639 : (cs == 73u) ? &budget_73 : NULL;
+    if (!budget || *budget == 0u || !v_regs) return;
+    --*budget;
+    const uint16_t off = (uint16_t)(token & 0xFFFFu);
+    if (nregs > 40u) nregs = 40u;
+    printf("[JIT-VTRACE] cs=%u off=%u", (unsigned)cs, (unsigned)off);
+    for (uint32_t i = 0; i < nregs; ++i)
+        printf(" %u=%016llx", (unsigned)i, (unsigned long long)v_regs[i].raw);
+    printf("\n");
+}
+
 EspbResult espb_jit_compile_function_xtensa_inline(
     EspbInstance* instance,
     uint32_t func_idx,
@@ -5223,6 +5241,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint8_t last_op = 0x00;
     size_t last_off = 0;
     uint8_t direct_call_sites = 0;
+    /* TEMP DIAGNOSTIC: trace Value[] before every instruction of the two
+       functions of the failing i64_call_live_through pair. */
+    const bool xtensa_emit_vtrace = !xtensa_nospill_fastpath &&
+        (code_size == 639u || code_size == 73u);
 
     // Compile-time per-opcode accounting. Keep these 1536 bytes off the
     // constrained ESP32 task stack; they do not affect generated machine code.
@@ -5366,6 +5388,16 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             vcache_next = false;
         }
         if (!vcacheable && !vcache_branch_consumer) XTENSA_VCACHE_FLUSH();
+        if (xtensa_emit_vtrace) {
+            XTENSA_VCACHE_FLUSH();
+            emit_load_u32_to_a8(&ctx, &litpool,
+                (uint32_t)(((uint32_t)code_size << 16) | ((uint32_t)last_off & 0xFFFFu)));
+            emit_mov_n(&ctx, 10, 8);
+            emit_l32i(&ctx, 11, 1, 8);
+            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)num_vregs);
+            emit_mov_n(&ctx, 12, 8);
+            emit_call_helper(&ctx, &litpool, (void*)&jit_xtensa_vtrace);
+        }
         bool xtensa_nospill_barrier = false;
         uint16_t xtensa_nospill_barrier_index = 0xFFFFu;
         if (xtensa_nospill_fastpath) {
