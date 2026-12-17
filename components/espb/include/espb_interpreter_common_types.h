@@ -227,6 +227,7 @@ typedef struct {
     size_t jit_code_size;       // Размер JIT кода в байтах
     bool is_jit_compiled;       // Флаг JIT компиляции
     bool jit_compile_failed;    // SSA отклонил функцию; повторные попытки компиляции не нужны
+    uint8_t jit_compiling;      // Функция прямо сейчас компилируется (защита от циклов предкомпиляции)
     bool jit_compact_call_frame; // RISC-V verified NO_SPILL leaf uses <=8 Values
     uint8_t jit_call_zero_mask;  // vregs that must be zeroed before a compact CALL
     uint8_t jit_i32_high_clear_mask; // vregs whose I32 writes need a zero high word

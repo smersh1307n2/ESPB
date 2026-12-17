@@ -810,6 +810,11 @@ static void emit_addi_phys(JitContext* ctx, uint8_t rd, uint8_t rs1, int16_t imm
         emit_c_li(ctx, rd, (int8_t)imm);
         return;
     }
+    // Use compressed c.mv when: imm == 0, rd != 0, rs1 != 0, rd != rs1 (register move)
+    if (imm == 0 && rd != 0 && rs1 != 0 && rd != rs1) {
+        emit_c_mv(ctx, rd, rs1);
+        return;
+    }
     // Fall back to regular 32-bit addi
     uint32_t imm_bits = ((uint32_t)imm & 0xFFF) << 20;
     emit_instr(ctx, imm_bits | (rs1 << 15) | (0b000 << 12) | (rd << 7) | 0b0010011);
@@ -3358,15 +3363,33 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     EspbFunctionBody *jit_body = (EspbFunctionBody *)body;
-    bool internal_abi = (total_frame_size == 0u && num_args <= 4u && num_returns <= 1u);
+    /* Internal register-ABI entry is allowed for framed bodies as well: the
+       entry point is the function start, so the prologue always runs. The
+       entry mode is a1 == 0 (direct callers stage arguments in physical
+       registers); the public path always receives a valid v_regs in a1. */
+    bool body_touches_vregs = false;
+    for (uint16_t ii = 0; ii < insn_count; ++ii) {
+        const uint8_t dop = sc->insns[ii].decoded.opcode;
+        if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
+            dop == 0x8Fu || dop == 0x1Du) {
+            /* These opcodes read/write Value[] slots through x31 (t6), which
+               is 0 in internal mode. */
+            body_touches_vregs = true;
+            break;
+        }
+    }
+    bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
     if (internal_abi) {
         for (uint8_t a = 0; a < num_args; ++a) {
             const uint16_t ev = entry_vals[a];
-            if (ev == ESPB_JIT_IR_NO_VALUE || sc->physical_lo[ev] == ESPB_RISCV_SSA_NO_PHYS) {
+            if (ev == ESPB_JIT_IR_NO_VALUE || sc->physical_lo[ev] == ESPB_RISCV_SSA_NO_PHYS ||
+                sc->physical_lo[ev] == 11u) {
                 internal_abi = false;
                 break;
             }
-            if (sc->intervals[ev].width == 64u && sc->physical_hi[ev] == ESPB_RISCV_SSA_NO_PHYS) {
+            if (sc->intervals[ev].width == 64u &&
+                (sc->physical_hi[ev] == ESPB_RISCV_SSA_NO_PHYS || sc->physical_hi[ev] == 11u)) {
+                /* a1 doubles as the entry-mode discriminator. */
                 internal_abi = false;
                 break;
             }
@@ -3384,7 +3407,15 @@ static bool jit_riscv_try_compile_ssa_native(
         emit_sw_phys(ctx, 1, call_ra_off, 2);    /* ra = return into dispatcher */
     }
 
-    /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls). */
+    /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls).
+       Internal entry is the function start: the a1 == 0 check skips the
+       v_regs argument loads, the prologue above always runs. */
+    size_t internal_entry_offset = SIZE_MAX;
+    uint32_t a1_skip_off = UINT32_MAX;
+    if (internal_abi) {
+        a1_skip_off = (uint32_t)ctx->offset;
+        emit_beq_phys(ctx, 11, 0, 0); /* a1 == 0: internal entry, skip v_regs arg loads */
+    }
     emit_c_mv(ctx, 31, 11);
     for (uint8_t a = 0; a < num_args; ++a) {
         const uint16_t ev = entry_vals[a];
@@ -3403,14 +3434,17 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
 
-    size_t internal_entry_offset = SIZE_MAX;
     if (internal_abi) {
-        const size_t skip_jal_off = ctx->offset;
-        emit_jal_phys(ctx, 0, 0);
-        internal_entry_offset = ctx->offset;
-        emit_addi_phys(ctx, 31, 0, 0); /* x31 = 0: skip v_regs[0] writeback */
-        uint32_t j_ins = encode_jal_instr(0, (int32_t)(ctx->offset - skip_jal_off));
-        memcpy(ctx->buffer + skip_jal_off, &j_ins, sizeof(j_ins));
+        /* Internal entry is the function start: prologue runs, then the a1
+           check above skips the v_regs argument loads. */
+        internal_entry_offset = 0;
+        const int32_t a1_rel = (int32_t)ctx->offset - (int32_t)a1_skip_off;
+        if (a1_rel < -4096 || a1_rel >= 4096) {
+            heap_caps_free(sc);
+            RISCV_SSA_REJECT();
+        }
+        const uint32_t beq_ins = encode_branch_instr(0b000u, 11u, 0u, (int16_t)a1_rel);
+        memcpy(ctx->buffer + a1_skip_off, &beq_ins, sizeof(beq_ins));
     }
 
     for (uint8_t r = num_args; r < reg_count; ++r) {
@@ -3756,6 +3790,12 @@ static bool jit_riscv_try_compile_ssa_native(
                                 }
                             }
                             ssa_emit_parallel_moves(ctx, call_moves, call_move_count);
+                            /* Internal entry contract: a0 = instance, a1 = 0
+                               (entry-mode discriminator), t6 = 0 (skips the
+                               v_regs writeback in the callee epilogue). */
+                            emit_lw_phys(ctx, 10, call_inst_off, 2);
+                            emit_addi_phys(ctx, 11, 0, 0);
+                            emit_addi_phys(ctx, 31, 0, 0);
                             const uintptr_t direct_target =
                                 (uintptr_t)callee->jit_code_internal;
                             const uint32_t direct_call_off = (uint32_t)ctx->offset;

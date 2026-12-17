@@ -128,6 +128,64 @@ bool espb_try_call_jit_compiled(EspbInstance *instance, uint32_t func_idx, const
 }
 #endif
 
+#if CONFIG_ESPB_JIT_ENABLED
+/* Компиляция вызываемых функций до вызывающего: сгенерированный код может
+   использовать прямые register-ABI вызовы только если callee уже скомпилирован
+   и имеет internal-ABI вход. Глубина ограничена, циклы разрывает jit_compiling. */
+#define ESPB_JIT_PRECOMPILE_MAX_DEPTH 4
+
+static EspbResult espb_jit_compile_install(EspbInstance *instance, uint32_t func_idx, EspbFunctionBody *body, int depth);
+
+static void espb_jit_precompile_callees(EspbInstance *instance, const EspbFunctionBody *body, int depth) {
+    if (!instance || !instance->module || !body || !body->code || depth >= ESPB_JIT_PRECOMPILE_MAX_DEPTH) {
+        return;
+    }
+    const EspbModule *module = instance->module;
+    for (uint32_t p = 0; p + 2u < body->code_size; ++p) {
+        if (body->code[p] != 0x0Au) continue; /* CALL local_func_idx(u16) */
+        uint16_t callee_local;
+        memcpy(&callee_local, body->code + p + 1, sizeof(callee_local));
+        if (callee_local >= module->num_functions) continue;
+        EspbFunctionBody *callee = &((EspbModule *)module)->function_bodies[callee_local];
+        if (callee->is_jit_compiled || callee->jit_compile_failed || callee->jit_compiling) continue;
+        if (!(callee->header.flags & ESPB_FUNC_FLAG_HOT)) continue;
+        espb_jit_compile_install(instance, callee_local + module->num_imported_funcs, callee, depth + 1);
+    }
+}
+
+static EspbResult espb_jit_compile_install(EspbInstance *instance, uint32_t func_idx, EspbFunctionBody *body, int depth) {
+    if (body->is_jit_compiled) return ESPB_OK;
+    if (body->jit_compile_failed) return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+    if (body->jit_compiling) return ESPB_ERR_INVALID_STATE; /* call cycle: the outer compile handles it */
+
+    body->jit_compiling = 1;
+    if (depth < ESPB_JIT_PRECOMPILE_MAX_DEPTH) {
+        espb_jit_precompile_callees(instance, body, depth);
+    }
+
+    void *jit_code = NULL;
+    size_t jit_size = 0;
+    EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
+    body->jit_compiling = 0;
+    if (jit_res != ESPB_OK) {
+        return jit_res;
+    }
+
+    total_jit_size += jit_size;
+    printf("[JIT] Compiled function %u, code size: %zu bytes. Total JIT size: %zu bytes\n",
+           (unsigned)func_idx, jit_size, total_jit_size);
+    body->jit_code = jit_code;
+    body->jit_code_size = jit_size;
+    body->is_jit_compiled = true;
+
+    if (instance->jit_cache) {
+        espb_jit_cache_insert(instance->jit_cache, func_idx, jit_code, jit_size);
+    }
+    return ESPB_OK;
+}
+
+#endif
+
 EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
 #if CONFIG_ESPB_JIT_ENABLED
     if (!instance || !instance->module) {
@@ -170,22 +228,9 @@ EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_
 
     // Функция помечена как HOT - пытаемся JIT-компиляцию (если SSA её ранее не отклонил)
     if (!body->jit_compile_failed) {
-        void* jit_code = NULL;
-        size_t jit_size = 0;
-        EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
+        EspbResult jit_res = espb_jit_compile_install(instance, func_idx, body, 0);
 
         if (jit_res == ESPB_OK) {
-            total_jit_size += jit_size;
-            printf("[JIT] Compiled HOT function %u, code size: %zu bytes. Total JIT size: %zu bytes\n", (unsigned)func_idx, jit_size, total_jit_size);
-            body->jit_code = jit_code;
-            body->jit_code_size = jit_size;
-            body->is_jit_compiled = true;
-
-            // Добавляем в JIT cache
-            if (instance->jit_cache) {
-                espb_jit_cache_insert(instance->jit_cache, func_idx, jit_code, jit_size);
-            }
-
             // Выполняем через JIT
             uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
             return execute_jit_compiled(instance, body, args, num_args, results);
@@ -224,18 +269,10 @@ EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionConte
     if (body->jit_compile_failed) {
         return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
     }
-    void *jit_code = NULL;
-    size_t jit_size = 0;
-    EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
+    EspbResult jit_res = espb_jit_compile_install(instance, func_idx, body, 0);
     if (jit_res != ESPB_OK) {
         return jit_res;
     }
-
-    total_jit_size += jit_size;
-    printf("[JIT] Compiled function %u, code size: %zu bytes. Total JIT size: %zu bytes\n", (unsigned)func_idx, jit_size, total_jit_size);
-    body->jit_code = jit_code;
-    body->jit_code_size = jit_size;
-    body->is_jit_compiled = true;
 
     uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
     return execute_jit_compiled(instance, body, args, num_args, results);
