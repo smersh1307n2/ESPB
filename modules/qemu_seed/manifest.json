@@ -17,11 +17,11 @@
       "name": "02_integer64",
       "qemu_group": "integer64",
       "jit": "02_integer64.jit.espb",
-      "jit_git_blob_sha": "3bbd957c3bac3bd88d1ed4841ba487d1bb1cd8c3",
-      "jit_size_bytes": 2052,
+      "jit_git_blob_sha": "9ed22ddee20338fa9a0902fde84391642e6f98d6",
+      "jit_size_bytes": 2070,
       "interpreter": "02_integer64.interpreter.espb",
-      "interpreter_git_blob_sha": "e9d07bd43479727e4aba7e4c6a9e60502d7f7f95",
-      "interpreter_size_bytes": 2052
+      "interpreter_git_blob_sha": "b53444b447e554c0019afeedbf7a45885a518dc0",
+      "interpreter_size_bytes": 2070
     },
     {
       "name": "03_float",
@@ -57,11 +57,11 @@
       "name": "06_memory",
       "qemu_group": "memory",
       "jit": "06_memory.jit.espb",
-      "jit_git_blob_sha": "032418836aa746b2b5f37b66607b4343018da38b",
-      "jit_size_bytes": 2203,
+      "jit_git_blob_sha": "bcac29289835281d1fea4c950a9090f26baa5795",
+      "jit_size_bytes": 2200,
       "interpreter": "06_memory.interpreter.espb",
-      "interpreter_git_blob_sha": "2e07e8e8081335eb82d06c0a65f7c585e3c246dd",
-      "interpreter_size_bytes": 2203
+      "interpreter_git_blob_sha": "d7c4c2279c7df800ee6ddd1dcfb2bbbf45bc00f6",
+      "interpreter_size_bytes": 2200
     },
     {
       "name": "07_calls_callbacks",
