@@ -2677,6 +2677,9 @@ static bool jit_riscv_try_compile_ssa_native(
                 } else {
                     in->i32_write_mask |= (UINT64_C(1) << rd);
                 }
+                /* Both F32 and F64 lowerings call soft-float helpers: the
+                   prologue must preserve a0/ra for the epilogue. */
+                sc->has_call = 1u;
                 break;
             }
             case 0x66: case 0x67: case 0x6E: case 0x6F: {
