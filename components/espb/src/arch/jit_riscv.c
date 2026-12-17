@@ -2671,8 +2671,12 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_reg[1] = r2;
                 in->decoded.operand_count = 2u;
                 in->write_mask |= (UINT64_C(1) << rd);
-                if (fbin64) in->i64_mask |= (UINT64_C(1) << rd);
-                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                if (fbin64) {
+                    in->high_read_mask |= ((UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                    in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1) | (UINT64_C(1) << r2));
+                } else {
+                    in->i32_write_mask |= (UINT64_C(1) << rd);
+                }
                 break;
             }
             case 0x66: case 0x67: case 0x6E: case 0x6F: {
@@ -2687,8 +2691,12 @@ static bool jit_riscv_try_compile_ssa_native(
                 in->decoded.operand_reg[0] = r1;
                 in->decoded.operand_count = 1u;
                 in->write_mask |= (UINT64_C(1) << rd);
-                if (fun64) in->i64_mask |= (UINT64_C(1) << rd);
-                else in->i32_write_mask |= (UINT64_C(1) << rd);
+                if (fun64) {
+                    in->high_read_mask |= (UINT64_C(1) << r1);
+                    in->i64_mask |= ((UINT64_C(1) << rd) | (UINT64_C(1) << r1));
+                } else {
+                    in->i32_write_mask |= (UINT64_C(1) << rd);
+                }
                 if (op == 0x67u || op == 0x6Fu) sc->has_call = 1u;
                 break;
             }
