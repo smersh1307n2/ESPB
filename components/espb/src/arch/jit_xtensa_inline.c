@@ -3910,7 +3910,7 @@ static inline uint16_t xtensa_ssa_row_ref_encode(
 }
 
 static inline uint8_t *xtensa_ssa_row_ref_decode(
-    uint8_t **chunks, uint16_t ref, uint16_t stride)
+    uint8_t *const *chunks, uint16_t ref, uint16_t stride)
 {
     return chunks[ref & XTENSA_SSA_ROW_CHUNK_ID_MASK] +
         (size_t)(ref >> 10) * stride;
@@ -6953,6 +6953,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
            (size_t)instruction_count * sizeof(uint16_t));
     map->ssa_barrier_mask_count = 0u;
     map->ssa_phi_copy_count = 0u;
+    printf("[SSA-PHASE] func=%u begin insns=%u regs=%u\n",
+           (unsigned)func_idx, (unsigned)instruction_count,
+           (unsigned)register_count);
 
     for (uint16_t i = 0; i < instruction_count; ++i) {
         const uint8_t branch = legacy->insns[i].decoded.branch_kind;
@@ -7954,6 +7957,9 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
      */
     map->ssa_hi_rows = (uint16_t *)heap_caps_calloc(
         instruction_count, sizeof(uint16_t), MALLOC_CAP_8BIT);
+    if (map->ssa_hi_rows)
+        memset(map->ssa_hi_rows, 0xFF,
+               (size_t)instruction_count * sizeof(uint16_t));
     if (!map->ssa_hi_rows) {
         printf("[XTENSA-SSA-HI-REJECT] func=%u insns=%u\n",
                (unsigned)func_idx, (unsigned)instruction_count);
@@ -8041,6 +8047,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         memset(insn_spills, 0xFFu, (size_t)instruction_count * spill_stride);
     }
 
+    printf("[SSA-PHASE] func=%u rows-ready stride=%u hicols=%u\n",
+           (unsigned)func_idx, (unsigned)map_stride, (unsigned)hi_cols);
     uint8_t entry_lo[ESPB_JIT_REG_MASK_REGS], entry_hi[ESPB_JIT_REG_MASK_REGS];
     memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
     memset(entry_hi, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_hi));
@@ -9576,6 +9584,8 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
+    printf("[SSA-PHASE] func=%u walk-done valid=%u hi_stored=%u\n",
+           (unsigned)func_idx, (unsigned)valid, (unsigned)map->ssa_hi_stored);
     if (!valid) {
         if (out_failure_detail && *out_failure_detail == 0u)
             *out_failure_detail = 0x7FFFu;
@@ -9632,6 +9642,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->phys_count = 0u;
     for (uint8_t p = 3u; p <= 15u; ++p)
         if (used_mask & (uint16_t)(1u << p)) ++map->phys_count;
+    printf("[SSA-PHASE] func=%u map-installed\n", (unsigned)func_idx);
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_spill_slots = insn_spills;
     map->ssa_insn_map_rows = map_rows;
@@ -24824,6 +24835,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
+    printf("[SSA-PHASE] func=%u emit-verified\n", (unsigned)func_idx);
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
                                  litpool);
@@ -24852,7 +24864,9 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
     const uint8_t use_telemetry_ssa_regs =
         xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
+    printf("[SSA-PHASE] func=%u pre-free\n", (unsigned)func_idx);
     xtensa_free_nospill_map(xtensa_nospill_map);
+    printf("[SSA-PHASE] func=%u map-freed\n", (unsigned)func_idx);
 
     JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
              (unsigned)func_idx, (unsigned)ctx.offset, (void*)buffer, (unsigned)used_size, (unsigned)ctx.emitted_loads,
