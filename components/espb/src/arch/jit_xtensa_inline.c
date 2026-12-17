@@ -99,6 +99,8 @@
 
 static const char* TAG = "espb_jit_xtensa_inline";
 
+#define XTENSA_SSA_DBG(...) do { printf(__VA_ARGS__); fflush(stdout); } while (0)
+
 /* Execution-boundary context used only to recover a damaged legacy CALL ABI arg. */
 extern EspbInstance *espb_jit_get_active_instance(void);
 extern Value *espb_jit_get_active_vregs(void);
@@ -6586,12 +6588,13 @@ static void xtensa_ssa_barrier_move_direct(
 static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
 {
     if (!map) return;
-    printf("[SSA-FREE] enter chunks=%u rows=%u hi=%u meta=%u barriers=%u\n",
-           (unsigned)map->ssa_insn_map_chunk_count,
-           (unsigned)(map->ssa_insn_map_rows != NULL),
-           (unsigned)(map->ssa_hi_rows != NULL),
-           (unsigned)map->ssa_meta_count,
-           (unsigned)map->ssa_barrier_mask_count);
+    XTENSA_SSA_DBG("[SSA-FREE] enter chunks=%u rows=%u hi=%u meta=%u barriers=%u tail=%p calls=%p\n",
+                   (unsigned)map->ssa_insn_map_chunk_count,
+                   (unsigned)(map->ssa_insn_map_rows != NULL),
+                   (unsigned)(map->ssa_hi_rows != NULL),
+                   (unsigned)map->ssa_meta_count,
+                   (unsigned)map->ssa_barrier_mask_count,
+                   (void*)map->ssa_meta_tail, (void*)map->calls);
     if (map->ssa_insn_map_chunks || map->ssa_insn_spill_chunks) {
         for (uint16_t c = 0; c < map->ssa_insn_map_chunk_count; ++c)
             heap_caps_free(map->ssa_insn_map_chunks[c]);
@@ -6617,21 +6620,23 @@ static void xtensa_free_nospill_map_storage(XtensaNoSpillMap *map)
     map->ssa_insn_map_rows = NULL;
     heap_caps_free(map->ssa_insn_spill_rows);
     map->ssa_insn_spill_rows = NULL;
-    printf("[SSA-FREE] rows done\n");
+    XTENSA_SSA_DBG("[SSA-FREE] rows done\n");
     xtensa_ssa_free_hi_storage(map);
-    printf("[SSA-FREE] hi done\n");
+    XTENSA_SSA_DBG("[SSA-FREE] hi done\n");
     heap_caps_free(map->ssa_meta_tail);
     map->ssa_meta_tail = NULL;
     map->ssa_meta_count = 0u;
+    XTENSA_SSA_DBG("[SSA-FREE] meta done\n");
     for (uint8_t bc2 = 0; bc2 < XTENSA_SSA_BARRIER_MAX_CHUNKS; ++bc2) {
         heap_caps_free(map->ssa_barrier_chunks[bc2]);
         map->ssa_barrier_chunks[bc2] = NULL;
     }
-    printf("[SSA-FREE] barriers done\n");
+    XTENSA_SSA_DBG("[SSA-FREE] barriers done\n");
     heap_caps_free(map->calls);
     map->calls = NULL;
     map->calls_capacity = 0u;
     map->call_count = 0u;
+    XTENSA_SSA_DBG("[SSA-FREE] calls done\n");
 }
 
 static void xtensa_free_nospill_map(XtensaNoSpillMap *map)
@@ -6962,7 +6967,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
            (size_t)instruction_count * sizeof(uint16_t));
     map->ssa_barrier_mask_count = 0u;
     map->ssa_phi_copy_count = 0u;
-    printf("[SSA-PHASE] func=%u begin insns=%u regs=%u\n",
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u begin insns=%u regs=%u\n",
            (unsigned)func_idx, (unsigned)instruction_count,
            (unsigned)register_count);
 
@@ -8056,7 +8061,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         memset(insn_spills, 0xFFu, (size_t)instruction_count * spill_stride);
     }
 
-    printf("[SSA-PHASE] func=%u rows-ready stride=%u hicols=%u\n",
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u rows-ready stride=%u hicols=%u\n",
            (unsigned)func_idx, (unsigned)map_stride, (unsigned)hi_cols);
     uint8_t entry_lo[ESPB_JIT_REG_MASK_REGS], entry_hi[ESPB_JIT_REG_MASK_REGS];
     memset(entry_lo, ESPB_XTENSA_SSA_NO_PHYS, sizeof(entry_lo));
@@ -9593,7 +9598,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
         }
     }
 
-    printf("[SSA-PHASE] func=%u walk-done valid=%u hi_stored=%u heap_ok=%d\n",
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u walk-done valid=%u hi_stored=%u heap_ok=%d\n",
            (unsigned)func_idx, (unsigned)valid, (unsigned)map->ssa_hi_stored,
            (int)heap_caps_check_integrity_all(true));
     if (!valid) {
@@ -9652,7 +9657,7 @@ static bool xtensa_try_ssa_allocate_per_insn_map(
     map->phys_count = 0u;
     for (uint8_t p = 3u; p <= 15u; ++p)
         if (used_mask & (uint16_t)(1u << p)) ++map->phys_count;
-    printf("[SSA-PHASE] func=%u map-installed heap_ok=%d\n",
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u map-installed heap_ok=%d\n",
            (unsigned)func_idx, (int)heap_caps_check_integrity_all(true));
     map->ssa_insn_phys_maps = insn_maps;
     map->ssa_insn_spill_slots = insn_spills;
@@ -12563,9 +12568,16 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                                          XtensaNoSpillMap* out)
 {
     if (!out) return false;
+    const uint32_t build_func_idx =
+        (instance && instance->module && instance->module->function_bodies && body)
+        ? (uint32_t)(body - instance->module->function_bodies) : 0xFFFFFFFFu;
+    XTENSA_SSA_DBG("[SSA-BUILD] func=%u enter\n", (unsigned)build_func_idx);
     out->decode_temp_overflow = 0u;
     const bool first_ok =
         xtensa_try_build_nospill_map_windowed(instance, body, out, false);
+    XTENSA_SSA_DBG("[SSA-BUILD] func=%u first_ok=%u overflow=%u\n",
+                   (unsigned)build_func_idx, (unsigned)first_ok,
+                   (unsigned)out->decode_temp_overflow);
     if (first_ok) return true;
     if (!out->decode_temp_overflow) return false;
     out->decode_temp_overflow = 0u;
@@ -12579,7 +12591,12 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
      */
     xtensa_free_nospill_map_storage(out);
     memset(out, 0, sizeof(*out));
-    return xtensa_try_build_nospill_map_windowed(instance, body, out, true);
+    XTENSA_SSA_DBG("[SSA-BUILD] func=%u retry-widened\n", (unsigned)build_func_idx);
+    const bool retry_ok =
+        xtensa_try_build_nospill_map_windowed(instance, body, out, true);
+    XTENSA_SSA_DBG("[SSA-BUILD] func=%u retry_ok=%u\n",
+                   (unsigned)build_func_idx, (unsigned)retry_ok);
+    return retry_ok;
 }
 
 /* True when this HOT body can expose the register-only internal entry.
@@ -12592,7 +12609,12 @@ bool espb_jit_xtensa_is_register_abi_leaf(EspbInstance* instance,
     if (!map) return false;
     const bool eligible = xtensa_try_build_nospill_map(instance, body, map) &&
                           map->call_count == 0 && map->barrier_count == 0;
+    XTENSA_SSA_DBG("[SSA-LEAF-PROBE] func=%u eligible=%u\n",
+                   (unsigned)(body - instance->module->function_bodies),
+                   (unsigned)eligible);
     xtensa_free_nospill_map(map);
+    XTENSA_SSA_DBG("[SSA-LEAF-FREED] func=%u\n",
+                   (unsigned)(body - instance->module->function_bodies));
     if (!eligible) return false;
     const EspbModule *module = instance->module;
     const ptrdiff_t local = body - module->function_bodies;
@@ -12628,8 +12650,13 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     XtensaNoSpillMap *map = (XtensaNoSpillMap *)heap_caps_calloc(1u, sizeof(*map), MALLOC_CAP_8BIT);
     if (!map) return false;
     const bool ssa_ready = xtensa_try_build_nospill_map(instance, body, map);
+    XTENSA_SSA_DBG("[SSA-DEP-PROBE] func=%u ready=%u calls=%u\n",
+                   (unsigned)(body - instance->module->function_bodies),
+                   (unsigned)ssa_ready, (unsigned)map->call_count);
     if ((!ssa_ready && !map->decode_complete) || map->call_count == 0) {
         xtensa_free_nospill_map(map);
+        XTENSA_SSA_DBG("[SSA-DEP-FREED] func=%u early\n",
+                       (unsigned)(body - instance->module->function_bodies));
         return false;
     }
     bool deps_ok = true;
@@ -12644,6 +12671,9 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
                                   ((uint16_t)body->code[off + 2u] << 8);
     }
     xtensa_free_nospill_map(map);
+    XTENSA_SSA_DBG("[SSA-DEP-FREED] func=%u deps_ok=%u\n",
+                   (unsigned)(body - instance->module->function_bodies),
+                   (unsigned)deps_ok);
     return deps_ok;
 }
 
@@ -13021,6 +13051,11 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     const uint32_t jit_stack_before_analysis = uxTaskGetStackHighWaterMark(NULL);
 #endif
     const bool xtensa_nospill_candidate = xtensa_try_build_nospill_map(instance, body, xtensa_nospill_map);
+    XTENSA_SSA_DBG("[SSA-MAIN-BUILD] func=%u ok=%u meta=%u barriers=%u calls=%u\n",
+                   (unsigned)func_idx, (unsigned)xtensa_nospill_candidate,
+                   (unsigned)xtensa_nospill_map->ssa_meta_count,
+                   (unsigned)xtensa_nospill_map->ssa_barrier_mask_count,
+                   (unsigned)xtensa_nospill_map->call_count);
 #if ESPB_JIT_DEBUG
     const uint32_t jit_stack_after_analysis = uxTaskGetStackHighWaterMark(NULL);
     if (code_size > 300u) {
@@ -22417,9 +22452,12 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                         if (direct_candidate) {
                             direct_callee_map = (XtensaNoSpillMap*)heap_caps_calloc(
                                 1, sizeof(XtensaNoSpillMap), MALLOC_CAP_8BIT);
-                            if (direct_callee_map)
-                                xtensa_try_build_nospill_map(
+                            if (direct_callee_map) {
+                                const bool probe_ok = xtensa_try_build_nospill_map(
                                     instance, direct_callee, direct_callee_map);
+                                XTENSA_SSA_DBG("[SSA-CALLEE-PROBE] callee=%u ok=%u\n",
+                                               (unsigned)local_func_idx, (unsigned)probe_ok);
+                            }
                         }
                     }
                 }
@@ -22684,6 +22722,8 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     }
                 }
                 xtensa_free_nospill_map(direct_callee_map);
+                XTENSA_SSA_DBG("[SSA-CALLEE-FREED] callee=%u\n",
+                               (unsigned)local_func_idx);
                 break;
             }
 
@@ -24846,7 +24886,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         return ESPB_ERR_INVALID_STATE;
     }
 
-    printf("[SSA-PHASE] func=%u emit-verified\n", (unsigned)func_idx);
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u emit-verified\n", (unsigned)func_idx);
     xtensa_verify_branch_targets(ctx.buffer, (uint32_t)ctx.offset,
                                  (unsigned)func_idx,
                                  litpool);
@@ -24875,10 +24915,10 @@ EspbResult espb_jit_compile_function_xtensa_inline(
         xtensa_nospill_map && xtensa_nospill_map->ssa_insn_spill_rows;
     const uint8_t use_telemetry_ssa_regs =
         xtensa_nospill_map ? xtensa_nospill_map->ssa_register_count : 0u;
-    printf("[SSA-PHASE] func=%u pre-free heap_ok=%d\n", (unsigned)func_idx,
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u pre-free heap_ok=%d\n", (unsigned)func_idx,
            (int)heap_caps_check_integrity_all(true));
     xtensa_free_nospill_map(xtensa_nospill_map);
-    printf("[SSA-PHASE] func=%u map-freed heap_ok=%d\n", (unsigned)func_idx,
+    XTENSA_SSA_DBG("[SSA-PHASE] func=%u map-freed heap_ok=%d\n", (unsigned)func_idx,
            (int)heap_caps_check_integrity_all(true));
 
     JIT_LOGI(TAG, "[jit-codegen] func=%u code_bytes=%u base=%p used=%u l32i=%u s32i=%u",
