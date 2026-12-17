@@ -29,8 +29,6 @@ extern "C" {
 void espb_jit_ld_global_addr(EspbInstance* instance, uint16_t symbol_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd);
 void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_regs, uint16_t num_virtual_regs, uint8_t rd);
 void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value* v_regs, uint16_t num_virtual_regs, uint8_t rs);
-/* TEMP DIAGNOSTIC: per-bytecode-instruction Value[] trace (Xtensa JIT vs interpreter). */
-void jit_xtensa_vtrace(uint32_t token, const Value* v_regs, uint32_t nregs);
 
 #ifdef __cplusplus
 }

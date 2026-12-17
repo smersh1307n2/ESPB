@@ -1002,17 +1002,6 @@ static int _espb_grow_shadow_stack(ExecutionContext *ctx, size_t required_size) 
 // --- Начало тела функции espb_call_function ---
 // ... existing code ... // Это комментарий, представляющий тело функции, которое уже есть в файле
 
-/* TEMP DIAGNOSTIC: per-instruction Value[] trace for offline diffing with [JIT-VTRACE]. */
-static void espb_oc_vtrace(uint16_t cs, uint16_t off, const Value* locals, uint16_t nregs)
-{
-    if (!locals) return;
-    if (nregs > 40u) nregs = 40u;
-    printf("[OC-VTRACE] cs=%u off=%u", (unsigned)cs, (unsigned)off);
-    for (uint16_t i = 0; i < nregs; ++i)
-        printf(" %u=%016llx", (unsigned)i, (unsigned long long)locals[i].raw);
-    printf("\n");
-}
-
 // Универсальный диспетчер: вызывная точка для всех обратных вызовов из ESPB-модуля
 __attribute__((noinline, optimize("O0")))
 static void espb_callback_dispatch(void *pvParameter) {
@@ -1118,9 +1107,7 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         size_t instructions_size = func_body_ptr->code_size;
         const uint8_t *instructions_end_ptr = instructions_ptr + instructions_size;
         /* Temporary bounded trace for the two isolated arithmetic/control-flow probes. */
-        const bool oc_vtrace_dump = (instructions_size == 639u || instructions_size == 73u);
         uint16_t bench_opcode_trace_budget =
-            oc_vtrace_dump ? ((instructions_size == 639u) ? 520u : 60u) :
             (instructions_size == 396u || instructions_size == 292u || instructions_size == 198u) ? 160u : 0u;
         
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
@@ -1451,14 +1438,9 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
     do { \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            if (oc_vtrace_dump) { \
-                espb_oc_vtrace((uint16_t)instructions_size, (uint16_t)(pc - instructions_ptr), \
-                               locals, num_virtual_regs); \
-            } else { \
-                printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                       (unsigned)local_func_idx, \
-                       (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
-            } \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
+                   (unsigned)local_func_idx, \
+                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
         opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; \
     } while(0)
@@ -1470,14 +1452,9 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         } \
         if (bench_opcode_trace_budget != 0u) { \
             --bench_opcode_trace_budget; \
-            if (oc_vtrace_dump) { \
-                espb_oc_vtrace((uint16_t)instructions_size, (uint16_t)(pc - instructions_ptr), \
-                               locals, num_virtual_regs); \
-            } else { \
-                printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                       (unsigned)local_func_idx, \
-                       (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
-            } \
+            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
+                   (unsigned)local_func_idx, \
+                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
         goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)

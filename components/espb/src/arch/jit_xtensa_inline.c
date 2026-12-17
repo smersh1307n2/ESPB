@@ -751,6 +751,15 @@ static void espb_jit_xtensa_remu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1,
     V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend % divisor);
 }
 
+// Helper for SHRU.I64.IMM8 (0x58)
+__attribute__((noinline))
+static void espb_jit_xtensa_shru_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, uint8_t imm8) {
+    if (!v_regs) return;
+    uint64_t val = (uint64_t)V_I64(v_regs[r1]);
+    SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
+    V_I64(v_regs[rd]) = (int64_t)(val >> (imm8 & 63));
+}
+
 // Forward declaration for ExecutionContext functions
 extern ExecutionContext* init_execution_context(void);
 extern EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
@@ -1984,9 +1993,9 @@ static void emit_slli(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa)
 //   srai a8, a8, 16  => 808031 => bytes: 80 80 31
 //   srai a8, a8, 24  => 808831 => bytes: 80 88 31
 //   srai a8, a9, 16  => 908031 => bytes: 90 80 31
-// Encoding:
-//   byte0 = ar << 4
-//   byte1 = (as << 4) | (sa & 0xF)
+// Encoding (byte0 carries the SOURCE, like the verified srli layout):
+//   byte0 = (as << 4)
+//   byte1 = (ar << 4) | (sa & 0xF)
 //   byte2 = ((sa >> 4) << 4) | 0x21
 static void emit_srai(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa) {
     if (sa > 31) {
@@ -1994,8 +2003,8 @@ static void emit_srai(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa)
         ctx->error = true;
         return;
     }
-    emit_u8(ctx, (uint8_t)((ar & 0xF) << 4));
-    emit_u8(ctx, (uint8_t)(((as & 0xF) << 4) | (sa & 0xF)));
+    emit_u8(ctx, (uint8_t)((as & 0xF) << 4));
+    emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (sa & 0xF)));
     emit_u8(ctx, (uint8_t)(((sa >> 4) << 4) | 0x21u));
 }
 
@@ -3628,7 +3637,7 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
         }
         return false;
     }
-#define XNS_RETURN_FALSE() do { if (code_size > 300) ESP_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
+#define XNS_RETURN_FALSE() do { if (code_size > 300) JIT_LOGI(TAG, "[NO_SPILL-REJECT] analyzer_line=%u", (unsigned)__LINE__); heap_caps_free(scratch); return false; } while (0)
     XtensaNoSpillInsn* insns = scratch->insns;
     bool* boundary = scratch->boundary;
     uint8_t* in_lo = scratch->in_lo;
@@ -3836,12 +3845,14 @@ static bool xtensa_try_build_nospill_map(const EspbInstance* instance,
                 out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 };
                 in->barrier = 1; /* keep I64 IMM8 helpers on proven general path */
                 break;
-            case 0x58: /* SHRU.I64.IMM8 */
-                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1])) XNS_RETURN_FALSE();
+            case 0x58: /* SHRU.I64.IMM8 helper */
+                if ((size_t)(end - pc) < 3 || !XNS_VALID_REG(pc[0]) || !XNS_VALID_REG(pc[1]) || out->call_count >= 32) XNS_RETURN_FALSE();
                 rd = *pc++; r1 = *pc++; pc++;
                 if (r1 < 8) { in->read_lo |= (uint8_t)(1u << r1); in->read_hi |= (uint8_t)(1u << r1); }
                 if (rd < 8) { in->write_lo |= (uint8_t)(1u << rd); in->write_hi |= (uint8_t)(1u << rd); }
-                if (rd >= 8 || r1 >= 8) in->barrier = 1;
+                in->call_index = out->call_count;
+                out->calls[out->call_count++] = (XtensaNoSpillCallSite){ .offset = in->offset, .arg_count = 1, .has_result = 1 };
+                in->barrier = 1; /* keep I64 IMM8 helpers on proven general path */
                 break;
             case 0x09: { /* CALL_IMPORT */
                 if ((size_t)(end - pc) < 2) XNS_RETURN_FALSE();
@@ -4827,24 +4838,6 @@ bool espb_jit_xtensa_get_callaware_dependencies(EspbInstance* instance,
     return true;
 }
 
-/* TEMP DIAGNOSTIC: per-bytecode-instruction Value[] trace for offline diffing
-   against [OC-VTRACE]. token packs code_size and bytecode offset. */
-void jit_xtensa_vtrace(uint32_t token, const Value* v_regs, uint32_t nregs)
-{
-    static uint16_t budget_639 = 620;
-    static uint16_t budget_73 = 170;
-    const uint16_t cs = (uint16_t)(token >> 16);
-    uint16_t* budget = (cs == 639u) ? &budget_639 : (cs == 73u) ? &budget_73 : NULL;
-    if (!budget || *budget == 0u || !v_regs) return;
-    --*budget;
-    const uint16_t off = (uint16_t)(token & 0xFFFFu);
-    if (nregs > 40u) nregs = 40u;
-    printf("[JIT-VTRACE] cs=%u off=%u", (unsigned)cs, (unsigned)off);
-    for (uint32_t i = 0; i < nregs; ++i)
-        printf(" %u=%016llx", (unsigned)i, (unsigned long long)v_regs[i].raw);
-    printf("\n");
-}
-
 EspbResult espb_jit_compile_function_xtensa_inline(
     EspbInstance* instance,
     uint32_t func_idx,
@@ -5241,10 +5234,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
     uint8_t last_op = 0x00;
     size_t last_off = 0;
     uint8_t direct_call_sites = 0;
-    /* TEMP DIAGNOSTIC: trace Value[] before every instruction of the two
-       functions of the failing i64_call_live_through pair. */
-    const bool xtensa_emit_vtrace = !xtensa_nospill_fastpath &&
-        (code_size == 639u || code_size == 73u);
 
     // Compile-time per-opcode accounting. Keep these 1536 bytes off the
     // constrained ESP32 task stack; they do not affect generated machine code.
@@ -5388,16 +5377,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             vcache_next = false;
         }
         if (!vcacheable && !vcache_branch_consumer) XTENSA_VCACHE_FLUSH();
-        if (xtensa_emit_vtrace) {
-            XTENSA_VCACHE_FLUSH();
-            emit_load_u32_to_a8(&ctx, &litpool,
-                (uint32_t)(((uint32_t)code_size << 16) | ((uint32_t)last_off & 0xFFFFu)));
-            emit_mov_n(&ctx, 10, 8);
-            emit_l32i(&ctx, 11, 1, 8);
-            emit_load_u32_to_a8(&ctx, &litpool, (uint32_t)num_vregs);
-            emit_mov_n(&ctx, 12, 8);
-            emit_call_helper(&ctx, &litpool, (void*)&jit_xtensa_vtrace);
-        }
         bool xtensa_nospill_barrier = false;
         uint16_t xtensa_nospill_barrier_index = 0xFFFFu;
         if (xtensa_nospill_fastpath) {
@@ -7374,13 +7353,14 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 break;
             }
 
-            // ========== I64 IMM8 Operations (0x51-0x56) ==========
+            // ========== I64 IMM8 Operations (0x51-0x56, 0x58) ==========
             case 0x51: // SUB.I64.IMM8 rd(u8), r1(u8), imm8(i8)
             case 0x52: // MUL.I64.IMM8 rd(u8), r1(u8), imm8(i8)
             case 0x53: // DIVS.I64.IMM8 rd(u8), r1(u8), imm8(i8)
             case 0x54: // DIVU.I64.IMM8 rd(u8), r1(u8), imm8(u8)
             case 0x55: // REMS.I64.IMM8 rd(u8), r1(u8), imm8(i8)
             case 0x56: // REMU.I64.IMM8 rd(u8), r1(u8), imm8(u8)
+            case 0x58: // SHRU.I64.IMM8 rd(u8), r1(u8), imm8(u8)
             {
                 // Call a simple helper that takes v_regs and writes result to v_regs[rd].
                 // Windowed ABI mapping: callee a2..a7 <= caller a10..a15
@@ -7422,6 +7402,7 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                     case 0x54: helper = (void*)&espb_jit_xtensa_divu_i64_imm8; break;
                     case 0x55: helper = (void*)&espb_jit_xtensa_rems_i64_imm8; break;
                     case 0x56: helper = (void*)&espb_jit_xtensa_remu_i64_imm8; break;
+                    case 0x58: helper = (void*)&espb_jit_xtensa_shru_i64_imm8; break;
                     default: ctx.error = true; break;
                 }
                 if (ctx.error) break;
@@ -7475,132 +7456,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
                 // Restore a11 back to v_regs pointer (ABI for rest of JIT assumes a11=v_regs)
                 emit_l32i(&ctx, 11, 1, 8);
 
-                break;
-            }
-
-            case 0x58: { // SHRU.I64.IMM8 Rd, R1, imm8 (Logical Shift Right Unsigned)
-                if (pc + 3 > end) { ctx.error = true; break; }
-                uint8_t rd = *pc++;
-                uint8_t r1 = *pc++;
-                uint8_t imm = *pc++;
-
-                uint8_t sh = imm & 63;
-
-                if (xtensa_nospill_fastpath && rd < 8 && r1 < 8) {
-                    const uint8_t pd_lo = xtensa_nospill_map->phys_lo[rd];
-                    const uint8_t pd_hi = xtensa_nospill_map->phys_hi[rd];
-                    const uint8_t ps_lo = xtensa_nospill_map->phys_lo[r1];
-                    const uint8_t ps_hi = xtensa_nospill_map->phys_hi[r1];
-                    if (sh == 0) {
-                        emit_mov_n(&ctx, pd_lo, ps_lo);
-                        emit_mov_n(&ctx, pd_hi, ps_hi);
-                    } else if (sh < 32) {
-                        const uint8_t left = (uint8_t)(32u - sh);
-                        // Form (hi << (32-sh)) in a2 before overwriting either source.
-                        if (left >= 16) {
-                            emit_u8(&ctx, (uint8_t)((32u - left) << 4));
-                            emit_u8(&ctx, (uint8_t)((2u << 4) | ps_hi));
-                            emit_u8(&ctx, 0x01);
-                        } else {
-                            emit_u8(&ctx, (uint8_t)((16u - left) << 4));
-                            emit_u8(&ctx, (uint8_t)((2u << 4) | ps_hi));
-                            emit_u8(&ctx, 0x11);
-                        }
-                        emit_u8(&ctx, (uint8_t)(ps_lo << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | sh));
-                        emit_u8(&ctx, 0x41);
-                        emit_or(&ctx, pd_lo, pd_lo, 2);
-                        emit_u8(&ctx, (uint8_t)(ps_hi << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_hi << 4) | sh));
-                        emit_u8(&ctx, 0x41);
-                    } else if (sh == 32) {
-                        emit_mov_n(&ctx, pd_lo, ps_hi);
-                        emit_movi_n(&ctx, pd_hi, 0);
-                    } else {
-                        const uint8_t s = (uint8_t)(sh - 32u);
-                        emit_u8(&ctx, (uint8_t)(ps_hi << 4));
-                        emit_u8(&ctx, (uint8_t)((pd_lo << 4) | s));
-                        emit_u8(&ctx, 0x41);
-                        emit_movi_n(&ctx, pd_hi, 0);
-                    }
-                    break;
-                }
-
-                // Load source 64-bit value: a8 = lo, a9 = hi
-                emit_l32i(&ctx, 8, 6, (uint16_t)(r1 * 8));      // a8 = v_regs[r1].lo
-                emit_l32i(&ctx, 9, 6, (uint16_t)(r1 * 8 + 4));  // a9 = v_regs[r1].hi
-                
-                if (sh == 0) {
-                    // No shift - just copy
-                    // Result already in a8, a9
-                } else if (sh < 32) {
-                    // new_lo = (lo >> sh) | (hi << (32-sh))
-                    // new_hi = hi >> sh (logical)
-                    uint8_t left = 32 - sh;
-                    
-                    // Step 1: srli a8, a8, sh (a8 = lo >> sh)
-                    // Verified by objdump: srli a8, a8, 1 => 418180 (bytes: 80 81 41)
-                    // Format: byte0 = (as << 4), byte1 = (at << 4) | sh, byte2 = 0x41
-                    emit_u8(&ctx, (8 << 4) | 0x00);           // (as << 4) = 0x80
-                    emit_u8(&ctx, (8 << 4) | sh);             // (at << 4) | sh
-                    emit_u8(&ctx, 0x41);                       // opcode
-                    
-                    // Step 2: slli a10, a9, (32-sh) (a10 = hi << left)
-                    // Verified by objdump:
-                    //   slli a10, a9, 31 => 01a910 (bytes: 10 A9 01) - left >= 16
-                    //   slli a10, a9, 1  => 11a9f0 (bytes: F0 A9 11) - left < 16
-                    if (left >= 16) {
-                        // slli at, as, left where left >= 16
-                        // Verified: slli a10, a9, 31 => bytes: 10 A9 01
-                        // byte0 = ((32 - left) << 4), byte1 = (at << 4) | as, byte2 = 0x01
-                        emit_u8(&ctx, ((32 - left) << 4) | 0x00);
-                        emit_u8(&ctx, (10 << 4) | 9);  // (at << 4) | as = 0xA9
-                        emit_u8(&ctx, 0x01);
-                    } else {
-                        // slli at, as, left where left < 16 (i.e., sh > 16)
-                        // Verified: slli a10, a9, 1 => bytes: F0 A9 11
-                        // byte0 = ((16 - left) << 4), byte1 = (at << 4) | as, byte2 = 0x11
-                        emit_u8(&ctx, ((16 - left) << 4) | 0x00);
-                        emit_u8(&ctx, (10 << 4) | 9);  // (at << 4) | as = 0xA9
-                        emit_u8(&ctx, 0x11);
-                    }
-                    
-                    // Step 3: or a8, a8, a10 (a8 = (lo >> sh) | (hi << left))
-                    // Verified: or a8, a8, a10 => 2088a0 (bytes: A0 88 20)
-                    emit_u8(&ctx, 0xA0);  // (at << 4) | 0 = (10 << 4) | 0
-                    emit_u8(&ctx, 0x88);  // (as << 4) | ar = (8 << 4) | 8
-                    emit_u8(&ctx, 0x20);  // opcode
-                    
-                    // Step 4: srli a9, a9, sh (a9 = hi >> sh) - new high word
-                    // Verified by objdump: srli a9, a9, 1 => bytes 90 91 41
-                    emit_u8(&ctx, (9 << 4) | 0x00);           // (as << 4) = 0x90
-                    emit_u8(&ctx, (9 << 4) | sh);             // (at << 4) | sh = 0x90 | sh
-                    emit_u8(&ctx, 0x41);                       // opcode
-                } else if (sh == 32) {
-                    // new_lo = hi, new_hi = 0
-                    // mov.n a8, a9 => 098d (bytes: 8D 09)
-                    emit_u8(&ctx, 0x8D);
-                    emit_u8(&ctx, 0x09);
-                    // movi.n a9, 0
-                    emit_movi_n(&ctx, 9, 0);
-                } else {
-                    // sh in 33..63: new_lo = hi >> (sh-32), new_hi = 0
-                    uint8_t s = sh - 32;
-                    
-                    // srli a8, a9, s  (a8 = hi >> s)
-                    // Verified: srli a8, a9, 10 => 418a90 (bytes: 90 8A 41)
-                    // Format: byte0 = (as << 4) | 0, byte1 = (sh << 4) | at, byte2 = 0x41
-                    emit_u8(&ctx, (9 << 4) | 0x00);           // (as << 4) | 0 = 0x90
-                    emit_u8(&ctx, (s << 4) | 8);              // (s << 4) | at
-                    emit_u8(&ctx, 0x41);                       // opcode
-                    
-                    // movi.n a9, 0
-                    emit_movi_n(&ctx, 9, 0);
-                }
-                
-                // Store result
-                emit_s32i(&ctx, 8, 6, (uint16_t)(rd * 8));      // v_regs[rd].lo = a8
-                emit_s32i(&ctx, 9, 6, (uint16_t)(rd * 8 + 4));  // v_regs[rd].hi = a9
                 break;
             }
 
@@ -11033,44 +10888,6 @@ EspbResult espb_jit_compile_function_xtensa_inline(
             ctx.capacity = used_size;
         } else {
             ESP_LOGW(TAG, "Failed to shrink JIT buffer (used=%zu, cap=%zu), keeping original", used_size, ctx.capacity);
-        }
-    }
-
-    /* TEMP DIAGNOSTIC: dump no-spill map + generated code for offline analysis. */
-    if (!ctx.error) {
-        ESP_LOGI(TAG, "[NSDUMP] func=%u code_bytes=%u nospill=%u livein_lo=0x%02x livein_hi=0x%02x",
-                 (unsigned)func_idx, (unsigned)ctx.offset, (unsigned)xtensa_nospill_fastpath,
-                 (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->livein_lo : 0),
-                 (unsigned)(xtensa_nospill_map ? xtensa_nospill_map->livein_hi : 0));
-        if (xtensa_nospill_fastpath && xtensa_nospill_map) {
-        char phystxt[160]; int poff = 0;
-        for (uint8_t r = 0; r < 8 && poff < (int)sizeof(phystxt) - 12; ++r)
-            poff += snprintf(phystxt + poff, sizeof(phystxt) - poff, "%u/%u ",
-                             (unsigned)xtensa_nospill_map->phys_lo[r], (unsigned)xtensa_nospill_map->phys_hi[r]);
-        ESP_LOGI(TAG, "[NSDUMP] func=%u phys=%s", (unsigned)func_idx, phystxt);
-        for (uint8_t ci = 0; ci < xtensa_nospill_map->call_count; ++ci) {
-            const XtensaNoSpillCallSite* c = &xtensa_nospill_map->calls[ci];
-            ESP_LOGI(TAG, "[NSDUMP] func=%u call=%u off=%u args=%u res=%u save=%02x/%02x reload=%02x/%02x",
-                     (unsigned)func_idx, (unsigned)ci, (unsigned)c->offset,
-                     (unsigned)c->arg_count, (unsigned)c->has_result,
-                     (unsigned)c->save_lo, (unsigned)c->save_hi,
-                     (unsigned)c->reload_lo, (unsigned)c->reload_hi);
-        }
-        for (uint16_t bi = 0; bi < xtensa_nospill_map->barrier_count; ++bi) {
-            ESP_LOGI(TAG, "[NSDUMP] func=%u bar=%u off=%u save=%02x/%02x reload=%02x/%02x",
-                     (unsigned)func_idx, (unsigned)bi, (unsigned)xtensa_nospill_map->barrier_offsets[bi],
-                     (unsigned)xtensa_nospill_map->barrier_save_lo[bi], (unsigned)xtensa_nospill_map->barrier_save_hi[bi],
-                     (unsigned)xtensa_nospill_map->barrier_reload_lo[bi], (unsigned)xtensa_nospill_map->barrier_reload_hi[bi]);
-        }
-        }
-        for (uint32_t w = 0; w + 4 <= ctx.offset + 3u; w += 32) {
-            char hex[200]; int hoff = 0;
-            for (uint32_t k = 0; k < 32 && w + k < ctx.offset && hoff < (int)sizeof(hex) - 4; k += 4) {
-                const uint8_t* b = ctx.buffer + w + k;
-                hoff += snprintf(hex + hoff, sizeof(hex) - hoff, "%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
-            }
-            hex[hoff] = 0;
-            ESP_LOGI(TAG, "[NSHEX] func=%u @%u %s", (unsigned)func_idx, (unsigned)w, hex);
         }
     }
 

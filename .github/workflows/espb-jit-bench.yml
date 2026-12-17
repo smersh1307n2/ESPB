@@ -166,6 +166,35 @@ jobs:
           qemu-system-xtensa --version
           qemu-system-riscv32 --version
 
+      - name: Dump toolchain ground-truth encodings for shift immediates
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          cat > /tmp/enc.s <<'EOF'
+          .text
+          .global _start
+          _start:
+              slli a10, a9, 3
+              slli a10, a9, 24
+              slli a10, a9, 31
+              slli a2, a5, 9
+              slli a2, a5, 16
+              slli a8, a8, 24
+              srli a9, a8, 13
+              srli a10, a9, 8
+              srai a8, a9, 16
+              srai a8, a8, 24
+              extui a8, a8, 0, 8
+              extui a9, a9, 29, 3
+              add a8, a8, a8
+              addx2 a8, a8, a8
+              or a8, a8, a10
+              and a9, a10, a13
+          EOF
+          xtensa-esp32-elf-as -o /tmp/enc.o /tmp/enc.s
+          xtensa-esp32-elf-objdump -d /tmp/enc.o | sed -n '1,60p'
+
       - name: Build dual-mode firmware with benchmark modules
         shell: bash
         env:
