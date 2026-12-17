@@ -1255,6 +1255,15 @@ static uint32_t jit_helper_cvt_i32_f32_bits(int32_t val) {
     return bits;
 }
 
+__attribute__((noinline))
+static uint64_t jit_helper_cvt_i64_f64_bits(uint32_t lo, uint32_t hi) {
+    const int64_t val = (int64_t)(((uint64_t)hi << 32) | (uint64_t)lo);
+    double d = (double)val;
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof(bits));
+    return bits;
+}
+
 static uint32_t jit_helper_table_size(EspbInstance* instance) {
     if (!instance) return 0;
     return instance->table_size;
@@ -1674,7 +1683,7 @@ static void jit_context_free(JitContext* ctx) {
  * single-use CMP + BR_IF, and emits compact RV32IMC code.
  */
 enum {
-    RISCV_SSA_MAX_INSNS = 256,
+    RISCV_SSA_MAX_INSNS = 512,
     RISCV_SSA_MAX_BLOCKS = 64,
     RISCV_SSA_MAX_REGS = 64,
     RISCV_SSA_MAX_VALUES = 512,
@@ -1689,7 +1698,9 @@ typedef struct {
     EspbJitIRBuildWorkspace ws;
     EspbJitAnalysisInsn insns[RISCV_SSA_MAX_INSNS];
     EspbJitIRBlock blocks[RISCV_SSA_MAX_BLOCKS];
-    uint8_t reachable_insns[32], leaders[32], initialized[32];
+    uint8_t reachable_insns[RISCV_SSA_MAX_INSNS / 8u],
+            leaders[RISCV_SSA_MAX_INSNS / 8u],
+            initialized[RISCV_SSA_MAX_INSNS / 8u];
     uint8_t phi_queued[RISCV_SSA_MAX_BLOCKS], processed[RISCV_SSA_MAX_BLOCKS];
     uint16_t queue[RISCV_SSA_MAX_INSNS], insn_to_block[RISCV_SSA_MAX_INSNS];
     uint16_t idom[RISCV_SSA_MAX_BLOCKS];
@@ -2088,6 +2099,7 @@ static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
         case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:
         case 0x6F: /* F64 arithmetic/sqrt: soft-float helpers */
         case 0xA4: case 0xA5: case 0xA6: case 0xAA: case 0xAC: case 0xAE:
+        case 0xB1:
         case 0xB2: /* float/int conversions: helper calls */
         case 0xCC: /* CMP.LTS.I64: helper call */
         case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
@@ -2472,7 +2484,8 @@ static bool jit_riscv_try_compile_ssa_native(
                 }
                 const EspbFuncSignature *call_sig =
                     &call_module->signatures[call_sig_idx];
-                if (call_sig->num_params > 3u || call_sig->num_returns > 1u ||
+                if (call_sig->num_params > ESPB_JIT_IR_MAX_OPERANDS ||
+                    call_sig->num_returns > 1u ||
                     (call_sig->num_params != 0u &&
                      call_sig->num_params - 1u > max_reg_used)) {
                     heap_caps_free(sc); RISCV_SSA_REJECT();
@@ -2731,6 +2744,22 @@ static bool jit_riscv_try_compile_ssa_native(
                 if (op == 0xA4u || op == 0xACu) {
                     in->i64_mask |= (UINT64_C(1) << r1);  /* F64 source */
                 }
+                sc->has_call = 1u;
+                break;
+            }
+            case 0xB1: { /* CVT I64->F64: Rd, Rs — I64 source, F64-bits result */
+                if ((size_t)(end - pc) < 2u || pc[0] > max_reg_used ||
+                    pc[1] > max_reg_used) {
+                    heap_caps_free(sc); RISCV_SSA_REJECT();
+                }
+                rd = *pc++; r1 = *pc++;
+                in->read_mask |= (UINT64_C(1) << r1);
+                in->high_read_mask |= (UINT64_C(1) << r1);
+                in->i64_mask |= (UINT64_C(1) << r1);
+                in->decoded.operand_reg[0] = r1;
+                in->decoded.operand_count = 1u;
+                in->write_mask |= (UINT64_C(1) << rd);
+                in->i64_mask |= (UINT64_C(1) << rd);
                 sc->has_call = 1u;
                 break;
             }
@@ -2996,15 +3025,16 @@ static bool jit_riscv_try_compile_ssa_native(
                 heap_caps_free(sc);
                 RISCV_SSA_REJECT();
             }
-            if (table_op != 0x04u &&
-                espb_jit_opcode_operand_size(table_op) == ESPB_JIT_OPCODE_OPERAND_UNKNOWN) {
-                heap_caps_free(sc);
-                RISCV_SSA_REJECT();
-            }
             if (table_op == 0x04u) {
                 /* BR_TABLE: 1 + 1 + 2 + N*2 + 2, N recorded during decode. */
                 expected_offset = (size_t)sc->insns[i].offset + 1u + 3u +
                                   (size_t)sc->insns[i].decoded.branch_target_count * 2u + 2u;
+            } else if (espb_jit_opcode_operand_size(table_op) == ESPB_JIT_OPCODE_OPERAND_UNKNOWN) {
+                /* 0x09 CALL_IMPORT (+ optional 0xAA typed-variadic tail) and
+                 * 0xFC extended prefix are variable-length but decodable:
+                 * decode consumed the exact byte count, mirrored in
+                 * target_offset. */
+                expected_offset = (size_t)sc->insns[i].target_offset;
             } else {
                 expected_offset = (size_t)sc->insns[i].offset + 1u +
                                   espb_jit_opcode_operand_size(table_op);
@@ -5034,6 +5064,22 @@ static bool jit_riscv_try_compile_ssa_native(
                         if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     }
+                    break;
+                }
+                case 0xB1: { /* I64 -> F64 via helper, f64 bits in a0/a1 */
+                    const uint8_t ps_lo = ssa_read_lo(ctx, sc, in->operand[0], 5);
+                    emit_addi_phys(ctx, 10, ps_lo, 0);
+                    const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
+                    emit_addi_phys(ctx, 11, ps_hi, 0);
+                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_i64_f64_bits);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
+                    if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
+                    if (pd_hi != 11u) emit_addi_phys(ctx, pd_hi, 11, 0);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     break;
                 }
                 case 0xCC: { /* CMP.LTS.I64 via helper, result 0/1 */

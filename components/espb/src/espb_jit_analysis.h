@@ -29,7 +29,8 @@ typedef struct {
 static inline bool espb_jit_analysis_materialize_widths(EspbJitAnalysisInsn *insn,
                                                          uint8_t max_reg)
 {
-    if (!insn || max_reg >= 64u || insn->decoded.operand_count > 3u) return false;
+    if (!insn || max_reg >= 64u ||
+        insn->decoded.operand_count > ESPB_JIT_IR_MAX_OPERANDS) return false;
     for (uint8_t i = 0; i < insn->decoded.operand_count; ++i) {
         const uint8_t reg = insn->decoded.operand_reg[i];
         if (reg > max_reg) return false;
@@ -456,7 +457,7 @@ static inline bool espb_jit_analysis_validate_operands(const EspbJitAnalysisInsn
     if (!insns || count == 0 || max_reg >= 64u) return false;
     for (uint16_t i = 0; i < count; ++i) {
         const EspbJitAnalysisInsn *in = &insns[i];
-        if (in->decoded.operand_count > 3u) return false;
+        if (in->decoded.operand_count > ESPB_JIT_IR_MAX_OPERANDS) return false;
         uint64_t source_mask = 0;
         for (uint8_t s = 0; s < in->decoded.operand_count; ++s) {
             if (in->decoded.operand_reg[s] > max_reg) return false;
