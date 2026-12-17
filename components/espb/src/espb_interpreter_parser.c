@@ -681,6 +681,7 @@ EspbResult espb_parse_code_section(EspbModule *module) {
         body->jit_code = NULL;
         body->jit_code_size = 0;
         body->is_jit_compiled = false;
+        body->jit_compile_failed = false;
         body->jit_compact_call_frame = false;
         body->jit_call_zero_mask = 0xFF;
         body->jit_i32_high_clear_mask = 0xFF;

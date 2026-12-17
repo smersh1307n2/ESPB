@@ -102,31 +102,31 @@ EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_
         return espb_call_function(instance, exec_ctx, func_idx, args, results);
     }
 
-    // Функция помечена как HOT - пытаемся JIT-компиляцию
-    void* jit_code = NULL;
-    size_t jit_size = 0;
-    EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
+    // Функция помечена как HOT - пытаемся JIT-компиляцию (если SSA её ранее не отклонил)
+    if (!body->jit_compile_failed) {
+        void* jit_code = NULL;
+        size_t jit_size = 0;
+        EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
 
-    if (jit_res == ESPB_OK) {
-        total_jit_size += jit_size;
-        printf("[JIT] Compiled HOT function %u, code size: %zu bytes. Total JIT size: %zu bytes\n", (unsigned)func_idx, jit_size, total_jit_size);
-        body->jit_code = jit_code;
-        body->jit_code_size = jit_size;
-        body->is_jit_compiled = true;
-        
-        // Добавляем в JIT cache
-        if (instance->jit_cache) {
-            espb_jit_cache_insert(instance->jit_cache, func_idx, jit_code, jit_size);
+        if (jit_res == ESPB_OK) {
+            total_jit_size += jit_size;
+            printf("[JIT] Compiled HOT function %u, code size: %zu bytes. Total JIT size: %zu bytes\n", (unsigned)func_idx, jit_size, total_jit_size);
+            body->jit_code = jit_code;
+            body->jit_code_size = jit_size;
+            body->is_jit_compiled = true;
+
+            // Добавляем в JIT cache
+            if (instance->jit_cache) {
+                espb_jit_cache_insert(instance->jit_cache, func_idx, jit_code, jit_size);
+            }
+
+            // Выполняем через JIT
+            uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
+            return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
         }
-        
-        // Выполняем через JIT
-        uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
-        return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
-    } else {
-        // Если JIT-компиляция не удалась, выполняем в интерпретаторе
-        printf("[JIT] Failed to compile HOT function %u (error %d), using interpreter\n", (unsigned)func_idx, jit_res);
-        return espb_call_function(instance, exec_ctx, func_idx, args, results);
     }
+    // JIT недоступен (SSA отклонил или не HOT) - выполняем в интерпретаторе
+    return espb_call_function(instance, exec_ctx, func_idx, args, results);
 #else
     return espb_call_function(instance, exec_ctx, func_idx, args, results);
 #endif
@@ -154,7 +154,10 @@ EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionConte
         return execute_jit_code(instance, body->jit_code, args, num_args, results, espb_jit_frame_regs(body));
     }
 
-    // Пытаемся скомпилировать. Если не вышло — возвращаем ошибку (без interpreter fallback).
+    // Пытаемся скомпилировать (если SSA ранее не отклонил). Если не вышло — возвращаем ошибку (без interpreter fallback).
+    if (body->jit_compile_failed) {
+        return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+    }
     void *jit_code = NULL;
     size_t jit_size = 0;
     EspbResult jit_res = espb_jit_compile_function(instance, func_idx, body, &jit_code, &jit_size);
