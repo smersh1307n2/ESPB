@@ -2416,6 +2416,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                     break;
                 }
                 default:
+                    printf("[XT-OP-REJECT] func=%u op=0x%02x off=%u\n",
+                           (unsigned)func_idx, (unsigned)op, (unsigned)an->offset);
                     ok = false;
                     break;
             }
@@ -2446,6 +2448,9 @@ static bool jit_xtensa_try_compile_ssa_native(
     }
 
     if (!ok || ctx->error || ctx->offset + 64u > ctx->capacity) {
+        printf("[XT-GEN-REJECT] func=%u ok=%d err=%d off=%u cap=%u\n",
+               (unsigned)func_idx, (int)ok, (int)ctx->error,
+               (unsigned)ctx->offset, (unsigned)ctx->capacity);
         heap_caps_free(sc);
         XTENSA_SSA_REJECT();
     }
