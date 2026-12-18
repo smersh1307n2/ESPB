@@ -1967,7 +1967,6 @@ static bool jit_xtensa_try_compile_ssa_native(
                     memcpy(&ci_import_idx, opc_bytes + 1, sizeof(ci_import_idx));
                     const bool ci_variadic = (an->offset + 3u < body->code_size &&
                                               body->code[an->offset + 3u] == 0xAAu);
-                    if (ci_variadic) { ok = false; break; }
                     const uint8_t ci_args = an->decoded.operand_count;
                     for (uint8_t ai = 0; ai < ci_args; ++ai) {
                         const uint16_t av = in->operand[ai];
