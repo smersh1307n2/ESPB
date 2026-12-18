@@ -58,6 +58,13 @@ void espb_jit_call_import(EspbInstance *instance,
         printf("\n");
     }
     
+    if (has_variadic_info && v_regs) {
+        const uint8_t *fr = (const uint8_t *)v_regs;
+        printf("[jit] FRAME[-40..-1]:");
+        for (int d = -40; d < 0; ++d) printf(" %02X", fr[d]);
+        printf("\n");
+    }
+
     // Debug first few v_regs
     if (num_total_args > 0 && v_regs) {
         for (uint8_t dbg_i = 0; dbg_i < num_total_args && dbg_i < 4; ++dbg_i) {

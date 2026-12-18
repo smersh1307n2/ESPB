@@ -173,6 +173,9 @@ EspbResult espb_runtime_ffi_pack_args_for_import(EspbInstance *instance,
             // - INTTOPTR produces raw host pointers
             // Therefore JIT must pass PTR as-is and must NOT translate small values as offsets.
             void *raw = V_PTR(regs[i]);
+#if ESPB_JIT_DEBUG
+            printf("[ffi_pack] ptr arg[%u] raw=%p\n", i, raw);
+#endif
             tmp_ptr[i] = raw;
             out_arg_values[i] = &tmp_ptr[i];
             continue;

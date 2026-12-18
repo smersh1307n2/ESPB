@@ -52,6 +52,7 @@ typedef struct {
 // Forward declarations (some emitters call others defined later)
 static inline void emit_mov_n(XtensaJitContext* ctx, uint8_t ar, uint8_t as);
 static inline void emit_addi(XtensaJitContext* ctx, uint8_t ar, uint8_t as, int8_t imm);
+static inline void emit_movi(XtensaJitContext* ctx, uint8_t ar, int16_t imm);
 
 // Forward declaration (emit_u8 calls emit_flush_words)
 static inline void emit_flush_words(XtensaJitContext* ctx);
@@ -62,96 +63,17 @@ static inline void emit_u8(XtensaJitContext* ctx, uint8_t byte) {
         ctx->error = true;
         return;
     }
-
-    // IRAM requires 32-bit aligned writes. We accumulate bytes into a word buffer
-    // and commit when we have a full word at a word-aligned boundary.
-    //
-    // Key insight: byte position within word is determined by (offset % 4), NOT by word_fill!
-    // word_fill tracks how many bytes we've accumulated since last commit.
-    
-    uint32_t byte_pos_in_word = ctx->offset & 3u;  // 0, 1, 2, or 3
-    
-    // If starting a new word (byte_pos == 0), ensure word_buf is clean
-    if (byte_pos_in_word == 0 && ctx->word_fill != 0) {
-        // We have leftover bytes from previous non-aligned sequence - this shouldn't happen
-        // if alignment is done correctly, but let's handle it by flushing first.
-        emit_flush_words(ctx);
-        if (ctx->error) return;
-    }
-    
-    // Place byte at correct position in word buffer
-    ctx->word_buf |= ((uint32_t)byte) << (8u * byte_pos_in_word);
-    ctx->word_fill++;
-    ctx->offset++;
-
-    // Commit when we complete a word (offset is now at next word boundary)
-    if ((ctx->offset & 3u) == 0) {
-        size_t word_start = ctx->offset - 4;
-        if (word_start + 4 > ctx->capacity) {
-            ctx->error = true;
-            return;
-        }
-        // CRITICAL FIX: If we didn't fill all 4 bytes of the word (word_fill < 4),
-        // we must use RMW merge to preserve bytes that were written by emit_flush_words
-        // or store_u8_exec earlier. This happens when emit_flush_words is called mid-word
-        // and then the next opcode continues emitting into the same word.
-        if (ctx->word_fill < 4) {
-            // RMW merge: preserve bytes we didn't write
-            uint32_t existing = *(uint32_t*)(ctx->buffer + word_start);
-            // Calculate which byte positions we filled (from offset - word_fill to offset - 1)
-            uint32_t first_byte_pos = (ctx->offset - ctx->word_fill) & 3u;
-            uint32_t mask = 0;
-            for (uint32_t i = 0; i < (uint32_t)ctx->word_fill; i++) {
-                mask |= (0xFFu << (8u * (first_byte_pos + i)));
-            }
-            uint32_t merged = (existing & ~mask) | (ctx->word_buf & mask);
-            *(uint32_t*)(ctx->buffer + word_start) = merged;
-        } else {
-            // Full word write - we wrote all 4 bytes
-            *(uint32_t*)(ctx->buffer + word_start) = ctx->word_buf;
-        }
-        ctx->word_buf = 0;
-        ctx->word_fill = 0;
-    }
+    /* Direct byte store: the old word-buffer + RMW-merge scheme lost or
+       corrupted bytes whenever an emission run crossed a 32-bit word
+       boundary (mask shifts past bit 31 are UB), which desynchronized
+       ctx->offset from the physical instruction stream and produced
+       misaligned literal pools / garbage l32r loads. */
+    ctx->buffer[ctx->offset++] = byte;
 }
 
 static inline void emit_flush_words(XtensaJitContext* ctx) {
-    // Commit a partially filled word WITHOUT changing logical ctx->offset.
-    // This is used before patching operations that need to read-modify-write existing bytes.
-    if (ctx->error) return;
-    if (ctx->word_fill == 0) return;
-
-    // word_start is the aligned address where our current word buffer should be written
-    size_t word_start = ctx->offset & ~3u;
-    
-    // If offset is at word boundary, the bytes are from the previous word
-    if ((ctx->offset & 3u) == 0) {
-        word_start = ctx->offset - 4;
-    }
-    
-    if (word_start + 4 > ctx->capacity) {
-        ctx->error = true;
-        return;
-    }
-
-    // Read existing word, merge our bytes, write back
-    // This handles the case where we're writing to a partially-filled word
-    uint32_t existing = *(uint32_t*)(ctx->buffer + word_start);
-    
-    // Create mask for bytes we've written (based on positions we filled)
-    // Our bytes start at position (word_start) and we have word_fill bytes
-    uint32_t first_byte_pos = (ctx->offset - ctx->word_fill) & 3u;
-    uint32_t mask = 0;
-    for (uint32_t i = 0; i < (uint32_t)ctx->word_fill; i++) {
-        mask |= (0xFFu << (8u * (first_byte_pos + i)));
-    }
-    
-    // Merge: keep existing bytes where we didn't write, use our bytes where we did
-    uint32_t merged = (existing & ~mask) | (ctx->word_buf & mask);
-    
-    *(uint32_t*)(ctx->buffer + word_start) = merged;
-    ctx->word_buf = 0;
-    ctx->word_fill = 0;
+    /* No-op: emit_u8 writes bytes directly to the executable buffer. */
+    (void)ctx;
 }
 static inline void emit_u16(XtensaJitContext* ctx, uint16_t val) {
     emit_u8(ctx, val & 0xFF);
@@ -179,16 +101,24 @@ static inline void store_u16_exec(uint8_t* buf, uint32_t pos, uint16_t v) {
     store_u8_exec(buf, pos + 1, (uint8_t)((v >> 8) & 0xFF));
 }
 
-// MOVI.N aR, imm4s (narrow, -1..15)
-static inline void emit_movi_n(XtensaJitContext* ctx, uint8_t ar, int8_t imm) {
-    // Verified by objdump:
-    //   movi.n a8,0  => word 0x080C (bytes 0C 08)
-    //   movi.n a11,6 => word 0x6B0C (bytes 0C 6B)
-    // Encoding: low byte = 0x0C, high byte = (imm4<<4) | reg
-    // => ins = 0x000C | (reg<<8) | (imm4<<12)
-    uint8_t imm4 = (uint8_t)imm & 0xF;
-    uint16_t ins = (uint16_t)(0x000C | ((ar & 0xF) << 8) | ((imm4 & 0xF) << 12));
-    emit_u16(ctx, ins);
+// MOVI.N aR, imm (narrow). gas-verified two forms:
+//   0..15  => word 0x000C | (reg<<8) | (imm<<12)   (bytes 0C, (imm<<4)|reg)
+//   -8..-1 => word 0x007C | (reg<<8) | ((imm+16)<<12) (bytes 7C, ...)
+//   e.g. movi.n a4,7 => 740c; movi.n a4,-1 => f47c; movi.n a4,12 => c40c.
+// Anything outside -8..15 falls back to the full 3-byte MOVI (int16 range).
+static inline void emit_movi_n(XtensaJitContext* ctx, uint8_t ar, int16_t imm) {
+    if (imm >= 0 && imm <= 15) {
+        uint16_t ins = (uint16_t)(0x000C | ((ar & 0xF) << 8) | (((uint16_t)imm & 0xF) << 12));
+        emit_u16(ctx, ins);
+        return;
+    }
+    if (imm >= -8 && imm <= -1) {
+        uint16_t imm4 = (uint16_t)((imm + 16) & 0xF);
+        uint16_t ins = (uint16_t)(0x007C | ((ar & 0xF) << 8) | (imm4 << 12));
+        emit_u16(ctx, ins);
+        return;
+    }
+    emit_movi(ctx, ar, imm);
 }
 
 // MOVI aR, imm12s (full, -2048..2047)
@@ -203,21 +133,6 @@ static inline void emit_movi(XtensaJitContext* ctx, uint8_t ar, int16_t imm) {
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | 0x02));     // byte0: ar/opcode
     emit_u8(ctx, (uint8_t)(0xA0 | ((imm >> 8) & 0x0F)));   // byte1: high 4 bits of imm
     emit_u8(ctx, (uint8_t)(imm & 0xFF));                   // byte2: low 8 bits of imm
-}
-
-// MOVEQZ ar, as, at - Move if equal to zero
-// if (at == 0) ar = as
-// Encoding: RRR format - op0=0, op1=3, op2=8
-// Byte order: byte0 = (at<<4)|op0, byte1 = (as<<4)|(ar), byte2 = (op2<<4)|op1
-static inline void emit_moveqz(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
-    // MOVEQZ encoding: op0=0, op1=3, op2=8
-    // From Xtensa ISA: MOVEQZ ar, as, at
-    //   byte0 = (at << 4) | 0x00
-    //   byte1 = (as << 4) | ar
-    //   byte2 = 0x83  (op2=8, op1=3)
-    emit_u8(ctx, (uint8_t)((at & 0xF) << 4));              // byte0
-    emit_u8(ctx, (uint8_t)(((as & 0xF) << 4) | (ar & 0xF)));  // byte1
-    emit_u8(ctx, 0x83);                                    // byte2: op2=8, op1=3
 }
 
 // L32I aT, aS, offset (load 32-bit, offset in words 0-1020)
@@ -671,13 +586,10 @@ static inline void emit_sub_a8_a8_a9(XtensaJitContext* ctx) {
 
 // ADD.N aR, aS, aT (2-byte)
 // Verified by objdump:
-//   add.n a8,  a8, a9  => bytes 88 9A
-//   add.n a10, a8, a9  => bytes A8 9A
-// Encoding (verified by objdump):
-//   add.n a8,  a8, a9  => halfword 0x889A => bytes 9A 88
-// So:
+//   add.n a10, a8, a9  => halfword 0xa89a => bytes 9A A8
+// Encoding: op0=0xA, r(dest)=[15:12], s=[11:8], t=[7:4]
 //   byte0 = (aT << 4) | 0xA
-//   byte1 = (aS << 4) | aR
+//   byte1 = (aR << 4) | aS
 static inline void emit_add_n(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
     if ((ar | as | at) & 0xF0) {
         ESP_LOGE(TAG, "emit_add_n: regs out of range ar=%u as=%u at=%u", (unsigned)ar, (unsigned)as, (unsigned)at);
@@ -685,28 +597,9 @@ static inline void emit_add_n(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uin
         return;
     }
     uint8_t b0 = (uint8_t)(((at & 0xF) << 4) | 0xAu);
-    uint8_t b1 = (uint8_t)(((as & 0xF) << 4) | (ar & 0xF));
+    uint8_t b1 = (uint8_t)(((ar & 0xF) << 4) | (as & 0xF));
     emit_u8(ctx, b0);
     emit_u8(ctx, b1);
-}
-
-// OR aR, aS, aT (3-byte) - bitwise OR
-// Verified by objdump:
-//   or a9, a9, a10 => 2099a0 (bytes a0 99 20)
-//   or a8, a9, a10 => 2089a0 (bytes a0 89 20)
-// Encoding: byte0 = (at << 4) | 0x0, byte1 = (as << 4) | ar, byte2 = 0x20
-static inline void emit_or(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
-    if ((ar | as | at) & 0xF0) {
-        ESP_LOGE(TAG, "emit_or: regs out of range ar=%u as=%u at=%u", (unsigned)ar, (unsigned)as, (unsigned)at);
-        ctx->error = true;
-        return;
-    }
-    uint8_t b0 = (uint8_t)(((at & 0xF) << 4) | 0x0u);
-    uint8_t b1 = (uint8_t)(((as & 0xF) << 4) | (ar & 0xF));
-    uint8_t b2 = 0x20u;
-    emit_u8(ctx, b0);
-    emit_u8(ctx, b1);
-    emit_u8(ctx, b2);
 }
 
 // EXTUI aR, aS, shift, width (3-byte) - extract unsigned immediate
@@ -722,6 +615,11 @@ static inline void emit_or(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_
 static inline void emit_extui(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t shift, uint8_t width) {
     if ((ar | as) & 0xF0) {
         ESP_LOGE(TAG, "emit_extui: regs out of range ar=%u as=%u", (unsigned)ar, (unsigned)as);
+        ctx->error = true;
+        return;
+    }
+    if (width < 1u || width > 16u || shift > 31u || (uint32_t)shift + (uint32_t)width > 32u) {
+        ESP_LOGE(TAG, "emit_extui: out of range shift=%u width=%u", (unsigned)shift, (unsigned)width);
         ctx->error = true;
         return;
     }
@@ -948,85 +846,6 @@ static inline void emit_jx_a8(XtensaJitContext* ctx) {
     emit_u8(ctx, 0x00);
 }
 
-// BEQZ.N a8, target (2-byte) -- patchable
-// Encoding derived from multiple objdump samples (a8 only):
-//   word = 0x?88C / 0x?89C, where immediate imm5 encodes delta_bytes.
-// We use the form emitted by the assembler for 'beqz a8, label' which becomes 'beqz.n'.
-// imm = (delta_bytes - 2), where delta_bytes = target - pc_after_branch.
-// imm is 5 bits (0..31) split as: imm[3:0] -> bits[15:12], imm[4] -> bit[4].
-static inline uint32_t emit_beqz_n_a8_placeholder(XtensaJitContext* ctx) {
-    uint32_t pos = (uint32_t)ctx->offset;
-    emit_u16(ctx, 0x088C); // imm=0 placeholder (beqz.n a8, +2)
-    return pos;
-}
-
-static inline void patch_beqz_n_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
-    int32_t imm = delta_bytes - 2;
-    if (imm < 0 || imm > 31) {
-        ESP_LOGE(TAG, "patch_beqz_n_a8_at: delta=%d imm=%d OUT OF RANGE! br_pos=%u",
-                 (int)delta_bytes, (int)imm, (unsigned)br_pos);
-        return;
-    }
-    uint16_t ins = (uint16_t)(0x088C | ((imm & 0xF) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
-}
-
-// BEQZ.N with a selectable register (a8..a15), including vcache GPRs a12..a15.
-static inline uint32_t emit_beqz_n_reg_placeholder(XtensaJitContext* ctx, uint8_t reg) {
-    if (reg < 8u || reg > 15u) { ctx->error = true; return (uint32_t)ctx->offset; }
-    const uint32_t pos = (uint32_t)ctx->offset;
-    emit_u16(ctx, (uint16_t)(0x008Cu | ((uint16_t)reg << 8)));
-    return pos;
-}
-
-static inline void patch_beqz_n_reg_at(uint8_t* buf, uint32_t br_pos, uint8_t reg, int32_t delta_bytes) {
-    const int32_t imm = delta_bytes - 2;
-    if (reg < 8u || reg > 15u || imm < 0 || imm > 31) {
-        ESP_LOGE(TAG, "patch_beqz_n_reg_at: reg=%u delta=%d imm=%d OUT OF RANGE!",
-                 (unsigned)reg, (int)delta_bytes, (int)imm);
-        return;
-    }
-    const uint16_t ins = (uint16_t)(0x008Cu | ((uint16_t)reg << 8) |
-                                    ((imm & 0x0F) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
-}
-
-// BEQZ a8, target (3-byte, wider range) -- patchable
-// Derived from objdump for far branches:
-//   beqz a8, L => word 0x195816 => bytes 16 58 19
-// Displacement unit appears to be 16 bytes, relative to pc_after (3-byte insn).
-static inline uint32_t emit_beqz_a8_placeholder(XtensaJitContext* ctx) {
-    uint32_t pos = (uint32_t)ctx->offset;
-    emit_u8(ctx, 0x16);
-    emit_u8(ctx, 0x58);
-    emit_u8(ctx, 0x00);
-    return pos;
-}
-
-static inline void patch_beqz_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
-    // pc_after = br_pos + 3
-    // imm8 = floor(delta/16)
-    if (delta_bytes < 0) return;
-    uint32_t imm = (uint32_t)delta_bytes >> 4;
-    if (imm > 0xFFu) return;
-    // NOTE: IRAM does not support byte writes - use word RMW via store_u8_exec
-    store_u8_exec(buf, br_pos + 2, (uint8_t)imm);
-}
-
-// BNEZ.N a8, target (2-byte) -- patchable (same imm encoding as BEQZ.N, different base opcode)
-static inline uint32_t emit_bnez_n_a8_placeholder(XtensaJitContext* ctx) {
-    uint32_t pos = (uint32_t)ctx->offset;
-    emit_u16(ctx, 0x08CC); // imm=0 placeholder
-    return pos;
-}
-
-static inline void patch_bnez_n_a8_at(uint8_t* buf, uint32_t br_pos, int32_t delta_bytes) {
-    int32_t imm = delta_bytes - 2;
-    if (imm < 0 || imm > 31) return;
-    uint16_t ins = (uint16_t)(0x08CC | ((imm & 0xF) << 12) | (imm & 0x10));
-    store_u16_exec(buf, br_pos, ins);
-}
-
 // ADDI aR, aS, imm8s (add immediate -128..127)
 static inline void emit_addi(XtensaJitContext* ctx, uint8_t ar, uint8_t as, int8_t imm) {
     // Format verified by objdump:
@@ -1054,13 +873,17 @@ static inline void emit_addi_large(XtensaJitContext* ctx, uint8_t reg, int32_t d
 // ENTRY aS, framesize (windowed call entry)
 // framesize is in units of 8 bytes (0-4095, representing 0-32760 bytes)
 static inline void emit_entry(XtensaJitContext* ctx, uint8_t as, uint16_t framesize_bytes) {
-    // Xtensa ENTRY encodes the stack decrement in 16-byte units:
-    // entry a1,16 => 36 21 00; entry a1,64 => 36 81 00.
-    if (as == 1 && framesize_bytes >= 16 && framesize_bytes <= 2048 &&
-        (framesize_bytes & 0x0Fu) == 0) {
+    // Xtensa ENTRY (gas-verified, memory bytes): u = framesize/8 (12 bits),
+    // byte0 = 0x36, byte1 = ((u & 0xF) << 4) | s, byte2 = (u >> 4) & 0xFF.
+    //   entry a1,48  => 36 61 00
+    //   entry a1,64  => 36 81 00
+    //   entry a1,304 => 36 61 02
+    if (as == 1 && framesize_bytes >= 16 && framesize_bytes <= 2040 &&
+        (framesize_bytes & 0x07u) == 0) {
+        uint16_t u = (uint16_t)(framesize_bytes / 8u);
         emit_u8(ctx, 0x36);
-        emit_u8(ctx, (uint8_t)(0x01u | ((framesize_bytes / 16u) << 5)));
-        emit_u8(ctx, 0x00);
+        emit_u8(ctx, (uint8_t)(((u & 0xFu) << 4) | 0x01u));
+        emit_u8(ctx, (uint8_t)((u >> 4) & 0xFFu));
         return;
     }
     ctx->error = true;
@@ -1253,7 +1076,9 @@ static inline uint32_t emit_j_placeholder(XtensaJitContext* ctx) {
     return pos;
 }
 
-static inline void patch_j_at(uint8_t* buf, uint32_t j_pos, int32_t delta_bytes) {
+static inline void patch_j_at(XtensaJitContext* ctx, uint32_t j_pos, int32_t delta_bytes) {
+    uint8_t* buf = ctx->buffer;
+    emit_flush_words(ctx);
     uint32_t target = (uint32_t)((int32_t)(j_pos + 3u) + delta_bytes);
     
     // Log alignment issue but don't abort - j can jump to any address
@@ -1584,8 +1409,12 @@ static inline void emit_jump_to_target(XtensaJitContext* ctx, XtensaLiteralPool*
 // CALL8 rel (PC-relative)
 // We will prefer call8 when the offset fits, to avoid callx8 issues.
 static inline void emit_call8_rel(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t target_abs) {
-    /* CALL8 displacement is signed 18-bit words from PC+4. */
-    const int64_t delta = (int64_t)target_abs - ((int64_t)pc_abs + 4);
+    /* CALL8 target = ((PC + 4) & ~3) + (offset << 2) (gas/objdump-verified
+     * for unaligned PC), so the delta must be measured from the aligned base,
+     * not from PC+4: at a call site with offset % 4 != 0 the old formula
+     * landed 1-3 bytes early, in the middle of the previous instruction. */
+    const uintptr_t base = (pc_abs + 4u) & ~(uintptr_t)3u;
+    const int64_t delta = (int64_t)target_abs - (int64_t)base;
     if ((delta & 3) != 0) { ctx->error = true; return; }
     const int64_t words = delta / 4;
     if (words < -131072LL || words > 131071LL) { ctx->error = true; return; }
@@ -1633,13 +1462,21 @@ static inline void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPo
 static inline void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
+    const bool prev_error = ctx->error;
+    ctx->error = false;
     emit_call8_rel(ctx, pc_abs, tgt_abs);
-    if (!ctx->error) return;
+    if (!ctx->error) {
+        ctx->error = prev_error;
+        return;
+    }
 
-    // Fallback: indirect callx8
+    // Fallback: indirect callx8 (only for this call's own failure; a
+    // pre-existing error must survive so the compile is rejected at the end
+    // instead of silently continuing with dropped bytes).
     ctx->error = false;
     emit_load_u32_to_a8(ctx, pool, (uint32_t)(uintptr_t)helper_func);
     emit_callx8_a8(ctx);
+    if (!ctx->error) ctx->error = prev_error;
 }
 
 // ===== Helper: Sync code cache =====
@@ -1688,30 +1525,31 @@ static inline void emit_store_vreg(XtensaJitContext* ctx, uint8_t ar, uint8_t rd
 // ===== SSA physical-register backend emitters =====
 // All encodings verified against xtensa-esp32-elf-gas/objdump (memory byte order).
 
-// Generic RST0 three-operand ALU: ar = as <op> at. op2hi = high nibble of byte 2.
-//   add 0x0, and 0x1, or 0x2, xor 0x3, min 0x4, max 0x5, minu 0x6, maxu 0x7,
-//   addx2 0x9, addx4 0xA, addx8 0xB, sub 0xC, mull 0x8, muluh 0xA<<0|... (see wrappers)
-static inline void emit_rst0_3op(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at, uint8_t op2hi) {
+// Generic RST0 three-operand ALU: ar = as <op> at. byte2 = (major<<4)|x
+// (gas-verified: and 0x10, or 0x20, xor 0x30, min 0x43, max 0x53, minu 0x63,
+// maxu 0x73, add 0x80, addx2 0x90, addx4 0xA0, addx8 0xB0, sub 0xC0).
+// NOTE: byte2=0x00 decodes as BREAK, never emit op1 major=0.
+static inline void emit_rst0_3op(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at, uint8_t byte2) {
     if ((ar | as | at) & 0xF0) { ctx->error = true; return; }
     emit_u8(ctx, (uint8_t)((at & 0xF) << 4));
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
-    emit_u8(ctx, (uint8_t)(op2hi << 4));
+    emit_u8(ctx, byte2);
 }
-static inline void emit_add3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x0); }
-static inline void emit_and3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x1); }
-static inline void emit_or3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x2); }
-static inline void emit_xor3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x3); }
-static inline void emit_min3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x4); }
-static inline void emit_max3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x5); }
-static inline void emit_minu3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x6); }
-static inline void emit_maxu3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x7); }
-static inline void emit_addx2(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x9); }
-static inline void emit_addx4(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xA); }
-static inline void emit_addx8(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xB); }
-static inline void emit_sub3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xC); }
-// MULUH/MULSH/QUOU/QUOS/REMU/REMS carry op1=1 in byte2 low nibble: byte2 = (op2<<4)|0x1.
-/* MUL/DIV group: MULL/MULUH/MULSH/QUOU/QUOS/REMU/REMS all use op1=2
-   (gas-verified: mull a4,a5,a6 => 60 45 82). */
+static inline void emit_add3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x80); }
+static inline void emit_and3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x10); }
+static inline void emit_or3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x20); }
+static inline void emit_xor3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x30); }
+static inline void emit_min3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x43); }
+static inline void emit_max3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x53); }
+static inline void emit_minu3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x63); }
+static inline void emit_maxu3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x73); }
+static inline void emit_addx2(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x90); }
+static inline void emit_addx4(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xA0); }
+static inline void emit_addx8(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xB0); }
+static inline void emit_sub3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xC0); }
+// MUL/DIV group: op0=0, byte2 = (major<<4)|0x2
+// (gas-verified: mull 0x82, muluh 0xA2, mulsh 0xB2, quou 0xC2, quos 0xD2,
+//  remu 0xE2, rems 0xF2; e.g. mull a4,a5,a6 => d0 45 82).
 static inline void emit_rst0_3op1(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at, uint8_t op2hi) {
     if ((ar | as | at) & 0xF0) { ctx->error = true; return; }
     emit_u8(ctx, (uint8_t)((at & 0xF) << 4));
@@ -1726,20 +1564,14 @@ static inline void emit_quos3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uin
 static inline void emit_remu3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op1(ctx, ar, as, at, 0xE); }
 static inline void emit_rems3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op1(ctx, ar, as, at, 0xF); }
 
-// NEG ar, as  (ar = -as): t=as, s=0, op2=6.
-static inline void emit_neg3(XtensaJitContext* ctx, uint8_t ar, uint8_t as) {
-    if ((ar | as) & 0xF0) { ctx->error = true; return; }
-    emit_u8(ctx, (uint8_t)((as & 0xF) << 4));
-    emit_u8(ctx, (uint8_t)((ar & 0xF) << 4));
-    emit_u8(ctx, 0x60);
-}
-
-// MOVEQZ/MOVNEZ/MOVLTZ/MOVGEZ ar, as, at (conditional move, op1 = 3/9/A/B).
+// MOVEQZ/MOVNEZ/MOVLTZ/MOVGEZ ar, as, at (conditional move).
+// gas-verified: byte2 = (sel << 4) | 0x3 where sel: moveqz=8, movnez=9,
+// movltz=0xA, movgez=0xB (e.g. movnez a4, a5, a6 => 60 45 93).
 static inline void emit_movz(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at, uint8_t op1) {
     if ((ar | as | at) & 0xF0) { ctx->error = true; return; }
     emit_u8(ctx, (uint8_t)((at & 0xF) << 4));
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
-    emit_u8(ctx, (uint8_t)((0x8u << 4) | op1));
+    emit_u8(ctx, (uint8_t)((op1 << 4) | 0x3u));
 }
 
 // SAR-based variable shifts. SAR must be loaded immediately before each use.
@@ -1810,21 +1642,34 @@ static inline uint32_t emit_bcc_s(XtensaJitContext* ctx, uint8_t cond, uint8_t a
     emit_u8(ctx, 0x00);
     return pos;
 }
-// BZ forms: byte0=(sel<<4)|0x6, byte1=(op1<<4)|as, byte2=imm8 signed.
-//   BEQZ sel=1 op1=0x0, BNEZ sel=5 op1=0xD, BLTZ sel=9 op1=0xA, BGEZ sel=D op1=0x7.
-static inline uint32_t emit_bz_s(XtensaJitContext* ctx, uint8_t sel, uint8_t op1, uint8_t as) {
+// BZ forms (gas-verified): byte0=(sel<<4)|0x6, byte1=(disp[3:0]<<4)|as,
+// byte2=disp[11:4]. BEQZ sel=1, BNEZ sel=5, BLTZ sel=9, BGEZ sel=D.
+// Signed displacement in BYTES: target = br_pos + 4 + disp12.
+static inline uint32_t emit_bz_s(XtensaJitContext* ctx, uint8_t sel, uint8_t as) {
     if (as & 0xF0) { ctx->error = true; return (uint32_t)ctx->offset; }
     const uint32_t pos = (uint32_t)ctx->offset;
     emit_u8(ctx, (uint8_t)((sel << 4) | 0x6u));
-    emit_u8(ctx, (uint8_t)((op1 << 4) | (as & 0xF)));
+    emit_u8(ctx, (uint8_t)(as & 0xF));
     emit_u8(ctx, 0x00);
     return pos;
 }
-// Signed 8-bit branch patch (both Bcc and BZ forms): target = br_pos + 4 + imm8.
-static inline bool patch_bcc_signed_at(uint8_t* buf, uint32_t br_pos, int32_t target) {
-    const int32_t imm = target - (int32_t)(br_pos + 4u);
-    if (imm < -128 || imm > 127) return false;
-    store_u8_exec(buf, br_pos + 2u, (uint8_t)(imm & 0xFFu));
+// Signed branch patch: op0=7 (Bcc/BRI8): disp8 = byte2. op0=6 (BZ/BRI12):
+// disp12 = (byte2<<4)|(byte1>>4). target = br_pos + 4 + disp.
+static inline bool patch_bcc_signed_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
+    uint8_t* buf = ctx->buffer;
+    emit_flush_words(ctx);
+    const int32_t disp = target - (int32_t)(br_pos + 4u);
+    const uint8_t b0 = buf[br_pos];
+    if ((b0 & 0xFu) == 0x6u) {
+        if (disp < -2048 || disp > 2047) return false;
+        const uint32_t u = (uint32_t)disp & 0xFFFu;
+        store_u8_exec(buf, br_pos + 2u, (uint8_t)((u >> 4) & 0xFFu));
+        const uint8_t b1 = buf[br_pos + 1u];
+        store_u8_exec(buf, br_pos + 1u, (uint8_t)((b1 & 0x0Fu) | ((u & 0x0Fu) << 4)));
+    } else {
+        if (disp < -128 || disp > 127) return false;
+        store_u8_exec(buf, br_pos + 2u, (uint8_t)(disp & 0xFFu));
+    }
     return true;
 }
 

@@ -131,7 +131,7 @@ void* espb_heap_malloc_aligned(EspbInstance *instance, size_t size, size_t align
         multi_heap_free(instance->heap_ctx.heap_handle, raw_ptr);
         return NULL;
     }
-    
+
     return aligned_ptr;
 }
 
