@@ -3561,19 +3561,24 @@ static bool jit_riscv_try_compile_ssa_native(
     }
     if (sc->has_call) {
         emit_sw_phys(ctx, 10, call_inst_off, 2); /* a0 = instance at entry */
+        /* Entry a1: the v_regs base for public entries, 0 for internal
+           register-ABI entries. The epilogue reloads it for the result
+           writeback, so x31 is free scratch during the body. */
+        emit_sw_phys(ctx, 11, call_vregs_off, 2);
         emit_sw_phys(ctx, 1, call_ra_off, 2);    /* ra = return into dispatcher */
     }
 
     /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls).
        Internal entry is the function start: the a1 == 0 check skips the
-       v_regs argument loads, the prologue above always runs. */
+       v_regs argument loads, the prologue above always runs. Call-taking
+       bodies reload the base from the frame slot instead. */
     size_t internal_entry_offset = SIZE_MAX;
     uint32_t a1_skip_off = UINT32_MAX;
     if (internal_abi) {
         a1_skip_off = (uint32_t)ctx->offset;
         emit_beq_phys(ctx, 11, 0, 0); /* a1 == 0: internal entry, skip v_regs arg loads */
     }
-    emit_c_mv(ctx, 31, 11);
+    if (!sc->has_call) emit_c_mv(ctx, 31, 11);
     for (uint8_t a = 0; a < num_args; ++a) {
         const uint16_t ev = entry_vals[a];
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
@@ -3941,7 +3946,6 @@ static bool jit_riscv_try_compile_ssa_native(
                                 }
                             }
                             if (arg_regs_ok) {
-                                emit_sw_phys(ctx, 31, call_vregs_off, 2);
                                 RiscvSsaMove call_moves[8];
                                 uint16_t call_move_count = 0u;
                                 for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
@@ -3958,11 +3962,11 @@ static bool jit_riscv_try_compile_ssa_native(
                                 }
                                 ssa_emit_parallel_moves(ctx, call_moves, call_move_count);
                                 /* Internal entry contract: a0 = instance, a1 = 0
-                                   (entry-mode discriminator), t6 = 0 (skips the
-                                   v_regs writeback in the callee epilogue). */
+                                   (entry-mode discriminator; the callee's
+                                   epilogue recovers its own saved copy for the
+                                   v_regs writeback decision). */
                                 emit_lw_phys(ctx, 10, call_inst_off, 2);
                                 emit_addi_phys(ctx, 11, 0, 0);
-                                emit_addi_phys(ctx, 31, 0, 0);
                                 const uintptr_t direct_target =
                                     (uintptr_t)callee->jit_code_internal;
                                 const uint32_t direct_call_off = (uint32_t)ctx->offset;
@@ -3974,7 +3978,6 @@ static bool jit_riscv_try_compile_ssa_native(
                                 } else {
                                     emit_call_helper(ctx, direct_target);
                                 }
-                                emit_lw_phys(ctx, 31, call_vregs_off, 2);
                                 if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
@@ -4001,6 +4004,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     }
                     if (emitted_direct_ssa_call) break;
 
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
                         const uint16_t av = in->operand[ai];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
@@ -4018,7 +4022,6 @@ static bool jit_riscv_try_compile_ssa_native(
                      * v_regs[0] and clobbers ra plus every caller-saved
                      * register including t6 (x31, the v_regs base).
                      */
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     ssa_emit_li32(ctx, 11, (int32_t)callee_local);
                     emit_addi_phys(ctx, 12, 31, 0);
@@ -4038,6 +4041,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     const uint8_t rd_byte = an->decoded.result_reg[0];
                     const uint8_t rs_byte = an->decoded.operand_reg[0];
                     const uint8_t align_byte = body->code[an->offset + 3u];
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     /* The helper reads the byte size from v_regs[rs]; publish
                        the current SSA value there first. */
                     const uint16_t size_val = in->operand[0];
@@ -4057,7 +4061,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         num_regs_allocated = (uint16_t)(max_reg_used + 1u);
                     }
                     if (num_regs_allocated < 24u) num_regs_allocated = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     ssa_emit_li32(ctx, 12, (int32_t)num_regs_allocated);
                     ssa_emit_li32(ctx, 13, (int32_t)rd_byte);
@@ -4127,7 +4130,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         num_regs_allocated = (uint16_t)(max_reg_used + 1u);
                     }
                     if (num_regs_allocated < 24u) num_regs_allocated = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     ssa_emit_li32(ctx, 11, (int32_t)global_idx);
                     emit_addi_phys(ctx, 12, 31, 0);
@@ -4176,6 +4179,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         }
                         break;
                     }
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, 5);
                     emit_sw_phys(ctx, s_lo, (int16_t)(rs_byte * 8u), 31);
                     if (sc->intervals[sv].width == 64u) {
@@ -4192,14 +4196,12 @@ static bool jit_riscv_try_compile_ssa_native(
                         num_regs_allocated = (uint16_t)(max_reg_used + 1u);
                     }
                     if (num_regs_allocated < 24u) num_regs_allocated = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     ssa_emit_li32(ctx, 11, (int32_t)global_idx);
                     emit_addi_phys(ctx, 12, 31, 0);
                     ssa_emit_li32(ctx, 13, (int32_t)num_regs_allocated);
                     ssa_emit_li32(ctx, 14, (int32_t)rs_byte);
                     emit_call_helper(ctx, (uintptr_t)&espb_jit_st_global);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     break;
                 }
                 case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
@@ -4899,7 +4901,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, pa, 0);
                     const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 11, pv, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0xD7: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_add_4); break;
                         case 0xD8: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_sub_4); break;
@@ -4908,7 +4909,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0xDB: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xor_4); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xchg_4); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -4917,9 +4917,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 case 0xDE: { /* ATOMIC.LOAD.I32: helper(ptr) -> value in a0 */
                     const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     emit_addi_phys(ctx, 10, pa, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_atomic_load_4);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -4930,9 +4928,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, pa, 0);
                     const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 11, pv, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_atomic_store_4);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     break;
                 }
                 case 0xEE: { /* ATOMIC.FENCE: fence iorw, iorw */
@@ -4959,9 +4955,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint8_t pv = ssa_read_lo(ctx, sc, in->operand[2], 7);
                         emit_addi_phys(ctx, 12, pv, 0);
                     }
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)(cx64 ? (const void *)&jit_atomic_cmpxchg_8 : (const void *)&jit_atomic_cmpxchg_4));
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -4986,9 +4980,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 case 0xEC: { /* ATOMIC.LOAD.I64: helper(ptr) -> value in a0:a1 */
                     const uint8_t pa = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     emit_addi_phys(ctx, 10, pa, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_atomic_load_8);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5004,9 +4996,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 11, pv_lo, 0);
                     const uint8_t pv_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 12, pv_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_atomic_store_8);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     break;
                 }
                 case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5: {
@@ -5017,7 +5007,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 11, pv_lo, 0);
                     const uint8_t pv_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 12, pv_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0xF0: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_add_8); break;
                         case 0xF1: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_sub_8); break;
@@ -5026,7 +5015,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0xF4: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xor_8); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_atomic_rmw_xchg_8); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5103,7 +5091,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     if ((uint16_t)(max_reg_used + 1u) > ga_num_regs)
                         ga_num_regs = (uint16_t)(max_reg_used + 1u);
                     if (ga_num_regs < 24u) ga_num_regs = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     ssa_emit_li32(ctx, 11, (int32_t)ga_symbol_idx);
                     emit_addi_phys(ctx, 12, 31, 0);
@@ -5124,6 +5112,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     const bool ci_variadic = (an->offset + 3u < body->code_size &&
                                               body->code[an->offset + 3u] == 0xAAu);
                     const uint8_t ci_args = an->decoded.operand_count;
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     for (uint8_t ai = 0; ai < ci_args; ++ai) {
                         const uint16_t av = in->operand[ai];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
@@ -5140,7 +5129,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     if ((uint16_t)(max_reg_used + 1u) > ci_num_regs)
                         ci_num_regs = (uint16_t)(max_reg_used + 1u);
                     if (ci_num_regs < 24u) ci_num_regs = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     if (ci_variadic) {
                         emit_addi_phys(ctx, 2, 2, -16);
@@ -5185,6 +5173,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     memcpy(&cib_type_idx, opc_bytes + 2, sizeof(cib_type_idx));
                     const uint8_t cib_func_reg = an->decoded.operand_reg[0];
                     const uint8_t cib_args = (uint8_t)(an->decoded.operand_count - 1u);
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     for (uint8_t ai = 0; ai < cib_args; ++ai) {
                         const uint16_t av = in->operand[ai + 1u];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
@@ -5203,7 +5192,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     if ((uint16_t)(max_reg_used + 1u) > cib_num_regs)
                         cib_num_regs = (uint16_t)(max_reg_used + 1u);
                     if (cib_num_regs < 24u) cib_num_regs = 24u;
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_lw_phys(ctx, 10, call_inst_off, 2);
                     emit_addi_phys(ctx, 11, 12, 0);
                     ssa_emit_li32(ctx, 12, (int32_t)cib_type_idx);
@@ -5213,7 +5201,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_call_helper(ctx, (uintptr_t)(op == 0x0Bu ?
                         (const void *)&espb_jit_call_indirect :
                         (const void *)&espb_jit_call_indirect_ptr));
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     if (in->result != ESPB_JIT_IR_NO_VALUE) {
                         const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                         const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
@@ -5230,7 +5217,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, pa, 0);
                     const uint8_t pb = ssa_read_lo(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 11, pb, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0x60: emit_call_helper(ctx, (uintptr_t)&jit_helper_fadd_f32_bits); break;
                         case 0x61: emit_call_helper(ctx, (uintptr_t)&jit_helper_fsub_f32_bits); break;
@@ -5239,7 +5225,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0x64: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmin_f32_bits); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmax_f32_bits); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -5270,9 +5255,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 case 0x67: { /* SQRT.F32 via helper */
                     const uint8_t ps = ssa_read_lo(ctx, sc, in->operand[0], 5);
                     emit_addi_phys(ctx, 10, ps, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_helper_fsqrt_f32_bits);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -5288,7 +5271,6 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 12, pb_lo, 0);
                     const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 13, pb_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0x68: emit_call_helper(ctx, (uintptr_t)&jit_helper_add_f64); break;
                         case 0x69: emit_call_helper(ctx, (uintptr_t)&jit_helper_sub_f64); break;
@@ -5297,7 +5279,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0x6C: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmin_f64_bits); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_helper_fmax_f64_bits); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5311,9 +5292,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, ps_lo, 0);
                     const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
                     emit_addi_phys(ctx, 11, ps_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_helper_fsqrt_f64_bits);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5408,7 +5387,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
                         emit_addi_phys(ctx, 11, ps_hi, 0);
                     }
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0xA4: emit_call_helper(ctx, (uintptr_t)&jit_helper_fpround_f64_to_f32_bits); break;
                         case 0xA5: emit_call_helper(ctx, (uintptr_t)&jit_helper_fpromote_f32_to_f64_bits); break;
@@ -5418,7 +5396,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0xAE: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_u32_f32_bits); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_i32_f32_bits); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5434,9 +5411,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, ps_lo, 0);
                     const uint8_t ps_hi = ssa_read_hi(ctx, sc, in->operand[0], 6);
                     emit_addi_phys(ctx, 11, ps_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_helper_cvt_i64_f64_bits);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
@@ -5454,9 +5429,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 12, pb_lo, 0);
                     const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
                     emit_addi_phys(ctx, 13, pb_hi, 0);
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_lts_i64);
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -5479,7 +5452,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint8_t pb_hi = ssa_read_hi(ctx, sc, in->operand[1], 6);
                         emit_addi_phys(ctx, 13, pb_hi, 0);
                     }
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (op) {
                         case 0xE0: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_eq_f32); break;
                         case 0xE1: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ne_f32); break;
@@ -5494,7 +5466,6 @@ static bool jit_riscv_try_compile_ssa_native(
                         case 0xEA: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_le_f64); break;
                         default: emit_call_helper(ctx, (uintptr_t)&jit_helper_cmp_ge_f64); break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     const uint8_t pd = ssa_dest_lo(sc, in->result, 5);
                     if (pd != 10u) emit_addi_phys(ctx, pd, 10, 0);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -5502,7 +5473,6 @@ static bool jit_riscv_try_compile_ssa_native(
                 }
                 case 0xFC: { /* PREFIX: extended ops via helpers */
                     const uint8_t fc_sub = body->code[an->offset + 1u];
-                    emit_sw_phys(ctx, 31, call_vregs_off, 2);
                     switch (fc_sub) {
                         case 0x02: { /* MEMORY.COPY -> memcpy(dst, src, n) */
                             RiscvSsaMove tm[3];
@@ -5646,7 +5616,6 @@ static bool jit_riscv_try_compile_ssa_native(
                             ok = false;
                             break;
                     }
-                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     break;
                 }
                 default:
@@ -5687,6 +5656,11 @@ static bool jit_riscv_try_compile_ssa_native(
     /* 5. Shared epilogue + branch patching. */
     const uint32_t epilogue_off = (uint32_t)ctx->offset;
     uint32_t skip_wb_off = UINT32_MAX;
+    if (sc->has_call) {
+        /* Reload the entry a1 (v_regs base or 0) saved by the prologue;
+           the body and every callee were free to clobber x31. */
+        emit_lw_phys(ctx, 31, call_vregs_off, 2);
+    }
     if (internal_abi) {
         skip_wb_off = (uint32_t)ctx->offset;
         emit_beq_phys(ctx, 31u, 0u, 0);
