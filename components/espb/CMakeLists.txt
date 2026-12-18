@@ -29,7 +29,8 @@ set(ESPB_SRCS
 )
 
 # --- Architecture-specific sources ---
-# JIT backend is currently implemented only for RISC-V targets.
+# JIT backends: RISC-V and Xtensa both use the shared SSA physical-register
+# pipeline (espb_jit_ssa_pipeline.h) with arch-specific emit/allocator files.
 #
 # Notes:
 # - Use CONFIG_IDF_TARGET_ARCH_* (from sdkconfig) instead of enumerating chips.
@@ -41,7 +42,8 @@ endif()
 
 if(CONFIG_ESPB_JIT_ENABLED AND CONFIG_IDF_TARGET_ARCH_XTENSA)
     list(APPEND ESPB_SRCS "src/arch/jit_xtensa.c")
-    list(APPEND ESPB_SRCS "src/arch/jit_xtensa_inline.c")
+    list(APPEND ESPB_SRCS "src/arch/jit_xtensa_ssa.c")
+    list(APPEND ESPB_SRCS "src/arch/jit_xtensa_helpers.c")
 endif()
 
 # 2. Регистрируем основной компонент espb

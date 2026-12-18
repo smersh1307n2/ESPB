@@ -1,0 +1,2456 @@
+/*
+ * espb component
+ * Copyright (C) 2025 Smersh
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+/*
+ * Xtensa (ESP32, windowed ABI) SSA physical-register JIT backend.
+ *
+ * Mirrors the RISC-V SSA backend: the shared ISA-neutral frontend
+ * (espb_jit_ssa_pipeline.h) decodes the bytecode, builds pruned SSA with
+ * liveness-extended intervals, and the shared linear-scan allocator assigns
+ * physical registers; this file lowers the SSA IR to Xtensa machine code.
+ *
+ * Register model (windowed ABI, call8; a2-a7 verified to survive calls):
+ *   a0        return address of THIS function (untouched)
+ *   a1        stack pointer (shared by all windows; frame base for spills)
+ *   a2        entry: instance (public) / instance (internal)
+ *   a3        entry: v_regs base (public) / 0 mode discriminator (internal)
+ *   a4-a7     internal-ABI argument homes (preserved across calls)
+ *   a2, a3    call-crossing value homes (preserved across calls)
+ *   a8, a9    emitter scratch (literal pool L32R target, cycle break, temps)
+ *   a10-a15   call-clobbered: helper args / direct-call staging / scratch
+ *   a13       emitter scratch (never hosts a live value)
+ *   a15       v_regs base inside the body, reloaded from the frame after
+ *             every call (a15 is clobbered by callees)
+ *
+ * Values live across calls are kept in a2/a3 or spilled to the frame: the
+ * outgoing-argument staging of every helper/direct call overwrites a10-a15.
+ *
+ * Frame layout (ENTRY reserves the top 16 bytes for the window save area;
+ * all data lives at a1+0 .. a1+frame-17):
+ *   [0 .. spill_bytes)          spill slots (8 bytes each)
+ *   VREGS_OFF = spill_bytes     saved v_regs base (always written)
+ *   INST_OFF  = spill_bytes+4   saved instance pointer
+ *   CX_OFF    = spill_bytes+8   8-byte cmpxchg expected-value scratch
+ */
+#include "espb_interpreter_common_types.h"
+#include "espb_jit_analysis.h"
+#include "espb_jit_opcode_info.h"
+#include "espb_jit_ir.h"
+#include "../espb_jit_ssa_alloc.h"
+#include "espb_api.h"
+#include "espb_interpreter_runtime_oc.h"
+#include "espb_jit_dispatcher.h"
+#include "espb_jit_import_call.h"
+#include "espb_jit_indirect_ptr.h"
+#include "espb_jit_globals.h"
+#include "espb_jit_helpers.h"
+#include "espb_exec_memory.h"
+#include "espb_heap_manager.h"
+#include <stdio.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_heap_caps.h"
+#include "esp_cache.h"
+#include "esp_memory_utils.h"
+
+static const char* TAG = "espb_jit_xtensa_ssa";
+
+#ifndef ESPB_JIT_DEBUG
+#define ESPB_JIT_DEBUG 0
+#endif
+
+#if ESPB_JIT_DEBUG
+#define JIT_LOGI ESP_LOGI
+#define JIT_LOGD ESP_LOGD
+#define JIT_LOGW ESP_LOGW
+#else
+#define JIT_LOGI(tag, fmt, ...) ((void)0)
+#define JIT_LOGD(tag, fmt, ...) ((void)0)
+#define JIT_LOGW(tag, fmt, ...) ((void)0)
+#endif
+
+#include "esp_log.h"
+#include "arch/jit_xtensa_emit.h"
+#include "arch/jit_xtensa_helpers.h"
+
+#ifdef ESPB_JIT_DEBUG
+#define XTENSA_JIT_LOGD(...) do { printf(__VA_ARGS__); } while (0)
+#else
+#define XTENSA_JIT_LOGD(...) ((void)0)
+#endif
+
+#define XTENSA_SSA_REJECT() do { \
+    XTENSA_JIT_LOGD("[SSA-REJECT-XT] func=%u line=%u\n", (unsigned)func_idx, (unsigned)__LINE__); \
+    return false; \
+} while (0)
+
+/* Same structural limits as the RISC-V SSA backend so generated code stays
+   compact and the shared pipeline bounds hold. */
+#define XTENSA_SSA_MAX_INSNS 288
+#define XTENSA_SSA_MAX_BLOCKS 64
+#define XTENSA_SSA_MAX_REGS 64
+#define XTENSA_SSA_MAX_VALUES 512
+#define XTENSA_SSA_MAX_PHIS 256
+#define XTENSA_SSA_MAX_PHI_INPUTS 512
+#define XTENSA_SSA_MAX_FRONTIER 256
+#define XTENSA_SSA_MAX_PATCHES 512
+#define XTENSA_SSA_MAX_MOVES 64
+
+/* Windowed ABI registers. */
+#define XT_A0 0u
+#define XT_A1 1u   /* sp / frame base */
+#define XT_A2 2u   /* result lo / call-crossing home */
+#define XT_A3 3u   /* result hi / call-crossing home */
+#define XT_A4 4u   /* internal-ABI argument 0 */
+#define XT_A5 5u   /* internal-ABI argument 1 */
+#define XT_A6 6u   /* internal-ABI argument 2 */
+#define XT_A7 7u   /* l32i/s32i large-offset scratch */
+#define XT_A8 8u   /* emitter scratch (l32r target, cycle break) */
+#define XT_A9 9u   /* emitter scratch */
+#define XT_A10 10u /* helper argument 0 */
+#define XT_A11 11u /* helper argument 1 */
+#define XT_A12 12u /* helper argument 2 */
+#define XT_A13 13u /* emitter scratch */
+#define XT_A14 14u /* helper argument 4 */
+#define XT_A15 15u /* v_regs base inside the body */
+
+/* Frame layout offsets (computed per function; spill slots start at 0). */
+
+typedef struct {
+    uint8_t is_spill;
+    uint8_t phys_reg;
+    uint16_t spill_off;
+} XtensaSsaLoc;
+
+typedef struct {
+    XtensaSsaLoc dst;
+    XtensaSsaLoc src;
+} XtensaSsaMove;
+
+typedef struct {
+    EspbJitIRBuildWorkspace ws;
+    EspbJitAnalysisInsn insns[XTENSA_SSA_MAX_INSNS];
+    EspbJitIRBlock blocks[XTENSA_SSA_MAX_BLOCKS];
+    uint8_t reachable_insns[XTENSA_SSA_MAX_INSNS / 8u],
+            leaders[XTENSA_SSA_MAX_INSNS / 8u],
+            initialized[XTENSA_SSA_MAX_INSNS / 8u];
+    uint8_t phi_queued[XTENSA_SSA_MAX_BLOCKS], processed[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t queue[XTENSA_SSA_MAX_INSNS], insn_to_block[XTENSA_SSA_MAX_INSNS];
+    uint16_t idom[XTENSA_SSA_MAX_BLOCKS];
+    uint8_t cfg_visited[XTENSA_SSA_MAX_BLOCKS], cfg_stack_edge[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t cfg_stack[XTENSA_SSA_MAX_BLOCKS], cfg_postorder[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t rpo_index[XTENSA_SSA_MAX_BLOCKS];
+    EspbJitRegMask def_mask[XTENSA_SSA_MAX_BLOCKS], phi_mask[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t phi_worklist[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t phi_regs[XTENSA_SSA_MAX_PHIS];
+    uint16_t current[XTENSA_SSA_MAX_REGS];
+    uint16_t out_values[XTENSA_SSA_MAX_BLOCKS * XTENSA_SSA_MAX_REGS];
+    uint32_t frontier_offsets[XTENSA_SSA_MAX_BLOCKS + 1u];
+    uint32_t frontier_cursor[XTENSA_SSA_MAX_BLOCKS];
+    uint16_t frontier_blocks[XTENSA_SSA_MAX_FRONTIER];
+    uint16_t frontier_marks[XTENSA_SSA_MAX_BLOCKS];
+    EspbJitRegMask use_masks[XTENSA_SSA_MAX_BLOCKS], live_in_masks[XTENSA_SSA_MAX_BLOCKS];
+    EspbJitIRInsn ir_insns[XTENSA_SSA_MAX_INSNS];
+    EspbJitIRInsnSemantics semantics[XTENSA_SSA_MAX_INSNS];
+    EspbJitIRPhi phis[XTENSA_SSA_MAX_PHIS];
+    EspbJitIRPhiInput phi_inputs[XTENSA_SSA_MAX_PHI_INPUTS];
+    EspbJitIRValue values[XTENSA_SSA_MAX_VALUES];
+    uint8_t register_types[XTENSA_SSA_MAX_REGS], register_widths[XTENSA_SSA_MAX_REGS];
+    uint32_t block_positions[XTENSA_SSA_MAX_BLOCKS];
+    EspbJitIRLiveInterval intervals[XTENSA_SSA_MAX_VALUES];
+    uint16_t order[XTENSA_SSA_MAX_VALUES], active[XTENSA_SSA_MAX_VALUES];
+    uint16_t spill_slots[XTENSA_SSA_MAX_VALUES];
+    uint8_t physical_lo[XTENSA_SSA_MAX_VALUES], physical_hi[XTENSA_SSA_MAX_VALUES];
+    uint8_t crosses_call[XTENSA_SSA_MAX_VALUES];
+    uint8_t vregs_resident[XTENSA_SSA_MAX_VALUES];
+    uint16_t use_counts[XTENSA_SSA_MAX_VALUES];
+    uint8_t const_kind[XTENSA_SSA_MAX_VALUES];
+    uint8_t insn_fused_cmp[XTENSA_SSA_MAX_INSNS];
+    uint64_t in_mask[XTENSA_SSA_MAX_INSNS];
+    uint32_t block_native_off[XTENSA_SSA_MAX_BLOCKS];
+    struct {
+        uint32_t patch_off;
+        uint16_t target_block; /* UINT16_MAX = shared epilogue */
+        uint8_t is_cond;       /* 1 = Bcc/BZ imm8, 0 = j imm18 */
+    } patches[XTENSA_SSA_MAX_PATCHES];
+    uint16_t patch_count;
+    uint8_t has_call;
+    uint16_t direct_call_sites;
+} XtensaSsaCompileScratch;
+
+/* Xtensa native pool: internal-ABI argument registers first (a4-a7) so entry
+   arguments land in them, then the remaining call-preserving a2-a3, then the
+   call-clobbered a10-a12/a14 (non-crossing values only). a0/a1/a8/a9/a13/a15
+   stay reserved for the ABI and the emitter. */
+static inline bool espb_xtensa_ssa_allocate_native_cfg(
+    const EspbJitIR *ir,
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *crosses_call,
+    uint16_t *order, uint16_t order_capacity,
+    uint16_t *active, uint16_t active_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint16_t *spill_slots, uint16_t spill_capacity,
+    uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
+{
+    static const uint8_t pool[10] = { 4, 5, 6, 7, 2, 3, 10, 11, 12, 14 };
+    /* a2/a3 survive call8, so call-crossing values may live there; the rest
+       of the pool (a4-a15) is staging/argument space and never spans calls. */
+    return espb_jit_ssa_allocate_values_hinted(
+        ir, intervals, value_count, crosses_call, pool, 10u, 0x0000000Cu,
+        0u, order, order_capacity, active, active_capacity,
+        physical_lo, physical_hi, physical_capacity, spill_slots,
+        spill_capacity, out_spill_count, out_used_callee_saved);
+}
+
+static bool xtensa_ssa_direct_arg_reg(uint8_t r) {
+    return (r >= 4u && r <= 7u);
+}
+
+static bool xtensa_ssa_opcode_may_call(uint8_t opcode) {
+    switch (opcode) {
+        case 0x0A: /* CALL */
+        case 0x1E: case 0x1F: /* LD/ST_GLOBAL helpers */
+        case 0x8F: /* ALLOCA helper */
+        case 0x32: /* MUL.I64 via helper */
+        case 0x33: case 0x34: case 0x36: case 0x37: /* DIV/REM.I64 helpers */
+        case 0x3B: case 0x3C: case 0x3D: /* SHL/SHR/USHR.I64 helpers */
+        case 0x53: case 0x54: case 0x55: case 0x56: /* DIV/REM.I64.IMM8 helpers */
+        case 0xD7: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC:
+        case 0xDD: case 0xDE: case 0xDF: /* ATOMIC I32: helper calls */
+        case 0xEC: case 0xED: /* ATOMIC.LOAD/STORE.I64 */
+        case 0xF0: case 0xF1: case 0xF2: case 0xF3: case 0xF4: case 0xF5:
+        case 0xF6: /* ATOMIC I64 RMW/CMPXCHG */
+        case 0x09: /* CALL_IMPORT */
+        case 0x0B: case 0x0D: /* CALL_INDIRECT[_PTR] */
+        case 0x1D: /* LD_GLOBAL_ADDR */
+        case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65:
+        case 0x67: /* F32 arithmetic/sqrt */
+        case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:
+        case 0x6F: /* F64 arithmetic/sqrt */
+        case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0xA8: case 0xA9:
+        case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF:
+        case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5:
+            /* float/int conversions */
+        case 0xCC: case 0xCD: case 0xCE: case 0xCF: /* CMP.I64 signed */
+        case 0xD0: case 0xD1: case 0xD2: case 0xD3: /* CMP.I64 unsigned */
+        case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5:
+        case 0xE6: case 0xE7: case 0xE8: case 0xE9: case 0xEA: case 0xEB:
+            /* F32/F64 comparisons */
+        case 0xFC: /* PREFIX: extended ops via helpers */
+            return true;
+        default:
+            return false;
+    }
+}
+
+/* ---- small emit helpers ---- */
+
+
+static inline void xt_mov(XtensaJitContext *ctx, uint8_t dst, uint8_t src) {
+    if (dst != src) emit_mov_n(ctx, dst, src);
+}
+
+/* ---- value homes ---- */
+
+static uint8_t ssa_read_lo(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                           uint16_t v, uint8_t scratch_reg) {
+    const uint8_t resident = sc->vregs_resident[v];
+    if (resident != 0u) {
+        emit_l32i(ctx, scratch_reg, XT_A15, (uint16_t)((resident - 1u) * 8u));
+        return scratch_reg;
+    }
+    if (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) return sc->physical_lo[v];
+    emit_l32i(ctx, scratch_reg, XT_A1, (uint16_t)(sc->spill_slots[v] * 8u));
+    return scratch_reg;
+}
+
+static uint8_t ssa_read_hi(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                           uint16_t v, uint8_t scratch_reg) {
+    const uint8_t resident = sc->vregs_resident[v];
+    if (resident != 0u) {
+        emit_l32i(ctx, scratch_reg, XT_A15, (uint16_t)((resident - 1u) * 8u + 4u));
+        return scratch_reg;
+    }
+    if (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) return sc->physical_hi[v];
+    emit_l32i(ctx, scratch_reg, XT_A1, (uint16_t)(sc->spill_slots[v] * 8u + 4u));
+    return scratch_reg;
+}
+
+static uint8_t ssa_dest_lo(const XtensaSsaCompileScratch *sc, uint16_t v, uint8_t scratch_reg) {
+    return (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) ? sc->physical_lo[v] : scratch_reg;
+}
+
+static uint8_t ssa_dest_hi(const XtensaSsaCompileScratch *sc, uint16_t v, uint8_t scratch_reg) {
+    return (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) ? sc->physical_hi[v] : scratch_reg;
+}
+
+static void ssa_commit_lo(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                          uint16_t v, uint8_t reg) {
+    const uint8_t resident = sc->vregs_resident[v];
+    if (resident != 0u) {
+        emit_s32i(ctx, reg, XT_A15, (uint16_t)((resident - 1u) * 8u));
+        return;
+    }
+    if (sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) {
+        emit_s32i(ctx, reg, XT_A1, (uint16_t)(sc->spill_slots[v] * 8u));
+    } else if (sc->physical_lo[v] != reg) {
+        xt_mov(ctx, sc->physical_lo[v], reg);
+    }
+}
+
+static void ssa_commit_hi(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                          uint16_t v, uint8_t reg) {
+    const uint8_t resident = sc->vregs_resident[v];
+    if (resident != 0u) {
+        emit_s32i(ctx, reg, XT_A15, (uint16_t)((resident - 1u) * 8u + 4u));
+        return;
+    }
+    if (sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) {
+        emit_s32i(ctx, reg, XT_A1, (uint16_t)(sc->spill_slots[v] * 8u + 4u));
+    } else if (sc->physical_hi[v] != reg) {
+        xt_mov(ctx, sc->physical_hi[v], reg);
+    }
+}
+
+/* Read a value and normalize it into `temp` (a non-pool register: a8/a9/a13),
+   so later writes to destination homes cannot clobber the source. */
+static uint8_t xt_read_n(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                         uint16_t v, bool hi, uint8_t temp) {
+    uint8_t r = hi ? ssa_read_hi(ctx, sc, v, temp) : ssa_read_lo(ctx, sc, v, temp);
+    if (r != temp) xt_mov(ctx, temp, r);
+    return temp;
+}
+
+/* 32-bit materialization into any register (MOVI / MOVI.N / L32R pool). */
+static void ssa_emit_li32(XtensaJitContext *ctx, XtensaLiteralPool *pool, uint8_t rd, int32_t imm) {
+    emit_load_imm32(ctx, pool, rd, (uint32_t)imm);
+}
+
+/* i32 XOR/OR/AND against a 32-bit constant. */
+static void ssa_emit_xor_i32(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                             uint8_t rd, uint8_t rs, int32_t c) {
+    if (c == 0) {
+        xt_mov(ctx, rd, rs);
+        return;
+    }
+    if (c == -1) {
+        emit_neg3(ctx, rd, rs);
+        return;
+    }
+    ssa_emit_li32(ctx, pool, XT_A9, c);
+    emit_xor3(ctx, rd, rs, XT_A9);
+}
+
+static void ssa_emit_and_i32(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                             uint8_t rd, uint8_t rs, int32_t c) {
+    if (c == -1) {
+        xt_mov(ctx, rd, rs);
+        return;
+    }
+    if (c == 0) {
+        emit_movi_n(ctx, rd, 0);
+        return;
+    }
+    if (c > 0 && ((uint32_t)c & ((uint32_t)c - 1u)) == 0u) {
+        uint8_t w = 0;
+        uint32_t m = (uint32_t)c;
+        while (m >>= 1u) ++w;
+        emit_extui(ctx, rd, rs, 0, w);
+        return;
+    }
+    ssa_emit_li32(ctx, pool, XT_A9, c);
+    emit_and3(ctx, rd, rs, XT_A9);
+}
+
+static void ssa_emit_or_i32(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                            uint8_t rd, uint8_t rs, int32_t c) {
+    if (c == 0) {
+        xt_mov(ctx, rd, rs);
+        return;
+    }
+    ssa_emit_li32(ctx, pool, XT_A9, c);
+    emit_or3(ctx, rd, rs, XT_A9);
+}
+
+/* Variable 32-bit shifts: SAR is set from the shift register immediately
+   before each use (no intervening SAR user). */
+static void ssa_emit_shl_reg(XtensaJitContext *ctx, uint8_t rd, uint8_t rs, uint8_t sh) {
+    emit_ssl(ctx, sh);
+    emit_sll_sar(ctx, rd, rs);
+}
+static void ssa_emit_shr_reg(XtensaJitContext *ctx, uint8_t rd, uint8_t rs, uint8_t sh) {
+    emit_ssr(ctx, sh);
+    emit_srl_sar(ctx, rd, rs);
+}
+static void ssa_emit_sar_reg(XtensaJitContext *ctx, uint8_t rd, uint8_t rs, uint8_t sh) {
+    emit_ssr(ctx, sh);
+    emit_sra_sar(ctx, rd, rs);
+}
+
+/* ---- parallel moves ---- */
+
+static inline bool xt_ssa_loc_eq(XtensaSsaLoc a, XtensaSsaLoc b) {
+    if (a.is_spill != b.is_spill) return false;
+    return a.is_spill ? (a.spill_off == b.spill_off) : (a.phys_reg == b.phys_reg);
+}
+
+static XtensaSsaLoc ssa_val_loc(const XtensaSsaCompileScratch *sc, uint16_t v, bool hi) {
+    if (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) {
+        uint8_t reg = hi ? sc->physical_hi[v] : sc->physical_lo[v];
+        XtensaSsaLoc l = {0u, reg, 0u};
+        return l;
+    }
+    XtensaSsaLoc l = {1u, 0u, (uint16_t)(sc->spill_slots[v] * 8u + (hi ? 4u : 0u))};
+    return l;
+}
+
+static void ssa_emit_move_loc(XtensaJitContext *ctx, XtensaSsaLoc dst, XtensaSsaLoc src) {
+    if (xt_ssa_loc_eq(dst, src)) return;
+    if (!dst.is_spill && !src.is_spill) {
+        xt_mov(ctx, dst.phys_reg, src.phys_reg);
+    } else if (!dst.is_spill && src.is_spill) {
+        emit_l32i(ctx, dst.phys_reg, XT_A1, src.spill_off);
+    } else if (dst.is_spill && !src.is_spill) {
+        emit_s32i(ctx, src.phys_reg, XT_A1, dst.spill_off);
+    } else {
+        emit_l32i(ctx, XT_A8, XT_A1, src.spill_off);
+        emit_s32i(ctx, XT_A8, XT_A1, dst.spill_off);
+    }
+}
+
+static uint16_t ssa_collect_edge_moves(const XtensaSsaCompileScratch *sc,
+                                       const EspbJitIR *ir,
+                                       uint16_t pred, uint16_t succ,
+                                       XtensaSsaMove *moves) {
+    if (succ >= ir->block_count) return 0u;
+    const EspbJitIRBlock *sb = &ir->blocks[succ];
+    uint16_t count = 0u;
+    for (uint16_t p = 0; p < sb->phi_count; ++p) {
+        const EspbJitIRPhi *phi = &ir->phis[sb->first_phi + p];
+        uint16_t src_val = ESPB_JIT_IR_NO_VALUE;
+        for (uint16_t k = 0; k < phi->input_count; ++k) {
+            if (ir->phi_inputs[phi->first_input + k].pred == pred) {
+                src_val = ir->phi_inputs[phi->first_input + k].value;
+                break;
+            }
+        }
+        if (src_val == ESPB_JIT_IR_NO_VALUE || src_val == phi->result) continue;
+        XtensaSsaLoc dst_lo = ssa_val_loc(sc, phi->result, false);
+        XtensaSsaLoc src_lo = ssa_val_loc(sc, src_val, false);
+        if (!xt_ssa_loc_eq(dst_lo, src_lo) && count < XTENSA_SSA_MAX_MOVES)
+            moves[count++] = (XtensaSsaMove){dst_lo, src_lo};
+        if (sc->intervals[phi->result].width == 64u) {
+            XtensaSsaLoc dst_hi = ssa_val_loc(sc, phi->result, true);
+            XtensaSsaLoc src_hi = ssa_val_loc(sc, src_val, true);
+            if (!xt_ssa_loc_eq(dst_hi, src_hi) && count < XTENSA_SSA_MAX_MOVES)
+                moves[count++] = (XtensaSsaMove){dst_hi, src_hi};
+        }
+    }
+    return count;
+}
+
+static void ssa_emit_parallel_moves(XtensaJitContext *ctx, XtensaSsaMove *moves, uint16_t move_count) {
+    uint16_t live = 0u;
+    for (uint16_t i = 0; i < move_count; ++i) {
+        if (!xt_ssa_loc_eq(moves[i].dst, moves[i].src)) moves[live++] = moves[i];
+    }
+    move_count = live;
+    while (move_count > 0u) {
+        int ready_idx = -1;
+        for (uint16_t i = 0; i < move_count; ++i) {
+            bool read_later = false;
+            for (uint16_t j = 0; j < move_count; ++j) {
+                if (xt_ssa_loc_eq(moves[i].dst, moves[j].src)) {
+                    read_later = true;
+                    break;
+                }
+            }
+            if (!read_later) {
+                ready_idx = (int)i;
+                break;
+            }
+        }
+        if (ready_idx >= 0) {
+            ssa_emit_move_loc(ctx, moves[ready_idx].dst, moves[ready_idx].src);
+            moves[ready_idx] = moves[--move_count];
+        } else {
+            const XtensaSsaLoc temp = {0u, XT_A8, 0u};
+            const XtensaSsaLoc saved = moves[0].src;
+            ssa_emit_move_loc(ctx, temp, saved);
+            for (uint16_t j = 0; j < move_count; ++j) {
+                if (xt_ssa_loc_eq(moves[j].src, saved)) moves[j].src = temp;
+            }
+        }
+    }
+}
+
+/* Stage SSA values into fixed call-argument registers (a10-a15) with full
+   parallel-move semantics (handles cycles via a8). */
+static void xt_stage_vals(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
+                          const EspbJitIRInsn *in, uint8_t first_arg,
+                          const uint8_t *dst_regs, uint8_t arg_count) {
+    XtensaSsaMove moves[16];
+    uint16_t n = 0u;
+    for (uint8_t ai = 0; ai < arg_count; ++ai) {
+        const uint16_t av = in->operand[first_arg + ai];
+        if (av == ESPB_JIT_IR_NO_VALUE) continue;
+        moves[n++] = (XtensaSsaMove){
+            (XtensaSsaLoc){0u, dst_regs[n < 16u ? ai : ai], 0u},
+            ssa_val_loc(sc, av, false)};
+        if (sc->intervals[av].width == 64u) {
+            moves[n++] = (XtensaSsaMove){
+                (XtensaSsaLoc){0u, (uint8_t)(dst_regs[ai] + 1u), 0u},
+                ssa_val_loc(sc, av, true)};
+        }
+    }
+    ssa_emit_parallel_moves(ctx, moves, n);
+}
+
+/* Publish a value into v_regs[rs] (lo, hi or zero-extend) via a15. */
+static void xt_publish_to_vregs(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
+                                uint16_t v, uint8_t rs) {
+    const uint8_t plo = ssa_read_lo(ctx, sc, v, XT_A9);
+    emit_s32i(ctx, plo, XT_A15, (uint16_t)(rs * 8u));
+    if (sc->intervals[v].width == 64u) {
+        const uint8_t phi_w = ssa_read_hi(ctx, sc, v, XT_A13);
+        emit_s32i(ctx, phi_w, XT_A15, (uint16_t)(rs * 8u + 4u));
+    } else {
+        emit_movi_n(ctx, XT_A9, 0);
+        emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(rs * 8u + 4u));
+    }
+}
+
+static bool ssa_add_patch(XtensaSsaCompileScratch *sc, uint32_t patch_off,
+                          uint16_t target_block, uint8_t is_cond) {
+    if (sc->patch_count >= XTENSA_SSA_MAX_PATCHES) return false;
+    sc->patches[sc->patch_count].patch_off = patch_off;
+    sc->patches[sc->patch_count].target_block = target_block;
+    sc->patches[sc->patch_count].is_cond = is_cond;
+    sc->patch_count++;
+    return true;
+}
+
+static void ssa_reload_vregs_base(XtensaJitContext *ctx, int16_t vregs_off) {
+    emit_l32i(ctx, XT_A15, XT_A1, (uint16_t)vregs_off);
+}
+
+/* Memory access with a full int16 offset: direct when the offset fits the
+   encodable range, otherwise base + off computed into scratch a13 (the
+   offset constant goes through a9 AFTER the base copy, so a9-based bases
+   stay valid). */
+static void xt_mem_addr(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                        uint8_t base, int32_t off) {
+    if (off == 0) {
+        xt_mov(ctx, XT_A13, base);
+        return;
+    }
+    if (off >= -2048 && off <= 2047) {
+        emit_movi(ctx, XT_A9, (int16_t)off);
+    } else {
+        ssa_emit_li32(ctx, pool, XT_A9, off);
+    }
+    if (base != XT_A13) {
+        emit_add3(ctx, XT_A13, base, XT_A9);
+    } else {
+        emit_add3(ctx, XT_A13, XT_A13, XT_A9);
+    }
+}
+
+static void ssa_emit_mem_load32(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                                uint8_t rd, uint8_t base, int32_t off) {
+    if (off >= 0 && off <= 1020 && (off & 3u) == 0u) {
+        emit_l32i(ctx, rd, base, (uint16_t)off);
+        return;
+    }
+    xt_mem_addr(ctx, pool, base, off);
+    emit_l32i(ctx, rd, XT_A13, 0u);
+}
+
+static void ssa_emit_mem_load16(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                                uint8_t rd, uint8_t base, int32_t off, bool sign) {
+    if (off >= 0 && off <= 254 && (off & 1u) == 0u) {
+        if (sign) emit_l16si(ctx, rd, base, (uint16_t)off);
+        else emit_l16ui(ctx, rd, base, (uint16_t)off);
+        return;
+    }
+    xt_mem_addr(ctx, pool, base, off);
+    if (sign) emit_l16si(ctx, rd, XT_A13, 0u);
+    else emit_l16ui(ctx, rd, XT_A13, 0u);
+}
+
+static void ssa_emit_mem_load8(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                               uint8_t rd, uint8_t base, int32_t off, bool sign) {
+    if (off >= 0 && off <= 255) {
+        emit_l8ui(ctx, rd, base, (uint16_t)off);
+    } else {
+        xt_mem_addr(ctx, pool, base, off);
+        emit_l8ui(ctx, rd, XT_A13, 0u);
+    }
+    if (sign) emit_sext8(ctx, rd, rd);
+}
+
+static void ssa_emit_mem_store32(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                                 uint8_t val, uint8_t base, int32_t off) {
+    if (off >= 0 && off <= 1020 && (off & 3u) == 0u) {
+        emit_s32i(ctx, val, base, (uint16_t)off);
+        return;
+    }
+    xt_mem_addr(ctx, pool, base, off);
+    emit_s32i(ctx, val, XT_A13, 0u);
+}
+
+static void ssa_emit_mem_store16(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                                 uint8_t val, uint8_t base, int32_t off) {
+    if (off >= 0 && off <= 254 && (off & 1u) == 0u) {
+        emit_s16i(ctx, val, base, (uint16_t)off);
+        return;
+    }
+    xt_mem_addr(ctx, pool, base, off);
+    emit_s16i(ctx, val, XT_A13, 0u);
+}
+
+static void ssa_emit_mem_store8(XtensaJitContext *ctx, XtensaLiteralPool *pool,
+                                uint8_t val, uint8_t base, int32_t off) {
+    if (off >= 0 && off <= 255) {
+        emit_s8i(ctx, val, base, (uint16_t)off);
+        return;
+    }
+    xt_mem_addr(ctx, pool, base, off);
+    emit_s8i(ctx, val, XT_A13, 0u);
+}
+
+/* ---- branch helpers ---- */
+
+/* BZ form selectors/op1 nibbles (gas-verified). */
+enum {
+    XT_BZ_BEQZ_SEL = 1,  XT_BZ_BEQZ_OP1 = 0x0,
+    XT_BZ_BNEZ_SEL = 5,  XT_BZ_BNEZ_OP1 = 0xD,
+    XT_BZ_BLTZ_SEL = 9,  XT_BZ_BLTZ_OP1 = 0xA,
+    XT_BZ_BGEZ_SEL = 0xD, XT_BZ_BGEZ_OP1 = 0x7
+};
+
+/* Bcc condition nibbles: BEQ=1, BNE=9, BLT=2, BGE=A, BLTU=3, BGEU=B.
+   Inverse = nibble ^ 8. */
+enum {
+    XT_CC_BEQ = 1, XT_CC_BNE = 9, XT_CC_BLT = 2,
+    XT_CC_BGE = 0xA, XT_CC_BLTU = 3, XT_CC_BGEU = 0xB
+};
+
+/* "Branch when TRUE" condition for a CMP opcode, with operand order.
+   Returns the Bcc nibble; *swap selects (p2,p1) operand order. */
+static bool xtensa_cmp_cond(uint8_t cmp_op, uint8_t *cond, bool *swap) {
+    switch (cmp_op) {
+        case 0xC0u: *cond = XT_CC_BEQ;  *swap = false; return true; /* EQ  */
+        case 0xC1u: *cond = XT_CC_BNE;  *swap = false; return true; /* NE  */
+        case 0xC2u: *cond = XT_CC_BLT;  *swap = false; return true; /* LTS: a<b */
+        case 0xC3u: *cond = XT_CC_BLT;  *swap = true;  return true; /* GTS: b<a */
+        case 0xC4u: *cond = XT_CC_BGE;  *swap = true;  return true; /* LES: b>=a */
+        case 0xC5u: *cond = XT_CC_BGE;  *swap = false; return true; /* GES: a>=b */
+        case 0xC6u: *cond = XT_CC_BLTU; *swap = false; return true; /* LTU */
+        case 0xC7u: *cond = XT_CC_BLTU; *swap = true;  return true; /* GTU */
+        case 0xC8u: *cond = XT_CC_BGEU; *swap = true;  return true; /* LEU */
+        case 0xC9u: *cond = XT_CC_BGEU; *swap = false; return true; /* GEU */
+        default: return false;
+    }
+}
+
+static void xtensa_emit_cmp(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
+                            XtensaLiteralPool *pool, const EspbJitIRInsn *in,
+                            uint8_t op, uint16_t value_count, bool *ok) {
+    const uint16_t cv0 = in->operand[0], cv1 = in->operand[1];
+    const uint8_t ck0 = (cv0 < value_count) ? sc->const_kind[cv0] : 0u;
+    const uint8_t ck1 = (cv1 == cv0) ? ck0 : ((cv1 < value_count) ? sc->const_kind[cv1] : 0u);
+    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+
+    /* Zero-constant fusion to BZ forms (branch when cmp true is replaced by
+       the inverse BZ skipping the 0/1 materialization). */
+    bool zero_form = false;
+    uint16_t var_v = 0u;
+    uint8_t zsel = 0u, zop1 = 0u;
+    if ((op == 0xC0u || op == 0xC1u) && (ck1 == 1u || ck0 == 1u)) {
+        var_v = (ck1 == 1u) ? cv0 : cv1;
+        zsel = (op == 0xC0u) ? XT_BZ_BEQZ_SEL : XT_BZ_BNEZ_SEL;
+        zop1 = (op == 0xC0u) ? XT_BZ_BEQZ_OP1 : XT_BZ_BNEZ_OP1;
+        zero_form = true;
+    } else if (op == 0xC2u && ck1 == 1u) {
+        var_v = cv0;
+        zsel = XT_BZ_BLTZ_SEL; zop1 = XT_BZ_BLTZ_OP1;
+        zero_form = true;
+    } else if (op == 0xC5u && ck1 == 1u) {
+        var_v = cv0;
+        zsel = XT_BZ_BGEZ_SEL; zop1 = XT_BZ_BGEZ_OP1;
+        zero_form = true;
+    }
+
+    if (zero_form) {
+        const uint8_t pv = ssa_read_lo(ctx, sc, var_v, XT_A9);
+        /* invert: BEQZ<->BNEZ, BLTZ<->BGEZ */
+        uint8_t isel = zsel, iop1 = zop1;
+        if (zsel == XT_BZ_BEQZ_SEL) { isel = XT_BZ_BNEZ_SEL; iop1 = XT_BZ_BNEZ_OP1; }
+        else if (zsel == XT_BZ_BNEZ_SEL) { isel = XT_BZ_BEQZ_SEL; iop1 = XT_BZ_BEQZ_OP1; }
+        else if (zsel == XT_BZ_BLTZ_SEL) { isel = XT_BZ_BGEZ_SEL; iop1 = XT_BZ_BGEZ_OP1; }
+        else { isel = XT_BZ_BLTZ_SEL; iop1 = XT_BZ_BLTZ_OP1; }
+        const bool truth = (op == 0xC0u || op == 0xC5u);
+        emit_movi_n(ctx, pd, truth ? 1 : 0);
+        const uint32_t pos = emit_bz_s(ctx, isel, iop1, pv);
+        emit_movi_n(ctx, pd, truth ? 0 : 1);
+        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) *ok = false;
+        ssa_commit_lo(ctx, sc, in->result, pd);
+        return;
+    }
+
+    if (cv0 == cv1) {
+        /* comparing a value with itself */
+        uint8_t truth;
+        switch (op) {
+            case 0xC0u: case 0xC4u: case 0xC5u:
+            case 0xC8u: case 0xC9u: truth = 1u; break;
+            default: truth = 0u; break;
+        }
+        emit_movi_n(ctx, pd, (int8_t)truth);
+        ssa_commit_lo(ctx, sc, in->result, pd);
+        return;
+    }
+
+    uint8_t cond = 0u;
+    bool swap = false;
+    if (!xtensa_cmp_cond(op, &cond, &swap)) { *ok = false; return; }
+
+    /* Pick non-pool scratch temps that never collide with the destination. */
+    uint8_t t1 = XT_A9, t2 = XT_A13;
+    if (pd == t1) t1 = XT_A8;
+    if (t2 == pd || t2 == t1) t2 = XT_A8;
+    if (t1 == t2) t1 = (t2 == XT_A9) ? XT_A13 : XT_A9;
+
+    uint8_t p1 = ssa_read_lo(ctx, sc, cv0, t1);
+    if (p1 == pd) { xt_mov(ctx, t1, p1); p1 = t1; }
+    uint8_t p2 = ssa_read_lo(ctx, sc, cv1, t2);
+    if (p2 == pd) { xt_mov(ctx, t2, p2); p2 = t2; }
+    const uint8_t lhs = swap ? p2 : p1;
+    const uint8_t rhs = swap ? p1 : p2;
+
+    emit_movi_n(ctx, pd, 1);
+    const uint32_t pos = emit_bcc_s(ctx, (uint8_t)(cond ^ 8u), lhs, rhs);
+    emit_movi_n(ctx, pd, 0);
+    if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) *ok = false;
+    ssa_commit_lo(ctx, sc, in->result, pd);
+}
+
+/*
+ * Xtensa SSA native compiler pass.
+ * Shared frontend (decode -> CFG -> pruned SSA -> liveness-extended
+ * intervals -> linear-scan physical allocation) + Xtensa lowering below.
+ */
+
+#define ESPB_SSA_MAX_INSNS XTENSA_SSA_MAX_INSNS
+#define ESPB_SSA_MAX_BLOCKS XTENSA_SSA_MAX_BLOCKS
+#define ESPB_SSA_MAX_REGS XTENSA_SSA_MAX_REGS
+#define ESPB_SSA_MAX_VALUES XTENSA_SSA_MAX_VALUES
+#define ESPB_SSA_MAX_PHIS XTENSA_SSA_MAX_PHIS
+#define ESPB_SSA_MAX_PHI_INPUTS XTENSA_SSA_MAX_PHI_INPUTS
+#define ESPB_SSA_MAX_FRONTIER XTENSA_SSA_MAX_FRONTIER
+#define ESPB_SSA_REJECT do { heap_caps_free(sc); XTENSA_SSA_REJECT(); } while (0)
+#define ESPB_SSA_LOGD XTENSA_JIT_LOGD
+#define ESPB_SSA_MAY_CALL_FN xtensa_ssa_opcode_may_call
+#define ESPB_SSA_ALLOCATE_FN espb_xtensa_ssa_allocate_native_cfg
+#include "../espb_jit_ssa_pipeline.h"
+
+/* Pick a fourth i64 scratch register from a10/a11/a12 that neither collides
+   with the destinations nor hosts any value live at instruction idx (the
+   allocator only reaches these registers under high pressure). Returns 0
+   when no safe register exists. */
+static uint8_t xt_pick_i64_temp(const XtensaSsaCompileScratch *sc,
+                                const EspbJitIR *ir, uint16_t idx,
+                                uint8_t pd_lo, uint8_t pd_hi) {
+    static const uint8_t cands[3] = { 10u, 11u, 12u };
+    for (int k = 0; k < 3; ++k) {
+        const uint8_t r = cands[k];
+        if (r == pd_lo || r == pd_hi) continue;
+        bool busy = false;
+        for (uint16_t v = 0; v < ir->value_count && !busy; ++v) {
+            if (sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) continue;
+            if (sc->intervals[v].first > (uint32_t)idx ||
+                sc->intervals[v].last < (uint32_t)idx) continue;
+            if (sc->physical_lo[v] == r || sc->physical_hi[v] == r) busy = true;
+        }
+        if (!busy) return r;
+    }
+    return 0u;
+}
+
+/* "Branch when TRUE" Bcc form for a CMP opcode with concrete registers. */
+static bool xtensa_cmp_branch_params(uint8_t cmp_op, uint8_t p1, uint8_t p2,
+                                     uint8_t *cond, uint8_t *lhs, uint8_t *rhs) {
+    bool swap = false;
+    if (!xtensa_cmp_cond(cmp_op, cond, &swap)) return false;
+    *lhs = swap ? p2 : p1;
+    *rhs = swap ? p1 : p2;
+    return true;
+}
+
+/* BZ inverse pairs: (BEQZ,BNEZ) and (BLTZ,BGEZ). */
+static void xtensa_bz_invert(uint8_t sel, uint8_t op1, uint8_t *isel, uint8_t *iop1) {
+    if (sel == XT_BZ_BEQZ_SEL) { *isel = XT_BZ_BNEZ_SEL; *iop1 = XT_BZ_BNEZ_OP1; }
+    else if (sel == XT_BZ_BNEZ_SEL) { *isel = XT_BZ_BEQZ_SEL; *iop1 = XT_BZ_BEQZ_OP1; }
+    else if (sel == XT_BZ_BLTZ_SEL) { *isel = XT_BZ_BGEZ_SEL; *iop1 = XT_BZ_BGEZ_OP1; }
+    else { *isel = XT_BZ_BLTZ_SEL; *iop1 = XT_BZ_BLTZ_OP1; }
+}
+
+/* Stage the function result for an exit: value into a2 (a3 for the high
+   half), 0-extended for 32-bit results. */
+static void xt_stage_exit(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
+                          const EspbJitIRInsn *in, uint8_t operand_index) {
+    const uint16_t ev = in->operand[operand_index];
+    if (ev == ESPB_JIT_IR_NO_VALUE) {
+        emit_movi_n(ctx, XT_A2, 0);
+        emit_movi_n(ctx, XT_A3, 0);
+        return;
+    }
+    const uint8_t rlo = ssa_read_lo(ctx, sc, ev, XT_A9);
+    xt_mov(ctx, XT_A2, rlo);
+    if (sc->intervals[ev].width == 64u) {
+        const uint8_t rhi = ssa_read_hi(ctx, sc, ev, XT_A13);
+        xt_mov(ctx, XT_A3, rhi);
+    } else {
+        emit_movi_n(ctx, XT_A3, 0);
+    }
+}
+
+static bool jit_xtensa_try_compile_ssa_native(
+    EspbInstance *instance, uint32_t func_idx, const EspbFunctionBody *body,
+    XtensaJitContext *ctx, uint8_t *exec_buffer, size_t capacity,
+    uint8_t num_args, uint8_t num_returns) {
+    (void)num_returns;
+    if (!instance || !body || !body->code || !ctx || !exec_buffer) XTENSA_SSA_REJECT();
+    if (body->code_size == 0u || body->code_size > 2048u) XTENSA_SSA_REJECT();
+    if (body->header.frame_size != 0u || body->header.max_reg_used >= XTENSA_SSA_MAX_REGS ||
+        num_args > XTENSA_SSA_MAX_REGS) XTENSA_SSA_REJECT();
+
+    uint8_t reg_count = (uint8_t)(body->header.max_reg_used + 1u);
+    if (num_args > reg_count) reg_count = num_args;
+    if (reg_count == 0u || reg_count > XTENSA_SSA_MAX_REGS) XTENSA_SSA_REJECT();
+    uint8_t max_reg_used = (uint8_t)(reg_count - 1u);
+
+    XtensaSsaCompileScratch *sc = (XtensaSsaCompileScratch *)heap_caps_calloc(
+        1u, sizeof(*sc), MALLOC_CAP_8BIT);
+    if (!sc) XTENSA_SSA_REJECT();
+
+    /*
+     * 1-3. Shared SSA frontend: decode, analysis, pruned SSA build,
+     * liveness-extended intervals, call crossings and linear-scan physical
+     * allocation. See espb_jit_ssa_pipeline.h.
+     */
+    uint16_t insn_count = 0u, block_count = 0u, value_count = 0u;
+    uint16_t spill_count = 0u;
+    uint32_t used_callee_saved = 0u;
+    uint64_t entry_mask = 0u, zero_mask = 0u, agg_i64_mask = 0u;
+    EspbJitIR ir = {0};
+    ESPB_JIT_SSA_FRONTEND(sc, body, instance, func_idx, num_args, num_returns,
+        reg_count, max_reg_used, insn_count, block_count, value_count,
+        entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
+
+    /* Frame: spill slots, saved v_regs base, saved instance, cmpxchg scratch.
+       Offsets must stay within the direct L32I/S32I range (1020 bytes) so no
+       emitter ever needs its a7 scratch address path. */
+    const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
+    if (spill_count > 125u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+    const uint16_t vregs_off = spill_bytes;
+    const uint16_t inst_off = (uint16_t)(spill_bytes + 4u);
+    const uint16_t cx_off = (uint16_t)(spill_bytes + 8u);
+    const uint16_t frame_data = (uint16_t)(spill_bytes + 20u);
+    uint16_t frame = (uint16_t)((frame_data + 15u) & ~15u);
+    if (frame < 32u) frame = 32u;
+    if (frame > 1024u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+
+    /* Recover initial SSA value IDs per entry register. */
+    uint16_t entry_vals[XTENSA_SSA_MAX_REGS];
+    for (uint8_t r = 0; r < XTENSA_SSA_MAX_REGS; ++r) entry_vals[r] = ESPB_JIT_IR_NO_VALUE;
+    {
+        uint16_t av = 0u;
+        for (uint8_t r = 0; r < reg_count; ++r) {
+            if (!(entry_mask & (UINT64_C(1) << r))) continue;
+            while (av < value_count && !(ir.values[av].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) ++av;
+            if (av >= value_count) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+            entry_vals[r] = av++;
+        }
+    }
+
+    EspbFunctionBody *jit_body = (EspbFunctionBody *)body;
+    bool body_touches_vregs = false;
+    for (uint16_t ii = 0; ii < insn_count; ++ii) {
+        const uint8_t dop = sc->insns[ii].decoded.opcode;
+        if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
+            dop == 0x8Eu || dop == 0x8Fu || dop == 0x1Du || dop == 0x1Eu || dop == 0x1Fu) {
+            body_touches_vregs = true;
+            break;
+        }
+    }
+    bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
+    if (internal_abi) {
+        const EspbModule *scan_mod = instance->module;
+        const uint16_t scan_local =
+            (uint16_t)(func_idx - scan_mod->num_imported_funcs);
+        bool call_ref = false;
+        for (uint32_t fi = 0; fi < scan_mod->num_functions && !call_ref; ++fi) {
+            const uint8_t *fcode = scan_mod->function_bodies[fi].code;
+            const uint32_t fsize = scan_mod->function_bodies[fi].code_size;
+            for (uint32_t p = 0; p + 2u < fsize; ++p) {
+                if (fcode[p] != 0x0Au) continue;
+                uint16_t cref;
+                memcpy(&cref, fcode + p + 1, sizeof(cref));
+                if (cref == scan_local) {
+                    call_ref = true;
+                    break;
+                }
+            }
+        }
+        if (!call_ref) internal_abi = false;
+    }
+    if (internal_abi) {
+        for (uint8_t a = 0; a < num_args; ++a) {
+            const uint16_t ev = entry_vals[a];
+            if (ev == ESPB_JIT_IR_NO_VALUE || sc->physical_lo[ev] == ESPB_JIT_SSA_NO_PHYS ||
+                !xtensa_ssa_direct_arg_reg(sc->physical_lo[ev])) {
+                internal_abi = false;
+                break;
+            }
+            if (sc->intervals[ev].width == 64u &&
+                (sc->physical_hi[ev] == ESPB_JIT_SSA_NO_PHYS ||
+                 !xtensa_ssa_direct_arg_reg(sc->physical_hi[ev]))) {
+                internal_abi = false;
+                break;
+            }
+        }
+    }
+
+    /* 4. Emit Xtensa machine code directly from SSA IR. */
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->buffer = exec_buffer;
+    ctx->capacity = capacity;
+    XtensaLiteralPool pool;
+    memset(&pool, 0, sizeof(pool));
+
+    emit_entry(ctx, 1u, frame);
+    emit_s32i(ctx, XT_A2, XT_A1, inst_off);   /* instance at entry (public) */
+    emit_s32i(ctx, XT_A3, XT_A1, vregs_off);  /* v_regs base (public) / 0 (internal) */
+    xt_mov(ctx, XT_A15, XT_A3);
+    /* Internal entry is the function start: a3 == 0 discriminates it from the
+       public path, and the check below skips the v_regs argument loads. */
+    uint32_t a3_skip_off = UINT32_MAX;
+    if (internal_abi) {
+        a3_skip_off = (uint32_t)ctx->offset;
+        emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_BZ_BEQZ_OP1, XT_A3);
+    }
+    for (uint8_t a = 0; a < num_args; ++a) {
+        const uint16_t ev = entry_vals[a];
+        if (ev == ESPB_JIT_IR_NO_VALUE) continue;
+        if (sc->physical_lo[ev] != ESPB_JIT_SSA_NO_PHYS) {
+            emit_l32i(ctx, sc->physical_lo[ev], XT_A15, (uint16_t)(a * 8u));
+            if (sc->intervals[ev].width == 64u)
+                emit_l32i(ctx, sc->physical_hi[ev], XT_A15, (uint16_t)(a * 8u + 4u));
+        } else {
+            emit_l32i(ctx, XT_A9, XT_A15, (uint16_t)(a * 8u));
+            emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(sc->spill_slots[ev] * 8u));
+            if (sc->intervals[ev].width == 64u) {
+                emit_l32i(ctx, XT_A9, XT_A15, (uint16_t)(a * 8u + 4u));
+                emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(sc->spill_slots[ev] * 8u + 4u));
+            }
+        }
+    }
+    if (internal_abi) {
+        if (!patch_bcc_signed_at(ctx->buffer, a3_skip_off, (int32_t)ctx->offset)) {
+            heap_caps_free(sc);
+            XTENSA_SSA_REJECT();
+        }
+    }
+    for (uint8_t r = num_args; r < reg_count; ++r) {
+        if (!(zero_mask & (UINT64_C(1) << r))) continue;
+        const uint16_t ev = entry_vals[r];
+        if (ev == ESPB_JIT_IR_NO_VALUE) continue;
+        if (sc->physical_lo[ev] != ESPB_JIT_SSA_NO_PHYS) {
+            emit_movi_n(ctx, sc->physical_lo[ev], 0);
+            if (sc->intervals[ev].width == 64u)
+                emit_movi_n(ctx, sc->physical_hi[ev], 0);
+        } else {
+            emit_movi_n(ctx, XT_A9, 0);
+            emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(sc->spill_slots[ev] * 8u));
+            if (sc->intervals[ev].width == 64u)
+                emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(sc->spill_slots[ev] * 8u + 4u));
+        }
+    }
+
+    bool ok = true;
+    XtensaSsaMove moves[XTENSA_SSA_MAX_MOVES];
+
+    /* Track LDC.I32 constants 0/-1 and mark single-use CMPs that fuse with
+       the following BR_IF (Xtensa materializes constants at use sites, so no
+       LDC elimination pass is needed). */
+    for (uint16_t idx = 0; idx < insn_count; ++idx) {
+        const uint8_t dop = sc->insns[idx].decoded.opcode;
+        if (dop != 0x16u && dop != 0x18u) continue;
+        int32_t imm;
+        if (dop == 0x16u) {
+            int16_t imm16;
+            memcpy(&imm16, body->code + sc->insns[idx].offset + 2u, sizeof(imm16));
+            imm = imm16;
+        } else {
+            memcpy(&imm, body->code + sc->insns[idx].offset + 2u, sizeof(imm));
+        }
+        const uint16_t v = ir.insns[idx].result;
+        if (v < value_count) {
+            if (imm == 0) sc->const_kind[v] = 1u;
+            else if (imm == -1) sc->const_kind[v] = 2u;
+        }
+    }
+    for (uint16_t idx = 0; idx < insn_count; ++idx) {
+        const uint8_t op = sc->insns[idx].decoded.opcode;
+        if (op < 0xC0u || op > 0xC9u) continue;
+        const uint16_t blk_id = sc->insn_to_block[idx];
+        if (blk_id == ESPB_JIT_IR_NO_BLOCK || blk_id >= block_count) continue;
+        const EspbJitIRBlock *blk = &ir.blocks[blk_id];
+        if (idx + 1u != (uint16_t)(blk->first_insn + blk->insn_count - 1u)) continue;
+        const EspbJitIRInsn *in = &ir.insns[idx];
+        if (in->result >= value_count || sc->use_counts[in->result] != 1u) continue;
+        if (ir.insns[blk->first_insn + blk->insn_count - 1u].opcode != 0x03u ||
+            ir.insns[blk->first_insn + blk->insn_count - 1u].operand[0] != in->result) continue;
+        sc->insn_fused_cmp[idx] = 1u;
+    }
+
+    for (uint16_t emit_index = 0; emit_index < block_count && ok; ++emit_index) {
+        uint16_t b = ESPB_JIT_IR_NO_BLOCK;
+        uint16_t next_emitted_block = ESPB_JIT_IR_NO_BLOCK;
+        for (uint16_t candidate = 0; candidate < block_count; ++candidate) {
+            if (sc->rpo_index[candidate] == emit_index) b = candidate;
+            if (emit_index + 1u < block_count &&
+                sc->rpo_index[candidate] == emit_index + 1u)
+                next_emitted_block = candidate;
+        }
+        if (b == ESPB_JIT_IR_NO_BLOCK ||
+            (emit_index + 1u < block_count &&
+             next_emitted_block == ESPB_JIT_IR_NO_BLOCK)) {
+            ok = false;
+            break;
+        }
+        if (ctx->offset + 256u > ctx->capacity) { ok = false; break; }
+        sc->block_native_off[b] = (uint32_t)ctx->offset;
+        const EspbJitIRBlock *blk = &ir.blocks[b];
+        const uint16_t first = blk->first_insn;
+        const uint16_t last = (uint16_t)(first + blk->insn_count - 1u);
+
+        for (uint16_t idx = first; idx <= last && ok; ++idx) {
+            if (ctx->offset + 192u > ctx->capacity) { ok = false; break; }
+            const EspbJitAnalysisInsn *an = &sc->insns[idx];
+            const EspbJitIRInsn *in = &ir.insns[idx];
+            const uint8_t op = an->decoded.opcode;
+            const uint8_t *opc_bytes = body->code + an->offset;
+
+            /* Single-use CMP + BR_IF fusion within the same basic block. */
+            if (idx + 1u == last && op >= 0xC0u && op <= 0xC9u &&
+                in->result < value_count && sc->use_counts[in->result] == 1u &&
+                ir.insns[last].opcode == 0x03u && ir.insns[last].operand[0] == in->result) {
+                const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                const uint8_t k0 = (v0 < value_count) ? sc->const_kind[v0] : 0u;
+                const uint8_t k1 = (v1 == v0) ? k0 : ((v1 < value_count) ? sc->const_kind[v1] : 0u);
+                uint8_t cond = 0u, lhs = 0u, rhs = 0u, var_side = 0u;
+                uint8_t zsel = 0u, zop1 = 0u;
+                bool zero_form = false;
+                if ((op == 0xC0u || op == 0xC1u) && (k1 == 1u || k0 == 1u)) {
+                    var_side = (k1 == 1u) ? 0u : 1u;
+                    zsel = (op == 0xC0u) ? XT_BZ_BEQZ_SEL : XT_BZ_BNEZ_SEL;
+                    zop1 = (op == 0xC0u) ? XT_BZ_BEQZ_OP1 : XT_BZ_BNEZ_OP1;
+                    zero_form = true;
+                } else if (op == 0xC2u && k1 == 1u) {
+                    var_side = 0u;
+                    zsel = XT_BZ_BLTZ_SEL; zop1 = XT_BZ_BLTZ_OP1;
+                    zero_form = true;
+                } else if (op == 0xC5u && k1 == 1u) {
+                    var_side = 0u;
+                    zsel = XT_BZ_BGEZ_SEL; zop1 = XT_BZ_BGEZ_OP1;
+                    zero_form = true;
+                }
+                if (!zero_form) {
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, v0, XT_A9);
+                    const uint8_t p2 = (v1 == v0) ? p1 : ssa_read_lo(ctx, sc, v1, XT_A13);
+                    if (!xtensa_cmp_branch_params(op, p1, p2, &cond, &lhs, &rhs)) { ok = false; break; }
+                }
+                uint8_t isel = 0u, iop1 = 0u;
+                if (zero_form) xtensa_bz_invert(zsel, zop1, &isel, &iop1);
+
+                const EspbJitAnalysisInsn *br_an = &sc->insns[last];
+                const EspbJitIRInsn *br_in = &ir.insns[last];
+                const bool taken_is_exit = (br_an->target_offset == body->code_size);
+                const uint16_t taken_blk = taken_is_exit ? UINT16_MAX : blk->succ0;
+                const uint16_t fall_blk = (last + 1u < insn_count && sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
+                    ? sc->insn_to_block[last + 1u] : UINT16_MAX;
+                const uint16_t taken_moves = (!taken_is_exit)
+                    ? ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves) : 0u;
+
+                const uint32_t br_off = (uint32_t)ctx->offset;
+                if (zero_form) {
+                    emit_bz_s(ctx, isel, iop1, ssa_read_lo(ctx, sc, (var_side ? v1 : v0), XT_A9));
+                } else {
+                    emit_bcc_s(ctx, (uint8_t)(cond ^ 8u), lhs, rhs);
+                }
+                if (!taken_is_exit && taken_moves == 0u) {
+                    if (!ssa_add_patch(sc, br_off, taken_blk, 1u)) { ok = false; break; }
+                } else {
+                    if (taken_is_exit) {
+                        xt_stage_exit(ctx, sc, br_in, 1u);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) { ok = false; break; }
+                    } else {
+                        ssa_emit_parallel_moves(ctx, moves, taken_moves);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, taken_blk, 0u)) { ok = false; break; }
+                    }
+                    if (!patch_bcc_signed_at(ctx->buffer, br_off, (int32_t)ctx->offset)) {
+                        ok = false;
+                        break;
+                    }
+                }
+
+                if (fall_blk == UINT16_MAX) {
+                    emit_movi_n(ctx, XT_A2, 0);
+                    emit_movi_n(ctx, XT_A3, 0);
+                    const uint32_t j_off = (uint32_t)ctx->offset;
+                    emit_j_placeholder(ctx);
+                    if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) { ok = false; break; }
+                } else {
+                    const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
+                    ssa_emit_parallel_moves(ctx, moves, fall_moves);
+                    if (fall_blk != next_emitted_block) {
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, fall_blk, 0u)) { ok = false; break; }
+                    }
+                }
+                break; /* consumed both CMP and BR_IF */
+            }
+
+            switch (op) {
+                case 0x00:
+                case 0x01:
+                    break;
+                case 0x05: /* UNREACHABLE: trap */
+                    emit_u8(ctx, 0x00); emit_u8(ctx, 0x00); emit_u8(ctx, 0x00); /* ILL */
+                    break;
+                case 0x0F: { /* RETURN */
+                    xt_stage_exit(ctx, sc, in, 0u);
+                    if (emit_index + 1u != block_count) {
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) ok = false;
+                    }
+                    break;
+                }
+                case 0x02: { /* BR */
+                    if (an->target_offset == body->code_size) {
+                        xt_stage_exit(ctx, sc, in, 0u);
+                        if (emit_index + 1u != block_count) {
+                            const uint32_t j_off = (uint32_t)ctx->offset;
+                            emit_j_placeholder(ctx);
+                            if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) ok = false;
+                        }
+                    } else {
+                        const uint16_t succ = blk->succ0;
+                        const uint16_t mc = ssa_collect_edge_moves(sc, &ir, b, succ, moves);
+                        ssa_emit_parallel_moves(ctx, moves, mc);
+                        if (succ != next_emitted_block) {
+                            const uint32_t j_off = (uint32_t)ctx->offset;
+                            emit_j_placeholder(ctx);
+                            if (!ssa_add_patch(sc, j_off, succ, 0u)) ok = false;
+                        }
+                    }
+                    break;
+                }
+                case 0x03: { /* BR_IF */
+                    const uint8_t cond_r = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const bool taken_is_exit = (an->target_offset == body->code_size);
+                    const uint16_t taken_blk = taken_is_exit ? UINT16_MAX : blk->succ0;
+                    const uint16_t fall_blk = (last + 1u < insn_count && sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
+                        ? sc->insn_to_block[last + 1u] : UINT16_MAX;
+                    const uint16_t taken_moves = (!taken_is_exit)
+                        ? ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves) : 0u;
+                    /* Universal pair: BEQZ skips the taken path, the taken path
+                       ends in j; the short-skip patch always fits imm8. */
+                    const uint32_t beqz_off = (uint32_t)ctx->offset;
+                    emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_BZ_BEQZ_OP1, cond_r);
+                    if (taken_is_exit) {
+                        xt_stage_exit(ctx, sc, in, 1u);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) { ok = false; break; }
+                    } else {
+                        ssa_emit_parallel_moves(ctx, moves, taken_moves);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, taken_blk, 0u)) { ok = false; break; }
+                    }
+                    if (!patch_bcc_signed_at(ctx->buffer, beqz_off, (int32_t)ctx->offset)) {
+                        ok = false;
+                        break;
+                    }
+                    if (fall_blk == UINT16_MAX) {
+                        emit_movi_n(ctx, XT_A2, 0);
+                        emit_movi_n(ctx, XT_A3, 0);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) { ok = false; break; }
+                    } else {
+                        const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
+                        ssa_emit_parallel_moves(ctx, moves, fall_moves);
+                        if (fall_blk != next_emitted_block) {
+                            const uint32_t j_off = (uint32_t)ctx->offset;
+                            emit_j_placeholder(ctx);
+                            if (!ssa_add_patch(sc, j_off, fall_blk, 0u)) ok = false;
+                        }
+                    }
+                    break;
+                }
+                case 0x04: { /* BR_TABLE */
+                    const uint8_t idx_r = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint16_t case_count = an->decoded.branch_target_count;
+                    for (uint16_t k = 0; k < case_count && ok; ++k) {
+                        uint32_t cmp_off;
+                        if (k == 0u) {
+                            cmp_off = (uint32_t)ctx->offset;
+                            emit_bz_s(ctx, XT_BZ_BNEZ_SEL, XT_BZ_BNEZ_OP1, idx_r);
+                        } else {
+                            emit_movi_n(ctx, XT_A13, (int8_t)k);
+                            cmp_off = (uint32_t)ctx->offset;
+                            emit_bcc_s(ctx, XT_CC_BNE, idx_r, XT_A13);
+                        }
+                        const uint16_t case_blk = blk->extra_succ[k];
+                        const uint16_t case_moves = ssa_collect_edge_moves(sc, &ir, b, case_blk, moves);
+                        ssa_emit_parallel_moves(ctx, moves, case_moves);
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, case_blk, 0u)) { ok = false; break; }
+                        if (!patch_bcc_signed_at(ctx->buffer, cmp_off, (int32_t)ctx->offset)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!ok) break;
+                    const uint16_t dflt_blk = blk->succ0;
+                    const uint16_t dflt_moves = ssa_collect_edge_moves(sc, &ir, b, dflt_blk, moves);
+                    ssa_emit_parallel_moves(ctx, moves, dflt_moves);
+                    if (dflt_blk != next_emitted_block) {
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, dflt_blk, 0u)) ok = false;
+                    }
+                    break;
+                }
+                case 0x10: case 0x11: case 0x12: case 0xBC: case 0xBD: {
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd, p1);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x13: { /* MOV.I64 */
+                    const uint8_t p1_lo = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t p1_hi = ssa_read_hi(ctx, sc, in->operand[0], XT_A13);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    if (pd_lo == p1_hi && pd_hi == p1_lo) {
+                        xt_mov(ctx, XT_A8, p1_lo);
+                        xt_mov(ctx, pd_lo, p1_hi);
+                        xt_mov(ctx, pd_hi, XT_A8);
+                    } else if (pd_lo == p1_hi) {
+                        xt_mov(ctx, pd_hi, p1_hi);
+                        xt_mov(ctx, pd_lo, p1_lo);
+                    } else {
+                        xt_mov(ctx, pd_lo, p1_lo);
+                        xt_mov(ctx, pd_hi, p1_hi);
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x16: {
+                    int16_t imm16;
+                    memcpy(&imm16, opc_bytes + 2, sizeof(imm16));
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    ssa_emit_li32(ctx, &pool, pd, (int32_t)imm16);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x18:
+                case 0x1C: {
+                    int32_t imm32;
+                    memcpy(&imm32, opc_bytes + 2, sizeof(imm32));
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    ssa_emit_li32(ctx, &pool, pd, imm32);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x19: {
+                    uint64_t imm64;
+                    memcpy(&imm64, opc_bytes + 2, sizeof(imm64));
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    ssa_emit_li32(ctx, &pool, pd_lo, (int32_t)(uint32_t)imm64);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    ssa_emit_li32(ctx, &pool, pd_hi, (int32_t)(uint32_t)(imm64 >> 32));
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x1A: {
+                    uint32_t f32_bits;
+                    memcpy(&f32_bits, opc_bytes + 2, sizeof(f32_bits));
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    ssa_emit_li32(ctx, &pool, pd, (int32_t)f32_bits);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x1B: {
+                    uint32_t lo_word, hi_word;
+                    memcpy(&lo_word, opc_bytes + 2, sizeof(lo_word));
+                    memcpy(&hi_word, opc_bytes + 6, sizeof(hi_word));
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    ssa_emit_li32(ctx, &pool, pd_lo, (int32_t)lo_word);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    ssa_emit_li32(ctx, &pool, pd_hi, (int32_t)hi_word);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x1D: case 0x1E: { /* LD_GLOBAL_ADDR / LD_GLOBAL via helpers */
+                    const uint8_t rd_byte = an->decoded.result_reg[0];
+                    uint16_t g_idx;
+                    memcpy(&g_idx, opc_bytes + 2, sizeof(g_idx));
+                    uint16_t num_regs_allocated = body->header.num_virtual_regs;
+                    if (num_regs_allocated == 0u || num_regs_allocated > 256u) num_regs_allocated = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > num_regs_allocated)
+                        num_regs_allocated = (uint16_t)(max_reg_used + 1u);
+                    if (num_regs_allocated < 24u) num_regs_allocated = 24u;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    ssa_emit_li32(ctx, &pool, XT_A11, (int32_t)g_idx);
+                    xt_mov(ctx, XT_A12, XT_A15);
+                    ssa_emit_li32(ctx, &pool, XT_A13, (int32_t)num_regs_allocated);
+                    ssa_emit_li32(ctx, &pool, XT_A14, (int32_t)rd_byte);
+                    emit_call_helper(ctx, &pool, (op == 0x1Du)
+                        ? (void *)&espb_jit_ld_global_addr : (void *)&espb_jit_ld_global);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, XT_A15, (uint16_t)(rd_byte * 8u));
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        if (sc->intervals[in->result].width == 64u) {
+                            const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                            emit_l32i(ctx, pd_hi, XT_A15, (uint16_t)(rd_byte * 8u + 4u));
+                            ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                        }
+                    }
+                    break;
+                }
+                case 0x1F: { /* ST_GLOBAL via helper */
+                    const uint8_t rs_byte = an->decoded.operand_reg[0];
+                    uint16_t g_idx;
+                    memcpy(&g_idx, opc_bytes + 1, sizeof(g_idx));
+                    const uint16_t sv = in->operand[0];
+                    if (sv == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                    if (sc->vregs_resident[sv] == 0u && sc->physical_lo[sv] != ESPB_JIT_SSA_NO_PHYS) {
+                        xt_publish_to_vregs(ctx, sc, sv, rs_byte);
+                    } else if (sc->vregs_resident[sv] != rs_byte + 1u) {
+                        const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, XT_A9);
+                        emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(rs_byte * 8u));
+                        if (sc->intervals[sv].width == 64u) {
+                            const uint8_t s_hi = ssa_read_hi(ctx, sc, sv, XT_A13);
+                            emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(rs_byte * 8u + 4u));
+                        } else {
+                            emit_movi_n(ctx, XT_A9, 0);
+                            emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(rs_byte * 8u + 4u));
+                        }
+                    }
+                    uint16_t num_regs_allocated = body->header.num_virtual_regs;
+                    if (num_regs_allocated == 0u || num_regs_allocated > 256u) num_regs_allocated = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > num_regs_allocated)
+                        num_regs_allocated = (uint16_t)(max_reg_used + 1u);
+                    if (num_regs_allocated < 24u) num_regs_allocated = 24u;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    ssa_emit_li32(ctx, &pool, XT_A11, (int32_t)g_idx);
+                    xt_mov(ctx, XT_A12, XT_A15);
+                    ssa_emit_li32(ctx, &pool, XT_A13, (int32_t)num_regs_allocated);
+                    ssa_emit_li32(ctx, &pool, XT_A14, (int32_t)rs_byte);
+                    emit_call_helper(ctx, &pool, (void *)&espb_jit_st_global);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    break;
+                }
+                case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
+                case 0x26: case 0x27: case 0x28: case 0x29: case 0x2A:
+                case 0x2B: case 0x2C: case 0x2D: {
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t p2 = (in->operand[1] == in->operand[0])
+                        ? p1 : ssa_read_lo(ctx, sc, in->operand[1], XT_A13);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
+                    switch (op) {
+                        case 0x20: emit_add3(ctx, pd, p1, p2); break;
+                        case 0x21: emit_sub3(ctx, pd, p1, p2); break;
+                        case 0x22: emit_mull3(ctx, pd, p1, p2); break;
+                        case 0x23: emit_quos3(ctx, pd, p1, p2); break;
+                        case 0x24: emit_quou3(ctx, pd, p1, p2); break;
+                        case 0x26: emit_rems3(ctx, pd, p1, p2); break;
+                        case 0x27: emit_remu3(ctx, pd, p1, p2); break;
+                        case 0x28: emit_and3(ctx, pd, p1, p2); break;
+                        case 0x29: emit_or3(ctx, pd, p1, p2); break;
+                        case 0x2A: emit_xor3(ctx, pd, p1, p2); break;
+                        case 0x2B: ssa_emit_shl_reg(ctx, pd, p1, p2); break;
+                        case 0x2C: ssa_emit_sar_reg(ctx, pd, p1, p2); break;
+                        case 0x2D: ssa_emit_shr_reg(ctx, pd, p1, p2); break;
+                        default: ok = false; break;
+                    }
+                    if (!ok) break;
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x2E: { /* NOT.I32: XOR with -1 */
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    emit_movi_n(ctx, XT_A8, -1);
+                    emit_xor3(ctx, pd, p1, XT_A8);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x30: { /* ADD.I64 */
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const bool dbl = (v0 == v1);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    if (dbl) {
+                        const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
+                        const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        emit_srli(ctx, XT_A9, p_lo, 31u);
+                        xt_mov(ctx, pd_lo, p_lo);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        xt_mov(ctx, pd_hi, p_hi);
+                        emit_add3(ctx, pd_hi, pd_hi, pd_hi);
+                        emit_add3(ctx, pd_hi, pd_hi, XT_A9);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    } else {
+                        const uint8_t t4 = xt_pick_i64_temp(sc, &ir, idx, pd_lo, pd_hi);
+                        if (t4 == 0u) { ok = false; break; }
+                        const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        const uint8_t p2_hi = xt_read_n(ctx, sc, v1, true, t4);
+                        const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A9);
+                        const uint8_t p2_lo = xt_read_n(ctx, sc, v1, false, XT_A8);
+                        emit_add3(ctx, pd_lo, p1_lo, p2_lo);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        xt_mov(ctx, pd_hi, p1_hi);
+                        emit_add3(ctx, pd_hi, pd_hi, p2_hi);
+                        const uint32_t pos = emit_bcc_s(ctx, XT_CC_BGEU, pd_lo, p2_lo);
+                        emit_addi(ctx, pd_hi, pd_hi, 1);
+                        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) { ok = false; break; }
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x31: { /* SUB.I64 */
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    const uint8_t t4 = xt_pick_i64_temp(sc, &ir, idx, pd_lo, pd_hi);
+                    if (t4 == 0u) { ok = false; break; }
+                    const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                    const uint8_t p2_hi = xt_read_n(ctx, sc, v1, true, t4);
+                    const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A9);
+                    const uint8_t p2_lo = xt_read_n(ctx, sc, v1, false, XT_A8);
+                    emit_sub3(ctx, pd_lo, p1_lo, p2_lo);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    xt_mov(ctx, pd_hi, p1_hi);
+                    emit_sub3(ctx, pd_hi, pd_hi, p2_hi);
+                    const uint32_t bpos = emit_bcc_s(ctx, XT_CC_BGEU, p1_lo, p2_lo);
+                    emit_addi(ctx, pd_hi, pd_hi, -1);
+                    if (!patch_bcc_signed_at(ctx->buffer, bpos, (int32_t)(bpos + 5u))) { ok = false; break; }
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x32: { /* MUL.I64 via helper */
+                    XtensaSsaMove tm[4];
+                    uint16_t tn = 0u;
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
+                    if (sc->intervals[v0].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
+                    else {
+                        emit_movi_n(ctx, XT_A11, 0);
+                    }
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A12, 0u}, ssa_val_loc(sc, v1, false)};
+                    if (sc->intervals[v1].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A13, 0u}, ssa_val_loc(sc, v1, true)};
+                    else {
+                        emit_movi_n(ctx, XT_A13, 0);
+                    }
+                    ssa_emit_parallel_moves(ctx, tm, tn);
+                    emit_call_helper(ctx, &pool, (void *)&jit_helper_mul64);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    xt_mov(ctx, pd_lo, XT_A10);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd_hi, XT_A11);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x33: case 0x34: case 0x36: case 0x37: {
+                    /* DIV/REM.I64 via helpers */
+                    XtensaSsaMove tm[4];
+                    uint16_t tn = 0u;
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
+                    if (sc->intervals[v0].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
+                    else
+                        emit_movi_n(ctx, XT_A11, 0);
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A12, 0u}, ssa_val_loc(sc, v1, false)};
+                    if (sc->intervals[v1].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A13, 0u}, ssa_val_loc(sc, v1, true)};
+                    else
+                        emit_movi_n(ctx, XT_A13, 0);
+                    ssa_emit_parallel_moves(ctx, tm, tn);
+                    switch (op) {
+                        case 0x33: emit_call_helper(ctx, &pool, (void *)&jit_helper_divs64); break;
+                        case 0x34: emit_call_helper(ctx, &pool, (void *)&jit_helper_divu64); break;
+                        case 0x36: emit_call_helper(ctx, &pool, (void *)&jit_helper_rems64); break;
+                        default: emit_call_helper(ctx, &pool, (void *)&jit_helper_remu64); break;
+                    }
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    xt_mov(ctx, pd_lo, XT_A10);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd_hi, XT_A11);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x38: case 0x39: case 0x3A: { /* AND/OR/XOR.I64 */
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A8);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A9);
+                    const uint8_t p2_hi = (v0 == v1) ? p1_hi : xt_read_n(ctx, sc, v1, true, XT_A13);
+                    const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
+                    const uint8_t p2_lo = (v0 == v1) ? p1_lo : xt_read_n(ctx, sc, v1, false, XT_A13);
+                    switch (op) {
+                        case 0x38: emit_and3(ctx, pd_lo, p1_lo, p2_lo); break;
+                        case 0x39: emit_or3(ctx, pd_lo, p1_lo, p2_lo); break;
+                        default: emit_xor3(ctx, pd_lo, p1_lo, p2_lo); break;
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    switch (op) {
+                        case 0x38: emit_and3(ctx, pd_hi, p1_hi, p2_hi); break;
+                        case 0x39: emit_or3(ctx, pd_hi, p1_hi, p2_hi); break;
+                        default: emit_xor3(ctx, pd_hi, p1_hi, p2_hi); break;
+                    }
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x3B: case 0x3C: case 0x3D: {
+                    /* SHL/SHR/USHR.I64 via helpers */
+                    XtensaSsaMove tm[3];
+                    uint16_t tn = 0u;
+                    const uint16_t v0 = in->operand[0];
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
+                    if (sc->intervals[v0].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
+                    else
+                        emit_movi_n(ctx, XT_A11, 0);
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A12, 0u}, ssa_val_loc(sc, in->operand[1], false)};
+                    ssa_emit_parallel_moves(ctx, tm, tn);
+                    switch (op) {
+                        case 0x3B: emit_call_helper(ctx, &pool, (void *)&jit_helper_shl64); break;
+                        case 0x3C: emit_call_helper(ctx, &pool, (void *)&jit_helper_shr64); break;
+                        default: emit_call_helper(ctx, &pool, (void *)&jit_helper_ushr64); break;
+                    }
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    xt_mov(ctx, pd_lo, XT_A10);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd_hi, XT_A11);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x3E: { /* NOT.I64: XOR both halves with -1 */
+                    const uint16_t v0 = in->operand[0];
+                    const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A9);
+                    const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    emit_movi_n(ctx, XT_A8, -1);
+                    emit_xor3(ctx, pd_lo, p1_lo, XT_A8);
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    emit_xor3(ctx, pd_hi, p1_hi, XT_A8);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
+                case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
+                case 0x4A: case 0x4B: {
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    const int8_t simm = (int8_t)opc_bytes[3];
+                    const uint8_t uimm = opc_bytes[3];
+                    switch (op) {
+                        case 0x40:
+                            if (simm == 0) xt_mov(ctx, pd, p1);
+                            else emit_addi(ctx, pd, p1, simm);
+                            break;
+                        case 0x41:
+                            xt_mov(ctx, pd, p1);
+                            emit_addi_large(ctx, pd, -(int32_t)simm);
+                            break;
+                        case 0x42:
+                            if (simm == 0) emit_movi_n(ctx, pd, 0);
+                            else {
+                                xt_mov(ctx, pd, p1);
+                                emit_movi_n(ctx, XT_A9, simm);
+                                emit_mull3(ctx, pd, pd, XT_A9);
+                            }
+                            break;
+                        case 0x43: case 0x44:
+                            if (uimm == 0u) emit_movi_n(ctx, pd, 0);
+                            else {
+                                xt_mov(ctx, pd, p1);
+                                emit_movi_n(ctx, XT_A9, (int8_t)uimm);
+                                if (op == 0x43u) emit_quos3(ctx, pd, pd, XT_A9);
+                                else emit_quou3(ctx, pd, pd, XT_A9);
+                            }
+                            break;
+                        case 0x45: case 0x46:
+                            if (uimm == 0u) emit_movi_n(ctx, pd, 0);
+                            else {
+                                xt_mov(ctx, pd, p1);
+                                emit_movi_n(ctx, XT_A9, (int8_t)uimm);
+                                if (op == 0x45u) emit_rems3(ctx, pd, pd, XT_A9);
+                                else emit_remu3(ctx, pd, pd, XT_A9);
+                            }
+                            break;
+                        case 0x47:
+                            xt_mov(ctx, pd, p1);
+                            emit_srai(ctx, pd, pd, (uint8_t)(uimm & 0x1Fu));
+                            break;
+                        case 0x48:
+                            xt_mov(ctx, pd, p1);
+                            emit_srli(ctx, pd, pd, (uint8_t)(uimm & 0x1Fu));
+                            break;
+                        case 0x49: ssa_emit_and_i32(ctx, &pool, pd, p1, simm); break;
+                        case 0x4A: ssa_emit_or_i32(ctx, &pool, pd, p1, simm); break;
+                        default: ssa_emit_xor_i32(ctx, &pool, pd, p1, simm); break;
+                    }
+                    if (!ok) break;
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x50: case 0x51: case 0x52: case 0x53: case 0x54:
+                case 0x55: case 0x56: {
+                    /* I64 ops with a signed 8-bit immediate. */
+                    const uint16_t v0 = in->operand[0];
+                    const int8_t simm = (int8_t)opc_bytes[3];
+                    if ((op == 0x53u || op == 0x54u || op == 0x55u || op == 0x56u) && simm == 0) {
+                        ok = false;
+                        break;
+                    }
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    if (op == 0x52u || op == 0x53u || op == 0x54u || op == 0x55u || op == 0x56u) {
+                        /* helper-based: (a10,a11) = value, a12/a13 = immediate */
+                        XtensaSsaMove tm[4];
+                        uint16_t tn = 0u;
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
+                        if (sc->intervals[v0].width == 64u)
+                            tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
+                        else
+                            emit_movi_n(ctx, XT_A11, 0);
+                        if (op == 0x52u || op == 0x53u || op == 0x55u) {
+                            emit_movi_n(ctx, XT_A12, simm);
+                            if (simm < 0) emit_movi_n(ctx, XT_A13, -1);
+                            else emit_movi_n(ctx, XT_A13, 0);
+                        } else {
+                            emit_movi_n(ctx, XT_A12, (int8_t)(uint8_t)simm);
+                            emit_movi_n(ctx, XT_A13, 0);
+                        }
+                        ssa_emit_parallel_moves(ctx, tm, tn);
+                        switch (op) {
+                            case 0x52: emit_call_helper(ctx, &pool, (void *)&jit_helper_mul64); break;
+                            case 0x53: emit_call_helper(ctx, &pool, (void *)&jit_helper_divs64); break;
+                            case 0x54: emit_call_helper(ctx, &pool, (void *)&jit_helper_divu64); break;
+                            case 0x55: emit_call_helper(ctx, &pool, (void *)&jit_helper_rems64); break;
+                            default: emit_call_helper(ctx, &pool, (void *)&jit_helper_remu64); break;
+                        }
+                        ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                        xt_mov(ctx, pd_lo, XT_A10);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        xt_mov(ctx, pd_hi, XT_A11);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                        break;
+                    }
+                    /* ADD/SUB.I64.IMM8: the carry/borrow is a branch-adjust of
+                       the high half (no carry register needed). */
+                    const int32_t eff = (op == 0x50u) ? (int32_t)simm : -(int32_t)simm;
+                    const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A9);
+                    const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                    xt_mov(ctx, pd_lo, p1_lo);
+                    if (eff != 0) emit_addi_large(ctx, pd_lo, eff);
+                    xt_mov(ctx, pd_hi, p1_hi);
+                    if (eff > 0) {
+                        const uint32_t pos = emit_bcc_s(ctx, XT_CC_BGEU, pd_lo, p1_lo);
+                        emit_addi(ctx, pd_hi, pd_hi, 1);
+                        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) { ok = false; break; }
+                    } else if (eff < 0) {
+                        const uint32_t pos = emit_bcc_s(ctx, XT_CC_BGEU, p1_lo, pd_lo);
+                        emit_addi(ctx, pd_hi, pd_hi, -1);
+                        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) { ok = false; break; }
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x58: { /* SHRU.I64.IMM8 */
+                    const uint8_t sh = (uint8_t)(opc_bytes[3] & 63u);
+                    const uint16_t v0 = in->operand[0];
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    if (sh == 0u) {
+                        const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
+                        const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        xt_mov(ctx, pd_lo, p_lo);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        xt_mov(ctx, pd_hi, p_hi);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    } else if (sh < 32u) {
+                        const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
+                        const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        emit_movi(ctx, XT_A9, (int16_t)(32u - sh));
+                        emit_ssl(ctx, XT_A9);
+                        emit_sll_sar(ctx, XT_A9, p_hi);
+                        emit_srli(ctx, XT_A13, p_lo, sh);
+                        emit_srli(ctx, pd_lo, p_lo, sh);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        emit_or3(ctx, pd_hi, XT_A9, XT_A13);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    } else if (sh == 32u) {
+                        const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        xt_mov(ctx, pd_lo, p_hi);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        emit_movi_n(ctx, pd_hi, 0);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    } else {
+                        const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        emit_srli(ctx, pd_lo, p_hi, (uint8_t)(sh - 32u));
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        emit_movi_n(ctx, pd_hi, 0);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x7B: {
+                    int16_t off;
+                    memcpy(&off, opc_bytes + 3, sizeof(off));
+                    const uint8_t base = ssa_read_lo(ctx, sc, in->operand[1], XT_A9);
+                    uint8_t val = xt_read_n(ctx, sc, in->operand[0], false, XT_A8);
+                    if (op == 0x7Bu) {
+                        /* STORE.BOOL: normalize to 0/1 (MOVNEZ val, 1, val) */
+                        emit_movi_n(ctx, XT_A13, 1);
+                        emit_movz(ctx, val, XT_A13, val, 9u);
+                    }
+                    switch (op) {
+                        case 0x70: case 0x71: ssa_emit_mem_store8(ctx, &pool, val, base, off); break;
+                        case 0x72: case 0x73: ssa_emit_mem_store16(ctx, &pool, val, base, off); break;
+                        default: ssa_emit_mem_store32(ctx, &pool, val, base, off); break;
+                    }
+                    break;
+                }
+                case 0x76: { /* STORE.I64 */
+                    int16_t off;
+                    memcpy(&off, opc_bytes + 3, sizeof(off));
+                    const uint8_t base = ssa_read_lo(ctx, sc, in->operand[1], XT_A9);
+                    if (off >= 0 && off + 4 <= 1020 && (off & 3u) == 0u) {
+                        const uint8_t v_lo = xt_read_n(ctx, sc, in->operand[0], false, XT_A8);
+                        const uint8_t v_hi = xt_read_n(ctx, sc, in->operand[0], true, XT_A13);
+                        emit_s32i(ctx, v_lo, base, (uint16_t)off);
+                        emit_s32i(ctx, v_hi, base, (uint16_t)(off + 4u));
+                    } else {
+                        xt_mem_addr(ctx, &pool, base, off);
+                        const uint8_t v_lo = xt_read_n(ctx, sc, in->operand[0], false, XT_A8);
+                        const uint8_t v_hi = xt_read_n(ctx, sc, in->operand[0], true, XT_A9);
+                        emit_s32i(ctx, v_lo, XT_A13, 0u);
+                        emit_s32i(ctx, v_hi, XT_A13, 4u);
+                    }
+                    break;
+                }
+                case 0x80: case 0x81: case 0x82: case 0x83:
+                case 0x84: case 0x88: case 0x89: {
+                    int16_t off;
+                    memcpy(&off, opc_bytes + 3, sizeof(off));
+                    const uint8_t base = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    switch (op) {
+                        case 0x80: ssa_emit_mem_load8(ctx, &pool, pd, base, off, false); break;
+                        case 0x81: ssa_emit_mem_load8(ctx, &pool, pd, base, off, true); break;
+                        case 0x82: ssa_emit_mem_load16(ctx, &pool, pd, base, off, false); break;
+                        case 0x83: ssa_emit_mem_load16(ctx, &pool, pd, base, off, true); break;
+                        default: ssa_emit_mem_load32(ctx, &pool, pd, base, off); break;
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x85: { /* LOAD.I64 */
+                    int16_t off;
+                    memcpy(&off, opc_bytes + 3, sizeof(off));
+                    const uint8_t base = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    if (off >= 0 && off + 4 <= 1020 && (off & 3u) == 0u) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A8);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, base, (uint16_t)off);
+                        emit_l32i(ctx, pd_hi, base, (uint16_t)(off + 4u));
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    } else {
+                        xt_mem_addr(ctx, &pool, base, off);
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A8);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                        emit_l32i(ctx, pd_lo, XT_A13, 0u);
+                        emit_l32i(ctx, pd_hi, XT_A13, 4u);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x90: { /* TRUNC.I64.I32 */
+                    const uint8_t p1_lo = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd, p1_lo);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x92: case 0x94: case 0x95: case 0x9C: case 0x9D: {
+                    /* SEXT8 */
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    emit_sext8(ctx, pd, p1);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x93: case 0x9F: {
+                    /* SEXT16 */
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    emit_sext16(ctx, pd, p1);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x96: case 0x97: case 0x99: {
+                    /* ZEXT8 / ZEXT16 */
+                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    if (op == 0x99u) emit_extui(ctx, pd, p1, 0u, 16u);
+                    else emit_extui(ctx, pd, p1, 0u, 8u);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0x98: case 0x9E: case 0xA0: case 0xA1: case 0x9B: {
+                    /* Widen to I64: (0x98 zext8, 0x9E sext8, 0xA0 sext16,
+                       0xA1 sext32, 0x9B zext32) */
+                    const uint16_t v0 = in->operand[0];
+                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                    const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                    const uint8_t p1 = xt_read_n(ctx, sc, v0, false, XT_A8);
+                    switch (op) {
+                        case 0x98: emit_extui(ctx, pd_lo, p1, 0u, 8u); break;
+                        case 0x9B: xt_mov(ctx, pd_lo, p1); break;
+                        case 0x9E: emit_sext8(ctx, pd_lo, p1); break;
+                        case 0xA0: emit_sext16(ctx, pd_lo, p1); break;
+                        default: xt_mov(ctx, pd_lo, p1); break;
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                    if (op == 0x9Eu || op == 0xA0u || op == 0xA1u) {
+                        emit_srai(ctx, pd_hi, pd_lo, 31u);
+                    } else {
+                        emit_movi_n(ctx, pd_hi, 0);
+                    }
+                    ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    break;
+                }
+                case 0x8E: { /* ADDR_OF: sync the source slot, return &v_regs[rs] */
+                    const uint8_t rs_byte = an->decoded.operand_reg[0];
+                    const uint16_t sv = in->operand[0];
+                    if (sv == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                    if ((uint32_t)rs_byte * 8u + 4u > 1020u) { ok = false; break; }
+                    const uint8_t ps_lo = ssa_read_lo(ctx, sc, sv, XT_A9);
+                    emit_s32i(ctx, ps_lo, XT_A15, (uint16_t)(rs_byte * 8u));
+                    if (sc->intervals[sv].width == 64u) {
+                        const uint8_t ps_hi = ssa_read_hi(ctx, sc, sv, XT_A13);
+                        emit_s32i(ctx, ps_hi, XT_A15, (uint16_t)(rs_byte * 8u + 4u));
+                    } else {
+                        emit_movi_n(ctx, XT_A9, 0);
+                        emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(rs_byte * 8u + 4u));
+                    }
+                    sc->vregs_resident[sv] = (uint8_t)(rs_byte + 1u);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                        if (rs_byte * 8u <= 120u) {
+                            emit_addi(ctx, pd, XT_A15, (int8_t)(rs_byte * 8u));
+                        } else {
+                            emit_movi(ctx, XT_A13, (int16_t)(rs_byte * 8u));
+                            emit_add3(ctx, pd, XT_A15, XT_A13);
+                        }
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    }
+                    break;
+                }
+                case 0x8F: { /* ALLOCA via helper */
+                    const uint8_t rd_byte = an->decoded.result_reg[0];
+                    const uint8_t rs_byte = an->decoded.operand_reg[0];
+                    const uint16_t size_val = in->operand[0];
+                    if (size_val == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                    if (sc->vregs_resident[size_val] == 0u) {
+                        xt_publish_to_vregs(ctx, sc, size_val, rs_byte);
+                    }
+                    uint16_t num_regs_allocated = body->header.num_virtual_regs;
+                    if (num_regs_allocated == 0u || num_regs_allocated > 256u) num_regs_allocated = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > num_regs_allocated)
+                        num_regs_allocated = (uint16_t)(max_reg_used + 1u);
+                    if (num_regs_allocated < 24u) num_regs_allocated = 24u;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    xt_mov(ctx, XT_A11, XT_A15);
+                    ssa_emit_li32(ctx, &pool, XT_A12, (int32_t)num_regs_allocated);
+                    emit_movi_n(ctx, XT_A13, (int8_t)rd_byte);
+                    emit_movi_n(ctx, XT_A14, (int8_t)rs_byte);
+                    emit_movi_n(ctx, XT_A15, (int8_t)body->code[an->offset + 3u]);
+                    emit_call_helper(ctx, &pool, (void *)&espb_jit_alloca_ex);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, XT_A15, (uint16_t)(rd_byte * 8u));
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        if (sc->intervals[in->result].width == 64u) {
+                            const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                            emit_l32i(ctx, pd_hi, XT_A15, (uint16_t)(rd_byte * 8u + 4u));
+                            ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                        }
+                    }
+                    break;
+                }
+                case 0x09: { /* CALL_IMPORT via helper */
+                    uint16_t ci_import_idx;
+                    memcpy(&ci_import_idx, opc_bytes + 1, sizeof(ci_import_idx));
+                    const bool ci_variadic = (an->offset + 3u < body->code_size &&
+                                              body->code[an->offset + 3u] == 0xAAu);
+                    if (ci_variadic) { ok = false; break; }
+                    const uint8_t ci_args = an->decoded.operand_count;
+                    for (uint8_t ai = 0; ai < ci_args; ++ai) {
+                        const uint16_t av = in->operand[ai];
+                        if (av == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                        if (sc->vregs_resident[av] == 0u && sc->physical_lo[av] != ESPB_JIT_SSA_NO_PHYS) {
+                            xt_publish_to_vregs(ctx, sc, av, (uint8_t)ai);
+                        } else {
+                            const uint8_t s_lo = ssa_read_lo(ctx, sc, av, XT_A9);
+                            emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(ai * 8u));
+                            if (sc->intervals[av].width == 64u) {
+                                const uint8_t s_hi = ssa_read_hi(ctx, sc, av, XT_A13);
+                                emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            } else {
+                                emit_movi_n(ctx, XT_A9, 0);
+                                emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            }
+                        }
+                    }
+                    if (!ok) break;
+                    uint16_t ci_num_regs = body->header.num_virtual_regs;
+                    if (ci_num_regs == 0u || ci_num_regs > 256u) ci_num_regs = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > ci_num_regs)
+                        ci_num_regs = (uint16_t)(max_reg_used + 1u);
+                    if (ci_num_regs < 24u) ci_num_regs = 24u;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    ssa_emit_li32(ctx, &pool, XT_A11, (int32_t)ci_import_idx);
+                    xt_mov(ctx, XT_A12, XT_A15);
+                    ssa_emit_li32(ctx, &pool, XT_A13, (int32_t)ci_num_regs);
+                    emit_movi_n(ctx, XT_A14, 0);
+                    emit_movi_n(ctx, XT_A15, (int8_t)ci_args);
+                    emit_call_helper(ctx, &pool, (void *)&espb_jit_call_import);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, XT_A15, 0u);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                        emit_l32i(ctx, pd_hi, XT_A15, 4u);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x0A: { /* CALL local_func_idx(u16) */
+                    uint16_t callee_local;
+                    memcpy(&callee_local, opc_bytes + 1, sizeof(callee_local));
+                    const uint8_t call_arg_count = in->operand_count;
+                    bool emitted_direct_ssa_call = false;
+                    const EspbModule *call_module = instance->module;
+                    if (call_module && callee_local < call_module->num_functions) {
+                        EspbFunctionBody *callee =
+                            &((EspbModule *)call_module)->function_bodies[callee_local];
+                        const uint16_t call_sig_idx =
+                            call_module->function_signature_indices[callee_local];
+                        const EspbFuncSignature *call_sig =
+                            &call_module->signatures[call_sig_idx];
+                        if (callee->is_jit_compiled && callee->jit_internal_abi &&
+                            callee->jit_code_internal &&
+                            call_arg_count == callee->jit_num_args &&
+                            call_arg_count <= 4u && call_sig->num_returns <= 1u) {
+                            bool arg_regs_ok = true;
+                            for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
+                                if (!xtensa_ssa_direct_arg_reg(callee->jit_vreg_phys_lo[ai]) ||
+                                    (callee->jit_vreg_phys_hi[ai] != 0u &&
+                                     !xtensa_ssa_direct_arg_reg(callee->jit_vreg_phys_hi[ai]))) {
+                                    arg_regs_ok = false;
+                                    break;
+                                }
+                            }
+                            if (arg_regs_ok) {
+                                XtensaSsaMove call_moves[8];
+                                uint16_t call_move_count = 0u;
+                                /* Callee argument homes a4-a7 are the caller's
+                                   a12-a15 (window shift by 8). */
+                                for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
+                                    const uint16_t av = in->operand[ai];
+                                    call_moves[call_move_count++] = (XtensaSsaMove){
+                                        (XtensaSsaLoc){0u, (uint8_t)(12u + ai), 0u},
+                                        ssa_val_loc(sc, av, false)};
+                                    if (sc->intervals[av].width == 64u &&
+                                        callee->jit_vreg_phys_hi[ai] != 0u) {
+                                        call_moves[call_move_count++] = (XtensaSsaMove){
+                                            (XtensaSsaLoc){0u, (uint8_t)(13u + ai), 0u},
+                                            ssa_val_loc(sc, av, true)};
+                                    }
+                                }
+                                ssa_emit_parallel_moves(ctx, call_moves, call_move_count);
+                                emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                                emit_movi_n(ctx, XT_A11, 0);
+                                emit_call_direct_entry(ctx, &pool, callee->jit_code_internal);
+                                ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                                if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                                    const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
+                                    xt_mov(ctx, pd_lo, XT_A10);
+                                    ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                                    if (sc->intervals[in->result].width == 64u) {
+                                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
+                                        xt_mov(ctx, pd_hi, XT_A11);
+                                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                                    }
+                                }
+                                emitted_direct_ssa_call = true;
+                                ++sc->direct_call_sites;
+                            }
+                        }
+                    }
+                    if (emitted_direct_ssa_call) break;
+
+                    for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
+                        const uint16_t av = in->operand[ai];
+                        if (av == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                        if (sc->vregs_resident[av] == 0u && sc->physical_lo[av] != ESPB_JIT_SSA_NO_PHYS) {
+                            xt_publish_to_vregs(ctx, sc, av, (uint8_t)ai);
+                        } else {
+                            const uint8_t s_lo = ssa_read_lo(ctx, sc, av, XT_A9);
+                            emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(ai * 8u));
+                            if (sc->intervals[av].width == 64u) {
+                                const uint8_t s_hi = ssa_read_hi(ctx, sc, av, XT_A13);
+                                emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            } else {
+                                emit_movi_n(ctx, XT_A9, 0);
+                                emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            }
+                        }
+                    }
+                    if (!ok) break;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    ssa_emit_li32(ctx, &pool, XT_A11, (int32_t)callee_local);
+                    xt_mov(ctx, XT_A12, XT_A15);
+                    emit_call_helper(ctx, &pool, (void *)&jit_call_espb_function_xtensa);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, XT_A15, 0u);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                        emit_l32i(ctx, pd_hi, XT_A15, 4u);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0x0B: case 0x0D: { /* CALL_INDIRECT[_PTR] via helper */
+                    uint16_t cib_type_idx;
+                    memcpy(&cib_type_idx, opc_bytes + 2, sizeof(cib_type_idx));
+                    const uint8_t cib_func_reg = an->decoded.operand_reg[0];
+                    const uint8_t cib_args = (uint8_t)(an->decoded.operand_count - 1u);
+                    for (uint8_t ai = 0; ai < cib_args; ++ai) {
+                        const uint16_t av = in->operand[ai + 1u];
+                        if (av == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                        if (sc->vregs_resident[av] == 0u && sc->physical_lo[av] != ESPB_JIT_SSA_NO_PHYS) {
+                            xt_publish_to_vregs(ctx, sc, av, (uint8_t)ai);
+                        } else {
+                            const uint8_t s_lo = ssa_read_lo(ctx, sc, av, XT_A9);
+                            emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(ai * 8u));
+                            if (sc->intervals[av].width == 64u) {
+                                const uint8_t s_hi = ssa_read_hi(ctx, sc, av, XT_A13);
+                                emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            } else {
+                                emit_movi_n(ctx, XT_A9, 0);
+                                emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(ai * 8u + 4u));
+                            }
+                        }
+                    }
+                    if (!ok) break;
+                    const uint16_t fv = in->operand[0];
+                    if (fv == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                    uint16_t cib_num_regs = body->header.num_virtual_regs;
+                    if (cib_num_regs == 0u || cib_num_regs > 256u) cib_num_regs = 256u;
+                    if ((uint16_t)(max_reg_used + 1u) > cib_num_regs)
+                        cib_num_regs = (uint16_t)(max_reg_used + 1u);
+                    if (cib_num_regs < 24u) cib_num_regs = 24u;
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    if (sc->vregs_resident[fv] == 0u && sc->physical_lo[fv] != ESPB_JIT_SSA_NO_PHYS) {
+                        const uint8_t f_lo = ssa_read_lo(ctx, sc, fv, XT_A9);
+                        xt_mov(ctx, XT_A11, f_lo);
+                    } else {
+                        emit_l32i(ctx, XT_A11, XT_A15, (uint16_t)(cib_func_reg * 8u));
+                    }
+                    ssa_emit_li32(ctx, &pool, XT_A12, (int32_t)cib_type_idx);
+                    xt_mov(ctx, XT_A13, XT_A15);
+                    ssa_emit_li32(ctx, &pool, XT_A14, (int32_t)cib_num_regs);
+                    emit_movi_n(ctx, XT_A15, (int8_t)cib_func_reg);
+                    emit_call_helper(ctx, &pool, (op == 0x0Bu)
+                        ? (void *)&espb_jit_call_indirect : (void *)&espb_jit_call_indirect_ptr);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    if (in->result != ESPB_JIT_IR_NO_VALUE) {
+                        const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
+                        emit_l32i(ctx, pd_lo, XT_A15, 0u);
+                        ssa_commit_lo(ctx, sc, in->result, pd_lo);
+                        const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A9);
+                        emit_l32i(ctx, pd_hi, XT_A15, 4u);
+                        ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    }
+                    break;
+                }
+                case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
+                case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9: {
+                    xtensa_emit_cmp(ctx, sc, &pool, in, op, value_count, &ok);
+                    break;
+                }
+                case 0xCA: case 0xCB: { /* CMP.I64 EQ / NE */
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint8_t p1_lo = ssa_read_lo(ctx, sc, v0, XT_A9);
+                    const uint8_t p2_lo = (v0 == v1) ? p1_lo : ssa_read_lo(ctx, sc, v1, XT_A13);
+                    emit_xor3(ctx, XT_A8, p1_lo, p2_lo);
+                    const uint8_t p1_hi = ssa_read_hi(ctx, sc, v0, XT_A9);
+                    const uint8_t p2_hi = (v0 == v1) ? p1_hi : ssa_read_hi(ctx, sc, v1, XT_A13);
+                    emit_xor3(ctx, XT_A13, p1_hi, p2_hi);
+                    emit_or3(ctx, XT_A8, XT_A8, XT_A13);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    if (op == 0xCAu) {
+                        emit_movi_n(ctx, pd, 0);
+                        const uint32_t pos = emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_BZ_BEQZ_OP1, XT_A8);
+                        emit_movi_n(ctx, pd, 1);
+                        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) { ok = false; break; }
+                    } else {
+                        emit_movi_n(ctx, pd, 1);
+                        const uint32_t pos = emit_bz_s(ctx, XT_BZ_BNEZ_SEL, XT_BZ_BNEZ_OP1, XT_A8);
+                        emit_movi_n(ctx, pd, 0);
+                        if (!patch_bcc_signed_at(ctx->buffer, pos, (int32_t)(pos + 5u))) { ok = false; break; }
+                    }
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xCC: case 0xCD: case 0xCE: case 0xCF:
+                case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
+                    /* CMP.I64 ordered via helper with a predicate code. */
+                    uint32_t pred;
+                    switch (op) {
+                        case 0xCC: pred = 0u; break; /* lts */
+                        case 0xCD: pred = 1u; break; /* gts */
+                        case 0xCE: pred = 2u; break; /* les */
+                        case 0xCF: pred = 3u; break; /* ges */
+                        case 0xD0: pred = 4u; break; /* ltu */
+                        case 0xD1: pred = 5u; break; /* gtu */
+                        case 0xD2: pred = 6u; break; /* leu */
+                        default:   pred = 7u; break; /* geu */
+                    }
+                    XtensaSsaMove tm[5];
+                    uint16_t tn = 0u;
+                    const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
+                    if (sc->intervals[v0].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
+                    else
+                        emit_movi_n(ctx, XT_A11, 0);
+                    tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A12, 0u}, ssa_val_loc(sc, v1, false)};
+                    if (sc->intervals[v1].width == 64u)
+                        tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A13, 0u}, ssa_val_loc(sc, v1, true)};
+                    else
+                        emit_movi_n(ctx, XT_A13, 0);
+                    ssa_emit_parallel_moves(ctx, tm, tn);
+                    emit_movi_n(ctx, XT_A14, (int8_t)pred);
+                    emit_call_helper(ctx, &pool, (void *)&jit_xtensa_cmp_i64_ordered);
+                    ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
+                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    xt_mov(ctx, pd, XT_A10);
+                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    break;
+                }
+                case 0xBE: case 0xD4: case 0xD6: case 0xBF: case 0xD5: {
+                    /* SELECT (branchful; xtensa has no cheap 3-input select) */
+                    const bool sel64 = (op == 0xBFu || op == 0xD5u);
+                    const uint8_t pc = xt_read_n(ctx, sc, in->operand[0], false, XT_A8);
+                    const uint32_t bez_off = (uint32_t)ctx->offset;
+                    emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_BZ_BEQZ_OP1, pc);
+                    if (sel64) {
+                        const uint8_t ptl = xt_read_n(ctx, sc, in->operand[1], false, XT_A13);
+                        const uint8_t pdl = ssa_dest_lo(sc, in->result, XT_A9);
+                        xt_mov(ctx, pdl, ptl);
+                        ssa_commit_lo(ctx, sc, in->result, pdl);
+                        const uint8_t pth = xt_read_n(ctx, sc, in->operand[1], true, XT_A13);
+                        const uint8_t pdh = ssa_dest_hi(sc, in->result, XT_A9);
+                        xt_mov(ctx, pdh, pth);
+                        ssa_commit_hi(ctx, sc, in->result, pdh);
+                    } else {
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A9);
+                        const uint8_t pt = xt_read_n(ctx, sc, in->operand[1], false, XT_A13);
+                        xt_mov(ctx, pd, pt);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    }
+                    const uint32_t jdone_off = (uint32_t)ctx->offset;
+                    emit_j_placeholder(ctx);
+                    if (!patch_bcc_signed_at(ctx->buffer, bez_off, (int32_t)ctx->offset)) {
+                        ok = false;
+                        break;
+                    }
+                    if (sel64) {
+                        const uint8_t pfl = xt_read_n(ctx, sc, in->operand[2], false, XT_A13);
+                        const uint8_t pdl = ssa_dest_lo(sc, in->result, XT_A9);
+                        xt_mov(ctx, pdl, pfl);
+                        ssa_commit_lo(ctx, sc, in->result, pdl);
+                        const uint8_t pfh = xt_read_n(ctx, sc, in->operand[2], true, XT_A13);
+                        const uint8_t pdh = ssa_dest_hi(sc, in->result, XT_A9);
+                        xt_mov(ctx, pdh, pfh);
+                        ssa_commit_hi(ctx, sc, in->result, pdh);
+                    } else {
+                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A9);
+                        const uint8_t pf = xt_read_n(ctx, sc, in->operand[2], false, XT_A13);
+                        xt_mov(ctx, pd, pf);
+                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    }
+                    patch_j_at(ctx->buffer, jdone_off, (int32_t)(ctx->offset - jdone_off - 3));
+                    break;
+                }
+                default:
+                    ok = false;
+                    break;
+            }
+
+            /* Non-branch block end: resolve edge moves and fallthrough/jump. */
+            if (ok && idx == last && an->decoded.branch_kind == 0u) {
+                const uint16_t fall_blk = (last + 1u < insn_count && sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
+                    ? sc->insn_to_block[last + 1u] : UINT16_MAX;
+                if (fall_blk == UINT16_MAX) {
+                    emit_movi_n(ctx, XT_A2, 0);
+                    emit_movi_n(ctx, XT_A3, 0);
+                    if (emit_index + 1u != block_count) {
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u)) ok = false;
+                    }
+                } else {
+                    const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
+                    ssa_emit_parallel_moves(ctx, moves, fall_moves);
+                    if (fall_blk != next_emitted_block) {
+                        const uint32_t j_off = (uint32_t)ctx->offset;
+                        emit_j_placeholder(ctx);
+                        if (!ssa_add_patch(sc, j_off, fall_blk, 0u)) ok = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!ok || ctx->error || ctx->offset + 64u > ctx->capacity) {
+        heap_caps_free(sc);
+        XTENSA_SSA_REJECT();
+    }
+
+    /* 5. Shared epilogue + branch patching. */
+    const uint32_t epilogue_off = (uint32_t)ctx->offset;
+    emit_align4_with_nops(ctx);
+    emit_l32i(ctx, XT_A15, XT_A1, vregs_off);
+    const uint32_t skip_wb_off = (uint32_t)ctx->offset;
+    emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_BZ_BEQZ_OP1, XT_A15);
+    emit_s32i(ctx, XT_A10, XT_A15, 0u);
+    emit_s32i(ctx, XT_A11, XT_A15, 4u);
+    if (!patch_bcc_signed_at(ctx->buffer, skip_wb_off, (int32_t)ctx->offset)) {
+        heap_caps_free(sc);
+        XTENSA_SSA_REJECT();
+    }
+    emit_retw(ctx);
+
+    for (uint16_t p = 0; p < sc->patch_count; ++p) {
+        const uint32_t target = (sc->patches[p].target_block == UINT16_MAX)
+            ? epilogue_off : sc->block_native_off[sc->patches[p].target_block];
+        if (sc->patches[p].is_cond) {
+            if (!patch_bcc_signed_at(ctx->buffer, sc->patches[p].patch_off, (int32_t)target)) {
+                heap_caps_free(sc);
+                XTENSA_SSA_REJECT();
+            }
+        } else {
+            const int32_t delta = (int32_t)target - (int32_t)(sc->patches[p].patch_off + 3u);
+            if (delta < -131071 || delta > 131071) {
+                heap_caps_free(sc);
+                XTENSA_SSA_REJECT();
+            }
+            patch_j_at(ctx->buffer, sc->patches[p].patch_off, delta);
+        }
+    }
+
+    flush_literal_pool(ctx, &pool);
+    if (ctx->error) {
+        heap_caps_free(sc);
+        XTENSA_SSA_REJECT();
+    }
+
+    const bool all_i32 = (agg_i64_mask == 0u);
+    const bool fn_has_call = (sc->has_call != 0u);
+    for (uint8_t v = 0; v < 16u; ++v) {
+        if (v < num_args && entry_vals[v] != ESPB_JIT_IR_NO_VALUE &&
+            sc->physical_lo[entry_vals[v]] != ESPB_JIT_SSA_NO_PHYS) {
+            jit_body->jit_vreg_phys_lo[v] = sc->physical_lo[entry_vals[v]];
+            jit_body->jit_vreg_phys_hi[v] = (sc->intervals[entry_vals[v]].width == 64u)
+                ? sc->physical_hi[entry_vals[v]] : 0u;
+        } else {
+            jit_body->jit_vreg_phys_lo[v] = 0u;
+            jit_body->jit_vreg_phys_hi[v] = 0u;
+        }
+    }
+    jit_body->jit_code_internal = (internal_abi)
+        ? (void *)exec_buffer : NULL;
+    jit_body->jit_internal_abi = internal_abi ? 1u : 0u;
+    jit_body->jit_num_args = num_args;
+    jit_body->jit_max_reg_used = max_reg_used;
+    jit_body->jit_internal_i32_abi = all_i32 ? 1u : 0u;
+    jit_body->jit_compact_call_frame = true;
+    jit_body->jit_call_zero_mask = fn_has_call ? 0xFFu : 0u;
+    jit_body->jit_i32_high_clear_mask = 0u;
+    jit_body->jit_ssa_frame_regs = (uint16_t)(max_reg_used + 1u);
+
+    xtensa_sync_code(exec_buffer, ctx->offset);
+    printf("[XTENSA-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u direct=%u bytes=%u\n",
+           (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
+           (unsigned)sc->has_call, (unsigned)sc->direct_call_sites, (unsigned)ctx->offset);
+    heap_caps_free(sc);
+    return true;
+}
+#undef XTENSA_SSA_REJECT
+
+EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t func_idx, const EspbFunctionBody *body, void **out_code, size_t *out_size) {
+    if (!instance || !body || !out_code || !out_size) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+
+    if (body->is_jit_compiled) {
+        *out_code = body->jit_code;
+        *out_size = body->jit_code_size;
+        return ESPB_OK;
+    }
+
+    if (body->jit_compile_failed) {
+        *out_code = NULL;
+        *out_size = 0;
+        return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+    }
+
+    ((EspbFunctionBody*)body)->jit_compact_call_frame = false;
+    ((EspbFunctionBody*)body)->jit_call_zero_mask = 0xFF;
+    ((EspbFunctionBody*)body)->jit_i32_high_clear_mask = 0xFF;
+    size_t jit_buffer_size = body->code_size * 24u;
+    if (jit_buffer_size < 256) jit_buffer_size = 256;
+    const size_t MAX_JIT_BUFFER = 32 * 1024;
+    if (jit_buffer_size > MAX_JIT_BUFFER) jit_buffer_size = MAX_JIT_BUFFER;
+    if (jit_buffer_size == 0) {
+        *out_code = NULL;
+        *out_size = 0;
+        return ESPB_OK;
+    }
+
+    uint8_t* exec_buffer = (uint8_t*)espb_exec_alloc(jit_buffer_size);
+    if (!exec_buffer) {
+        printf("JIT ERROR: Failed to allocate %zu bytes of executable memory\n", jit_buffer_size);
+        return ESPB_ERR_MEMORY_ALLOC;
+    }
+
+    if (!esp_ptr_in_iram(exec_buffer) && !esp_ptr_in_rom(exec_buffer)) {
+        printf("JIT: exec_buffer not in IRAM/ROM: %p\n", exec_buffer);
+        heap_caps_free(exec_buffer);
+        return ESPB_ERR_MEMORY_ALLOC;
+    }
+
+    if (((uintptr_t)exec_buffer & 0x3) != 0) {
+        printf("JIT WARNING: exec_buffer not 4-byte aligned: %p\n", exec_buffer);
+    }
+
+    XtensaJitContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    uint8_t sig_num_args = 0;
+    uint8_t sig_num_returns = 0;
+    if (instance && instance->module && instance->module->function_signature_indices &&
+        func_idx >= instance->module->num_imported_funcs) {
+        const uint32_t local_func_idx = func_idx - instance->module->num_imported_funcs;
+        if (local_func_idx < instance->module->num_functions) {
+            const uint16_t sig_idx = instance->module->function_signature_indices[local_func_idx];
+            if (sig_idx < instance->module->num_signatures) {
+                sig_num_args = instance->module->signatures[sig_idx].num_params;
+                sig_num_returns = instance->module->signatures[sig_idx].num_returns;
+            }
+        }
+    }
+    if (jit_xtensa_try_compile_ssa_native(instance, func_idx, body, &ctx, exec_buffer,
+                                          jit_buffer_size, sig_num_args, sig_num_returns)) {
+        if (ctx.offset >= 4) {
+            uint32_t first_instr;
+            memcpy(&first_instr, exec_buffer, 4);
+            if (first_instr == 0 || first_instr == 0xFFFFFFFF) {
+                heap_caps_free(exec_buffer);
+                *out_code = NULL;
+                *out_size = 0;
+                return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+            }
+        }
+        *out_code = exec_buffer;
+        *out_size = ctx.offset;
+        return ESPB_OK;
+    }
+    ((EspbFunctionBody*)body)->jit_compile_failed = true;
+    printf("[XTENSA-SSA] func=%u rejected by SSA pipeline, using interpreter\n", (unsigned)func_idx);
+    heap_caps_free(exec_buffer);
+    *out_code = NULL;
+    *out_size = 0;
+    return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+}
