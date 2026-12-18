@@ -12,7 +12,7 @@ Every function defined in every source file is marked JIT_HOT (including helpers
 |---|---|
 | 01 integer32 | I32 arithmetic, signed division/remainder, comparisons, bitwise operations and shifts |
 | 02 integer64 | I64 arithmetic, signed/unsigned division and remainder, shifts, truncation and all eight CMP.I64 comparison variants |
-| 03 float | F32/F64 arithmetic, comparisons, fabs/sqrt/min/max, integer conversions (widen 0xA7-A9/AB/AD and narrow 0xAF/B0/B3-B5 probes) and an UNREACHABLE guard; F32 contraction is disabled locally in the probe |
+| 03 float | F32/F64 arithmetic, comparisons, fabs/sqrt/min/max and integer conversions (widen 0xA7-A9/AB/AD and narrow 0xAF/B0/B3-B5 probes); F32 contraction is disabled locally in the probe |
 | 04 control_flow | conditional branches, switch/table dispatch, for/while/do-while, break/continue, nested loops |
 | 05 select_convert | SELECT for scalar types, sign/zero extension, truncation and pointer/integer conversions |
 | 06 memory | scalar loads/stores, arrays, structs, pointers, globals, malloc/free, copy/fill |

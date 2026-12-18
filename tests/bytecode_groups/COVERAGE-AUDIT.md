@@ -179,4 +179,5 @@ The audit script's `EXTENDED_OPERANDS` table now includes `0xFC.05` (4 operand b
 ### Corpus probes added to translated groups
 
 - `02_integer64.c`: `integer64_compare_probe` exercises all eight CMP.I64 variants (`0xCC`–`0xD3`) with mixed-sign operands.
-- `03_float.c`: `float_widen_probe` (0xA7/A8/A9/AB/AD), `narrow_to_float_probe` (0xAF/B0/B3/B4/B5 with values inside the interpreter's signed-operand range), `unreachable_guard_probe` (0x05 emitted via `__builtin_unreachable()` on a branch that is never taken).
+- `03_float.c`: `float_widen_probe` (0xA7/A8/A9/AB/AD) and `narrow_to_float_probe` (0xAF/B0/B3/B4/B5 with values inside the interpreter's signed-operand range).
+- An `unreachable_guard_probe` (0x05 via `__builtin_unreachable()`) was tried in `03_float.c` and removed: the translator does emit 0x05, but the Xtensa inline JIT has no handler and rejects the whole function at precompile (the ESP32-C3 validate run confirmed the RISC-V SSA JIT compiles the translator-emitted 0x05). Keep 0x05 execution coverage on the hand-authored probe module path instead.
