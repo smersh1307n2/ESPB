@@ -66,6 +66,9 @@ uint32_t jit_xtensa_atomic_cmpxchg_4_val(volatile void* ptr, uint32_t expected, 
 uint64_t jit_xtensa_atomic_cmpxchg_8_val(volatile void* ptr, uint32_t e_lo, uint32_t e_hi,
                                          uint32_t d_lo, uint32_t d_hi);
 void jit_helper_atomic_fence(void);
+void espb_jit_call_import_xt(EspbInstance *instance, uint16_t import_idx,
+                             Value *v_regs, uint16_t num_virtual_regs,
+                             uint8_t args_and_var_flag, const uint8_t *arg_types);
 EspbResult jit_helper_memory_init(EspbInstance *instance, uint32_t data_seg_idx, uint32_t dest_addr, uint32_t src_offset, uint32_t size);
 EspbResult jit_helper_data_drop(EspbInstance *instance, uint32_t data_seg_idx);
 uint32_t jit_helper_table_size(EspbInstance* instance);

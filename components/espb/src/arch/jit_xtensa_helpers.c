@@ -365,6 +365,17 @@ void jit_helper_atomic_fence(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
+// CALL_IMPORT wrapper with a 6-argument windowed-ABI surface: the variadic
+// flag is packed into bit 7 of the argument count and the 0xAA type blob is
+// read from a caller-provided pointer (frame scratch written by generated code).
+void espb_jit_call_import_xt(EspbInstance *instance, uint16_t import_idx,
+                             Value *v_regs, uint16_t num_virtual_regs,
+                             uint8_t args_and_var_flag, const uint8_t *arg_types) {
+    espb_jit_call_import(instance, import_idx, v_regs, num_virtual_regs,
+                         (uint8_t)(args_and_var_flag >> 7),
+                         (uint8_t)(args_and_var_flag & 0x7Fu), arg_types);
+}
+
 // ===== Extended opcode helpers (shared with RISC-V semantics) =====
 __attribute__((noinline))
 EspbResult jit_helper_memory_init(EspbInstance *instance, uint32_t data_seg_idx,

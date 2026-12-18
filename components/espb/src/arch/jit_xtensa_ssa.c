@@ -872,10 +872,18 @@ static bool jit_xtensa_try_compile_ssa_native(
        emitter ever needs its a7 scratch address path. */
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
     if (spill_count > 125u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+    bool body_has_var_import = false;
+    for (uint32_t p = 0; p + 4u < body->code_size; ++p) {
+        if (body->code[p] == 0x09u && body->code[p + 3u] == 0xAAu) {
+            body_has_var_import = true;
+            break;
+        }
+    }
     const uint16_t vregs_off = spill_bytes;
     const uint16_t inst_off = (uint16_t)(spill_bytes + 4u);
     const uint16_t cx_off = (uint16_t)(spill_bytes + 8u);
-    const uint16_t frame_data = (uint16_t)(spill_bytes + 20u);
+    const uint16_t types_off = (uint16_t)(spill_bytes + 20u);
+    const uint16_t frame_data = (uint16_t)(spill_bytes + (body_has_var_import ? 36u : 20u));
     uint16_t frame = (uint16_t)((frame_data + 15u) & ~15u);
     if (frame < 32u) frame = 32u;
     if (frame > 1024u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
@@ -1988,9 +1996,29 @@ static bool jit_xtensa_try_compile_ssa_native(
                     ssa_emit_li32(ctx, &pool, XT_A11, (int32_t)ci_import_idx);
                     xt_mov(ctx, XT_A12, XT_A15);
                     ssa_emit_li32(ctx, &pool, XT_A13, (int32_t)ci_num_regs);
-                    emit_movi_n(ctx, XT_A14, 0);
-                    emit_movi_n(ctx, XT_A15, (int8_t)ci_args);
-                    emit_call_helper(ctx, &pool, (void *)&espb_jit_call_import);
+                    if (ci_variadic) {
+                        /* Pack the 0xAA per-call type bytes into the frame
+                           scratch area and pass its address (6-arg ABI). */
+                        const uint8_t tail_args = body->code[an->offset + 4u];
+                        for (uint8_t w = 0; w < 4u; ++w) {
+                            uint32_t packed = 0u;
+                            for (uint8_t b = 0; b < 4u; ++b) {
+                                const uint8_t ti = (uint8_t)(w * 4u + b);
+                                if (ti < tail_args && ti < 16u) {
+                                    packed |= (uint32_t)body->code[an->offset + 5u + ti] << (8u * b);
+                                }
+                            }
+                            ssa_emit_li32(ctx, &pool, XT_A9, (int32_t)packed);
+                            emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(types_off + w * 4u));
+                        }
+                        emit_movi(ctx, XT_A14, (int16_t)((uint16_t)ci_args | 0x80u));
+                        xt_mov(ctx, XT_A15, XT_A1);
+                        emit_addi_large(ctx, XT_A15, (int32_t)types_off);
+                    } else {
+                        emit_movi_n(ctx, XT_A14, (int8_t)ci_args);
+                        emit_movi_n(ctx, XT_A15, 0);
+                    }
+                    emit_call_helper(ctx, &pool, (void *)&espb_jit_call_import_xt);
                     ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
                     if (in->result != ESPB_JIT_IR_NO_VALUE) {
                         const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A13);
