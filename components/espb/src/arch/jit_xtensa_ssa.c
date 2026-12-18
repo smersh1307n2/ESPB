@@ -2421,6 +2421,10 @@ static bool jit_xtensa_try_compile_ssa_native(
                     ok = false;
                     break;
             }
+            if (!ok) {
+                printf("[XT-INSN-REJECT] func=%u op=0x%02x off=%u\n",
+                       (unsigned)func_idx, (unsigned)op, (unsigned)an->offset);
+            }
 
             /* Non-branch block end: resolve edge moves and fallthrough/jump. */
             if (ok && idx == last && an->decoded.branch_kind == 0u) {
