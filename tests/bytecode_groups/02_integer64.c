@@ -61,6 +61,20 @@ JIT_HOT static int32_t narrow_i64(int64_t value)
     return (int32_t)value;
 }
 
+/* Signed and unsigned I64 comparisons (0xCC-0xD3). */
+JIT_PROBE static uint32_t integer64_compare_probe(
+    int64_t a, int64_t b, uint64_t u, uint64_t v)
+{
+    return (uint32_t)(a < b) |
+           ((uint32_t)(a > b) << 1) |
+           ((uint32_t)(a <= b) << 2) |
+           ((uint32_t)(a >= b) << 3) |
+           ((uint32_t)(u < v) << 4) |
+           ((uint32_t)(u > v) << 5) |
+           ((uint32_t)(u <= v) << 6) |
+           ((uint32_t)(u >= v) << 7);
+}
+
 JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 {
     volatile int64_t signed_value = -1000;
@@ -73,13 +87,17 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
         -1234567890123ll, 37ll, 0x123456789abcdef0ull, 29ull);
     uint64_t immediate_probe =
         integer64_immediate_probe(-10000000000ll, 10000000000ull);
+    uint32_t compare_probe =
+        integer64_compare_probe(-5ll, 3ll, 4ull, 10ull);
 
     int ok = (signed_result == 88) && (unsigned_result != 0) &&
              (narrowed == 42) &&
              (register_probe == 9119519501662434067ull) &&
              (immediate_probe == 28201811865ull) &&
+             (compare_probe == 85u) &&
              ((unsigned_value >> 4) == 0x10000002ull);
 
+    printf("[ESPB_DETAIL] integer64 cmp=%u expected=85\n", compare_probe);
     printf("[ESPB_GROUP] integer64=%s arg=%ld\n", ok ? "PASS" : "FAIL", (long)arg);
     (void)text;
     (void)user_data;

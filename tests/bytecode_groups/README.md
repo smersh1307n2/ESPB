@@ -11,8 +11,8 @@ Every function defined in every source file is marked JIT_HOT (including helpers
 | Group | Coverage |
 |---|---|
 | 01 integer32 | I32 arithmetic, signed division/remainder, comparisons, bitwise operations and shifts |
-| 02 integer64 | I64 arithmetic, signed/unsigned division and remainder, shifts and truncation |
-| 03 float | F32/F64 arithmetic, comparisons, fabs/sqrt/min/max and integer conversions; F32 contraction is disabled locally in the probe |
+| 02 integer64 | I64 arithmetic, signed/unsigned division and remainder, shifts, truncation and all eight CMP.I64 comparison variants |
+| 03 float | F32/F64 arithmetic, comparisons, fabs/sqrt/min/max, integer conversions (widen 0xA7-A9/AB/AD and narrow 0xAF/B0/B3-B5 probes) and an UNREACHABLE guard; F32 contraction is disabled locally in the probe |
 | 04 control_flow | conditional branches, switch/table dispatch, for/while/do-while, break/continue, nested loops |
 | 05 select_convert | SELECT for scalar types, sign/zero extension, truncation and pointer/integer conversions |
 | 06 memory | scalar loads/stores, arrays, structs, pointers, globals, malloc/free, copy/fill |
@@ -38,3 +38,7 @@ The first pass is a broad coverage baseline. A follow-up opcode audit must map e
 
 
 The paired `11_fibonacci` group is the Fibonacci coverage for the QEMU dual-mode suite: it runs once with HOT/JIT and once with HOT cleared in the interpreter variant. The legacy JIT-only Fibonacci in `main/test.espb` is not a substitute for this paired group.
+
+## Hand-authored SSA JIT probe module
+
+`tools/bytecode_groups/gen_ssa_jit_probe.py` generates a small raw-ESPB module covering the opcodes the LLVM-to-ESPB translator cannot emit from C: `0x05` UNREACHABLE, `0x7B` STORE.BOOL, `0x8E` ADDR_OF, all ten conversions `0xA7`–`0xB5`, the eight CMP.I64 variants and `0xFC.00/01/05` bulk-memory ops. `tests/host_tools/test_ssa_jit_probe.py` builds the module in-memory and asserts every target opcode decodes from its Code sections. Keep this probe's provenance and counts separate from translator-produced modules per the audit rules in `COVERAGE-AUDIT.md`.

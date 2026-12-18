@@ -71,6 +71,45 @@ JIT_HOT static int32_t float_convert(float value)
     return (int32_t)(value * 4.0f);
 }
 
+/* Float-to-wider-integer conversions (0xA7, 0xA8, 0xA9, 0xAB, 0xAD). */
+JIT_PROBE static uint64_t float_widen_probe(float f, double d)
+{
+    uint64_t u64_from_f32 = (uint64_t)f;
+    uint32_t u32_from_f64 = (uint32_t)d;
+    uint64_t u64_from_f64 = (uint64_t)d;
+    int64_t i64_from_f32 = (int64_t)f;
+    int64_t i64_from_f64 = (int64_t)d;
+    return u64_from_f32 ^ (u64_from_f64 << 8) ^
+           ((uint64_t)u32_from_f64 << 20) ^
+           ((uint64_t)i64_from_f32 << 32) ^
+           ((uint64_t)i64_from_f64 << 48);
+}
+
+/* Integer-to-float conversions (0xAF, 0xB0, 0xB3, 0xB4, 0xB5). Inputs stay
+   inside the signed range of their source width because the interpreter
+   reads every integer source through V_I32/V_I64. */
+JIT_PROBE static double narrow_to_float_probe(
+    int32_t i, int64_t w, uint32_t u, uint64_t uw)
+{
+    double d_from_i32 = (double)i;
+    float f_from_i64 = (float)w;
+    double d_from_i64 = (double)w;
+    float f_from_u64 = (float)uw;
+    double d_from_u32 = (double)u;
+    return d_from_i32 + (double)f_from_i64 + d_from_i64 +
+           (double)f_from_u64 + d_from_u32;
+}
+
+/* optnone keeps the branch and the LLVM unreachable, which the translator
+   emits as opcode 0x05 UNREACHABLE. The guard input is never passed. */
+JIT_PROBE static int32_t unreachable_guard_probe(int32_t v)
+{
+    if (v == 2147483647) {
+        __builtin_unreachable();
+    }
+    return v ^ 0x5a5a;
+}
+
 JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
 {
     volatile float a = 3.0f;
@@ -89,6 +128,9 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     uint32_t fcmp = float_compare_probe(-3.0f, 4.0f);
     uint32_t dcmp = double_compare_probe(5.0, 2.0);
     int32_t conversions = float_conversion_probe(6.75f, -12.5, -17, 19u);
+    uint64_t widened = float_widen_probe(7.5f, 9.25);
+    double narrowed = narrow_to_float_probe(-17, 123456789ll, 2000000000u, 1000000000ull);
+    int32_t guarded = unreachable_guard_probe(12345);
 
     const int ok_math = (f == 8.5f) && (d == 10.5);
     const int ok_convert = (converted == 13);
@@ -101,12 +143,16 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok_dops = ok_dabs && ok_dsqrt && ok_dmin && ok_dmax;
     const int ok_compare = fcmp == 22u && dcmp == 42u;
     const int ok_conversion_probe = conversions == -10;
+    const int ok_widen = widened == 0x0009000700900907ull;
+    const int ok_narrow = narrowed == 3246913564.0;
+    const int ok_guard = guarded == (12345 ^ 0x5a5a);
     const int ok_order = (a > b) && (x != y);
     const int ok = ok_math && ok_convert && ok_fops && ok_dops &&
-                   ok_compare && ok_conversion_probe && ok_order;
-    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d order=%d\\n",
+                   ok_compare && ok_conversion_probe && ok_order &&
+                   ok_widen && ok_narrow && ok_guard;
+    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d order=%d widen=%d narrow=%d guard=%d\\n",
            ok_math, ok_convert, ok_fops, ok_dops, ok_compare,
-           ok_conversion_probe, ok_order);
+           ok_conversion_probe, ok_order, ok_widen, ok_narrow, ok_guard);
     printf("[ESPB_DETAIL] dops_x100=%ld,%ld,%ld,%ld\\n",
            (long)(dops[0] * 100.0), (long)(dops[1] * 100.0),
            (long)(dops[2] * 100.0), (long)(dops[3] * 100.0));
