@@ -2262,7 +2262,6 @@ static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
 static bool jit_riscv_try_compile_ssa_native(
     EspbInstance *instance, uint32_t func_idx, const EspbFunctionBody *body,
     JitContext *ctx, uint8_t *exec_buffer, uint8_t num_args, uint8_t num_returns) {
-    (void)func_idx;
     if (!instance || !body || !body->code || !ctx || !exec_buffer) RISCV_SSA_REJECT();
     if (body->code_size == 0u || body->code_size > 2048u) RISCV_SSA_REJECT();
     if (body->header.frame_size != 0u || body->header.max_reg_used >= RISCV_SSA_MAX_REGS ||
@@ -3534,6 +3533,30 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
     bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
+    if (internal_abi) {
+        /* Keep the a1 == 0 entry-mode check only when a 0x0A CALL in this
+           module can reach the function: the direct-call path is the only
+           user of the internal entry. The byte scan is conservative --
+           immediate bytes may match, which merely keeps the check. */
+        const EspbModule *scan_mod = instance->module;
+        const uint16_t scan_local =
+            (uint16_t)(func_idx - scan_mod->num_imported_funcs);
+        bool call_ref = false;
+        for (uint32_t fi = 0; fi < scan_mod->num_functions && !call_ref; ++fi) {
+            const uint8_t *fcode = scan_mod->function_bodies[fi].code;
+            const uint32_t fsize = scan_mod->function_bodies[fi].code_size;
+            for (uint32_t p = 0; p + 2u < fsize; ++p) {
+                if (fcode[p] != 0x0Au) continue;
+                uint16_t cref;
+                memcpy(&cref, fcode + p + 1, sizeof(cref));
+                if (cref == scan_local) {
+                    call_ref = true;
+                    break;
+                }
+            }
+        }
+        if (!call_ref) internal_abi = false;
+    }
     if (internal_abi) {
         for (uint8_t a = 0; a < num_args; ++a) {
             const uint16_t ev = entry_vals[a];

@@ -69,13 +69,8 @@ static inline uint16_t espb_jit_frame_regs(const EspbFunctionBody *body) {
    Остальные тела выполняются через execute_jit_code с полным обнулением. */
 static EspbResult execute_jit_compiled(EspbInstance *instance, EspbFunctionBody *body, const Value *args, uint8_t num_args, Value *results) {
     void *jit_code = body->jit_code;
-    if (!jit_code || !instance || !instance->module) {
-        return ESPB_ERR_INVALID_OPERAND;
-    }
-    if (!esp_ptr_in_iram(jit_code) && !esp_ptr_in_rom(jit_code)) {
-        printf("[JIT ERROR] JIT code at %p is not in IRAM/ROM!\n", jit_code);
-        return ESPB_ERR_INVALID_OPERAND;
-    }
+    /* jit_code is validated once at install time (IRAM pool allocation);
+       the per-call hot path trusts the installed pointer. */
 
     if (body->jit_compact_call_frame && body->jit_call_zero_mask == 0u) {
         uint16_t frame_regs = (uint16_t)body->jit_max_reg_used + 1u;
@@ -113,7 +108,14 @@ bool espb_try_call_jit_compiled(EspbInstance *instance, uint32_t func_idx, const
     if (!body->is_jit_compiled || body->jit_code == NULL) {
         return false;
     }
-    uint8_t num_args = espb_get_declared_num_args_for_local(instance, func_idx - num_imported_funcs);
+    uint8_t num_args;
+    if (body->jit_compact_call_frame) {
+        /* Compact frames hold at most 8 Values; jit_num_args is the exact
+           count the compiled entry expects. */
+        num_args = body->jit_num_args;
+    } else {
+        num_args = espb_get_declared_num_args_for_local(instance, func_idx - num_imported_funcs);
+    }
     *out_result = execute_jit_compiled(instance, body, args, num_args, results);
     return true;
 }
