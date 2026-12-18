@@ -150,9 +150,11 @@ JIT_HOT void app_main(int32_t arg, const char *text, void *user_data)
     const int ok = ok_math && ok_convert && ok_fops && ok_dops &&
                    ok_compare && ok_conversion_probe && ok_order &&
                    ok_widen && ok_narrow && ok_guard;
-    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d order=%d widen=%d narrow=%d guard=%d\\n",
+    printf("[ESPB_DETAIL] float math=%d convert=%d fops=%d dops=%d cmp=%d cvtprobe=%d order=%d\\n",
            ok_math, ok_convert, ok_fops, ok_dops, ok_compare,
-           ok_conversion_probe, ok_order, ok_widen, ok_narrow, ok_guard);
+           ok_conversion_probe, ok_order);
+    printf("[ESPB_DETAIL] float widen=%d narrow=%d guard=%d\\n",
+           ok_widen, ok_narrow, ok_guard);
     printf("[ESPB_DETAIL] dops_x100=%ld,%ld,%ld,%ld\\n",
            (long)(dops[0] * 100.0), (long)(dops[1] * 100.0),
            (long)(dops[2] * 100.0), (long)(dops[3] * 100.0));
