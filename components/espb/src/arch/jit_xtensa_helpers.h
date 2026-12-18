@@ -62,6 +62,9 @@ uint64_t jit_xtensa_atomic_exchange_8(volatile void* ptr, uint64_t val);
 bool jit_xtensa_atomic_compare_exchange_8(volatile void* ptr, uint64_t* expected, uint64_t desired);
 uint64_t jit_xtensa_atomic_load_8(volatile void* ptr);
 void jit_xtensa_atomic_store_8(volatile void* ptr, uint64_t val);
+uint32_t jit_xtensa_atomic_cmpxchg_4_val(volatile void* ptr, uint32_t expected, uint32_t desired);
+uint64_t jit_xtensa_atomic_cmpxchg_8_val(volatile void* ptr, uint32_t e_lo, uint32_t e_hi,
+                                         uint32_t d_lo, uint32_t d_hi);
 void jit_helper_atomic_fence(void);
 EspbResult jit_helper_memory_init(EspbInstance *instance, uint32_t data_seg_idx, uint32_t dest_addr, uint32_t src_offset, uint32_t size);
 EspbResult jit_helper_data_drop(EspbInstance *instance, uint32_t data_seg_idx);

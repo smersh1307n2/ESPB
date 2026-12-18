@@ -340,6 +340,25 @@ void jit_xtensa_atomic_store_8(volatile void* ptr, uint64_t val) {
     __atomic_store_n((volatile uint64_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
 
+// Value-ABI compare-exchange wrappers: expected/desired passed by value,
+// the old value is returned (a2/a3 under the windowed ABI); the success
+// flag is computed in generated code as (old == expected).
+__attribute__((noinline))
+uint32_t jit_xtensa_atomic_cmpxchg_4_val(volatile void* ptr, uint32_t expected, uint32_t desired) {
+    uint32_t old = expected;
+    __atomic_compare_exchange_n((volatile uint32_t*)ptr, &old, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return old;
+}
+
+__attribute__((noinline))
+uint64_t jit_xtensa_atomic_cmpxchg_8_val(volatile void* ptr, uint32_t e_lo, uint32_t e_hi,
+                                         uint32_t d_lo, uint32_t d_hi) {
+    uint64_t expected = (uint64_t)e_lo | ((uint64_t)e_hi << 32);
+    uint64_t desired = (uint64_t)d_lo | ((uint64_t)d_hi << 32);
+    __atomic_compare_exchange_n((volatile uint64_t*)ptr, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
 // Atomic fence
 __attribute__((noinline))
 void jit_helper_atomic_fence(void) {
