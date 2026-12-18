@@ -39,8 +39,8 @@
  * Values live across calls are kept in a2/a3 or spilled to the frame: the
  * outgoing-argument staging of every helper/direct call overwrites a10-a15.
  *
- * Frame layout (ENTRY reserves the top 16 bytes for the window save area;
- * all data lives at a1+0 .. a1+frame-17):
+ * Frame layout (ENTRY reserves the top 32 bytes for the CALL8 window
+ * save area; all data lives at a1+0 .. a1+frame-33):
  *   [0 .. spill_bytes)          spill slots (8 bytes each)
  *   VREGS_OFF = spill_bytes     saved v_regs base (always written)
  *   INST_OFF  = spill_bytes+4   saved instance pointer
@@ -884,8 +884,11 @@ static bool jit_xtensa_try_compile_ssa_native(
     const uint16_t cx_off = (uint16_t)(spill_bytes + 8u);
     const uint16_t types_off = (uint16_t)(spill_bytes + 20u);
     const uint16_t frame_data = (uint16_t)(spill_bytes + (body_has_var_import ? 36u : 20u));
-    uint16_t frame = (uint16_t)((frame_data + 15u) & ~15u);
-    if (frame < 32u) frame = 32u;
+    /* The top 32 bytes of the frame are the hardware window-overflow save
+       area for the CALL8 ABI (8 registers); data must stay below it or a
+       deep call chain corrupts the saved v_regs base. */
+    uint16_t frame = (uint16_t)((frame_data + 32u + 15u) & ~15u);
+    if (frame < 64u) frame = 64u;
     if (frame > 1024u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
