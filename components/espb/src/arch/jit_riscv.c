@@ -3992,24 +3992,31 @@ static bool jit_riscv_try_compile_ssa_native(
         const uint16_t v = ir.insns[idx].result;
         const uint8_t kind = (v < value_count) ? sc->const_kind[v] : 0u;
         if (kind == 0u) continue;
+        uint16_t fused_reads = 0u;
         bool skippable = true;
         for (uint16_t j = 0; j < insn_count && skippable; ++j) {
             const EspbJitIRInsn *u = &ir.insns[j];
-            bool reads = false;
+            uint8_t reads = 0u;
             for (uint8_t k = 0; k < u->operand_count; ++k) {
-                if (u->operand[k] == v) reads = true;
+                if (u->operand[k] == v) ++reads;
             }
-            if (!reads) continue;
+            if (reads == 0u) continue;
             if (!sc->insn_fused_cmp[j]) { skippable = false; break; }
             const uint16_t v0 = u->operand[0], v1 = u->operand[1];
             const uint8_t k0 = (v0 < value_count) ? sc->const_kind[v0] : 0u;
             const uint8_t k1 = (v1 == v0) ? k0 : ((v1 < value_count) ? sc->const_kind[v1] : 0u);
             uint8_t f3, var_side;
-            if (!ssa_cmp_branch_x0(sc->insns[j].decoded.opcode, k0, k1, &f3, &var_side)) {
+            if (!ssa_cmp_branch_x0(sc->insns[j].decoded.opcode, k0, k1, &f3, &var_side) ||
+                u->operand[var_side] == v) {
                 skippable = false;
+                break;
             }
+            fused_reads = (uint16_t)(fused_reads + reads);
         }
-        if (skippable) {
+        /* use_counts covers every reader (insns and PHI edge moves alike): skip
+           the defining LDC only when fused branches read the value exactly as
+           often as it is used, so no PHI/copy ever reads its home register. */
+        if (skippable && fused_reads == sc->use_counts[v]) {
             sc->insn_skip_ldc[idx] = 1u;
             sc->value_force_x0[v] = kind;
         }
