@@ -3574,11 +3574,11 @@ static bool jit_riscv_try_compile_ssa_native(
        bodies reload the base from the frame slot instead. */
     size_t internal_entry_offset = SIZE_MAX;
     uint32_t a1_skip_off = UINT32_MAX;
+    if (!sc->has_call) emit_c_mv(ctx, 31, 11);
     if (internal_abi) {
         a1_skip_off = (uint32_t)ctx->offset;
         emit_beq_phys(ctx, 11, 0, 0); /* a1 == 0: internal entry, skip v_regs arg loads */
     }
-    if (!sc->has_call) emit_c_mv(ctx, 31, 11);
     for (uint8_t a = 0; a < num_args; ++a) {
         const uint16_t ev = entry_vals[a];
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
