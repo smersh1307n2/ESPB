@@ -389,7 +389,8 @@ static inline bool espb_jit_ssa_allocate_values_hinted_skip_u(
     const uint8_t *crosses_call, const uint8_t *skip_mask,
     const uint16_t *use_counts,
     const uint8_t *physical_pool, uint8_t pool_count,
-    uint32_t callee_saved_mask, uint32_t reserved_phys_mask,
+    uint32_t callee_saved_mask, uint32_t noncall_callee_saved_mask,
+    uint32_t reserved_phys_mask,
     uint16_t *order, uint16_t order_capacity,
     uint16_t *active, uint16_t active_capacity,
     uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
@@ -463,7 +464,8 @@ static inline bool espb_jit_ssa_allocate_values_hinted_skip_u(
                 if (reserved_phys_mask & bit) continue;
                 if (crosses_call[current] && !saved) continue;
                 if (!crosses_call[current] && pass == 0u && saved) continue;
-                if (!crosses_call[current] && pass == 1u && !saved) continue;
+                if (!crosses_call[current] && pass == 1u &&
+                    !(noncall_callee_saved_mask & bit)) continue;
                 if (free_mask & bit) continue;
                 bool used = false;
                 for (uint16_t a = 0; a < active_count; ++a) {
@@ -700,7 +702,30 @@ static inline bool espb_jit_ssa_allocate_values_hinted_skip(
 {
     return espb_jit_ssa_allocate_values_hinted_skip_u(
         ir, intervals, value_count, crosses_call, skip_mask, NULL,
-        physical_pool, pool_count, callee_saved_mask, reserved_phys_mask,
+        physical_pool, pool_count, callee_saved_mask, callee_saved_mask,
+        reserved_phys_mask,
+        order, order_capacity, active, active_capacity,
+        physical_lo, physical_hi, physical_capacity,
+        spill_slots, spill_capacity, out_spill_count, out_used_callee_saved);
+}
+
+static inline bool espb_jit_ssa_allocate_values_hinted_policy(
+    const EspbJitIR *ir,
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *crosses_call,
+    const uint8_t *physical_pool, uint8_t pool_count,
+    uint32_t callee_saved_mask, uint32_t noncall_callee_saved_mask,
+    uint32_t reserved_phys_mask,
+    uint16_t *order, uint16_t order_capacity,
+    uint16_t *active, uint16_t active_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint16_t *spill_slots, uint16_t spill_capacity,
+    uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
+{
+    return espb_jit_ssa_allocate_values_hinted_skip_u(
+        ir, intervals, value_count, crosses_call, NULL, NULL,
+        physical_pool, pool_count, callee_saved_mask,
+        noncall_callee_saved_mask, reserved_phys_mask,
         order, order_capacity, active, active_capacity,
         physical_lo, physical_hi, physical_capacity,
         spill_slots, spill_capacity, out_spill_count, out_used_callee_saved);

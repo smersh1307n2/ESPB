@@ -1866,18 +1866,23 @@ static inline bool espb_riscv_ssa_allocate_native_cfg(
     uint16_t *spill_slots, uint16_t spill_capacity,
     uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
 {
-    static const uint8_t pool[17] = {
+    static const uint8_t pool[21] = {
         12, 13, 14, 15, 16, 17, 28, 29, 30,
-        19, 20, 21, 22, 23, 24, 25, 26
+        19, 20, 21, 22, 23, 24, 25, 26,
+        8, 9, 18, 27
     };
-    const uint32_t callee_saved =
+    const uint32_t noncall_callee_saved =
         (UINT32_C(1) << 19) | (UINT32_C(1) << 20) |
         (UINT32_C(1) << 21) | (UINT32_C(1) << 22) |
         (UINT32_C(1) << 23) | (UINT32_C(1) << 24) |
         (UINT32_C(1) << 25) | (UINT32_C(1) << 26);
-    return espb_jit_ssa_allocate_values_hinted(
-        ir, intervals, value_count, crosses_call, pool, 17u, callee_saved,
-        0u, order, order_capacity, active, active_capacity,
+    const uint32_t callee_saved = noncall_callee_saved |
+        (UINT32_C(1) << 8) | (UINT32_C(1) << 9) |
+        (UINT32_C(1) << 18) | (UINT32_C(1) << 27);
+    return espb_jit_ssa_allocate_values_hinted_policy(
+        ir, intervals, value_count, crosses_call, pool, 21u,
+        callee_saved, noncall_callee_saved, 0u,
+        order, order_capacity, active, active_capacity,
         physical_lo, physical_hi, physical_capacity, spill_slots,
         spill_capacity, out_spill_count, out_used_callee_saved);
 }
@@ -2484,12 +2489,31 @@ static bool ssa_cmp_branch_x0(uint8_t cmp_op, uint8_t k0, uint8_t k1,
  * potential calls; using it here would force every live value into
  * callee-saved registers. Extend this predicate together with the emitter.
  */
-/* Registers that may hold direct-call arguments: caller-saved only. A direct
-   caller stages arguments into these registers right before the jal, so they
-   must never overlap the callee-saved registers (x19-x26) where the allocator
-   keeps every value that lives across a call. */
-static bool riscv_ssa_direct_arg_reg(uint8_t r) {
-    return (r >= 12u && r <= 17u) || (r >= 28u && r <= 30u);
+static bool riscv_ssa_callee_saved_reg(uint8_t r) {
+    return r == 8u || r == 9u || r == 18u || (r >= 19u && r <= 27u);
+}
+
+/* Callee-saved physical argument registers that the caller must preserve
+   around a direct call. Return the register mask and its population count. */
+static uint32_t riscv_ssa_callee_arg_saved_mask(const EspbFunctionBody *callee,
+                                                uint8_t arg_count,
+                                                uint8_t *count_out) {
+    uint32_t mask = 0u;
+    for (uint8_t ai = 0; ai < arg_count; ++ai) {
+        const uint8_t lo = callee->jit_vreg_phys_lo[ai];
+        const uint8_t hi = callee->jit_vreg_phys_hi[ai];
+        if (riscv_ssa_callee_saved_reg(lo)) mask |= UINT32_C(1) << lo;
+        if (hi != 0u && riscv_ssa_callee_saved_reg(hi))
+            mask |= UINT32_C(1) << hi;
+    }
+    const uint32_t saved_mask = mask;
+    uint8_t count = 0u;
+    while (mask != 0u) {
+        mask &= mask - 1u;
+        ++count;
+    }
+    if (count_out) *count_out = count;
+    return saved_mask;
 }
 
 static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
@@ -2562,29 +2586,62 @@ static bool jit_riscv_try_compile_ssa_native(
         entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
 
 
-    uint8_t saved_regs[8] = {0};
+    static const uint8_t callee_saved_regs[12] = {
+        19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u,
+        8u, 9u, 18u, 27u
+    };
+    uint8_t saved_regs[12] = {0};
     uint8_t saved_count = 0u;
-    for (uint8_t r = 19u; r <= 26u; ++r) {
+    for (uint8_t i = 0u; i < 12u; ++i) {
+        const uint8_t r = callee_saved_regs[i];
         if (used_callee_saved & (UINT32_C(1) << r)) saved_regs[saved_count++] = r;
     }
 
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
     /*
-     * Functions with CALL keep three extra frame words: the v_regs base (t6/x31
-     * is caller-saved and clobbered by every helper/callee), the instance
-     * pointer (the entry a0 is reused by the ABI for the return value) and the
-     * original ra — the helper stub preserves only the return address into
-     * this function, so without a frame slot the epilogue would return into
-     * the middle of the body instead of the dispatcher.
+     * Local direct calls may target arguments allocated in callee-saved
+     * registers. Reserve a reusable save area for those registers so the
+     * caller can preserve its own live-through values while staging arguments.
+     */
+    uint8_t max_call_arg_save_count = 0u;
+    const EspbModule *call_module = instance->module;
+    for (uint16_t ii = 0; ii < insn_count; ++ii) {
+        if (sc->insns[ii].decoded.opcode != 0x0Au) continue;
+        uint16_t callee_local;
+        memcpy(&callee_local, body->code + sc->insns[ii].offset + 1u,
+               sizeof(callee_local));
+        if (!call_module || callee_local >= call_module->num_functions) continue;
+        const EspbFunctionBody *callee = &call_module->function_bodies[callee_local];
+        const uint16_t sig_idx = call_module->function_signature_indices[callee_local];
+        const EspbFuncSignature *call_sig = &call_module->signatures[sig_idx];
+        const uint8_t call_arg_count = ir.insns[ii].operand_count;
+        if (!callee->is_jit_compiled || !callee->jit_internal_abi ||
+            !callee->jit_code_internal || call_arg_count != callee->jit_num_args ||
+            call_arg_count > 4u || call_sig->num_returns > 1u) continue;
+        uint8_t save_count = 0u;
+        (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
+        if (save_count > max_call_arg_save_count) max_call_arg_save_count = save_count;
+    }
+    /*
+     * Functions with CALL keep three extra frame words: v_regs base, instance
+     * pointer and original ra. The extra argument-save area is reused by every
+     * direct local call in this function.
      */
     const uint16_t call_save_bytes = sc->has_call ? 12u : 0u;
-    const uint16_t raw_frame =
+    const uint16_t base_raw_frame =
         (uint16_t)(spill_bytes + saved_count * 4u + call_save_bytes);
+    uint16_t call_arg_save_bytes = (uint16_t)(max_call_arg_save_count * 4u);
+    if ((uint16_t)(((base_raw_frame + call_arg_save_bytes + 15u) & ~15u)) > 2047u) {
+        max_call_arg_save_count = 0u;
+        call_arg_save_bytes = 0u;
+    }
+    const uint16_t raw_frame = (uint16_t)(base_raw_frame + call_arg_save_bytes);
     const uint16_t total_frame_size = (uint16_t)((raw_frame + 15u) & ~15u);
     const int16_t call_vregs_off = (int16_t)(spill_bytes + saved_count * 4u);
     sc->vregs_base_off = call_vregs_off;
     const int16_t call_inst_off = (int16_t)(call_vregs_off + 4);
     const int16_t call_ra_off = (int16_t)(call_inst_off + 4);
+    const int16_t call_arg_save_off = (int16_t)(call_ra_off + 4);
     if (total_frame_size > 2047u) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
@@ -2608,12 +2665,40 @@ static bool jit_riscv_try_compile_ssa_native(
     bool body_touches_vregs = false;
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
-        if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
+        if (dop == 0x0Au) {
+            /* A local CALL is safe in internal mode only when its callee has
+               a compiled register entry and the caller has enough save slots
+               for any callee-saved argument registers. */
+            uint16_t callee_local;
+            memcpy(&callee_local, body->code + sc->insns[ii].offset + 1u,
+                   sizeof(callee_local));
+            bool direct_ok = false;
+            if (call_module && callee_local < call_module->num_functions) {
+                const EspbFunctionBody *callee =
+                    &call_module->function_bodies[callee_local];
+                const uint16_t sig_idx =
+                    call_module->function_signature_indices[callee_local];
+                const EspbFuncSignature *call_sig = &call_module->signatures[sig_idx];
+                const uint8_t call_arg_count = ir.insns[ii].operand_count;
+                if (callee->is_jit_compiled && callee->jit_internal_abi &&
+                    callee->jit_code_internal &&
+                    call_arg_count == callee->jit_num_args &&
+                    call_arg_count <= 4u && call_sig->num_returns <= 1u) {
+                    uint8_t save_count = 0u;
+                    (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
+                    direct_ok = save_count <= max_call_arg_save_count;
+                }
+            }
+            if (!direct_ok) {
+                body_touches_vregs = true;
+                break;
+            }
+            continue;
+        }
+        if (dop == 0x09u || dop == 0x0Bu || dop == 0x0Du ||
             dop == 0x8Eu || dop == 0x8Fu) {
-            /* These opcodes read/write Value[] slots through x31 (t6), which
-               is 0 in internal mode: CALL/CALL_IMPORT/CALL_INDIRECT stage
-               arguments and results via v_regs, ALLOCA passes &v_regs[] to
-               its helper. */
+            /* Imports, indirect calls and address/alloca operations still
+               require the v_regs compatibility boundary. */
             body_touches_vregs = true;
             break;
         }
@@ -2660,18 +2745,20 @@ static bool jit_riscv_try_compile_ssa_native(
         if (!call_ref) internal_abi = false;
     }
     if (internal_abi) {
+        /* Internal callers stage arguments directly into the callee's
+           physical homes. Callee-saved homes are valid; spilled arguments
+           remain on the compatibility path. */
         for (uint8_t a = 0; a < num_args; ++a) {
             const uint16_t ev = entry_vals[a];
-            if (ev == ESPB_JIT_IR_NO_VALUE || sc->physical_lo[ev] == ESPB_JIT_SSA_NO_PHYS ||
-                sc->physical_lo[ev] == 11u ||
-                !riscv_ssa_direct_arg_reg(sc->physical_lo[ev])) {
+            if (ev == ESPB_JIT_IR_NO_VALUE ||
+                sc->physical_lo[ev] == ESPB_JIT_SSA_NO_PHYS ||
+                sc->physical_lo[ev] == 10u || sc->physical_lo[ev] == 11u) {
                 internal_abi = false;
                 break;
             }
             if (sc->intervals[ev].width == 64u &&
-                (sc->physical_hi[ev] == ESPB_JIT_SSA_NO_PHYS || sc->physical_hi[ev] == 11u ||
-                 !riscv_ssa_direct_arg_reg(sc->physical_hi[ev]))) {
-                /* a1 doubles as the entry-mode discriminator. */
+                (sc->physical_hi[ev] == ESPB_JIT_SSA_NO_PHYS ||
+                 sc->physical_hi[ev] == 10u || sc->physical_hi[ev] == 11u)) {
                 internal_abi = false;
                 break;
             }
@@ -3144,16 +3231,20 @@ static bool jit_riscv_try_compile_ssa_native(
                             callee->jit_code_internal &&
                             call_arg_count == callee->jit_num_args &&
                             call_arg_count <= 4u && call_sig->num_returns <= 1u) {
-                            bool arg_regs_ok = true;
-                            for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
-                                if (!riscv_ssa_direct_arg_reg(callee->jit_vreg_phys_lo[ai]) ||
-                                    (callee->jit_vreg_phys_hi[ai] != 0u &&
-                                     !riscv_ssa_direct_arg_reg(callee->jit_vreg_phys_hi[ai]))) {
-                                    arg_regs_ok = false;
-                                    break;
+                            uint8_t call_saved_count = 0u;
+                            const uint32_t arg_saved_mask =
+                                riscv_ssa_callee_arg_saved_mask(callee, call_arg_count,
+                                                                &call_saved_count);
+                            if (call_saved_count <= max_call_arg_save_count) {
+                                uint8_t save_slot = 0u;
+                                for (uint8_t k = 0; k < 12u; ++k) {
+                                    const uint8_t r = callee_saved_regs[k];
+                                    if (arg_saved_mask & (UINT32_C(1) << r)) {
+                                        emit_sw_phys(ctx, r,
+                                                     (int16_t)(call_arg_save_off + save_slot * 4u), 2);
+                                        ++save_slot;
+                                    }
                                 }
-                            }
-                            if (arg_regs_ok) {
                                 RiscvSsaMove call_moves[8];
                                 uint16_t call_move_count = 0u;
                                 for (uint8_t ai = 0; ai < call_arg_count; ++ai) {
@@ -3198,6 +3289,15 @@ static bool jit_riscv_try_compile_ssa_native(
                                 }
                                 emitted_direct_ssa_call = true;
                                 ++sc->direct_call_sites;
+                                save_slot = 0u;
+                                for (uint8_t k = 0; k < 12u; ++k) {
+                                    const uint8_t r = callee_saved_regs[k];
+                                    if (arg_saved_mask & (UINT32_C(1) << r)) {
+                                        emit_lw_phys(ctx, r,
+                                                     (int16_t)(call_arg_save_off + save_slot * 4u), 2);
+                                        ++save_slot;
+                                    }
+                                }
                             }
 #ifdef HOST_JIT_DEBUG
                             if (getenv("ESPB_JIT_TRACE_HELPERS")) {
