@@ -73,9 +73,22 @@
 #include "esp_heap_caps.h"
 #include "esp_cache.h"
 #include "esp_memory_utils.h"
+#include "esp_log.h"
 
+/* The emitter header uses these diagnostics; keep them available even when
+   SSA debug logging is compiled out. */
+static const char* TAG = "espb_jit_xtensa_ssa";
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 0
+#endif
+#if ESPB_JIT_DEBUG
+#define JIT_LOGI ESP_LOGI
+#define JIT_LOGD ESP_LOGD
+#define JIT_LOGW ESP_LOGW
+#else
+#define JIT_LOGI(tag, fmt, ...) ((void)0)
+#define JIT_LOGD(tag, fmt, ...) ((void)0)
+#define JIT_LOGW(tag, fmt, ...) ((void)0)
 #endif
 
 #include "arch/jit_xtensa_emit.h"
