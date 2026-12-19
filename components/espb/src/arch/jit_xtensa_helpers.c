@@ -58,192 +58,33 @@ void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t 
 // Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
 // and unaligned 64-bit stores.
 __attribute__((noinline))
-void espb_jit_xtensa_store_i64(Value* v_regs, uint8_t rs, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x76 (STORE.I64):
-    //   *( (uint8_t*)V_PTR(v_regs[ra]) + offset ) = V_I64(v_regs[rs])
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    int64_t v = V_I64(v_regs[rs]);
-    memcpy((uint8_t*)base + (intptr_t)offset, &v, sizeof(v));
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_store_i32(Value* v_regs, uint8_t rs, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x74 (STORE.I32):
-    //   *( (uint8_t*)V_PTR(v_regs[ra]) + offset ) = V_I32(v_regs[rs])
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    int32_t v = V_I32(v_regs[rs]);
-    memcpy((uint8_t*)base + (intptr_t)offset, &v, sizeof(v));
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_store_i16(Value* v_regs, uint8_t rs, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x72/0x73 (STORE.I16/U16):
-    //   *( (uint8_t*)V_PTR(v_regs[ra]) + offset ) = (uint16_t)V_I32(v_regs[rs])
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint16_t v = (uint16_t)V_I32(v_regs[rs]);
-    memcpy((uint8_t*)base + (intptr_t)offset, &v, sizeof(v));
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_store_i8(Value* v_regs, uint8_t rs, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x70/0x71 (STORE.I8/U8):
-    //   *( (uint8_t*)V_PTR(v_regs[ra]) + offset ) = (uint8_t)V_I32(v_regs[rs])
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint8_t v = (uint8_t)V_I32(v_regs[rs]);
-    memcpy((uint8_t*)base + (intptr_t)offset, &v, sizeof(v));
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_store_bool(Value* v_regs, uint8_t rs, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x7B (STORE.BOOL):
-    //   *( (uint8_t*)V_PTR(v_regs[ra]) + offset ) = (V_I32(v_regs[rs]) != 0)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint8_t v = (V_I32(v_regs[rs]) != 0) ? 1u : 0u;
-    memcpy((uint8_t*)base + (intptr_t)offset, &v, sizeof(v));
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_i32(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x84 (LOAD.I32):
-    //   v_regs[rd] = *(int32_t*)(V_PTR(v_regs[ra]) + offset)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    int32_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = v;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_i64(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x85 (LOAD.I64):
-    //   v_regs[rd] = *(int64_t*)(V_PTR(v_regs[ra]) + offset)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    int64_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = v;
-}
 
 // Helper: free pointer directly (ptr passed from JIT)
 // Wrapper needed to add NULL checks before calling espb_heap_free
 __attribute__((noinline))
-void jit_helper_heap_free(EspbInstance* instance, void* ptr) {
-    if (!instance || !ptr) return;
-    espb_heap_free(instance, ptr);
-}
 
-void espb_jit_xtensa_load_i8_s(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x80 (LOAD.I8S)
-    // v_regs[ra] contains a POINTER (not offset), so we use it directly
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address (RAM/ROM range)
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) {
-        // Invalid pointer - possibly data value used as pointer, skip load
-        return;
-    }
-    int8_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = (int32_t)v;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_i8_u(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x81 (LOAD.I8U)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint8_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = (uint32_t)v;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_i16_s(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x82 (LOAD.I16S)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address (RAM/ROM range)
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) {
-        return;
-    }
-    int16_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = (int32_t)v;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_i16_u(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x83 (LOAD.I16U)
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint16_t v;
-    memcpy(&v, (uint8_t*)base + (intptr_t)offset, sizeof(v));
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = (uint32_t)v;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_load_bool(Value* v_regs, uint8_t rd, uint8_t ra, int32_t offset) {
-    // Semantics match interpreter op_0x89 (LOAD.BOOL)
-    // Loads a byte and normalizes to 0 or 1
-    if (!v_regs) return;
-    void* base = V_PTR(v_regs[ra]);
-    if (!base) return;
-    // Safety check: validate pointer looks like a valid ESP32 address
-    if ((uintptr_t)base < 0x3F000000 || (uintptr_t)base > 0x60100000) return;
-    uint8_t raw_val;
-    memcpy(&raw_val, (uint8_t*)base + (intptr_t)offset, sizeof(raw_val));
-    // Normalize: any non-zero value becomes 1
-    int32_t bool_val = (raw_val != 0) ? 1 : 0;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_BOOL);
-    V_I32(v_regs[rd]) = bool_val;
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_sext_i8_i32(Value* v_regs, uint8_t rd, uint8_t rs) {
-    if (!v_regs) return;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I32);
-    V_I32(v_regs[rd]) = (int8_t)V_I32(v_regs[rs]);
-}
 
 // ===== Atomic operation helpers for Xtensa JIT =====
 // Use wrapper functions to ensure correct ABI for JIT calls
@@ -280,9 +121,6 @@ uint32_t jit_xtensa_atomic_exchange_4(volatile void* ptr, uint32_t val) {
 }
 
 __attribute__((noinline))
-bool jit_xtensa_atomic_compare_exchange_4(volatile void* ptr, uint32_t* expected, uint32_t desired) {
-    return __atomic_compare_exchange_n((volatile uint32_t*)ptr, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-}
 
 __attribute__((noinline))
 uint32_t jit_xtensa_atomic_load_4(volatile void* ptr) {
@@ -326,9 +164,6 @@ uint64_t jit_xtensa_atomic_exchange_8(volatile void* ptr, uint64_t val) {
 }
 
 __attribute__((noinline))
-bool jit_xtensa_atomic_compare_exchange_8(volatile void* ptr, uint64_t* expected, uint64_t desired) {
-    return __atomic_compare_exchange_n((volatile uint64_t*)ptr, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-}
 
 __attribute__((noinline))
 uint64_t jit_xtensa_atomic_load_8(volatile void* ptr) {
@@ -361,9 +196,6 @@ uint64_t jit_xtensa_atomic_cmpxchg_8_val(volatile void* ptr, uint32_t e_lo, uint
 
 // Atomic fence
 __attribute__((noinline))
-void jit_helper_atomic_fence(void) {
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-}
 
 // CALL_IMPORT wrapper with a 6-argument windowed-ABI surface: the variadic
 // flag is packed into bit 7 of the argument count and the 0xAA type blob is
@@ -539,49 +371,9 @@ void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uint32_t i
 
 // Helper for I32 comparisons (0xC1-0xC9, 0xC0 is inlined)
 __attribute__((noinline))
-void espb_jit_xtensa_cmp_i32(Value* v_regs, uint8_t opcode, uint8_t rd, uint8_t r1, uint8_t r2) {
-    if (!v_regs) return;
-    int32_t val1 = V_I32(v_regs[r1]);
-    int32_t val2 = V_I32(v_regs[r2]);
-    bool cmp_res = false;
-    switch(opcode) {
-        case 0xC0: cmp_res = (val1 == val2); break;
-        case 0xC1: cmp_res = (val1 != val2); break;
-        case 0xC2: cmp_res = (val1 < val2); break;   // LT signed
-        case 0xC3: cmp_res = (val1 > val2); break;   // GT signed
-        case 0xC4: cmp_res = (val1 <= val2); break;  // LE signed
-        case 0xC5: cmp_res = (val1 >= val2); break;  // GE signed
-        case 0xC6: cmp_res = ((uint32_t)val1 < (uint32_t)val2); break;   // LT unsigned
-        case 0xC7: cmp_res = ((uint32_t)val1 > (uint32_t)val2); break;   // GT unsigned
-        case 0xC8: cmp_res = ((uint32_t)val1 <= (uint32_t)val2); break;  // LE unsigned
-        case 0xC9: cmp_res = ((uint32_t)val1 >= (uint32_t)val2); break;  // GE unsigned
-    }
-    SET_TYPE(v_regs[rd], ESPB_TYPE_BOOL);
-    V_I32(v_regs[rd]) = cmp_res ? 1 : 0;
-}
 
 // Helper for I64 comparisons (0xCA-0xD3)
 __attribute__((noinline))
-void espb_jit_xtensa_cmp_i64(Value* v_regs, uint8_t opcode, uint8_t rd, uint8_t r1, uint8_t r2) {
-    if (!v_regs) return;
-    int64_t val1 = V_I64(v_regs[r1]);
-    int64_t val2 = V_I64(v_regs[r2]);
-    bool cmp_res = false;
-    switch(opcode) {
-        case 0xCA: cmp_res = (val1 == val2); break;
-        case 0xCB: cmp_res = (val1 != val2); break;
-        case 0xCC: cmp_res = (val1 < val2); break;
-        case 0xCD: cmp_res = (val1 > val2); break;
-        case 0xCE: cmp_res = (val1 <= val2); break;
-        case 0xCF: cmp_res = (val1 >= val2); break;
-        case 0xD0: cmp_res = ((uint64_t)val1 < (uint64_t)val2); break;
-        case 0xD1: cmp_res = ((uint64_t)val1 > (uint64_t)val2); break;
-        case 0xD2: cmp_res = ((uint64_t)val1 <= (uint64_t)val2); break;
-        case 0xD3: cmp_res = ((uint64_t)val1 >= (uint64_t)val2); break;
-    }
-    SET_TYPE(v_regs[rd], ESPB_TYPE_BOOL);
-    V_I32(v_regs[rd]) = cmp_res ? 1 : 0;
-}
 
 // ===== F32/F64 comparison helpers (operate on raw bits) =====
 __attribute__((noinline))
@@ -683,80 +475,27 @@ uint32_t jit_helper_cmp_ge_f64(uint64_t a_bits, uint64_t b_bits) {
 // Helper for SELECT operations (0xBE, 0xBF, 0xD4, 0xD5, 0xD6)
 // Rd = Rcond ? Rtrue : Rfalse
 __attribute__((noinline))
-void espb_jit_xtensa_select(Value* v_regs, uint8_t rd, uint8_t r_cond, uint8_t r_true, uint8_t r_false) {
-    if (!v_regs) return;
-    bool condition = (V_I32(v_regs[r_cond]) != 0);
-    v_regs[rd] = condition ? v_regs[r_true] : v_regs[r_false];
-}
 
 // Helper for SUB.I64.IMM8 (0x51)
 // Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
 __attribute__((noinline))
-void espb_jit_xtensa_sub_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, int8_t imm8) {
-    if (!v_regs) return;
-    int64_t val = V_I64(v_regs[r1]);
-    int64_t subtrahend = (int64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = val - subtrahend;
-}
 
 // Helper for MUL.I64.IMM8 (0x52)
 // Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
 __attribute__((noinline))
-void espb_jit_xtensa_mul_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, int8_t imm8) {
-    if (!v_regs) return;
-    int64_t val = V_I64(v_regs[r1]);
-    int64_t multiplier = (int64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = val * multiplier;
-}
 
 // Helpers for I64 IMM8 div/rem ops (0x53-0x56)
 // Using helpers avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
 __attribute__((noinline))
-void espb_jit_xtensa_divs_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, int8_t imm8) {
-    if (!v_regs) return;
-    int64_t dividend = V_I64(v_regs[r1]);
-    int64_t divisor = (int64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend / divisor);
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_divu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, uint8_t imm8) {
-    if (!v_regs) return;
-    uint64_t dividend = (uint64_t)V_I64(v_regs[r1]);
-    uint64_t divisor = (uint64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend / divisor);
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_rems_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, int8_t imm8) {
-    if (!v_regs) return;
-    int64_t dividend = V_I64(v_regs[r1]);
-    int64_t divisor = (int64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_I64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (dividend % divisor);
-}
 
 __attribute__((noinline))
-void espb_jit_xtensa_remu_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, uint8_t imm8) {
-    if (!v_regs) return;
-    uint64_t dividend = (uint64_t)V_I64(v_regs[r1]);
-    uint64_t divisor = (uint64_t)imm8;
-    SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
-    V_I64(v_regs[rd]) = (divisor == 0) ? 0 : (int64_t)(dividend % divisor);
-}
 
 // Helper for SHRU.I64.IMM8 (0x58)
 __attribute__((noinline))
-void espb_jit_xtensa_shru_i64_imm8(Value* v_regs, uint8_t rd, uint8_t r1, uint8_t imm8) {
-    if (!v_regs) return;
-    uint64_t val = (uint64_t)V_I64(v_regs[r1]);
-    SET_TYPE(v_regs[rd], ESPB_TYPE_U64);
-    V_I64(v_regs[rd]) = (int64_t)(val >> (imm8 & 63));
-}
 
 // Forward declaration for ExecutionContext functions
 extern ExecutionContext* init_execution_context(void);
@@ -886,50 +625,21 @@ int64_t jit_helper_rems64(int64_t a, int64_t b) {
 }
 
 __attribute__((noinline))
-uint64_t jit_helper_mulu64(uint64_t a, uint64_t b) {
-    return a * b;
-}
 
 __attribute__((noinline))
-uint64_t jit_helper_addu64(uint64_t a, uint64_t b) {
-    return a + b;
-}
 
 // NOTE: SUB.I64 (0x31) is now generated inline in the Xtensa JIT fast-path.
 // Keep this helper for reference/fallback during bring-up, but it is not used by default.
 __attribute__((noinline, unused))
-uint64_t jit_helper_subu64(uint64_t a, uint64_t b) {
-    return a - b;
-}
 
 // ===== I32 division and remainder helpers (called from JIT code) =====
 __attribute__((noinline))
-uint32_t jit_helper_divs32(uint32_t a, uint32_t b) {
-    // Signed division
-    if (b == 0) return 0;  // Match interpreter behavior on div-by-zero
-    return (uint32_t)((int32_t)a / (int32_t)b);
-}
 
 __attribute__((noinline))
-uint32_t jit_helper_divu32(uint32_t a, uint32_t b) {
-    // Unsigned division
-    if (b == 0) return 0;  // Match interpreter behavior on div-by-zero
-    return a / b;
-}
 
 __attribute__((noinline))
-uint32_t jit_helper_rems32(uint32_t a, uint32_t b) {
-    // Signed remainder
-    if (b == 0) return 0;  // Match interpreter behavior on div-by-zero
-    return (uint32_t)((int32_t)a % (int32_t)b);
-}
 
 __attribute__((noinline))
-uint32_t jit_helper_remu32(uint32_t a, uint32_t b) {
-    // Unsigned remainder
-    if (b == 0) return 0;  // Match interpreter behavior on div-by-zero
-    return a % b;
-}
 
 // ===== I64 shift helpers (called from JIT code) =====
 // NOTE: Second argument is uint64_t to match the ABI of other i64 helpers,
@@ -1047,14 +757,6 @@ uint32_t jit_helper_fmax_f32_bits(uint32_t a_bits, uint32_t b_bits) {
 }
 
 __attribute__((noinline))
-uint32_t jit_helper_fabs_f32_bits(uint32_t a_bits) {
-    float a, r;
-    memcpy(&a, &a_bits, sizeof(a));
-    r = fabsf(a);
-    uint32_t out;
-    memcpy(&out, &r, sizeof(out));
-    return out;
-}
 
 __attribute__((noinline))
 uint32_t jit_helper_fsqrt_f32_bits(uint32_t a_bits) {
@@ -1076,12 +778,6 @@ uint64_t jit_helper_cvt_u32_f64_bits(uint32_t val) {
 }
 
 __attribute__((noinline))
-uint64_t jit_helper_cvt_u64_f64_bits(uint64_t val) {
-    double d = (double)val;
-    uint64_t bits;
-    memcpy(&bits, &d, sizeof(bits));
-    return bits;
-}
 
 __attribute__((noinline))
 uint64_t jit_helper_cvt_i64_f64_bits(uint64_t val) {
@@ -1252,84 +948,18 @@ uint64_t jit_helper_fdiv_f64_bits(uint64_t a_bits, uint64_t b_bits) {
 }
 
 __attribute__((noinline))
-uint64_t jit_helper_fabs_f64_bits(uint64_t a_bits) {
-    // Use fabs() to force proper ABI handling like fsqrt
-    double a;
-    memcpy(&a, &a_bits, sizeof(a));
-    double r = fabs(a);
-    uint64_t r_bits;
-    memcpy(&r_bits, &r, sizeof(r_bits));
-    return r_bits;
-}
 
 // Helper that does fabs AND stores result directly to v_regs
 __attribute__((noinline))
-void jit_helper_fabs_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs) {
-    uint64_t a_bits = v_regs[rs];
-    double a;
-    memcpy(&a, &a_bits, sizeof(a));
-    double r = fabs(a);
-    uint64_t r_bits;
-    memcpy(&r_bits, &r, sizeof(r_bits));
-#if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[ABS.F64] v_regs=%p rd=%d rs=%d in=%.6f out=%.6f", v_regs, rd, rs, a, r);
-#endif
-    v_regs[rd] = r_bits;
-#if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[ABS.F64] v_regs[%d]=0x%08X%08X (%.6f)", rd, (unsigned)(v_regs[rd]>>32), (unsigned)v_regs[rd], r);
-#endif
-}
 
 // Debug helper to check v_regs[rd] value - called from JIT after restore
 __attribute__((noinline))
-void jit_debug_check_vreg(uint64_t* v_regs, uint8_t rd) {
-    uint64_t val = v_regs[rd];
-    double d;
-    memcpy(&d, &val, sizeof(d));
-#if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[DEBUG] AFTER_RESTORE v_regs=%p v_regs[%d]=0x%08X%08X (%.6f)", 
-             v_regs, rd, (unsigned)(val>>32), (unsigned)val, d);
-#else
-    (void)v_regs;
-    (void)rd;
-    (void)val;
-    (void)d;
-#endif
-}
 
 // Helper that does fmin AND stores result directly to v_regs
 __attribute__((noinline))
-void jit_helper_fmin_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs1, uint8_t rs2) {
-    uint64_t a_bits = v_regs[rs1];
-    uint64_t b_bits = v_regs[rs2];
-    double a, b;
-    memcpy(&a, &a_bits, sizeof(a));
-    memcpy(&b, &b_bits, sizeof(b));
-    double r = fmin(a, b);
-    uint64_t r_bits;
-    memcpy(&r_bits, &r, sizeof(r_bits));
-#if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[MIN.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
-#endif
-    v_regs[rd] = r_bits;
-}
 
 // Helper that does fmax AND stores result directly to v_regs
 __attribute__((noinline))
-void jit_helper_fmax_f64_store(uint64_t* v_regs, uint8_t rd, uint8_t rs1, uint8_t rs2) {
-    uint64_t a_bits = v_regs[rs1];
-    uint64_t b_bits = v_regs[rs2];
-    double a, b;
-    memcpy(&a, &a_bits, sizeof(a));
-    memcpy(&b, &b_bits, sizeof(b));
-    double r = fmax(a, b);
-    uint64_t r_bits;
-    memcpy(&r_bits, &r, sizeof(r_bits));
-#if ESPB_JIT_DEBUG_OPTOCODES
-    ESP_LOGI(TAG, "[MAX.F64] v_regs=%p rd=%d rs1=%d rs2=%d in1=%.6f in2=%.6f out=%.6f", v_regs, rd, rs1, rs2, a, b, r);
-#endif
-    v_regs[rd] = r_bits;
-}
 
 __attribute__((noinline))
 uint64_t jit_helper_fsqrt_f64_bits(uint64_t a_bits) {
