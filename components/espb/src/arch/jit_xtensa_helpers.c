@@ -35,7 +35,6 @@
 
 static const char* TAG = "espb_jit_xtensa_helpers";
 
-
 // TEMP diagnostic: report taken backward branches from generated Xtensa code.
 // Disabled after isolating the control-flow issue.
 #ifndef ESPB_JIT_TRACE_BACKEDGES
@@ -57,34 +56,9 @@ void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t 
 // ===== C helpers for complex ops (called from JIT code) =====
 // Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
 // and unaligned 64-bit stores.
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
 
 // Helper: free pointer directly (ptr passed from JIT)
 // Wrapper needed to add NULL checks before calling espb_heap_free
-__attribute__((noinline))
-
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
 
 // ===== Atomic operation helpers for Xtensa JIT =====
 // Use wrapper functions to ensure correct ABI for JIT calls
@@ -119,8 +93,6 @@ __attribute__((noinline))
 uint32_t jit_xtensa_atomic_exchange_4(volatile void* ptr, uint32_t val) {
     return __atomic_exchange_n((volatile uint32_t*)ptr, val, __ATOMIC_SEQ_CST);
 }
-
-__attribute__((noinline))
 
 __attribute__((noinline))
 uint32_t jit_xtensa_atomic_load_4(volatile void* ptr) {
@@ -164,8 +136,6 @@ uint64_t jit_xtensa_atomic_exchange_8(volatile void* ptr, uint64_t val) {
 }
 
 __attribute__((noinline))
-
-__attribute__((noinline))
 uint64_t jit_xtensa_atomic_load_8(volatile void* ptr) {
     return __atomic_load_n((volatile uint64_t*)ptr, __ATOMIC_SEQ_CST);
 }
@@ -195,7 +165,6 @@ uint64_t jit_xtensa_atomic_cmpxchg_8_val(volatile void* ptr, uint32_t e_lo, uint
 }
 
 // Atomic fence
-__attribute__((noinline))
 
 // CALL_IMPORT wrapper with a 6-argument windowed-ABI surface: the variadic
 // flag is packed into bit 7 of the argument count and the 0xAA type blob is
@@ -370,10 +339,8 @@ void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uint32_t i
 }
 
 // Helper for I32 comparisons (0xC1-0xC9, 0xC0 is inlined)
-__attribute__((noinline))
 
 // Helper for I64 comparisons (0xCA-0xD3)
-__attribute__((noinline))
 
 // ===== F32/F64 comparison helpers (operate on raw bits) =====
 __attribute__((noinline))
@@ -474,28 +441,17 @@ uint32_t jit_helper_cmp_ge_f64(uint64_t a_bits, uint64_t b_bits) {
 
 // Helper for SELECT operations (0xBE, 0xBF, 0xD4, 0xD5, 0xD6)
 // Rd = Rcond ? Rtrue : Rfalse
-__attribute__((noinline))
 
 // Helper for SUB.I64.IMM8 (0x51)
 // Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-__attribute__((noinline))
 
 // Helper for MUL.I64.IMM8 (0x52)
 // Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-__attribute__((noinline))
 
 // Helpers for I64 IMM8 div/rem ops (0x53-0x56)
 // Using helpers avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
 
 // Helper for SHRU.I64.IMM8 (0x58)
-__attribute__((noinline))
 
 // Forward declaration for ExecutionContext functions
 extern ExecutionContext* init_execution_context(void);
@@ -557,9 +513,7 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
             callee_regs[i] = v_regs[i];
         }
 
-
         jit_func(instance, callee_regs);
-
 
         // Copy return value back
         if (sig->num_returns > 0) {
@@ -624,22 +578,11 @@ int64_t jit_helper_rems64(int64_t a, int64_t b) {
     return a % b;
 }
 
-__attribute__((noinline))
-
-__attribute__((noinline))
-
 // NOTE: SUB.I64 (0x31) is now generated inline in the Xtensa JIT fast-path.
 // Keep this helper for reference/fallback during bring-up, but it is not used by default.
 __attribute__((noinline, unused))
 
 // ===== I32 division and remainder helpers (called from JIT code) =====
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
-
-__attribute__((noinline))
 
 // ===== I64 shift helpers (called from JIT code) =====
 // NOTE: Second argument is uint64_t to match the ABI of other i64 helpers,
@@ -757,8 +700,6 @@ uint32_t jit_helper_fmax_f32_bits(uint32_t a_bits, uint32_t b_bits) {
 }
 
 __attribute__((noinline))
-
-__attribute__((noinline))
 uint32_t jit_helper_fsqrt_f32_bits(uint32_t a_bits) {
     float a, r;
     memcpy(&a, &a_bits, sizeof(a));
@@ -776,8 +717,6 @@ uint64_t jit_helper_cvt_u32_f64_bits(uint32_t val) {
     memcpy(&bits, &d, sizeof(bits));
     return bits;
 }
-
-__attribute__((noinline))
 
 __attribute__((noinline))
 uint64_t jit_helper_cvt_i64_f64_bits(uint64_t val) {
@@ -947,19 +886,13 @@ uint64_t jit_helper_fdiv_f64_bits(uint64_t a_bits, uint64_t b_bits) {
     return r_bits;
 }
 
-__attribute__((noinline))
-
 // Helper that does fabs AND stores result directly to v_regs
-__attribute__((noinline))
 
 // Debug helper to check v_regs[rd] value - called from JIT after restore
-__attribute__((noinline))
 
 // Helper that does fmin AND stores result directly to v_regs
-__attribute__((noinline))
 
 // Helper that does fmax AND stores result directly to v_regs
-__attribute__((noinline))
 
 __attribute__((noinline))
 uint64_t jit_helper_fsqrt_f64_bits(uint64_t a_bits) {
