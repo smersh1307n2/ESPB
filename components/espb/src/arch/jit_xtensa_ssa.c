@@ -347,6 +347,25 @@ static void ssa_emit_li32(XtensaJitContext *ctx, XtensaLiteralPool *pool, uint8_
     emit_load_imm32(ctx, pool, rd, (uint32_t)imm);
 }
 
+/* BZ form selectors (gas-verified). */
+enum {
+    XT_BZ_BEQZ_SEL = 1,
+    XT_BZ_BNEZ_SEL = 5,
+    XT_BZ_BLTZ_SEL = 9,
+    XT_BZ_BGEZ_SEL = 0xD
+};
+
+/* Bcc condition nibbles: BEQ=1, BNE=9, BLT=2, BGE=A, BLTU=3, BGEU=B.
+   Inverse = nibble ^ 8. */
+enum {
+    XT_CC_BEQ = 1, XT_CC_BNE = 9, XT_CC_BLT = 2,
+    XT_CC_BGE = 0xA, XT_CC_BLTU = 3, XT_CC_BGEU = 0xB
+};
+
+static void ssa_reload_vregs_base(XtensaJitContext *ctx, int16_t vregs_off) {
+    emit_l32i(ctx, XT_A15, XT_A1, (uint16_t)vregs_off);
+}
+
 /* Commit a 64-bit return pair (a10=lo, a11=hi) without clobbering a11 when
    the destination lo register is a11. */
 static void xt_commit_pair_a10_a11(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
@@ -355,8 +374,8 @@ static void xt_commit_pair_a10_a11(XtensaJitContext *ctx, const XtensaSsaCompile
     const uint8_t pd_hi = ssa_dest_hi(sc, res, XT_A13);
     if (pd_lo == XT_A11 && pd_hi == XT_A10) {
         xt_mov(ctx, XT_A8, XT_A10);
-        xt_mov(ctx, pd_lo, XT_A11);
-        xt_mov(ctx, pd_hi, XT_A8);
+        xt_mov(ctx, pd_hi, XT_A11);
+        xt_mov(ctx, pd_lo, XT_A8);
     } else if (pd_lo == XT_A11) {
         xt_mov(ctx, pd_hi, XT_A11);
         xt_mov(ctx, pd_lo, XT_A10);
@@ -419,39 +438,39 @@ static void xt_emit_shift64_inline(XtensaJitContext *ctx, const XtensaSsaCompile
         emit_movi_n(ctx, XT_A13, 0);
         a_hi = XT_A13;
     }
-    const uint8_t sh = xt_read_n(ctx, sc, v1, false, XT_A9);
-    emit_extui(ctx, sh, sh, 0u, 6u);
+    const uint8_t sh_src = xt_read_n(ctx, sc, v1, false, XT_A9);
+    emit_extui(ctx, XT_A9, sh_src, 0u, 6u);
     emit_movi_n(ctx, t4, 32);
-    if (op == 0x3Bu) emit_ssl(ctx, sh);
-    else emit_ssr(ctx, sh);
-    const uint32_t bge_off = emit_bcc_s(ctx, XT_CC_BGEU, sh, t4);
+    if (op == 0x3Bu) emit_ssl(ctx, XT_A9);
+    else emit_ssr(ctx, XT_A9);
+    const uint32_t bge_off = emit_bcc_s(ctx, XT_CC_BGEU, XT_A9, t4);
     if (op == 0x3Bu) {
-        emit_src(ctx, a_hi, a_hi, a_lo);
-        emit_sll_sar(ctx, a_lo, a_lo);
+        emit_src(ctx, XT_A13, a_hi, a_lo);
+        emit_sll_sar(ctx, XT_A8, a_lo);
     } else if (op == 0x3Cu) {
-        emit_src(ctx, a_lo, a_hi, a_lo);
-        emit_sra_sar(ctx, a_hi, a_hi);
+        emit_src(ctx, XT_A8, a_hi, a_lo);
+        emit_sra_sar(ctx, XT_A13, a_hi);
     } else {
-        emit_src(ctx, a_lo, a_hi, a_lo);
-        emit_srl_sar(ctx, a_hi, a_hi);
+        emit_src(ctx, XT_A8, a_hi, a_lo);
+        emit_srl_sar(ctx, XT_A13, a_hi);
     }
     const uint32_t jend_off = (uint32_t)ctx->offset;
     emit_j_placeholder(ctx);
     if (!patch_bcc_signed_at(ctx, bge_off, (int32_t)ctx->offset)) { *ok = false; return; }
     if (op == 0x3Bu) {
-        emit_sll_sar(ctx, a_hi, a_lo);
-        emit_movi_n(ctx, a_lo, 0);
+        emit_sll_sar(ctx, XT_A13, a_lo);
+        emit_movi_n(ctx, XT_A8, 0);
     } else if (op == 0x3Cu) {
-        emit_sra_sar(ctx, a_lo, a_hi);
-        emit_srai(ctx, a_hi, a_hi, 31u);
+        emit_sra_sar(ctx, XT_A8, a_hi);
+        emit_srai(ctx, XT_A13, a_hi, 31u);
     } else {
-        emit_srl_sar(ctx, a_lo, a_hi);
-        emit_movi_n(ctx, a_hi, 0);
+        emit_srl_sar(ctx, XT_A8, a_hi);
+        emit_movi_n(ctx, XT_A13, 0);
     }
     patch_j_at(ctx, jend_off, (int32_t)(ctx->offset - jend_off - 3u));
     if (t4 == XT_A15) ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
-    ssa_commit_lo(ctx, sc, res, a_lo);
-    ssa_commit_hi(ctx, sc, res, a_hi);
+    ssa_commit_lo(ctx, sc, res, XT_A8);
+    ssa_commit_hi(ctx, sc, res, XT_A13);
 }
 
 /* i32 XOR/OR/AND against a 32-bit constant (L32R loads directly into a13). */
@@ -640,9 +659,6 @@ static bool ssa_add_patch(XtensaSsaCompileScratch *sc, uint32_t patch_off,
     return true;
 }
 
-static void ssa_reload_vregs_base(XtensaJitContext *ctx, int16_t vregs_off) {
-    emit_l32i(ctx, XT_A15, XT_A1, (uint16_t)vregs_off);
-}
 
 /* Memory access with a full int16 offset: direct when the offset fits the
    encodable range, otherwise base + off computed into scratch a13 (the
@@ -731,20 +747,6 @@ static void ssa_emit_mem_store8(XtensaJitContext *ctx, XtensaLiteralPool *pool,
 
 /* ---- branch helpers ---- */
 
-/* BZ form selectors (gas-verified). */
-enum {
-    XT_BZ_BEQZ_SEL = 1,
-    XT_BZ_BNEZ_SEL = 5,
-    XT_BZ_BLTZ_SEL = 9,
-    XT_BZ_BGEZ_SEL = 0xD
-};
-
-/* Bcc condition nibbles: BEQ=1, BNE=9, BLT=2, BGE=A, BLTU=3, BGEU=B.
-   Inverse = nibble ^ 8. */
-enum {
-    XT_CC_BEQ = 1, XT_CC_BNE = 9, XT_CC_BLT = 2,
-    XT_CC_BGE = 0xA, XT_CC_BLTU = 3, XT_CC_BGEU = 0xB
-};
 
 /* "Branch when TRUE" condition for a CMP opcode, with operand order.
    Returns the Bcc nibble; *swap selects (p2,p1) operand order. */
@@ -977,6 +979,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     ESPB_JIT_SSA_FRONTEND(sc, body, instance, func_idx, num_args, num_returns,
         reg_count, max_reg_used, insn_count, block_count, value_count,
         entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
+    (void)used_callee_saved;
 
 
     /* Frame: spill slots, saved v_regs base, saved instance, cmpxchg scratch.
@@ -1141,12 +1144,14 @@ static bool jit_xtensa_try_compile_ssa_native(
         if (sc->insn_to_block[idx] == ESPB_JIT_IR_NO_BLOCK) continue;
         const uint8_t dop = sc->insns[idx].decoded.opcode;
         const uint8_t *ob = body->code + sc->insns[idx].offset;
-        if (dop == 0x18u || dop == 0x1Cu || dop == 0x1Au) {
+        if ((dop == 0x18u || dop == 0x1Cu || dop == 0x1Au) &&
+            sc->insns[idx].offset + 6u <= body->code_size) {
             uint32_t w;
             memcpy(&w, ob + 2u, 4u);
             if (((int32_t)w < -2048 || (int32_t)w > 2047) && lit_find(&pool, w) < 0)
                 lit_add(&pool, w);
-        } else if (dop == 0x19u || dop == 0x1Bu) {
+        } else if ((dop == 0x19u || dop == 0x1Bu) &&
+                   sc->insns[idx].offset + 10u <= body->code_size) {
             uint32_t lo, hi;
             memcpy(&lo, ob + 2u, 4u);
             memcpy(&hi, ob + 6u, 4u);
@@ -1906,16 +1911,28 @@ static bool jit_xtensa_try_compile_ssa_native(
                     if (sh == 0u) {
                         const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
                         const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
-                        xt_mov(ctx, pd_lo, p_lo);
+                        if (pd_lo == p_hi) {
+                            xt_mov(ctx, XT_A8, p_lo);
+                            xt_mov(ctx, pd_hi, p_hi);
+                            xt_mov(ctx, pd_lo, XT_A8);
+                        } else {
+                            xt_mov(ctx, pd_lo, p_lo);
+                            xt_mov(ctx, pd_hi, p_hi);
+                        }
                         ssa_commit_lo(ctx, sc, in->result, pd_lo);
-                        xt_mov(ctx, pd_hi, p_hi);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     } else if (sh < 32u) {
                         const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
                         const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
                         emit_ssai(ctx, sh);
-                        emit_src(ctx, pd_lo, p_hi, p_lo);
-                        emit_srli(ctx, pd_hi, p_hi, sh);
+                        if (pd_lo == p_hi) {
+                            emit_src(ctx, XT_A8, p_hi, p_lo);
+                            emit_srli(ctx, pd_hi, p_hi, sh);
+                            xt_mov(ctx, pd_lo, XT_A8);
+                        } else {
+                            emit_src(ctx, pd_lo, p_hi, p_lo);
+                            emit_srli(ctx, pd_hi, p_hi, sh);
+                        }
                         ssa_commit_lo(ctx, sc, in->result, pd_lo);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     } else if (sh == 32u) {
@@ -2885,10 +2902,12 @@ static bool jit_xtensa_try_compile_ssa_native(
                         if (t4 == 0u) t4 = XT_A15;
                         const uint8_t ptl = xt_read_n(ctx, sc, in->operand[1], false, XT_A9);
                         const uint8_t pfl = xt_read_n(ctx, sc, in->operand[2], false, XT_A13);
-                        emit_movz(ctx, pfl, ptl, pc, 9u);
+                        xt_mov(ctx, XT_A13, pfl);
+                        emit_movz(ctx, XT_A13, ptl, pc, 9u);
                         const uint8_t pth = xt_read_n(ctx, sc, in->operand[1], true, XT_A9);
                         const uint8_t pfh = xt_read_n(ctx, sc, in->operand[2], true, t4);
-                        emit_movz(ctx, pfh, pth, pc, 9u);
+                        xt_mov(ctx, t4, pfh);
+                        emit_movz(ctx, t4, pth, pc, 9u);
                         if (t4 == XT_A15 && sc->vregs_resident[in->result] != 0u) {
                             ssa_commit_lo(ctx, sc, in->result, XT_A13);
                             xt_mov(ctx, XT_A9, XT_A15);
