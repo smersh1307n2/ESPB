@@ -2982,14 +2982,10 @@ static bool jit_riscv_try_compile_ssa_native(
                         } else {
                             emit_addi_phys(ctx, 11, 0, 0);
                         }
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
                     } else {
                         ssa_emit_parallel_moves(ctx, moves, taken_moves);
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, taken_blk, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                        if (!ssa_emit_uncond_edge(ctx, sc, taken_blk, emit_index)) { ok = false; break; }
                     }
                     const int32_t skip_rel = (int32_t)(ctx->offset - inv_off);
                     if (skip_rel >= 4096) { ok = false; break; }
@@ -3000,16 +2996,12 @@ static bool jit_riscv_try_compile_ssa_native(
                 if (fall_blk == UINT16_MAX) {
                     emit_addi_phys(ctx, 10, 0, 0);
                     emit_addi_phys(ctx, 11, 0, 0);
-                    const uint32_t j_off = (uint32_t)ctx->offset;
-                    emit_jal_phys(ctx, 0, 0);
-                    if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                    if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
                 } else {
                     const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                     ssa_emit_parallel_moves(ctx, moves, fall_moves);
                     if (fall_blk != next_emitted_block) {
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                        if (!ssa_emit_uncond_edge(ctx, sc, fall_blk, emit_index)) { ok = false; break; }
                     }
                 }
                 break; /* consumed both CMP and BR_IF */
@@ -3030,9 +3022,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         emit_addi_phys(ctx, 11, 0, 0);
                     }
                     if (emit_index + 1u != block_count) {
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
+                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) ok = false;
                     }
                     break;
                 }
@@ -3048,9 +3038,7 @@ static bool jit_riscv_try_compile_ssa_native(
                             emit_addi_phys(ctx, 11, 0, 0);
                         }
                         if (emit_index + 1u != block_count) {
-                            const uint32_t j_off = (uint32_t)ctx->offset;
-                            emit_jal_phys(ctx, 0, 0);
-                            if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
+                            if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) ok = false;
                         }
                     } else {
                         const uint16_t succ = blk->succ0;
@@ -3086,14 +3074,10 @@ static bool jit_riscv_try_compile_ssa_native(
                             } else {
                                 emit_addi_phys(ctx, 11, 0, 0);
                             }
-                            const uint32_t j_off = (uint32_t)ctx->offset;
-                            emit_jal_phys(ctx, 0, 0);
-                            if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                            if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
                         } else {
                             ssa_emit_parallel_moves(ctx, moves, taken_moves);
-                            const uint32_t j_off = (uint32_t)ctx->offset;
-                            emit_jal_phys(ctx, 0, 0);
-                            if (!ssa_add_patch(sc, j_off, taken_blk, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                            if (!ssa_emit_uncond_edge(ctx, sc, taken_blk, emit_index)) { ok = false; break; }
                         }
                         const int32_t skip_rel = (int32_t)(ctx->offset - beq_off);
                         if (skip_rel >= 4096) { ok = false; break; }
@@ -3103,16 +3087,12 @@ static bool jit_riscv_try_compile_ssa_native(
                     if (fall_blk == UINT16_MAX) {
                         emit_addi_phys(ctx, 10, 0, 0);
                         emit_addi_phys(ctx, 11, 0, 0);
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
                     } else {
                         const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                         ssa_emit_parallel_moves(ctx, moves, fall_moves);
                         if (fall_blk != next_emitted_block) {
-                            const uint32_t j_off = (uint32_t)ctx->offset;
-                            emit_jal_phys(ctx, 0, 0);
-                            if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) ok = false;
+                            if (!ssa_emit_uncond_edge(ctx, sc, fall_blk, emit_index)) ok = false;
                         }
                     }
                     break;
@@ -3128,9 +3108,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint16_t case_blk = blk->extra_succ[k];
                         const uint16_t case_moves = ssa_collect_edge_moves(sc, &ir, b, case_blk, moves);
                         ssa_emit_parallel_moves(ctx, moves, case_moves);
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, case_blk, 0u, 0u, 0u, 0u)) { ok = false; break; }
+                        if (!ssa_emit_uncond_edge(ctx, sc, case_blk, emit_index)) { ok = false; break; }
                         const int32_t skip_rel = (int32_t)(ctx->offset - bne_off);
                         if (skip_rel >= 4096) { ok = false; break; }
                         const uint32_t bne_ins =
@@ -3142,9 +3120,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     const uint16_t dflt_moves = ssa_collect_edge_moves(sc, &ir, b, dflt_blk, moves);
                     ssa_emit_parallel_moves(ctx, moves, dflt_moves);
                     if (dflt_blk != next_emitted_block) {
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, dflt_blk, 0u, 0u, 0u, 0u)) ok = false;
+                        if (!ssa_emit_uncond_edge(ctx, sc, dflt_blk, emit_index)) ok = false;
                     }
                     break;
                 }
@@ -5062,17 +5038,13 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_addi_phys(ctx, 10, 0, 0);
                     emit_addi_phys(ctx, 11, 0, 0);
                     if (emit_index + 1u != block_count) {
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, UINT16_MAX, 0u, 0u, 0u, 0u)) ok = false;
+                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) ok = false;
                     }
                 } else {
                     const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
                     ssa_emit_parallel_moves(ctx, moves, fall_moves);
                     if (fall_blk != next_emitted_block) {
-                        const uint32_t j_off = (uint32_t)ctx->offset;
-                        emit_jal_phys(ctx, 0, 0);
-                        if (!ssa_add_patch(sc, j_off, fall_blk, 0u, 0u, 0u, 0u)) ok = false;
+                        if (!ssa_emit_uncond_edge(ctx, sc, fall_blk, emit_index)) ok = false;
                     }
                 }
             }
