@@ -86,14 +86,9 @@ static inline void store_u8_exec(uint8_t* buf, uint32_t pos, uint8_t v) {
 //   e.g. movi.n a4,7 => 740c; movi.n a4,-1 => f47c; movi.n a4,12 => c40c.
 // Anything outside -8..15 falls back to the full 3-byte MOVI (int16 range).
 static inline void emit_movi_n(XtensaJitContext* ctx, uint8_t ar, int16_t imm) {
-    if (imm >= 0 && imm <= 15) {
-        uint16_t ins = (uint16_t)(0x000C | ((ar & 0xF) << 8) | (((uint16_t)imm & 0xF) << 12));
-        emit_u16(ctx, ins);
-        return;
-    }
-    if (imm >= -8 && imm <= -1) {
-        uint16_t imm4 = (uint16_t)((imm + 16) & 0xF);
-        uint16_t ins = (uint16_t)(0x007C | ((ar & 0xF) << 8) | (imm4 << 12));
+    if (imm >= -32 && imm <= 95) {
+        uint16_t imm7 = (uint16_t)imm & 0x7Fu;
+        uint16_t ins = (uint16_t)(0x000Cu | (imm7 & 0x70u) | ((ar & 0xFu) << 8) | ((imm7 & 0xFu) << 12));
         emit_u16(ctx, ins);
         return;
     }
@@ -122,10 +117,10 @@ static inline void emit_l32i_raw(XtensaJitContext* ctx, uint8_t at, uint8_t as, 
     //   l32i.n a8, a11, 0 => word 0x0B88 (bytes 88 0B)
     // Encoding: low byte encodes op+dest (a8), high byte = (offw<<4) | base
     // NOTE: we currently only support dest=a8 in narrow form.
-    if (at == 8 && (offset_bytes % 4) == 0 && offset_bytes <= 60) {
+    if ((at | as) < 16u && (offset_bytes & 3u) == 0 && offset_bytes <= 60) {
         uint8_t offw = (uint8_t)(offset_bytes / 4);
-        emit_u8(ctx, 0x88);
-        emit_u8(ctx, (uint8_t)(((offw & 0xF) << 4) | (as & 0xF)));
+        emit_u8(ctx, (uint8_t)(((at & 0xFu) << 4) | 0x08u));
+        emit_u8(ctx, (uint8_t)(((offw & 0xFu) << 4) | (as & 0xFu)));
         return;
     }
 
@@ -201,10 +196,10 @@ static inline void emit_s32i_raw(XtensaJitContext* ctx, uint8_t at, uint8_t as, 
     //   s32i.n a8, a1,16  => word 0x4189 (bytes 89 41)
     // Encoding: low byte 0x89 for src=a8, high byte = (offw<<4) | base
     // NOTE: we currently only support src=a8 in narrow form.
-    if (at == 8 && (offset_bytes % 4) == 0 && offset_bytes <= 60) {
+    if ((at | as) < 16u && (offset_bytes & 3u) == 0 && offset_bytes <= 60) {
         uint8_t offw = (uint8_t)(offset_bytes / 4);
-        emit_u8(ctx, 0x89);
-        emit_u8(ctx, (uint8_t)(((offw & 0xF) << 4) | (as & 0xF)));
+        emit_u8(ctx, (uint8_t)(((at & 0xFu) << 4) | 0x09u));
+        emit_u8(ctx, (uint8_t)(((offw & 0xFu) << 4) | (as & 0xFu)));
         return;
     }
 
@@ -701,6 +696,13 @@ static inline void emit_align4_with_nops(XtensaJitContext* ctx) {
 
 // ADDI aR, aS, imm8s (add immediate -128..127)
 static inline void emit_addi(XtensaJitContext* ctx, uint8_t ar, uint8_t as, int8_t imm) {
+    // Use 2-byte ADDI.N for imm in {-1, 1..15} (t=0 encodes -1).
+    if ((ar | as) < 16u && (imm == -1 || (imm >= 1 && imm <= 15))) {
+        uint8_t enc = (imm == -1) ? 0u : (uint8_t)imm;
+        emit_u8(ctx, (uint8_t)((enc << 4) | 0x0Bu));
+        emit_u8(ctx, (uint8_t)(((ar & 0xFu) << 4) | (as & 0xFu)));
+        return;
+    }
     // Format verified by objdump:
     //   addi a8, a8, 100 => 64 c8 82 (bytes in memory order)
     //   addi a8, a9, 50  => 32 c9 82
@@ -763,7 +765,8 @@ static inline void emit_call8(XtensaJitContext* ctx, int32_t offset_bytes) {
 // Encoding:
 //   byte0 encodes target reg (we use a8 only => 0x81)
 //   bytes1..2 are signed 16-bit offset_words (little-endian) relative to base = ((PC+3) & ~3)
-static inline void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t lit_abs) {
+static inline void emit_l32r_reg_back_to(XtensaJitContext* ctx, uint8_t ar, uintptr_t pc_abs, uintptr_t lit_abs) {
+    if (ar >= 16u) { ctx->error = true; return; }
     // PC here is address of first byte of l32r
     uintptr_t base = (pc_abs + 3u) & ~3u;
     int32_t off_bytes = (int32_t)((intptr_t)lit_abs - (intptr_t)base);
@@ -779,9 +782,13 @@ static inline void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs,
         return;
     }
 
-    emit_u8(ctx, 0x81);
+    emit_u8(ctx, (uint8_t)((ar << 4) | 0x01u));
     emit_u8(ctx, (uint8_t)(off_words & 0xFF));
     emit_u8(ctx, (uint8_t)((off_words >> 8) & 0xFF));
+}
+
+static inline void emit_l32r_a8_back_to(XtensaJitContext* ctx, uintptr_t pc_abs, uintptr_t lit_abs) {
+    emit_l32r_reg_back_to(ctx, 8u, pc_abs, lit_abs);
 }
 
 // CALLX8 a8
@@ -1182,45 +1189,32 @@ static inline void flush_literal_pool(XtensaJitContext* ctx, XtensaLiteralPool* 
     pool->has_pool = true;
 }
 
-static inline void emit_load_u32_to_a8(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint32_t value) {
+static inline void emit_load_u32_to_reg(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint8_t ar, uint32_t value) {
     int idx = lit_find(pool, value);
     if (idx < 0) {
         idx = lit_add(pool, value);
         if (idx < 0) {
-            // Literal pool overflow (XTENSA_LIT_MAX). Flush pending literals and start a fresh pool.
-            // Multiple pools are supported because l32r is always used backward.
             JIT_LOGW(TAG, "[lit] pool full (count=%u). flushing and starting new pool", (unsigned)pool->count);
             flush_literal_pool(ctx, pool);
-
-            // Reset pool state for the next batch of literals.
-            // Keep has_pool=true so flush logic remains consistent.
             memset(pool->entries, 0, sizeof(pool->entries));
             pool->count = 0;
             pool->has_pool = true;
-
             idx = lit_add(pool, value);
         }
-
-        JIT_LOGI(TAG, "[lit] Added new literal idx=%d value=0x%08X at pool->count=%u", 
+        JIT_LOGI(TAG, "[lit] Added new literal idx=%d value=0x%08X at pool->count=%u",
                  idx, (unsigned)value, (unsigned)pool->count);
     }
     if (idx < 0) { ctx->error = true; return; }
-
-    // Ensure this literal is emitted BEFORE we emit l32r (backward)
     if (pool->entries[idx].offset == 0xFFFFFFFFu) {
-        JIT_LOGI(TAG, "[lit] Flushing pool for literal idx=%d value=0x%08X", idx, (unsigned)value);
         flush_literal_pool(ctx, pool);
-        JIT_LOGI(TAG, "[lit] After flush: literal idx=%d offset=%u", idx, (unsigned)pool->entries[idx].offset);
     }
-
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t lit_abs = (uintptr_t)(ctx->buffer + pool->entries[idx].offset);
+    emit_l32r_reg_back_to(ctx, ar, pc_abs, lit_abs);
+}
 
-    JIT_LOGI(TAG, "[L32R] idx=%d value=0x%08X pc_off=%u lit_off=%u pc_abs=0x%08X lit_abs=0x%08X", 
-             idx, (unsigned)value, (unsigned)ctx->offset, (unsigned)pool->entries[idx].offset,
-             (unsigned)pc_abs, (unsigned)lit_abs);
-    
-    emit_l32r_a8_back_to(ctx, pc_abs, lit_abs);
+static inline void emit_load_u32_to_a8(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint32_t value) {
+    emit_load_u32_to_reg(ctx, pool, 8u, value);
 }
 
 
@@ -1289,20 +1283,16 @@ static inline void xtensa_sync_code(void* code, size_t size) {
 
 // Load 32-bit immediate (using L32R literal pool if needed)
 static inline void emit_load_imm32(XtensaJitContext* ctx, XtensaLiteralPool* pool, uint8_t ar, uint32_t imm32) {
-    if (imm32 <= 15) {
-        emit_movi_n(ctx, ar, (int8_t)imm32);
+    const int32_t simm = (int32_t)imm32;
+    if (simm >= -32 && simm <= 95) {
+        emit_movi_n(ctx, ar, (int16_t)simm);
         return;
     }
-    if ((int32_t)imm32 >= -2048 && (int32_t)imm32 <= 2047) {
-        emit_movi(ctx, ar, (int16_t)(int32_t)imm32);
+    if (simm >= -2048 && simm <= 2047) {
+        emit_movi(ctx, ar, (int16_t)simm);
         return;
     }
-
-    // Load imm32 into a8 via literal pool, then mov.n to target reg.
-    emit_load_u32_to_a8(ctx, pool, imm32);
-    if (ar != 8) {
-        emit_mov_n(ctx, ar, 8);
-    }
+    emit_load_u32_to_reg(ctx, pool, ar, imm32);
 }
 
 // Load v_regs[rd] into register ar
@@ -1327,7 +1317,11 @@ static inline void emit_rst0_3op(XtensaJitContext* ctx, uint8_t ar, uint8_t as, 
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
     emit_u8(ctx, byte2);
 }
-static inline void emit_add3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x80); }
+static inline void emit_add3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
+    if ((ar | as | at) & 0xF0) { ctx->error = true; return; }
+    emit_u8(ctx, (uint8_t)(((at & 0xFu) << 4) | 0x0Au));
+    emit_u8(ctx, (uint8_t)(((ar & 0xFu) << 4) | (as & 0xFu)));
+}
 static inline void emit_addx2(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x90); }
 static inline void emit_addx4(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xA0); }
 static inline void emit_addx8(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xB0); }
@@ -1352,6 +1346,7 @@ static inline void emit_rst0_3op1(XtensaJitContext* ctx, uint8_t ar, uint8_t as,
     emit_u8(ctx, (uint8_t)((op2hi << 4) | 0x2u));
 }
 static inline void emit_mull3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op1(ctx, ar, as, at, 0x8); }
+static inline void emit_muluh3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op1(ctx, ar, as, at, 0xA); }
 
 
 static inline void emit_quou3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op1(ctx, ar, as, at, 0xC); }
@@ -1381,6 +1376,20 @@ static inline void emit_ssr(XtensaJitContext* ctx, uint8_t as) {
     emit_u8(ctx, 0x00);
     emit_u8(ctx, (uint8_t)(as & 0xF));
     emit_u8(ctx, 0x40);
+}
+// SSAI imm5: SAR = imm5 (0..31). ST0 group: op0=0, op1=4, op2=0, r=4, s=imm[3:0], t=imm[4].
+static inline void emit_ssai(XtensaJitContext* ctx, uint8_t imm) {
+    if (imm > 31u) { ctx->error = true; return; }
+    emit_u8(ctx, (uint8_t)(((imm >> 4) & 1u) << 4));
+    emit_u8(ctx, (uint8_t)(0x40u | (imm & 0xFu)));
+    emit_u8(ctx, 0x40);
+}
+// SRC ar, as, at: ar = ((as:at) >> SAR)[31:0]. RST1 group: op0=0, op1=8, op2=1.
+static inline void emit_src(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) {
+    if ((ar | as | at) & 0xF0) { ctx->error = true; return; }
+    emit_u8(ctx, (uint8_t)((at & 0xFu) << 4));
+    emit_u8(ctx, (uint8_t)(((ar & 0xFu) << 4) | (as & 0xFu)));
+    emit_u8(ctx, 0x81);
 }
 // SLL ar, as: ar = as << SAR
 static inline void emit_sll_sar(XtensaJitContext* ctx, uint8_t ar, uint8_t as) {
