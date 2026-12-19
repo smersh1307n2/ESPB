@@ -150,7 +150,9 @@ static void espb_jit_precompile_callees(EspbInstance *instance, const EspbFuncti
         if (callee_local >= module->num_functions) continue;
         EspbFunctionBody *callee = &((EspbModule *)module)->function_bodies[callee_local];
         if (callee->is_jit_compiled || callee->jit_compile_failed || callee->jit_compiling) continue;
-        if (!(callee->header.flags & ESPB_FUNC_FLAG_HOT)) continue;
+        /* A hot caller benefits from native direct calls even when its small
+           local callee was not independently marked HOT. Keep recursion bounded
+           by ESPB_JIT_PRECOMPILE_MAX_DEPTH and the jit_compiling cycle guard. */
         espb_jit_compile_install(instance, callee_local + module->num_imported_funcs, callee, depth + 1);
     }
 }
