@@ -31,19 +31,6 @@ extern "C" {
 
 void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t opcode);
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 uint32_t jit_xtensa_atomic_fetch_add_4(volatile void* ptr, uint32_t val);
 uint32_t jit_xtensa_atomic_fetch_sub_4(volatile void* ptr, uint32_t val);
 uint32_t jit_xtensa_atomic_fetch_and_4(volatile void* ptr, uint32_t val);
@@ -78,7 +65,6 @@ void jit_helper_table_copy(EspbInstance* instance, uint32_t dst_table_idx, uint3
 void jit_helper_table_fill(EspbInstance* instance, uint32_t table_idx, uint32_t start_index, uint32_t fill_value, uint32_t count);
 void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uint32_t index, uint32_t value);
 
-
 uint32_t jit_helper_cmp_eq_f32(uint32_t a_bits, uint32_t b_bits);
 uint32_t jit_helper_cmp_ne_f32(uint32_t a_bits, uint32_t b_bits);
 uint32_t jit_helper_cmp_lt_f32(uint32_t a_bits, uint32_t b_bits);
@@ -92,24 +78,11 @@ uint32_t jit_helper_cmp_gt_f64(uint64_t a_bits, uint64_t b_bits);
 uint32_t jit_helper_cmp_le_f64(uint64_t a_bits, uint64_t b_bits);
 uint32_t jit_helper_cmp_ge_f64(uint64_t a_bits, uint64_t b_bits);
 
-
-
-
-
-
-
-
 void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs);
 uint64_t jit_helper_divu64(uint64_t a, uint64_t b);
 int64_t jit_helper_divs64(int64_t a, int64_t b);
 uint64_t jit_helper_remu64(uint64_t a, uint64_t b);
 int64_t jit_helper_rems64(int64_t a, int64_t b);
-
-
-
-
-
-
 
 int64_t jit_helper_shr64(int64_t a, uint64_t shift);
 uint64_t jit_helper_ushr64(uint64_t a, uint64_t shift);
@@ -145,10 +118,6 @@ uint64_t jit_helper_fadd_f64_bits(uint64_t a_bits, uint64_t b_bits);
 uint64_t jit_helper_fsub_f64_bits(uint64_t a_bits, uint64_t b_bits);
 uint64_t jit_helper_fmul_f64_bits(uint64_t a_bits, uint64_t b_bits);
 uint64_t jit_helper_fdiv_f64_bits(uint64_t a_bits, uint64_t b_bits);
-
-
-
-
 
 uint64_t jit_helper_fsqrt_f64_bits(uint64_t a_bits);
 uint64_t jit_helper_fmin_f64_bits(uint64_t a_bits, uint64_t b_bits);
