@@ -1457,13 +1457,24 @@ static inline uint32_t emit_bz_s(XtensaJitContext* ctx, uint8_t sel, uint8_t as)
     emit_u8(ctx, 0x00);
     return pos;
 }
-// Signed branch patch: op0=7 (Bcc/BRI8): disp8 = byte2. op0=6 (BZ/BRI12):
-// disp12 = (byte2<<4)|(byte1>>4). target = br_pos + 4 + disp.
+// BRI8 immediate branch: op0=6, n=2 (BEQI=0x26, BNEI=0x66, BLTI=0xA6, BGEI=0xE6).
+// byte1 = (b4const_idx << 4) | as, byte2 = imm8 (target = br_pos + 4 + imm8).
+static inline uint32_t emit_bi_s(XtensaJitContext* ctx, uint8_t b0, uint8_t as, uint8_t b4_idx) {
+    if ((as | b4_idx) & 0xF0u) { ctx->error = true; return (uint32_t)ctx->offset; }
+    const uint32_t pos = (uint32_t)ctx->offset;
+    emit_u8(ctx, b0);
+    emit_u8(ctx, (uint8_t)((b4_idx << 4) | (as & 0xFu)));
+    emit_u8(ctx, 0x00);
+    return pos;
+}
+// Signed branch patch: BZ (op0=6, bits[5:4]=01, i.e. b0&0x3F==0x16) uses
+// disp12 = (byte2<<4)|(byte1>>4); Bcc (op0=7) and BEQI/BNEI/BLTI/BGEI (op0=6,
+// bits[5:4]!=01) use signed disp8 = byte2. target = br_pos + 4 + disp.
 static inline bool patch_bcc_signed_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     uint8_t* buf = ctx->buffer;
     const int32_t disp = target - (int32_t)(br_pos + 4u);
     const uint8_t b0 = buf[br_pos];
-    if ((b0 & 0xFu) == 0x6u) {
+    if ((b0 & 0x3Fu) == 0x16u) {
         if (disp < -2048 || disp > 2047) return false;
         const uint32_t u = (uint32_t)disp & 0xFFFu;
         store_u8_exec(buf, br_pos + 2u, (uint8_t)((u >> 4) & 0xFFu));
