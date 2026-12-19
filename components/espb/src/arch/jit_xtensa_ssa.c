@@ -1136,6 +1136,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                 uint8_t cond = 0u, lhs = 0u, rhs = 0u, var_side = 0u;
                 uint8_t zsel = 0u;
                 bool zero_form = false;
+                uint8_t bz_reg = 0u;
                 if ((op == 0xC0u || op == 0xC1u) && (k1 == 1u || k0 == 1u)) {
                     var_side = (k1 == 1u) ? 0u : 1u;
                     zsel = (op == 0xC0u) ? XT_BZ_BEQZ_SEL : XT_BZ_BNEZ_SEL;
@@ -1149,7 +1150,11 @@ static bool jit_xtensa_try_compile_ssa_native(
                     zsel = XT_BZ_BGEZ_SEL;
                     zero_form = true;
                 }
-                if (!zero_form) {
+                if (zero_form) {
+                    /* Materialize (and reload, if spilled) before br_off is
+                       captured below: ssa_read_lo can emit a load. */
+                    bz_reg = ssa_read_lo(ctx, sc, (var_side ? v1 : v0), XT_A9);
+                } else {
                     const uint8_t p1 = ssa_read_lo(ctx, sc, v0, XT_A9);
                     const uint8_t p2 = (v1 == v0) ? p1 : ssa_read_lo(ctx, sc, v1, XT_A13);
                     if (!xtensa_cmp_branch_params(op, p1, p2, &cond, &lhs, &rhs)) { ok = false; break; }
@@ -1164,17 +1169,40 @@ static bool jit_xtensa_try_compile_ssa_native(
                     ? ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves) : 0u;
                 const bool direct_taken = (!taken_is_exit && taken_moves == 0u);
                 const uint32_t br_off = (uint32_t)ctx->offset;
+                /* A directly-patched compare branch only spans imm8 (imm12 for
+                   the BZ form). Use the inverted-branch-over-J trampoline when
+                   the taken target is far: backward edges are measurable now,
+                   forward ones are unknown unless they fall through. */
+                bool cond_trampoline = false;
+                if (direct_taken && taken_blk != next_emitted_block) {
+                    if (sc->rpo_index[taken_blk] < emit_index) {
+                        const int32_t disp = (int32_t)sc->block_native_off[taken_blk] -
+                                             (int32_t)(br_off + 4u);
+                        const int32_t lim = zero_form ? 2047 : 127;
+                        cond_trampoline = (disp < -lim - 1 || disp > lim);
+                    } else {
+                        cond_trampoline = true;
+                    }
+                }
                 if (zero_form) {
                     /* Direct branch to the taken block: branch when the
                        compare itself holds. With a taken body emitted inline
                        the branch is inverted and skips it to the fall side. */
-                    emit_bz_s(ctx, direct_taken ? zsel : xtensa_bz_invert(zsel),
-                              ssa_read_lo(ctx, sc, (var_side ? v1 : v0), XT_A9));
+                    emit_bz_s(ctx, (direct_taken && !cond_trampoline) ? zsel : xtensa_bz_invert(zsel),
+                              bz_reg);
                 } else {
-                    emit_bcc_s(ctx, direct_taken ? cond : (uint8_t)(cond ^ 8u), lhs, rhs);
+                    emit_bcc_s(ctx, (direct_taken && !cond_trampoline) ? cond : (uint8_t)(cond ^ 8u), lhs, rhs);
                 }
-                if (direct_taken) {
+                if (direct_taken && !cond_trampoline) {
                     if (!ssa_add_patch(sc, br_off, taken_blk, 1u)) { ok = false; break; }
+                } else if (direct_taken) {
+                    const uint32_t j_off = (uint32_t)ctx->offset;
+                    emit_j_placeholder(ctx);
+                    if (!ssa_add_patch(sc, j_off, taken_blk, 0u)) { ok = false; break; }
+                    if (!patch_bcc_signed_at(ctx, br_off, (int32_t)ctx->offset)) {
+                        ok = false;
+                        break;
+                    }
                 } else {
                     if (taken_is_exit) {
                         xt_stage_exit(ctx, sc, br_in, 1u);
