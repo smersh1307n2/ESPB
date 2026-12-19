@@ -123,14 +123,9 @@ static const char* TAG = "espb_jit_xtensa_ssa";
 #define XT_SAVE_AREA 32u
 
 /* Windowed ABI registers. */
-#define XT_A0 0u
 #define XT_A1 1u   /* sp / frame base */
 #define XT_A2 2u   /* call-crossing value home (preserved across calls) */
 #define XT_A3 3u   /* call-crossing value home (preserved across calls) */
-#define XT_A4 4u   /* internal-ABI argument 0 */
-#define XT_A5 5u   /* internal-ABI argument 1 */
-#define XT_A6 6u   /* internal-ABI argument 2 */
-#define XT_A7 7u   /* l32i/s32i large-offset scratch */
 #define XT_A8 8u   /* emitter scratch (l32r target, cycle break) */
 #define XT_A9 9u   /* emitter scratch */
 #define XT_A10 10u /* helper argument 0 */
