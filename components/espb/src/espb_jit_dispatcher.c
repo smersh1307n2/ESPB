@@ -76,7 +76,15 @@ static EspbResult execute_jit_compiled(EspbInstance *instance, EspbFunctionBody 
         uint16_t frame_regs = (uint16_t)body->jit_max_reg_used + 1u;
         if (frame_regs < num_args) frame_regs = num_args;
         if (frame_regs < 1u) frame_regs = 1u;
-        Value v_regs[frame_regs] __attribute__((aligned(8)));
+        /* Keep the common two-Value leaf frame fixed. Larger compact frames
+           retain the direct-call ABI and allocate only their required slots. */
+        Value small_v_regs[2] __attribute__((aligned(8)));
+        Value *v_regs = small_v_regs;
+        if (frame_regs > 2u) {
+            uintptr_t raw = (uintptr_t)__builtin_alloca(
+                (size_t)frame_regs * sizeof(Value) + 7u);
+            v_regs = (Value *)((raw + 7u) & ~(uintptr_t)7u);
+        }
         uint8_t copied = (num_args < frame_regs) ? num_args : (uint8_t)frame_regs;
         for (uint8_t i = 0; i < copied; ++i) {
             v_regs[i] = args[i];
