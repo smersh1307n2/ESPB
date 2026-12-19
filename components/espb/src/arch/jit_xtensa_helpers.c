@@ -52,13 +52,7 @@ void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t 
 }
 #endif
 
-// ===== Debug helpers (called from JIT code) =====
 // ===== C helpers for complex ops (called from JIT code) =====
-// Keep these helpers in C to avoid relying on uncalibrated Xtensa encodings for address arithmetic
-// and unaligned 64-bit stores.
-
-// Helper: free pointer directly (ptr passed from JIT)
-// Wrapper needed to add NULL checks before calling espb_heap_free
 
 // ===== Atomic operation helpers for Xtensa JIT =====
 // Use wrapper functions to ensure correct ABI for JIT calls
@@ -338,10 +332,6 @@ void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uint32_t i
     instance->table_data[index] = (void*)(uintptr_t)value;
 }
 
-// Helper for I32 comparisons (0xC1-0xC9, 0xC0 is inlined)
-
-// Helper for I64 comparisons (0xCA-0xD3)
-
 // ===== F32/F64 comparison helpers (operate on raw bits) =====
 __attribute__((noinline))
 uint32_t jit_helper_cmp_eq_f32(uint32_t a_bits, uint32_t b_bits) {
@@ -438,20 +428,6 @@ uint32_t jit_helper_cmp_ge_f64(uint64_t a_bits, uint64_t b_bits) {
     memcpy(&b, &b_bits, sizeof(b));
     return (a >= b) ? 1u : 0u;
 }
-
-// Helper for SELECT operations (0xBE, 0xBF, 0xD4, 0xD5, 0xD6)
-// Rd = Rcond ? Rtrue : Rfalse
-
-// Helper for SUB.I64.IMM8 (0x51)
-// Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-
-// Helper for MUL.I64.IMM8 (0x52)
-// Using helper avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-
-// Helpers for I64 IMM8 div/rem ops (0x53-0x56)
-// Using helpers avoids subtle Xtensa windowed-ABI issues with 64-bit args/returns.
-
-// Helper for SHRU.I64.IMM8 (0x58)
 
 // Forward declaration for ExecutionContext functions
 extern ExecutionContext* init_execution_context(void);
@@ -577,12 +553,6 @@ int64_t jit_helper_rems64(int64_t a, int64_t b) {
     if (a == INT64_MIN && b == -1) return 0;  // Overflow case
     return a % b;
 }
-
-// NOTE: SUB.I64 (0x31) is now generated inline in the Xtensa JIT fast-path.
-// Keep this helper for reference/fallback during bring-up, but it is not used by default.
-__attribute__((noinline, unused))
-
-// ===== I32 division and remainder helpers (called from JIT code) =====
 
 // ===== I64 shift helpers (called from JIT code) =====
 // NOTE: Second argument is uint64_t to match the ABI of other i64 helpers,
@@ -886,14 +856,6 @@ uint64_t jit_helper_fdiv_f64_bits(uint64_t a_bits, uint64_t b_bits) {
     return r_bits;
 }
 
-// Helper that does fabs AND stores result directly to v_regs
-
-// Debug helper to check v_regs[rd] value - called from JIT after restore
-
-// Helper that does fmin AND stores result directly to v_regs
-
-// Helper that does fmax AND stores result directly to v_regs
-
 __attribute__((noinline))
 uint64_t jit_helper_fsqrt_f64_bits(uint64_t a_bits) {
     double a;
@@ -934,12 +896,6 @@ int32_t jit_helper_cvt_f64_i32_bits(uint64_t a_bits) {
     memcpy(&a, &a_bits, sizeof(a));
     return (int32_t)a;
 }
-
-// ===== Xtensa Register Allocation =====
-// s1 (a9): instance pointer
-// s2 (a10): v_regs base pointer  
-// Callee-saved: a12-a15 (if needed)
-// Caller-saved: a2-a7 (arguments), a8 (scratch), a11 (scratch)
 
 /* 64x64 -> 64 multiply for the SSA backend (args in a10/a11, a12/a13;
    result in a10/a11). */
