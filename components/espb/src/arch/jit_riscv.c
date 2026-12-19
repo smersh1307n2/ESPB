@@ -2372,6 +2372,33 @@ static bool ssa_add_patch(RiscvSsaCompileScratch *sc, uint32_t patch_off,
     return true;
 }
 
+/* Emit a compact C.J for a known backward edge, otherwise reserve a JAL patch. */
+static bool __attribute__((noinline, optimize("Os"))) ssa_emit_uncond_edge(
+    JitContext *ctx, RiscvSsaCompileScratch *sc,
+                                 uint16_t target_block, uint16_t emit_index) {
+    if (target_block != UINT16_MAX && sc->rpo_index[target_block] < emit_index) {
+        const int32_t rel =
+            (int32_t)sc->block_native_off[target_block] - (int32_t)ctx->offset;
+        if ((rel & 1) == 0 && rel >= -2048 && rel <= 2046) {
+            const uint16_t imm = (uint16_t)rel & 0x0FFFu;
+            const uint16_t ins = (uint16_t)((0b101u << 13) |
+                (((imm >> 11) & 1u) << 12) |
+                (((imm >> 4) & 1u) << 11) |
+                (((imm >> 8) & 3u) << 9) |
+                (((imm >> 10) & 1u) << 8) |
+                (((imm >> 6) & 1u) << 7) |
+                (((imm >> 7) & 1u) << 6) |
+                (((imm >> 1) & 7u) << 3) |
+                (((imm >> 5) & 1u) << 2) | 0b01u);
+            emit_instr16(ctx, ins);
+            return true;
+        }
+    }
+    const uint32_t patch_off = (uint32_t)ctx->offset;
+    emit_jal_phys(ctx, 0, 0);
+    return ssa_add_patch(sc, patch_off, target_block, 0u, 0u, 0u, 0u);
+}
+
 static void ssa_emit_mul_imm32(JitContext *ctx, uint8_t pd, uint8_t p1, int8_t imm) {
     if (imm == 0) {
         emit_addi_phys(ctx, pd, 0, 0);
@@ -3029,11 +3056,8 @@ static bool jit_riscv_try_compile_ssa_native(
                         const uint16_t succ = blk->succ0;
                         const uint16_t mc = ssa_collect_edge_moves(sc, &ir, b, succ, moves);
                         ssa_emit_parallel_moves(ctx, moves, mc);
-                        if (succ != next_emitted_block) {
-                            const uint32_t j_off = (uint32_t)ctx->offset;
-                            emit_jal_phys(ctx, 0, 0);
-                            if (!ssa_add_patch(sc, j_off, succ, 0u, 0u, 0u, 0u)) ok = false;
-                        }
+                        if (succ != next_emitted_block &&
+                            !ssa_emit_uncond_edge(ctx, sc, succ, emit_index)) ok = false;
                     }
                     break;
                 }
