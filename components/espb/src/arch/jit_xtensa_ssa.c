@@ -941,25 +941,34 @@ static bool jit_xtensa_try_compile_ssa_native(
         }
     }
     bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
+    /* A function containing local CALLs can still use the internal register ABI,
+       but only when every callee is already compiled for that ABI. Otherwise its
+       helper bridge requires a real v_regs frame, which an internal entry lacks. */
     if (internal_abi) {
-        const EspbModule *scan_mod = instance->module;
-        const uint16_t scan_local =
-            (uint16_t)(func_idx - scan_mod->num_imported_funcs);
-        bool call_ref = false;
-        for (uint32_t fi = 0; fi < scan_mod->num_functions && !call_ref; ++fi) {
-            const uint8_t *fcode = scan_mod->function_bodies[fi].code;
-            const uint32_t fsize = scan_mod->function_bodies[fi].code_size;
-            for (uint32_t p = 0; p + 2u < fsize; ++p) {
-                if (fcode[p] != 0x0Au) continue;
-                uint16_t cref;
-                memcpy(&cref, fcode + p + 1, sizeof(cref));
-                if (cref == scan_local) {
-                    call_ref = true;
-                    break;
-                }
+        const EspbModule *call_mod = instance->module;
+        for (uint16_t ii = 0; ii < insn_count && internal_abi; ++ii) {
+            const EspbJitIRInsn *in = &ir.insns[ii];
+            if (sc->insns[ii].decoded.opcode != 0x0Au) continue;
+            uint16_t target_local = 0u;
+            memcpy(&target_local, body->code + sc->insns[ii].offset + 1u, sizeof(target_local));
+            if (!call_mod || target_local >= call_mod->num_functions) {
+                internal_abi = false;
+                break;
+            }
+            const EspbFunctionBody *callee = &call_mod->function_bodies[target_local];
+            const uint16_t sig_idx = call_mod->function_signature_indices[target_local];
+            if (sig_idx >= call_mod->num_signatures) {
+                internal_abi = false;
+                break;
+            }
+            const EspbFuncSignature *sig = &call_mod->signatures[sig_idx];
+            if (!callee->is_jit_compiled || !callee->jit_internal_abi ||
+                !callee->jit_code_internal || in->operand_count != callee->jit_num_args ||
+                in->operand_count > 4u || sig->num_returns > 1u) {
+                internal_abi = false;
+                break;
             }
         }
-        if (!call_ref) internal_abi = false;
     }
     if (internal_abi) {
         for (uint8_t a = 0; a < num_args; ++a) {
