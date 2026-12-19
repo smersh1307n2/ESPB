@@ -2053,11 +2053,66 @@ static bool jit_xtensa_try_compile_ssa_native(
                     }
                     break;
                 }
-                case 0x1F: { /* ST_GLOBAL via helper (uses frame cx_off scratch) */
+                case 0x1F: { /* ST_GLOBAL: inline aligned 64-bit module globals, helper fallback */
                     uint16_t g_idx;
                     memcpy(&g_idx, opc_bytes + 1, sizeof(g_idx));
                     const uint16_t sv = in->operand[0];
                     if (sv == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+
+                    const EspbModule *st_module = instance ? instance->module : NULL;
+                    const EspbGlobalDesc *st_global =
+                        (st_module && g_idx < st_module->num_globals)
+                            ? &st_module->globals[g_idx] : NULL;
+                    const bool inline_u64_type =
+                        st_global && st_global->mutability &&
+                        (st_global->type == ESPB_TYPE_I64 ||
+                         st_global->type == ESPB_TYPE_U64 ||
+                         st_global->type == ESPB_TYPE_F64);
+                    const bool inline_data_global =
+                        inline_u64_type &&
+                        st_global->init_kind == ESPB_INIT_KIND_DATA_OFFSET &&
+                        instance->memory_data &&
+                        instance->memory_size_bytes >= 8u &&
+                        st_global->initializer.data_section_offset <= instance->memory_size_bytes - 8u &&
+                        st_global->initializer.data_section_offset <= INT32_MAX &&
+                        (((uintptr_t)instance->memory_data & 3u) == 0u) &&
+                        ((st_global->initializer.data_section_offset & 3u) == 0u);
+                    const bool inline_globals_global =
+                        inline_u64_type &&
+                        st_global->init_kind != ESPB_INIT_KIND_DATA_OFFSET &&
+                        g_idx <= 255u && instance->globals_data &&
+                        instance->global_offsets &&
+                        instance->globals_data_size >= 8u &&
+                        instance->global_offsets[g_idx] <= instance->globals_data_size - 8u &&
+                        (((uintptr_t)instance->globals_data & 3u) == 0u) &&
+                        ((instance->global_offsets[g_idx] & 3u) == 0u);
+                    const bool inline_u64_global = inline_data_global || inline_globals_global;
+
+                    if (inline_u64_global && sc->intervals[sv].width == 64u) {
+                        /* The module descriptor and global layout are immutable.
+                           Load the per-instance base/offset, but avoid the generic
+                           helper call and its Value/v_regs marshaling. a8/a13 are
+                           reserved emitter scratch, outside the SSA allocation pool. */
+                        const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, XT_A9);
+                        const uint8_t s_hi = ssa_read_hi(ctx, sc, sv, XT_A13);
+                        xt_mov(ctx, XT_A8, s_lo);
+                        xt_mov(ctx, XT_A13, s_hi);
+                        emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                        if (inline_data_global) {
+                            emit_l32i(ctx, XT_A11, XT_A10, (uint16_t)offsetof(EspbInstance, memory_data));
+                            emit_addi_large(ctx, XT_A11,
+                                (int32_t)st_global->initializer.data_section_offset);
+                        } else {
+                            emit_l32i(ctx, XT_A11, XT_A10, (uint16_t)offsetof(EspbInstance, globals_data));
+                            emit_l32i(ctx, XT_A12, XT_A10, (uint16_t)offsetof(EspbInstance, global_offsets));
+                            emit_l32i(ctx, XT_A12, XT_A12, (uint16_t)(g_idx * 4u));
+                            emit_add3(ctx, XT_A11, XT_A11, XT_A12);
+                        }
+                        emit_s32i(ctx, XT_A8, XT_A11, 0u);
+                        emit_s32i(ctx, XT_A13, XT_A11, 4u);
+                        break;
+                    }
+
                     const uint16_t gx_off = (uint16_t)(save_area + spill_bytes + 8u);
                     const uint8_t s_lo = ssa_read_lo(ctx, sc, sv, XT_A9);
                     emit_s32i(ctx, s_lo, XT_A1, gx_off);
