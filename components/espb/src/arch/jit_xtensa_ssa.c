@@ -1416,11 +1416,26 @@ static bool jit_xtensa_try_compile_ssa_native(
     /* A function containing local CALLs can still use the internal register ABI,
        but only when every callee is already compiled for that ABI. Otherwise its
        helper bridge requires a real v_regs frame, which an internal entry lacks. */
+    bool internal_needs_instance = false;
     if (internal_abi) {
         const EspbModule *call_mod = instance->module;
         for (uint16_t ii = 0; ii < insn_count && internal_abi; ++ii) {
             const EspbJitIRInsn *in = &ir.insns[ii];
-            if (sc->insns[ii].decoded.opcode != 0x0Au) continue;
+            const uint8_t opcode = sc->insns[ii].decoded.opcode;
+            if (opcode != 0x0Au) {
+                if (opcode == 0x1Eu || opcode == 0x1Fu) {
+                    internal_needs_instance = true; /* global load/store */
+                } else if (opcode == 0xFCu &&
+                           (uint32_t)sc->insns[ii].offset + 1u < body->code_size) {
+                    const uint8_t sub = body->code[sc->insns[ii].offset + 1u];
+                    /* Instance-consuming subops: 00,01,04,06-09,0B,16-19.
+                       COPY/FILL and ELEM.DROP do not need the saved instance. */
+                    if (sub <= 25u &&
+                        ((UINT32_C(0x03C00BD3) >> sub) & 1u) != 0u)
+                        internal_needs_instance = true;
+                }
+                continue;
+            }
             uint16_t target_local = 0u;
             memcpy(&target_local, body->code + sc->insns[ii].offset + 1u, sizeof(target_local));
             if (!call_mod || target_local >= call_mod->num_functions) {
@@ -1440,6 +1455,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                 internal_abi = false;
                 break;
             }
+            if (callee->jit_call_zero_mask != 0u)
+                internal_needs_instance = true;
         }
     }
     uint8_t in_arg_lo[4] = {0u, 0u, 0u, 0u};
@@ -1568,7 +1585,8 @@ static bool jit_xtensa_try_compile_ssa_native(
             internal_entry_off = (uint32_t)ctx->offset;
             emit_entry(ctx, 1u, frame);
             emit_s32i(ctx, XT_A3, XT_A1, vregs_off);  /* zero internal v_regs marker */
-            emit_s32i(ctx, XT_A2, XT_A1, inst_off);
+            if (internal_needs_instance)
+                emit_s32i(ctx, XT_A2, XT_A1, inst_off);
         } else if (!patch_bcc_signed_at(ctx, a3_skip_off, (int32_t)ctx->offset)) {
             heap_caps_free(sc);
             XTENSA_SSA_REJECT();
