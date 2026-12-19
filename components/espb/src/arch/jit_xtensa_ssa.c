@@ -1719,6 +1719,18 @@ static bool jit_xtensa_try_compile_ssa_native(
                             } else if (simm == 9) {
                                 /* x*9 = x*8 + x */
                                 emit_addx8(ctx, pd, p1, p1);
+                            } else if (simm > 1 && (((uint8_t)simm & ((uint8_t)simm - 1u)) == 0u)) {
+                                /* Positive powers of two are a single SLLI.
+                                   In particular, the mul_imm corpus uses x*64. */
+                                uint8_t shift = 0u;
+                                uint8_t factor = (uint8_t)simm;
+                                while (factor > 1u) {
+                                    factor >>= 1;
+                                    ++shift;
+                                }
+                                emit_slli(ctx, pd, p1, shift);
+                            } else if (simm == 1) {
+                                xt_mov(ctx, pd, p1);
                             } else {
                                 xt_mov(ctx, pd, p1);
                                 emit_movi_n(ctx, XT_A9, simm);
