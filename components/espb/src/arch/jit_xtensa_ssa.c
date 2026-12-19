@@ -214,10 +214,12 @@ static inline bool espb_xtensa_ssa_allocate_native_cfg(
     uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
 {
     static const uint8_t pool[10] = { 4, 5, 6, 7, 2, 3, 10, 11, 12, 14 };
-    /* a2/a3 survive call8, so call-crossing values may live there; the rest
-       of the pool (a4-a15) is staging/argument space and never spans calls. */
+    /* Windowed CALL8 preserves the caller's a2-a7 window registers.
+       Keep call-crossing SSA values in any of these six registers; a4-a7
+       are also the internal-ABI argument homes and remain intact in the
+       caller window while the callee executes in its rotated window. */
     return espb_jit_ssa_allocate_values_hinted(
-        ir, intervals, value_count, crosses_call, pool, 10u, 0x0000000Cu,
+        ir, intervals, value_count, crosses_call, pool, 10u, 0x000000FCu,
         0u, order, order_capacity, active, active_capacity,
         physical_lo, physical_hi, physical_capacity, spill_slots,
         spill_capacity, out_spill_count, out_used_callee_saved);
