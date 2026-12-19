@@ -273,7 +273,7 @@ static bool xtensa_ssa_opcode_may_call(uint8_t opcode) {
 
 
 static void ssa_emit_li32(XtensaJitContext *ctx, XtensaLiteralPool *pool, uint8_t rd, int32_t imm);
-uint32_t g_xt_i64_trace[136];
+uint32_t g_xt_i64_trace[512];
 static XtensaLiteralPool *g_xt_trace_pool;
 
 static void xt_trace_commit(XtensaJitContext *ctx, uint16_t v, uint8_t reg, uint8_t is_hi) {
@@ -283,6 +283,29 @@ static void xt_trace_commit(XtensaJitContext *ctx, uint16_t v, uint8_t reg, uint
     ssa_emit_li32(ctx, pool, base_t,
                   (int32_t)(g_xt_i64_trace + (uint32_t)v * 2u + (uint32_t)is_hi));
     emit_s32i(ctx, reg, base_t, 0u);
+}
+
+static uint32_t g_xt_trace_seq;
+
+/* Safe at helper-op boundaries: a8 is free, args live in a10-a13.
+   Slot layout: 8 words per traced op: [a10 a11 a12 a13 res_lo res_hi 0 0]. */
+static void xt_trace_args4(XtensaJitContext *ctx, uint32_t slot) {
+    XtensaLiteralPool *pool = g_xt_trace_pool;
+    if (pool == NULL || slot * 8u + 7u >= 512u) return;
+    ssa_emit_li32(ctx, pool, XT_A8, (int32_t)(g_xt_i64_trace + slot * 8u));
+    emit_s32i(ctx, XT_A10, XT_A8, 0u);
+    emit_s32i(ctx, XT_A11, XT_A8, 4u);
+    emit_s32i(ctx, XT_A12, XT_A8, 8u);
+    emit_s32i(ctx, XT_A13, XT_A8, 12u);
+}
+
+static void xt_trace_res2(XtensaJitContext *ctx, uint32_t slot, uint8_t lo, uint8_t hi) {
+    XtensaLiteralPool *pool = g_xt_trace_pool;
+    if (pool == NULL || slot * 8u + 7u >= 512u) return;
+    ssa_emit_li32(ctx, pool, XT_A8, (int32_t)(g_xt_i64_trace + slot * 8u + 4u));
+    emit_s32i(ctx, lo, XT_A8, 0u);
+    ssa_emit_li32(ctx, pool, XT_A8, (int32_t)(g_xt_i64_trace + slot * 8u + 5u));
+    emit_s32i(ctx, hi, XT_A8, 0u);
 }
 
 static inline void xt_mov(XtensaJitContext *ctx, uint8_t dst, uint8_t src) {
@@ -325,7 +348,6 @@ static uint8_t ssa_dest_hi(const XtensaSsaCompileScratch *sc, uint16_t v, uint8_
 
 static void ssa_commit_lo(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
                           uint16_t v, uint8_t reg) {
-    if (sc->intervals[v].width == 64u) xt_trace_commit(ctx, v, reg, 0u);
     const uint8_t resident = sc->vregs_resident[v];
     if (resident != 0u) {
         emit_s32i(ctx, reg, XT_A15, (uint16_t)((resident - 1u) * 8u));
@@ -340,7 +362,6 @@ static void ssa_commit_lo(XtensaJitContext *ctx, const XtensaSsaCompileScratch *
 
 static void ssa_commit_hi(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
                           uint16_t v, uint8_t reg) {
-    if (sc->intervals[v].width == 64u) xt_trace_commit(ctx, v, reg, 1u);
     const uint8_t resident = sc->vregs_resident[v];
     if (resident != 0u) {
         emit_s32i(ctx, reg, XT_A15, (uint16_t)((resident - 1u) * 8u + 4u));
@@ -931,6 +952,15 @@ static bool jit_xtensa_try_compile_ssa_native(
         printf("[XT-ALLOC] func=%u values=%u insns=%u blocks=%u\n",
                (unsigned)func_idx, (unsigned)ir.value_count,
                (unsigned)ir.insn_count, (unsigned)ir.block_count);
+        for (uint16_t ii = 0; ii < ir.insn_count; ++ii) {
+            const EspbJitIRInsn *din = &ir.insns[ii];
+            printf("[XT-IR] f%u i%u op=%02x n=%u a=(%u,%u,%u,%u) res=%u\n",
+                   (unsigned)func_idx, (unsigned)ii, (unsigned)din->opcode,
+                   (unsigned)din->operand_count,
+                   (unsigned)din->operand[0], (unsigned)din->operand[1],
+                   (unsigned)din->operand[2], (unsigned)din->operand[3],
+                   (unsigned)din->result);
+        }
         for (uint16_t v = 0; v < ir.value_count; ++v) {
             printf("[XT-ALLOC] f%u v%u w%u lo=%u hi=%u cc=%u res=%u sp=%u first=%u last=%u\n",
                    (unsigned)func_idx, (unsigned)v, (unsigned)sc->intervals[v].width,
@@ -1039,6 +1069,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     XtensaLiteralPool pool;
     memset(&pool, 0, sizeof(pool));
     g_xt_trace_pool = &pool;
+    g_xt_trace_seq = 0u;
 
     emit_entry(ctx, 1u, frame);
     emit_s32i(ctx, XT_A2, XT_A1, inst_off);   /* instance at entry (public) */
@@ -1583,6 +1614,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     XtensaSsaMove tm[4];
                     uint16_t tn = 0u;
                     const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
                     if (sc->intervals[v0].width == 64u)
                         tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
@@ -1596,6 +1628,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                         emit_movi_n(ctx, XT_A13, 0);
                     }
                     ssa_emit_parallel_moves(ctx, tm, tn);
+                    xt_trace_args4(ctx, tseq);
                     emit_call_helper(ctx, &pool, (void *)&jit_helper_mul64);
                     ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
@@ -1604,6 +1637,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
                     xt_mov(ctx, pd_hi, XT_A11);
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x33: case 0x34: case 0x36: case 0x37: {
@@ -1611,6 +1645,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     XtensaSsaMove tm[4];
                     uint16_t tn = 0u;
                     const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
                     if (sc->intervals[v0].width == 64u)
                         tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
@@ -1622,10 +1657,11 @@ static bool jit_xtensa_try_compile_ssa_native(
                     else
                         emit_movi_n(ctx, XT_A13, 0);
                     ssa_emit_parallel_moves(ctx, tm, tn);
+                    xt_trace_args4(ctx, tseq);
                     switch (op) {
                         case 0x33: emit_call_helper(ctx, &pool, (void *)&jit_helper_divs64); break;
-                        case 0x34: emit_call_helper(ctx, &pool, (void *)&jit_helper_divu64); break;
-                        case 0x36: emit_call_helper(ctx, &pool, (void *)&jit_helper_rems64); break;
+                        case 0x34: emit_call_helper(ctx, &pool, (void *)&jit_helper_rems64); break;
+                        case 0x36: emit_call_helper(ctx, &pool, (void *)&jit_helper_divu64); break;
                         default: emit_call_helper(ctx, &pool, (void *)&jit_helper_remu64); break;
                     }
                     ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
@@ -1635,10 +1671,12 @@ static bool jit_xtensa_try_compile_ssa_native(
                     const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
                     xt_mov(ctx, pd_hi, XT_A11);
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x38: case 0x39: case 0x3A: { /* AND/OR/XOR.I64 */
                     const uint16_t v0 = in->operand[0], v1 = in->operand[1];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A8);
                     const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
                     /* Lo halves first (a13 is the only temp left for p2_lo);
@@ -1660,6 +1698,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                         default: emit_xor3(ctx, pd_hi, p1_hi, p2_hi); break;
                     }
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x3B: case 0x3C: case 0x3D: {
@@ -1667,6 +1706,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     XtensaSsaMove tm[3];
                     uint16_t tn = 0u;
                     const uint16_t v0 = in->operand[0];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A10, 0u}, ssa_val_loc(sc, v0, false)};
                     if (sc->intervals[v0].width == 64u)
                         tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A11, 0u}, ssa_val_loc(sc, v0, true)};
@@ -1674,6 +1714,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                         emit_movi_n(ctx, XT_A11, 0);
                     tm[tn++] = (XtensaSsaMove){(XtensaSsaLoc){0u, XT_A12, 0u}, ssa_val_loc(sc, in->operand[1], false)};
                     ssa_emit_parallel_moves(ctx, tm, tn);
+                    xt_trace_args4(ctx, tseq);
                     /* shift is a 64-bit arg at a4:a5: stage its high half */
                     if (sc->intervals[in->operand[1]].width == 64u) {
                         const uint8_t sh_hi = ssa_read_hi(ctx, sc, in->operand[1], XT_A13);
@@ -1693,10 +1734,12 @@ static bool jit_xtensa_try_compile_ssa_native(
                     const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
                     xt_mov(ctx, pd_hi, XT_A11);
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x3E: { /* NOT.I64: XOR both halves with -1 */
                     const uint16_t v0 = in->operand[0];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     const uint8_t p1_lo = xt_read_n(ctx, sc, v0, false, XT_A9);
                     const uint8_t p1_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
@@ -1706,6 +1749,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     ssa_commit_lo(ctx, sc, in->result, pd_lo);
                     emit_xor3(ctx, pd_hi, p1_hi, XT_A8);
                     ssa_commit_hi(ctx, sc, in->result, pd_hi);
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x40: case 0x41: case 0x42: case 0x43: case 0x44:
@@ -1833,6 +1877,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                 case 0x58: { /* SHRU.I64.IMM8 */
                     const uint8_t sh = (uint8_t)(opc_bytes[3] & 63u);
                     const uint16_t v0 = in->operand[0];
+                    const uint32_t tseq = g_xt_trace_seq++;
                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, XT_A9);
                     const uint8_t pd_hi = ssa_dest_hi(sc, in->result, XT_A13);
                     if (sh == 0u) {
@@ -1845,13 +1890,13 @@ static bool jit_xtensa_try_compile_ssa_native(
                     } else if (sh < 32u) {
                         const uint8_t p_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
                         const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
+                        emit_srli(ctx, pd_hi, p_hi, sh);
                         emit_movi(ctx, XT_A9, (int16_t)(32u - sh));
                         emit_ssl(ctx, XT_A9);
                         emit_sll_sar(ctx, XT_A9, p_hi);
                         emit_srli(ctx, XT_A13, p_lo, sh);
-                        emit_srli(ctx, pd_lo, p_lo, sh);
+                        emit_or3(ctx, pd_lo, XT_A9, XT_A13);
                         ssa_commit_lo(ctx, sc, in->result, pd_lo);
-                        emit_or3(ctx, pd_hi, XT_A9, XT_A13);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     } else if (sh == 32u) {
                         const uint8_t p_hi = xt_read_n(ctx, sc, v0, true, XT_A13);
@@ -1866,6 +1911,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                         emit_movi_n(ctx, pd_hi, 0);
                         ssa_commit_hi(ctx, sc, in->result, pd_hi);
                     }
+                    xt_trace_res2(ctx, tseq, pd_lo, pd_hi);
                     break;
                 }
                 case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x7B: {

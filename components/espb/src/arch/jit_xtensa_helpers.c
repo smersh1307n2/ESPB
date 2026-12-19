@@ -836,14 +836,14 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
 #endif
 
         {
-            extern uint32_t g_xt_i64_trace[136];
+            extern uint32_t g_xt_i64_trace[512];
             memset(g_xt_i64_trace, 0, sizeof(g_xt_i64_trace));
         }
         jit_func(instance, callee_regs);
 #if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
         if (trace_call && (local_func_idx == 4u || local_func_idx == 5u)) {
-            extern uint32_t g_xt_i64_trace[136];
-            for (uint32_t row = 0; row < 136u; row += 8u) {
+            extern uint32_t g_xt_i64_trace[512];
+            for (uint32_t row = 0; row < 512u; row += 8u) {
                 ESP_LOGI(TAG, "[XT-TRACE] f5 %02u: %08x %08x %08x %08x %08x %08x %08x %08x",
                          (unsigned)row,
                          (unsigned)g_xt_i64_trace[row], (unsigned)g_xt_i64_trace[row+1u],
