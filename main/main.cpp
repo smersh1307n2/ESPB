@@ -132,6 +132,8 @@ static esp_err_t set_benchmark_watchdog_timeout(uint32_t timeout_ms) {
 }
 #endif
 
+extern "C" bool espb_jit_bench_run(void);
+
 extern "C" void app_main(void) {
 #if CONFIG_ESP_TASK_WDT_EN
     const esp_err_t benchmark_wdt_result = set_benchmark_watchdog_timeout(300000U);
@@ -165,6 +167,9 @@ extern "C" void app_main(void) {
         if (strstr(m.name, "09_freertos_task") || strstr(m.name, "10_freertos_timer")) vTaskDelay(pdMS_TO_TICKS(20));
     }
     printf("\n--- ESPB: all embedded modules finished ---\n");
+    if (!espb_jit_bench_run()) {
+        printf("[ESPB_BENCH] physical_run=FAIL\n");
+    }
 #if CONFIG_ESP_TASK_WDT_EN
     const esp_err_t restore_wdt_result =
         set_benchmark_watchdog_timeout(CONFIG_ESP_TASK_WDT_TIMEOUT_S * 1000U);
