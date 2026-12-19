@@ -233,6 +233,37 @@ static bool xtensa_ssa_alloc_core(
         spill_capacity, out_spill_count, out_used_callee_saved);
 }
 
+__attribute__((noinline))
+static uint16_t xtensa_pack_spill_slots(XtensaSsaCompileScratch *sc,
+                                        uint16_t value_count, uint16_t spill_count) {
+    uint32_t slot_end[117];
+    uint16_t packed = 0u;
+    for (uint16_t oi = 0; oi < value_count; ++oi) {
+        const uint16_t v = sc->order[oi];
+        if (sc->is_remat[v] || sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) continue;
+        const uint32_t vs = sc->intervals[v].first;
+        uint16_t chosen = UINT16_MAX;
+        for (uint16_t s = 0; s < packed; ++s) {
+            if (vs > slot_end[s] && (vs - slot_end[s]) > 1u) { chosen = s; break; }
+        }
+        if (chosen == UINT16_MAX) {
+            if (packed >= spill_count) return spill_count;
+            chosen = packed++;
+        }
+        sc->active[v] = chosen;
+        slot_end[chosen] = sc->intervals[v].last;
+    }
+    if (packed > 0u && packed < spill_count) {
+        for (uint16_t oi = 0; oi < value_count; ++oi) {
+            const uint16_t v = sc->order[oi];
+            if (!sc->is_remat[v] && sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS)
+                sc->spill_slots[v] = sc->active[v];
+        }
+        return packed;
+    }
+    return spill_count;
+}
+
 static inline bool espb_xtensa_ssa_allocate_native_cfg(
     const EspbJitIR *ir,
     const EspbJitIRLiveInterval *intervals, uint16_t value_count,
@@ -1091,36 +1122,8 @@ static bool jit_xtensa_try_compile_ssa_native(
         }
     }
 
-    /* Pack non-overlapping spilled intervals into the lowest stack slots so
-       more spills fall inside the 2-byte L32I.N/S32I.N range (slots 0..3). */
     if (spill_count > 1u && spill_count <= 117u) {
-        uint32_t slot_end[117];
-        uint16_t packed_count = 0u;
-        bool pack_ok = true;
-        for (uint16_t oi = 0; oi < value_count; ++oi) {
-            const uint16_t v = sc->order[oi];
-            if (sc->is_remat[v] || sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) continue;
-            const uint32_t vs = sc->intervals[v].first;
-            const uint32_t ve = sc->intervals[v].last;
-            uint16_t chosen = UINT16_MAX;
-            for (uint16_t s = 0; s < packed_count; ++s) {
-                if (vs > slot_end[s] && (vs - slot_end[s]) > 1u) { chosen = s; break; }
-            }
-            if (chosen == UINT16_MAX) {
-                if (packed_count >= spill_count) { pack_ok = false; break; }
-                chosen = packed_count++;
-            }
-            sc->active[v] = chosen;
-            slot_end[chosen] = ve;
-        }
-        if (pack_ok && packed_count > 0u && packed_count < spill_count) {
-            for (uint16_t oi = 0; oi < value_count; ++oi) {
-                const uint16_t v = sc->order[oi];
-                if (!sc->is_remat[v] && sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS)
-                    sc->spill_slots[v] = sc->active[v];
-            }
-            spill_count = packed_count;
-        }
+        spill_count = xtensa_pack_spill_slots(sc, value_count, spill_count);
     }
 
     /* Frame: spill slots, saved v_regs base, saved instance, cmpxchg scratch.
@@ -1210,48 +1213,33 @@ static bool jit_xtensa_try_compile_ssa_native(
     uint8_t in_arg_hi[4] = {0u, 0u, 0u, 0u};
     bool need_internal_shuffle = false;
     if (internal_abi) {
-        uint8_t used_mask = 0u;
-        bool direct_in_place = true;
-        uint8_t arg_words = 0u;
+        uint8_t used_mask = 0u, arg_words = 0u;
         for (uint8_t a = 0; a < num_args; ++a) {
             const uint16_t ev = entry_vals[a];
-            if (ev == ESPB_JIT_IR_NO_VALUE) {
-                internal_abi = false;
-                break;
-            }
+            if (ev == ESPB_JIT_IR_NO_VALUE) { internal_abi = false; break; }
             const bool is64 = (sc->intervals[ev].width == 64u);
-            arg_words = (uint8_t)(arg_words + (is64 ? 2u : 1u));
-            if (arg_words > 4u) {
-                internal_abi = false;
-                break;
+            if ((arg_words = (uint8_t)(arg_words + (is64 ? 2u : 1u))) > 4u) {
+                internal_abi = false; break;
             }
             const uint8_t plo = sc->physical_lo[ev];
             const uint8_t phi = is64 ? sc->physical_hi[ev] : 0u;
-            if (plo == ESPB_JIT_SSA_NO_PHYS || !xtensa_ssa_direct_arg_reg(plo) ||
-                (used_mask & (1u << plo)) != 0u) {
-                direct_in_place = false;
-            } else {
-                used_mask |= (uint8_t)(1u << plo);
+            if (plo != ESPB_JIT_SSA_NO_PHYS && xtensa_ssa_direct_arg_reg(plo) &&
+                !(used_mask & (1u << plo)) &&
+                (!is64 || (phi != ESPB_JIT_SSA_NO_PHYS && xtensa_ssa_direct_arg_reg(phi) &&
+                           phi != plo && !(used_mask & (1u << phi))))) {
                 in_arg_lo[a] = plo;
-            }
-            if (is64) {
-                if (phi == ESPB_JIT_SSA_NO_PHYS || !xtensa_ssa_direct_arg_reg(phi) ||
-                    (used_mask & (1u << phi)) != 0u) {
-                    direct_in_place = false;
-                } else {
-                    used_mask |= (uint8_t)(1u << phi);
-                    in_arg_hi[a] = phi;
-                }
+                used_mask |= (uint8_t)(1u << plo);
+                if (is64) { in_arg_hi[a] = phi; used_mask |= (uint8_t)(1u << phi); }
+            } else {
+                need_internal_shuffle = true;
             }
         }
-        if (internal_abi && !direct_in_place) {
+        if (internal_abi && need_internal_shuffle) {
             uint8_t next_reg = 4u;
             for (uint8_t a = 0; a < num_args; ++a) {
-                const uint16_t ev = entry_vals[a];
                 in_arg_lo[a] = next_reg++;
-                in_arg_hi[a] = (sc->intervals[ev].width == 64u) ? next_reg++ : 0u;
+                in_arg_hi[a] = (sc->intervals[entry_vals[a]].width == 64u) ? next_reg++ : 0u;
             }
-            need_internal_shuffle = true;
         }
     }
 
@@ -1801,53 +1789,6 @@ static bool jit_xtensa_try_compile_ssa_native(
                 case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
                 case 0x26: case 0x27: case 0x28: case 0x29: case 0x2A:
                 case 0x2B: case 0x2C: case 0x2D: {
-                    const bool r0 = sc->is_remat[in->operand[0]];
-                    const bool r1 = sc->is_remat[in->operand[1]];
-                    if (r0 != r1 && (op == 0x20u || op == 0x21u || op == 0x22u ||
-                                     op == 0x28u || op == 0x29u || op == 0x2Au)) {
-                        const uint16_t rv = r1 ? in->operand[1] : in->operand[0];
-                        const uint16_t ov = r1 ? in->operand[0] : in->operand[1];
-                        const int32_t c = sc->remat_val[rv];
-                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
-                        bool folded = false;
-                        if (op == 0x20u && c >= -128 && c <= 127) {
-                            const uint8_t po = ssa_read_lo(ctx, sc, ov, XT_A9);
-                            if (c == 0) xt_mov(ctx, pd, po);
-                            else emit_addi(ctx, pd, po, (int8_t)c);
-                            folded = true;
-                        } else if (op == 0x21u && r1 && c >= -127 && c <= 127) {
-                            const uint8_t po = ssa_read_lo(ctx, sc, ov, XT_A9);
-                            if (c == 0) xt_mov(ctx, pd, po);
-                            else emit_addi(ctx, pd, po, (int8_t)(-c));
-                            folded = true;
-                        } else if (op == 0x22u) {
-                            if (c == 0) { emit_movi_n(ctx, pd, 0); folded = true; }
-                            else if (c == 1) { xt_mov(ctx, pd, ssa_read_lo(ctx, sc, ov, XT_A9)); folded = true; }
-                            else if (c == 3 || c == 5 || c == 9) {
-                                const uint8_t po = ssa_read_lo(ctx, sc, ov, XT_A9);
-                                if (c == 3) emit_addx2(ctx, pd, po, po);
-                                else if (c == 5) emit_addx4(ctx, pd, po, po);
-                                else emit_addx8(ctx, pd, po, po);
-                                folded = true;
-                            } else if (c > 1 && (((uint32_t)c & ((uint32_t)c - 1u)) == 0u)) {
-                                uint8_t sh = 0u;
-                                uint32_t m = (uint32_t)c;
-                                while (m >>= 1u) ++sh;
-                                emit_slli(ctx, pd, ssa_read_lo(ctx, sc, ov, XT_A9), sh);
-                                folded = true;
-                            }
-                        } else if (op == 0x28u || op == 0x29u || op == 0x2Au) {
-                            const uint8_t po = ssa_read_lo(ctx, sc, ov, XT_A9);
-                            if (op == 0x28u) ssa_emit_and_i32(ctx, &pool, pd, po, c);
-                            else if (op == 0x29u) ssa_emit_or_i32(ctx, &pool, pd, po, c);
-                            else ssa_emit_xor_i32(ctx, &pool, pd, po, c);
-                            folded = true;
-                        }
-                        if (folded) {
-                            ssa_commit_lo(ctx, sc, in->result, pd);
-                            break;
-                        }
-                    }
                     const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
                     const uint8_t p2 = (in->operand[1] == in->operand[0])
                         ? p1 : ssa_read_lo(ctx, sc, in->operand[1], XT_A13);
