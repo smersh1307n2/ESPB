@@ -2604,23 +2604,56 @@ static bool jit_riscv_try_compile_ssa_native(
      * caller can preserve its own live-through values while staging arguments.
      */
     uint8_t max_call_arg_save_count = 0u;
+    bool body_touches_vregs = false;
     const EspbModule *call_module = instance->module;
+    /*
+     * One pass determines both direct-call save requirements and whether the
+     * function needs the v_regs compatibility entry. Continue after barriers
+     * so later direct calls still contribute to the reusable save area.
+     */
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
-        if (sc->insns[ii].decoded.opcode != 0x0Au) continue;
-        uint16_t callee_local;
-        memcpy(&callee_local, body->code + sc->insns[ii].offset + 1u,
-               sizeof(callee_local));
-        if (!call_module || callee_local >= call_module->num_functions) continue;
-        const EspbFunctionBody *callee = &call_module->function_bodies[callee_local];
-        const uint16_t sig_idx = call_module->function_signature_indices[callee_local];
-        const EspbFuncSignature *call_sig = &call_module->signatures[sig_idx];
-        const uint8_t call_arg_count = ir.insns[ii].operand_count;
-        if (!callee->is_jit_compiled || !callee->jit_internal_abi ||
-            !callee->jit_code_internal || call_arg_count != callee->jit_num_args ||
-            call_arg_count > 4u || call_sig->num_returns > 1u) continue;
-        uint8_t save_count = 0u;
-        (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
-        if (save_count > max_call_arg_save_count) max_call_arg_save_count = save_count;
+        const uint8_t dop = sc->insns[ii].decoded.opcode;
+        if (dop == 0x0Au) {
+            uint16_t callee_local;
+            memcpy(&callee_local, body->code + sc->insns[ii].offset + 1u,
+                   sizeof(callee_local));
+            bool direct_ok = false;
+            if (call_module && callee_local < call_module->num_functions) {
+                const EspbFunctionBody *callee =
+                    &call_module->function_bodies[callee_local];
+                const uint16_t sig_idx =
+                    call_module->function_signature_indices[callee_local];
+                const EspbFuncSignature *call_sig = &call_module->signatures[sig_idx];
+                const uint8_t call_arg_count = ir.insns[ii].operand_count;
+                if (callee->is_jit_compiled && callee->jit_internal_abi &&
+                    callee->jit_code_internal &&
+                    call_arg_count == callee->jit_num_args &&
+                    call_arg_count <= 4u && call_sig->num_returns <= 1u) {
+                    uint8_t save_count = 0u;
+                    (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
+                    if (save_count > max_call_arg_save_count)
+                        max_call_arg_save_count = save_count;
+                    direct_ok = true;
+                }
+            }
+            if (!direct_ok) body_touches_vregs = true;
+            continue;
+        }
+        if (dop == 0x09u || dop == 0x0Bu || dop == 0x0Du ||
+            dop == 0x8Eu || dop == 0x8Fu) {
+            body_touches_vregs = true;
+            continue;
+        }
+        if ((dop == 0x1Eu || dop == 0x1Fu) &&
+            !riscv_ssa_global_op_inline(instance, dop,
+                                        body->code + sc->insns[ii].offset)) {
+            body_touches_vregs = true;
+        }
+        if (dop == 0x1Du &&
+            !riscv_ssa_ld_global_addr_inline(instance,
+                                             body->code + sc->insns[ii].offset)) {
+            body_touches_vregs = true;
+        }
     }
     /*
      * Functions with CALL keep three extra frame words: v_regs base, instance
@@ -2632,6 +2665,7 @@ static bool jit_riscv_try_compile_ssa_native(
         (uint16_t)(spill_bytes + saved_count * 4u + call_save_bytes);
     uint16_t call_arg_save_bytes = (uint16_t)(max_call_arg_save_count * 4u);
     if ((uint16_t)(((base_raw_frame + call_arg_save_bytes + 15u) & ~15u)) > 2047u) {
+        if (max_call_arg_save_count != 0u) body_touches_vregs = true;
         max_call_arg_save_count = 0u;
         call_arg_save_bytes = 0u;
     }
@@ -2662,63 +2696,6 @@ static bool jit_riscv_try_compile_ssa_native(
        entry point is the function start, so the prologue always runs. The
        entry mode is a1 == 0 (direct callers stage arguments in physical
        registers); the public path always receives a valid v_regs in a1. */
-    bool body_touches_vregs = false;
-    for (uint16_t ii = 0; ii < insn_count; ++ii) {
-        const uint8_t dop = sc->insns[ii].decoded.opcode;
-        if (dop == 0x0Au) {
-            /* A local CALL is safe in internal mode only when its callee has
-               a compiled register entry and the caller has enough save slots
-               for any callee-saved argument registers. */
-            uint16_t callee_local;
-            memcpy(&callee_local, body->code + sc->insns[ii].offset + 1u,
-                   sizeof(callee_local));
-            bool direct_ok = false;
-            if (call_module && callee_local < call_module->num_functions) {
-                const EspbFunctionBody *callee =
-                    &call_module->function_bodies[callee_local];
-                const uint16_t sig_idx =
-                    call_module->function_signature_indices[callee_local];
-                const EspbFuncSignature *call_sig = &call_module->signatures[sig_idx];
-                const uint8_t call_arg_count = ir.insns[ii].operand_count;
-                if (callee->is_jit_compiled && callee->jit_internal_abi &&
-                    callee->jit_code_internal &&
-                    call_arg_count == callee->jit_num_args &&
-                    call_arg_count <= 4u && call_sig->num_returns <= 1u) {
-                    uint8_t save_count = 0u;
-                    (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
-                    direct_ok = save_count <= max_call_arg_save_count;
-                }
-            }
-            if (!direct_ok) {
-                body_touches_vregs = true;
-                break;
-            }
-            continue;
-        }
-        if (dop == 0x09u || dop == 0x0Bu || dop == 0x0Du ||
-            dop == 0x8Eu || dop == 0x8Fu) {
-            /* Imports, indirect calls and address/alloca operations still
-               require the v_regs compatibility boundary. */
-            body_touches_vregs = true;
-            break;
-        }
-        if (dop == 0x1Eu || dop == 0x1Fu) {
-            /* LD/ST_GLOBAL run inline from physical registers only when the
-               global descriptor resolves at compile time; otherwise the
-               legacy helper path stages through v_regs and x31. */
-            if (!riscv_ssa_global_op_inline(instance, dop,
-                                            body->code + sc->insns[ii].offset)) {
-                body_touches_vregs = true;
-                break;
-            }
-        }
-        if (dop == 0x1Du &&
-            !riscv_ssa_ld_global_addr_inline(instance,
-                                             body->code + sc->insns[ii].offset)) {
-            body_touches_vregs = true;
-            break;
-        }
-    }
     bool internal_abi = (num_args <= 4u && num_returns <= 1u && !body_touches_vregs);
     if (internal_abi) {
         /* Keep the a1 == 0 entry-mode check only when a 0x0A CALL in this
