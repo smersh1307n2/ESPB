@@ -1317,6 +1317,9 @@ static inline void emit_rst0_3op(XtensaJitContext* ctx, uint8_t ar, uint8_t as, 
     emit_u8(ctx, byte2);
 }
 static inline void emit_add3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x80); }
+static inline void emit_addx2(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x90); }
+static inline void emit_addx4(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xA0); }
+static inline void emit_addx8(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0xB0); }
 static inline void emit_and3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x10); }
 static inline void emit_or3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x20); }
 static inline void emit_xor3(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t at) { emit_rst0_3op(ctx, ar, as, at, 0x30); }
