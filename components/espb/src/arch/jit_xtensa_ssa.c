@@ -1508,10 +1508,11 @@ static bool jit_xtensa_try_compile_ssa_native(
         }
     }
 
-    emit_entry(ctx, 1u, frame);
-    emit_s32i(ctx, XT_A3, XT_A1, vregs_off);  /* v_regs base (public) / 0 (internal) */
+    uint32_t internal_entry_off = UINT32_MAX;
     uint32_t a3_skip_off = UINT32_MAX;
-    if (internal_abi) {
+    emit_entry(ctx, 1u, frame);
+    emit_s32i(ctx, XT_A3, XT_A1, vregs_off);  /* public v_regs base */
+    if (internal_abi && sc->has_call == 0u) {
         a3_skip_off = (uint32_t)ctx->offset;
         emit_bz_s(ctx, XT_BZ_BEQZ_SEL, XT_A3);
     }
@@ -1544,9 +1545,10 @@ static bool jit_xtensa_try_compile_ssa_native(
         }
     }
     if (internal_abi) {
-        const bool need_int_stub = (sc->has_call != 0u) || need_internal_shuffle;
-        const uint32_t j_after = (need_int_stub || pool.count > 0u)
-            ? (uint32_t)ctx->offset : UINT32_MAX;
+        const bool separate_internal_entry = (sc->has_call != 0u);
+        const uint32_t j_after = separate_internal_entry
+            ? (uint32_t)ctx->offset
+            : ((need_internal_shuffle || pool.count > 0u) ? (uint32_t)ctx->offset : UINT32_MAX);
         if (j_after != UINT32_MAX) emit_j_placeholder(ctx);
         if (pool.count > 0u) {
             emit_align4_with_nops(ctx);
@@ -1560,11 +1562,17 @@ static bool jit_xtensa_try_compile_ssa_native(
             }
             pool.has_pool = true;
         }
-        if (!patch_bcc_signed_at(ctx, a3_skip_off, (int32_t)ctx->offset)) {
+        if (separate_internal_entry) {
+            /* Call-taking functions use a second ENTRY to bypass the mode test. */
+            emit_align4_with_nops(ctx);
+            internal_entry_off = (uint32_t)ctx->offset;
+            emit_entry(ctx, 1u, frame);
+            emit_s32i(ctx, XT_A3, XT_A1, vregs_off);  /* zero internal v_regs marker */
+            emit_s32i(ctx, XT_A2, XT_A1, inst_off);
+        } else if (!patch_bcc_signed_at(ctx, a3_skip_off, (int32_t)ctx->offset)) {
             heap_caps_free(sc);
             XTENSA_SSA_REJECT();
         }
-        if (sc->has_call != 0u) emit_s32i(ctx, XT_A2, XT_A1, inst_off);
         if (need_internal_shuffle) {
             XtensaSsaMove entry_moves[8];
             uint16_t entry_mc = 0u;
@@ -3772,7 +3780,9 @@ static bool jit_xtensa_try_compile_ssa_native(
         }
     }
     jit_body->jit_code_internal = (internal_abi)
-        ? (void *)exec_buffer : NULL;
+        ? (internal_entry_off != UINT32_MAX ? (void *)(exec_buffer + internal_entry_off)
+                                         : (void *)exec_buffer)
+        : NULL;
     jit_body->jit_internal_abi = internal_abi ? 1u : 0u;
     jit_body->jit_num_args = num_args;
     jit_body->jit_max_reg_used = max_reg_used;
