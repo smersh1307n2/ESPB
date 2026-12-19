@@ -29,7 +29,6 @@
 extern "C" {
 #endif
 
-void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t opcode);
 
 uint32_t jit_xtensa_atomic_fetch_add_4(volatile void* ptr, uint32_t val);
 uint32_t jit_xtensa_atomic_fetch_sub_4(volatile void* ptr, uint32_t val);
