@@ -37,6 +37,10 @@ typedef struct {
 
 } XtensaJitContext;
 
+// ESP32 executable IRAM is 32-bit-accessible; byte stores/loads fault.
+static inline uint8_t load_u8_exec(const uint8_t* buf, uint32_t pos);
+static inline void store_u8_exec(uint8_t* buf, uint32_t pos, uint8_t v);
+
 // ===== Low-level Xtensa Emitters =====
 
 // Forward declarations (some emitters call others defined later)
@@ -46,16 +50,15 @@ static inline void emit_movi(XtensaJitContext* ctx, uint8_t ar, int16_t imm);
 
 static inline void emit_u8(XtensaJitContext* ctx, uint8_t byte) {
     if (ctx->error) return;
-    if (ctx->offset >= ctx->capacity) {
+    if (ctx->offset >= ctx->capacity || ctx->offset > UINT32_MAX) {
         ctx->error = true;
         return;
     }
-    /* Direct byte store: the old word-buffer + RMW-merge scheme lost or
-       corrupted bytes whenever an emission run crossed a 32-bit word
-       boundary (mask shifts past bit 31 are UB), which desynchronized
-       ctx->offset from the physical instruction stream and produced
-       misaligned literal pools / garbage l32r loads. */
-    ctx->buffer[ctx->offset++] = byte;
+    /* JIT buffers come from MALLOC_CAP_EXEC | MALLOC_CAP_32BIT on ESP32.
+       IRAM supports aligned 32-bit accesses only: use a bounded word RMW,
+       never a byte store. The helper also keeps non-emitted neighboring bytes. */
+    store_u8_exec(ctx->buffer, (uint32_t)ctx->offset, byte);
+    ctx->offset++;
 }
 
 static inline void emit_u16(XtensaJitContext* ctx, uint16_t val) {
@@ -70,12 +73,20 @@ static inline void emit_u24(XtensaJitContext* ctx, uint32_t val) {
 }
 
 // ===== Safe patching stores for EXEC memory (no byte stores) =====
+static inline uint8_t load_u8_exec(const uint8_t* buf, uint32_t pos) {
+    const uint32_t word_pos = pos & ~3u;
+    const uint32_t shift = (pos & 3u) * 8u;
+    const volatile uint32_t* word = (const volatile uint32_t*)(const void*)(buf + word_pos);
+    return (uint8_t)((*word >> shift) & 0xFFu);
+}
+
 static inline void store_u8_exec(uint8_t* buf, uint32_t pos, uint8_t v) {
-    uint32_t word_pos = pos & ~3u;
-    uint32_t shift = (pos & 3u) * 8u;
-    uint32_t w = *(uint32_t*)(buf + word_pos);
+    const uint32_t word_pos = pos & ~3u;
+    const uint32_t shift = (pos & 3u) * 8u;
+    volatile uint32_t* word = (volatile uint32_t*)(void*)(buf + word_pos);
+    uint32_t w = *word;
     w = (w & ~(0xFFu << shift)) | ((uint32_t)v << shift);
-    *(uint32_t*)(buf + word_pos) = w;
+    *word = w;
 }
 
 
@@ -1276,7 +1287,18 @@ static inline void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* po
 
 // ===== Helper: Sync code cache =====
 static inline void xtensa_sync_code(void* code, size_t size) {
-    esp_cache_msync(code, size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    if (!code || size == 0) return;
+
+    /* ESP32 JIT allocations are in directly executable IRAM (not cache-backed).
+       esp_cache_msync rejects 0x4008xxxx and only emits noisy errors here.
+       A memory barrier is sufficient before the CPU branches into the code. */
+    if (esp_ptr_in_iram(code)) {
+        __asm__ __volatile__("memw" ::: "memory");
+        return;
+    }
+
+    (void)esp_cache_msync(code, size,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
 }
 
 // ===== High-level helpers =====
@@ -1473,12 +1495,12 @@ static inline uint32_t emit_bi_s(XtensaJitContext* ctx, uint8_t b0, uint8_t as, 
 static inline bool patch_bcc_signed_at(XtensaJitContext* ctx, uint32_t br_pos, int32_t target) {
     uint8_t* buf = ctx->buffer;
     const int32_t disp = target - (int32_t)(br_pos + 4u);
-    const uint8_t b0 = buf[br_pos];
+    const uint8_t b0 = load_u8_exec(buf, br_pos);
     if ((b0 & 0x3Fu) == 0x16u) {
         if (disp < -2048 || disp > 2047) return false;
         const uint32_t u = (uint32_t)disp & 0xFFFu;
         store_u8_exec(buf, br_pos + 2u, (uint8_t)((u >> 4) & 0xFFu));
-        const uint8_t b1 = buf[br_pos + 1u];
+        const uint8_t b1 = load_u8_exec(buf, br_pos + 1u);
         store_u8_exec(buf, br_pos + 1u, (uint8_t)((b1 & 0x0Fu) | ((u & 0x0Fu) << 4)));
     } else {
         if (disp < -128 || disp > 127) return false;

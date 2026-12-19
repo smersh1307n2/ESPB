@@ -3729,7 +3729,7 @@ static bool jit_xtensa_try_compile_ssa_native(
         for (uint32_t o = 0; o < ctx->offset; o += 32u) {
             printf("[XT-HEX] %04x:", o);
             const uint32_t n = (ctx->offset - o < 32u) ? (ctx->offset - o) : 32u;
-            for (uint32_t k = 0; k < n; ++k) printf(" %02x", exec_buffer[o + k]);
+            for (uint32_t k = 0; k < n; ++k) printf(" %02x", load_u8_exec(exec_buffer, o + k));
             printf("\n");
         }
     }
@@ -3810,7 +3810,7 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
                                           jit_buffer_size, sig_num_args, sig_num_returns)) {
         if (ctx.offset >= 4) {
             uint32_t first_instr;
-            memcpy(&first_instr, exec_buffer, 4);
+            first_instr = *(const volatile uint32_t*)(const void*)exec_buffer;
             if (first_instr == 0 || first_instr == 0xFFFFFFFF) {
                 heap_caps_free(exec_buffer);
                 *out_code = NULL;
