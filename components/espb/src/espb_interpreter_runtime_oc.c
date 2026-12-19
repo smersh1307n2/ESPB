@@ -1106,9 +1106,6 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
         const uint8_t *instructions_ptr = func_body_ptr->code;
         size_t instructions_size = func_body_ptr->code_size;
         const uint8_t *instructions_end_ptr = instructions_ptr + instructions_size;
-        /* Temporary bounded trace for the two isolated arithmetic/control-flow probes. */
-        uint16_t bench_opcode_trace_budget =
-            (instructions_size == 396u || instructions_size == 292u || instructions_size == 198u) ? 160u : 0u;
         
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
         #if ESPB_RUNTIME_OC_DEBUG
@@ -1436,12 +1433,6 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 #define DISPATCH() \
     do { \
-        if (bench_opcode_trace_budget != 0u) { \
-            --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                   (unsigned)local_func_idx, \
-                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
-        } \
         opcode = *pc++; goto *ESPB_DISPATCH_TABLE[opcode]; \
     } while(0)
 
@@ -1449,12 +1440,6 @@ EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx
     do { \
         if (!(pc < instructions_end_ptr)) { \
             goto interpreter_loop_end; \
-        } \
-        if (bench_opcode_trace_budget != 0u) { \
-            --bench_opcode_trace_budget; \
-            printf("[ESPB_OPCODE_TRACE] func=%u off=%u opcode=%02x\n", \
-                   (unsigned)local_func_idx, \
-                   (unsigned)(pc - instructions_ptr), (unsigned)*pc); \
         } \
         goto *ESPB_DISPATCH_TABLE[*pc++]; \
     } while(0)
@@ -2022,7 +2007,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                 }
                 
                 op_0x04: { // BR_TABLE Ridx(u8), num_targets(u16), [target_offsets(i16)...], default_offset(i16)
-                    const size_t br_table_offset = (size_t)(pc - instructions_ptr - 1u);
                     uint8_t ridx = READ_U8();
                     uint16_t num_targets = READ_U16();
                     
@@ -2059,14 +2043,6 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     pc += sizeof(int16_t); // Пропускаем default_offset
                     
                     // The translator encodes BR_TABLE displacements relative to instruction end.
-                    const size_t branch_table_end = (size_t)(pc - instructions_ptr);
-                    const size_t branch_table_target = (size_t)((int64_t)branch_table_end + target_offset);
-                    if (bench_opcode_trace_budget != 0u) {
-                        printf("[ESPB_BR_TABLE_TRACE] func=%u off=%u index=%u count=%u rel=%d end=%u target=%u\\n",
-                               (unsigned)local_func_idx, (unsigned)br_table_offset,
-                               (unsigned)index, (unsigned)num_targets, (int)target_offset,
-                               (unsigned)branch_table_end, (unsigned)branch_table_target);
-                    }
                     // Выполняем переход
                     pc += target_offset;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
