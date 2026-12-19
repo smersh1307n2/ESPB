@@ -74,27 +74,14 @@
 #include "esp_cache.h"
 #include "esp_memory_utils.h"
 
-static const char* TAG = "espb_jit_xtensa_ssa";
-
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 0
 #endif
 
-#if ESPB_JIT_DEBUG
-#define JIT_LOGI ESP_LOGI
-#define JIT_LOGD ESP_LOGD
-#define JIT_LOGW ESP_LOGW
-#else
-#define JIT_LOGI(tag, fmt, ...) ((void)0)
-#define JIT_LOGD(tag, fmt, ...) ((void)0)
-#define JIT_LOGW(tag, fmt, ...) ((void)0)
-#endif
-
-#include "esp_log.h"
 #include "arch/jit_xtensa_emit.h"
 #include "arch/jit_xtensa_helpers.h"
 
-#ifdef ESPB_JIT_DEBUG
+#if ESPB_JIT_DEBUG
 #define XTENSA_JIT_LOGD(...) do { printf(__VA_ARGS__); } while (0)
 #else
 #define XTENSA_JIT_LOGD(...) ((void)0)
