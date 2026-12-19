@@ -485,6 +485,17 @@ static inline void emit_l16si(XtensaJitContext* ctx, uint8_t at, uint8_t as, uin
 //   byte2 = ((imm >> 4) << 4) | 0x01
 
 
+static inline void emit_slli(XtensaJitContext* ctx, uint8_t ar, uint8_t as, uint8_t sa) {
+    if (sa == 0u || sa > 31u || ((ar | as) & 0xF0u) != 0u) {
+        ctx->error = true;
+        return;
+    }
+    const uint8_t imm = (uint8_t)(32u - sa);
+    emit_u8(ctx, (uint8_t)((imm & 0x0Fu) << 4));
+    emit_u8(ctx, (uint8_t)(((ar & 0x0Fu) << 4) | (as & 0x0Fu)));
+    emit_u8(ctx, (uint8_t)(((imm >> 4) << 4) | 0x01u));
+}
+
 // SRAI aR, aS, sa (shift right arithmetic immediate)
 // Verified by objdump (big-endian display, little-endian memory):
 //   srai a8, a8, 1   => 808121 => bytes: 80 81 21
