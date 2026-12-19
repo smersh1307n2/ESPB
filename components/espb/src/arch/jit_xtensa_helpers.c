@@ -35,23 +35,6 @@
 
 static const char* TAG = "espb_jit_xtensa_helpers";
 
-// TEMP diagnostic: report taken backward branches from generated Xtensa code.
-// Disabled after isolating the control-flow issue.
-#ifndef ESPB_JIT_TRACE_BACKEDGES
-#define ESPB_JIT_TRACE_BACKEDGES 0
-#endif
-#if ESPB_JIT_TRACE_BACKEDGES
-static volatile uint32_t s_jit_backedge_count;
-void jit_xtensa_trace_backedge(uint32_t source_bc, uint32_t target_bc, uint32_t opcode)
-{
-    uint32_t n = ++s_jit_backedge_count;
-    if (n == 1 || (n & 31u) == 0) {
-        ESP_LOGI(TAG, "[JIT_BACKEDGE] n=%u op=0x%02x src=%u target=%u",
-                 (unsigned)n, (unsigned)opcode, (unsigned)source_bc, (unsigned)target_bc);
-    }
-}
-#endif
-
 // ===== C helpers for complex ops (called from JIT code) =====
 
 // ===== Atomic operation helpers for Xtensa JIT =====
