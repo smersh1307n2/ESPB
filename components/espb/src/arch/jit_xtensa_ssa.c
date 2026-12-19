@@ -1708,8 +1708,18 @@ static bool jit_xtensa_try_compile_ssa_native(
                             emit_addi_large(ctx, pd, -(int32_t)simm);
                             break;
                         case 0x42:
-                            if (simm == 0) emit_movi_n(ctx, pd, 0);
-                            else {
+                            if (simm == 0) {
+                                emit_movi_n(ctx, pd, 0);
+                            } else if (simm == 3) {
+                                /* x*3 = x*2 + x */
+                                emit_addx2(ctx, pd, p1, p1);
+                            } else if (simm == 5) {
+                                /* x*5 = x*4 + x */
+                                emit_addx4(ctx, pd, p1, p1);
+                            } else if (simm == 9) {
+                                /* x*9 = x*8 + x */
+                                emit_addx8(ctx, pd, p1, p1);
+                            } else {
                                 xt_mov(ctx, pd, p1);
                                 emit_movi_n(ctx, XT_A9, simm);
                                 emit_mull3(ctx, pd, pd, XT_A9);
