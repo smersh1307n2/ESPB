@@ -1673,6 +1673,12 @@ static bool jit_xtensa_try_compile_ssa_native(
             const EspbJitAnalysisInsn *an = &sc->insns[idx];
             const EspbJitIRInsn *in = &ir.insns[idx];
             const uint8_t op = an->decoded.opcode;
+            /* A dead LDC.I32 has no runtime effect. In particular, translators
+               may leave the source constant beside MUL.I32.IMM8 even though
+               the immediate is encoded in the multiply itself. */
+            if (op == 0x18u && in->result < value_count &&
+                sc->use_counts[in->result] == 0u)
+                continue;
             const uint8_t *opc_bytes = body->code + an->offset;
 
             /* Single-use CMP + BR_IF fusion within the same basic block. */
