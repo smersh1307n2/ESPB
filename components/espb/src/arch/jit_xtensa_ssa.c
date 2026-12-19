@@ -529,28 +529,6 @@ static void ssa_emit_parallel_moves(XtensaJitContext *ctx, XtensaSsaMove *moves,
     }
 }
 
-/* Stage SSA values into fixed call-argument registers (a10-a15) with full
-   parallel-move semantics (handles cycles via a8). */
-static void xt_stage_vals(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
-                          const EspbJitIRInsn *in, uint8_t first_arg,
-                          const uint8_t *dst_regs, uint8_t arg_count) {
-    XtensaSsaMove moves[16];
-    uint16_t n = 0u;
-    for (uint8_t ai = 0; ai < arg_count; ++ai) {
-        const uint16_t av = in->operand[first_arg + ai];
-        if (av == ESPB_JIT_IR_NO_VALUE) continue;
-        moves[n++] = (XtensaSsaMove){
-            (XtensaSsaLoc){0u, dst_regs[n < 16u ? ai : ai], 0u},
-            ssa_val_loc(sc, av, false)};
-        if (sc->intervals[av].width == 64u) {
-            moves[n++] = (XtensaSsaMove){
-                (XtensaSsaLoc){0u, (uint8_t)(dst_regs[ai] + 1u), 0u},
-                ssa_val_loc(sc, av, true)};
-        }
-    }
-    ssa_emit_parallel_moves(ctx, moves, n);
-}
-
 /* Publish a value into v_regs[rs] (lo, hi or zero-extend) via a15. */
 static void xt_publish_to_vregs(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
                                 uint16_t v, uint8_t rs) {
