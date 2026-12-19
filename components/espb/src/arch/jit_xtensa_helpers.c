@@ -764,7 +764,6 @@ extern EspbResult espb_execute_function_jit_only(EspbInstance *instance, Executi
 extern EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
 
 // Helper for CALL opcode (0x0A) - call local function
-#define ESPB_JIT_CALL_TRACE 1
 // Signature: void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs)
 void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_idx, Value* v_regs) {
     if (!instance || !v_regs) {
@@ -819,48 +818,9 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
             callee_regs[i] = v_regs[i];
         }
 
-#if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
-        static uint32_t debug_call_logs = 0;
-        const bool trace_call = (instance != NULL && instance->module != NULL &&
-                                 debug_call_logs < 100u);
-        if (trace_call) {
-            debug_call_logs++;
-            ESP_LOGI(TAG, "[jit-call-debug] enter local=%u args=%u vregs=%p cregs=%p s0=0x%08x%08x s1=0x%08x%08x s2=0x%08x%08x s3=0x%08x%08x",
-                     (unsigned)local_func_idx, (unsigned)num_args,
-                     (const void *)v_regs, (const void *)callee_regs,
-                     (unsigned)V_U32(v_regs[0]), (unsigned)(V_U64(v_regs[0]) >> 32),
-                     (unsigned)V_U32(v_regs[1]), (unsigned)(V_U64(v_regs[1]) >> 32),
-                     (unsigned)V_U32(v_regs[2]), (unsigned)(V_U64(v_regs[2]) >> 32),
-                     (unsigned)V_U32(v_regs[3]), (unsigned)(V_U64(v_regs[3]) >> 32));
-        }
-#endif
 
-        {
-            extern uint32_t g_xt_i64_trace[512];
-            memset(g_xt_i64_trace, 0, sizeof(g_xt_i64_trace));
-        }
         jit_func(instance, callee_regs);
-#if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
-        if (trace_call && (local_func_idx == 4u || local_func_idx == 5u)) {
-            extern uint32_t g_xt_i64_trace[512];
-            for (uint32_t row = 0; row < 512u; row += 8u) {
-                ESP_LOGI(TAG, "[XT-TRACE] f5 %02u: %08x %08x %08x %08x %08x %08x %08x %08x",
-                         (unsigned)row,
-                         (unsigned)g_xt_i64_trace[row], (unsigned)g_xt_i64_trace[row+1u],
-                         (unsigned)g_xt_i64_trace[row+2u], (unsigned)g_xt_i64_trace[row+3u],
-                         (unsigned)g_xt_i64_trace[row+4u], (unsigned)g_xt_i64_trace[row+5u],
-                         (unsigned)g_xt_i64_trace[row+6u], (unsigned)g_xt_i64_trace[row+7u]);
-            }
-        }
-#endif
 
-#if defined(ESPB_JIT_CALL_TRACE) && ESPB_JIT_CALL_TRACE
-        if (trace_call) {
-            ESP_LOGI(TAG, "[jit-call-debug] return local=%u result0=0x%016llx",
-                     (unsigned)local_func_idx,
-                     sig->num_returns ? (unsigned long long)V_I64(callee_regs[0]) : 0ull);
-        }
-#endif
 
         // Copy return value back
         if (sig->num_returns > 0) {

@@ -1610,13 +1610,13 @@ static inline void emit_sra_sar(XtensaJitContext* ctx, uint8_t ar, uint8_t at) {
 // gas-verified: sext a4,a5,8 => 10 45 23, sext a4,a5,16 => 90 45 23).
 static inline void emit_sext8(XtensaJitContext* ctx, uint8_t ar, uint8_t as) {
     if ((ar | as) & 0xF0) { ctx->error = true; return; }
-    emit_u8(ctx, 0x10);
+    emit_u8(ctx, 0x00);
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
     emit_u8(ctx, 0x23);
 }
 static inline void emit_sext16(XtensaJitContext* ctx, uint8_t ar, uint8_t as) {
     if ((ar | as) & 0xF0) { ctx->error = true; return; }
-    emit_u8(ctx, 0x90);
+    emit_u8(ctx, 0x80);
     emit_u8(ctx, (uint8_t)(((ar & 0xF) << 4) | (as & 0xF)));
     emit_u8(ctx, 0x23);
 }
