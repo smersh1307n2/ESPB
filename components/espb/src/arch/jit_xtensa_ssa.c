@@ -506,7 +506,7 @@ static void xt_emit_mul64_vals(XtensaJitContext *ctx, const XtensaSsaCompileScra
    Uses SSL/SSR + SRC + SLL/SRL/SRA; exact for all shift counts 0..63. */
 static void xt_emit_shift64_inline(XtensaJitContext *ctx, const XtensaSsaCompileScratch *sc,
                                    uint8_t op, uint16_t v0, uint16_t v1, uint16_t res,
-                                   uint8_t t4, uint16_t vregs_off, bool *ok) {
+                                   bool *ok) {
     const uint8_t a_lo = xt_read_n(ctx, sc, v0, false, XT_A8);
     uint8_t a_hi;
     if (sc->intervals[v0].width == 64u) {
@@ -517,10 +517,10 @@ static void xt_emit_shift64_inline(XtensaJitContext *ctx, const XtensaSsaCompile
     }
     const uint8_t sh_src = xt_read_n(ctx, sc, v1, false, XT_A9);
     emit_extui(ctx, XT_A9, sh_src, 0u, 6u);
-    emit_movi_n(ctx, t4, 32);
     if (op == 0x3Bu) emit_ssl(ctx, XT_A9);
     else emit_ssr(ctx, XT_A9);
-    const uint32_t bge_off = emit_bcc_s(ctx, XT_CC_BGEU, XT_A9, t4);
+    /* a9 is masked to 0..63, so signed BGEI a9, 32 (b4const[12]) matches >=u 32. */
+    const uint32_t bge_off = emit_bi_s(ctx, 0xE6u, XT_A9, 12u);
     if (op == 0x3Bu) {
         emit_src(ctx, XT_A13, a_hi, a_lo);
         emit_sll_sar(ctx, XT_A8, a_lo);
@@ -545,7 +545,6 @@ static void xt_emit_shift64_inline(XtensaJitContext *ctx, const XtensaSsaCompile
         emit_movi_n(ctx, XT_A13, 0);
     }
     patch_j_at(ctx, jend_off, (int32_t)(ctx->offset - jend_off - 3u));
-    if (t4 == XT_A15) ssa_reload_vregs_base(ctx, (int16_t)vregs_off);
     ssa_commit_lo(ctx, sc, res, XT_A8);
     ssa_commit_hi(ctx, sc, res, XT_A13);
 }
@@ -1301,19 +1300,23 @@ static bool jit_xtensa_try_compile_ssa_native(
     }
     emit_s32i(ctx, XT_A2, XT_A1, inst_off);   /* instance at entry (public) */
     xt_mov(ctx, XT_A15, XT_A3);
+    bool a15_dirty = false;
     for (uint8_t a = 0; a < num_args; ++a) {
         const uint16_t ev = entry_vals[a];
         if (ev == ESPB_JIT_IR_NO_VALUE) continue;
-        if (sc->use_a15 && a > 0u && entry_vals[a - 1u] != ESPB_JIT_IR_NO_VALUE &&
-            (sc->physical_lo[entry_vals[a - 1u]] == XT_A15 ||
-             (sc->intervals[entry_vals[a - 1u]].width == 64u &&
-              sc->physical_hi[entry_vals[a - 1u]] == XT_A15))) {
-            emit_l32i(ctx, XT_A15, XT_A1, vregs_off);
-        }
+        if (a15_dirty) { emit_l32i(ctx, XT_A15, XT_A1, vregs_off); a15_dirty = false; }
         if (sc->physical_lo[ev] != ESPB_JIT_SSA_NO_PHYS) {
-            emit_l32i(ctx, sc->physical_lo[ev], XT_A15, (uint16_t)(a * 8u));
-            if (sc->intervals[ev].width == 64u)
+            const bool is64 = (sc->intervals[ev].width == 64u);
+            if (is64 && sc->physical_lo[ev] == XT_A15) {
                 emit_l32i(ctx, sc->physical_hi[ev], XT_A15, (uint16_t)(a * 8u + 4u));
+                emit_l32i(ctx, XT_A15, XT_A15, (uint16_t)(a * 8u));
+                a15_dirty = true;
+            } else {
+                emit_l32i(ctx, sc->physical_lo[ev], XT_A15, (uint16_t)(a * 8u));
+                if (is64) emit_l32i(ctx, sc->physical_hi[ev], XT_A15, (uint16_t)(a * 8u + 4u));
+                if (sc->physical_lo[ev] == XT_A15 || (is64 && sc->physical_hi[ev] == XT_A15))
+                    a15_dirty = true;
+            }
         } else {
             emit_l32i(ctx, XT_A9, XT_A15, (uint16_t)(a * 8u));
             emit_s32i(ctx, XT_A9, XT_A1, (uint16_t)(XT_SAVE_AREA + sc->spill_slots[ev] * 8u));
@@ -1990,10 +1993,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                 }
                 case 0x3B: case 0x3C: case 0x3D: {
                     /* SHL/SHR/USHR.I64 inline (SSL/SSR + SRC + SLL/SRL/SRA) */
-                    uint8_t t4 = xt_pick_i64_temp(sc, &ir, idx, b, blk->first_insn, XT_A8, XT_A13);
-                    if (t4 == 0u) { if (sc->use_a15) { ok = false; break; } t4 = XT_A15; }
                     xt_emit_shift64_inline(ctx, sc, op, in->operand[0], in->operand[1],
-                                           in->result, t4, vregs_off, &ok);
+                                           in->result, &ok);
                     break;
                 }
                 case 0x3E: { /* NOT.I64: XOR both halves with -1 */
