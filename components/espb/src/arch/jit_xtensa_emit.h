@@ -1448,10 +1448,7 @@ static inline void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPo
         const int64_t words = delta / 4;
         if ((delta & 3) == 0 && words >= -131072LL && words <= 131071LL) {
             if (pad) emit_align4_with_nops(ctx);
-            const uintptr_t call_pc = (uintptr_t)(ctx->buffer + ctx->offset);
-            emit_call8_rel(ctx, call_pc, target);
-            if (!ctx->error) ESP_LOGI(TAG, "[XTENSA-DIRECT-CALL8] pc=%p target=%p delta=%ld",
-                                      (void*)call_pc, entry, (long)(target - (call_pc + 4u)));
+            emit_call8_rel(ctx, (uintptr_t)(ctx->buffer + ctx->offset), target);
             return;
         }
     }
