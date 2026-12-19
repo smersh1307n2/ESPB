@@ -1230,11 +1230,6 @@ static inline void emit_call8_rel(XtensaJitContext* ctx, uintptr_t pc_abs, uintp
     emit_call8(ctx, (int32_t)delta);
 }
 
-#if ESPB_JIT_TRACE_BACKEDGES
-static inline void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func);
-
-
-#endif
 
 static inline void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* entry) {
     const uintptr_t target = (uintptr_t)entry;
