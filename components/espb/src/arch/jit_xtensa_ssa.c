@@ -875,14 +875,15 @@ typedef struct {
     uint8_t count;
 } XtConstTab;
 
-static inline bool xt_cskipped(const XtConstTab *ct, uint16_t v) {
+static __attribute__((noinline)) bool xt_cskipped(const XtConstTab *ct, uint16_t v) {
     for (uint8_t i = 0; i < ct->count; ++i)
         if (ct->val[i] == v) return ct->skipped[i] != 0u;
     return false;
 }
 
-static inline bool xt_cget(const XtensaSsaCompileScratch *sc, const XtConstTab *ct,
-                           uint16_t v, int32_t *out) {
+static __attribute__((noinline)) bool xt_cget(const XtensaSsaCompileScratch *sc,
+                                              const XtConstTab *ct,
+                                              uint16_t v, int32_t *out) {
     if (v == ESPB_JIT_IR_NO_VALUE) return false;
     if (sc->is_remat[v]) { *out = sc->remat_val[v]; return true; }
     for (uint8_t i = 0; i < ct->count; ++i) {
@@ -891,9 +892,38 @@ static inline bool xt_cget(const XtensaSsaCompileScratch *sc, const XtConstTab *
     return false;
 }
 
-static inline void xt_cset(XtConstTab *ct, uint16_t v, int32_t imm, uint8_t skip) {
+static __attribute__((noinline)) bool xt_record_const(
+    const XtensaSsaCompileScratch *sc, const EspbJitIR *ir, XtConstTab *ct,
+    uint16_t idx, uint16_t last, uint16_t v, uint16_t value_count, int32_t imm) {
+    uint8_t skip = 0u;
+    if (ct->count < 24u && v < value_count &&
+        sc->use_counts[v] != 0u && sc->intervals[v].width == 32u) {
+        uint16_t seen = 0u;
+        bool ok_all = true;
+        for (uint16_t j = (uint16_t)(idx + 1u); j <= last && ok_all; ++j) {
+            const uint8_t nop = sc->insns[j].decoded.opcode;
+            const EspbJitIRInsn *nin = &ir->insns[j];
+            for (uint8_t k = 0; k < nin->operand_count; ++k) {
+                if (nin->operand[k] != v) continue;
+                bool ok_op =
+                    (nop == 0x20u || nop == 0x21u || nop == 0x28u ||
+                     nop == 0x29u || nop == 0x2Au) ||
+                    ((nop == 0x2Bu || nop == 0x2Cu || nop == 0x2Du) && k == 1u) ||
+                    ((nop == 0xBEu || nop == 0xD4u || nop == 0xD6u) && k == 0u);
+                if (!ok_op && nop >= 0xC0u && nop <= 0xC9u &&
+                    !sc->insn_fused_cmp[j] && nin->operand_count == 2u) {
+                    const uint16_t ov = nin->operand[1u - k];
+                    int32_t dummy = 0;
+                    ok_op = (ov != v && xt_cget(sc, ct, ov, &dummy));
+                }
+                if (!ok_op) { ok_all = false; break; }
+                ++seen;
+            }
+        }
+        if (ok_all && seen == sc->use_counts[v]) skip = 1u;
+    }
     for (uint8_t i = 0; i < ct->count; ++i) {
-        if (ct->val[i] == v) { ct->imm[i] = imm; ct->skipped[i] = skip; return; }
+        if (ct->val[i] == v) { ct->imm[i] = imm; ct->skipped[i] = skip; return skip != 0u; }
     }
     if (ct->count < 24u) {
         ct->val[ct->count] = v;
@@ -901,30 +931,135 @@ static inline void xt_cset(XtConstTab *ct, uint16_t v, int32_t imm, uint8_t skip
         ct->skipped[ct->count] = skip;
         ++ct->count;
     }
+    return skip != 0u;
 }
 
-static inline bool xt_can_skip_const(const XtensaSsaCompileScratch *sc, const EspbJitIR *ir,
-                                     uint16_t idx, uint16_t last, uint16_t v,
-                                     uint16_t value_count) {
-    if (v >= value_count || sc->use_counts[v] == 0u || sc->intervals[v].width != 32u)
-        return false;
-    uint16_t seen = 0u;
-    for (uint16_t j = (uint16_t)(idx + 1u); j <= last; ++j) {
-        const uint8_t nop = sc->insns[j].decoded.opcode;
-        const EspbJitIRInsn *nin = &ir->insns[j];
-        for (uint8_t k = 0; k < nin->operand_count; ++k) {
-            if (nin->operand[k] != v) continue;
-            const bool ok_op =
-                (nop == 0x20u || nop == 0x21u || nop == 0x28u ||
-                 nop == 0x29u || nop == 0x2Au || nop == 0xC0u ||
-                 nop == 0xC1u || nop == 0xC2u || nop == 0xC5u) ||
-                ((nop == 0x2Bu || nop == 0x2Cu || nop == 0x2Du) && k == 1u) ||
-                ((nop == 0xBEu || nop == 0xD4u || nop == 0xD6u) && k == 0u);
-            if (!ok_op) return false;
-            ++seen;
+static __attribute__((noinline)) uint16_t xt_narrow_i32_entries(
+    XtensaSsaCompileScratch *sc, const EspbJitIR *ir,
+    uint16_t insn_count, uint16_t value_count) {
+    uint16_t narrowed = 0u;
+    for (uint16_t v = 0; v < value_count; ++v) {
+        if (sc->intervals[v].width != 64u) continue;
+        if (ir->values[v].def_insn != ESPB_JIT_IR_NO_VALUE) continue;
+        bool used64 = false;
+        for (uint16_t i = 0; i < insn_count && !used64; ++i) {
+            if (sc->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
+            const uint8_t dop = sc->insns[i].decoded.opcode;
+            for (uint8_t k = 0; k < ir->insns[i].operand_count; ++k) {
+                if (ir->insns[i].operand[k] != v) continue;
+                if (sc->insns[i].i64_mask != 0u ||
+                    dop == 0x09u || dop == 0x0Au || dop == 0x0Bu ||
+                    dop == 0x0Du || dop == 0x0Fu || dop == 0x13u) {
+                    used64 = true;
+                    break;
+                }
+            }
+        }
+        for (uint16_t p = 0; p < ir->phi_count && !used64; ++p) {
+            for (uint16_t k = 0; k < ir->phis[p].input_count; ++k) {
+                if (ir->phi_inputs[ir->phis[p].first_input + k].value == v &&
+                    sc->intervals[ir->phis[p].result].width == 64u) {
+                    used64 = true;
+                    break;
+                }
+            }
+        }
+        if (!used64) {
+            sc->intervals[v].width = 32u;
+            ++narrowed;
         }
     }
-    return seen == sc->use_counts[v];
+    return narrowed;
+}
+
+static __attribute__((noinline)) bool xt_try_fold_alu32(
+    XtensaJitContext *ctx, XtensaSsaCompileScratch *sc, XtensaLiteralPool *pool,
+    const EspbJitIR *ir, XtConstTab *ct, const EspbJitIRInsn *in,
+    uint8_t op, uint16_t idx, uint16_t last, uint16_t value_count,
+    bool k0, int32_t c0, bool k1, int32_t c1) {
+    if (k0 && k1 && (op == 0x20u || op == 0x21u || op == 0x28u ||
+                     op == 0x29u || op == 0x2Au || op == 0x2Bu ||
+                     op == 0x2Cu || op == 0x2Du)) {
+        const uint8_t sh = (uint8_t)((uint32_t)c1 & 31u);
+        int32_t fv = 0;
+        if (op == 0x20u) fv = (int32_t)((uint32_t)c0 + (uint32_t)c1);
+        else if (op == 0x21u) fv = (int32_t)((uint32_t)c0 - (uint32_t)c1);
+        else if (op == 0x28u) fv = c0 & c1;
+        else if (op == 0x29u) fv = c0 | c1;
+        else if (op == 0x2Au) fv = c0 ^ c1;
+        else if (op == 0x2Bu) fv = (int32_t)((uint32_t)c0 << sh);
+        else if (op == 0x2Cu) fv = c0 >> sh;
+        else fv = (int32_t)((uint32_t)c0 >> sh);
+        if (xt_record_const(sc, ir, ct, idx, last, in->result, value_count, fv))
+            return true;
+        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
+        ssa_emit_li32(ctx, pool, pd, fv);
+        ssa_commit_lo(ctx, sc, in->result, pd);
+        return true;
+    }
+    if ((op == 0x2Bu || op == 0x2Cu || op == 0x2Du) && k1) {
+        const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
+        const uint8_t sh = (uint8_t)((uint32_t)c1 & 31u);
+        if (sh == 0u) xt_mov(ctx, pd, p1);
+        else if (op == 0x2Bu) emit_slli(ctx, pd, p1, sh);
+        else if (op == 0x2Cu) emit_srai(ctx, pd, p1, sh);
+        else emit_srli(ctx, pd, p1, sh);
+        ssa_commit_lo(ctx, sc, in->result, pd);
+        return true;
+    }
+    if ((op == 0x28u || op == 0x29u || op == 0x2Au) && (k0 || k1)) {
+        const uint8_t pvar = ssa_read_lo(ctx, sc, k1 ? in->operand[0] : in->operand[1], XT_A9);
+        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
+        const int32_t cv = k1 ? c1 : c0;
+        if (op == 0x28u) ssa_emit_and_i32(ctx, pool, pd, pvar, cv);
+        else if (op == 0x29u) ssa_emit_or_i32(ctx, pool, pd, pvar, cv);
+        else ssa_emit_xor_i32(ctx, pool, pd, pvar, cv);
+        ssa_commit_lo(ctx, sc, in->result, pd);
+        return true;
+    }
+    if ((op == 0x20u || op == 0x21u) && (k1 || (op == 0x20u && k0))) {
+        const int32_t cv = k1 ? c1 : c0;
+        if (cv >= -128 && cv <= 127 && !(op == 0x21u && cv == -128)) {
+            const uint8_t pvar = ssa_read_lo(ctx, sc, k1 ? in->operand[0] : in->operand[1], XT_A9);
+            const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
+            const int8_t simm = (op == 0x20u) ? (int8_t)cv : (int8_t)(-cv);
+            if (simm == 0) xt_mov(ctx, pd, pvar);
+            else emit_addi(ctx, pd, pvar, simm);
+            ssa_commit_lo(ctx, sc, in->result, pd);
+            return true;
+        }
+    }
+    return false;
+}
+
+static __attribute__((noinline)) bool xt_try_fold_cmp32(
+    XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
+    const EspbJitIR *ir, XtConstTab *ct, const EspbJitIRInsn *in,
+    uint8_t op, uint16_t idx, uint16_t last, uint16_t value_count) {
+    int32_t c0 = 0, c1 = 0;
+    if (!xt_cget(sc, ct, in->operand[0], &c0) ||
+        !xt_cget(sc, ct, in->operand[1], &c1))
+        return false;
+    int32_t r = 0;
+    switch (op) {
+        case 0xC0: r = (c0 == c1); break;
+        case 0xC1: r = (c0 != c1); break;
+        case 0xC2: r = (c0 <  c1); break;
+        case 0xC3: r = (c0 >  c1); break;
+        case 0xC4: r = (c0 <= c1); break;
+        case 0xC5: r = (c0 >= c1); break;
+        case 0xC6: r = ((uint32_t)c0 <  (uint32_t)c1); break;
+        case 0xC7: r = ((uint32_t)c0 >  (uint32_t)c1); break;
+        case 0xC8: r = ((uint32_t)c0 <= (uint32_t)c1); break;
+        default:   r = ((uint32_t)c0 >= (uint32_t)c1); break;
+    }
+    if (xt_record_const(sc, ir, ct, idx, last, in->result, value_count, r))
+        return true;
+    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+    emit_movi_n(ctx, pd, (int8_t)r);
+    ssa_commit_lo(ctx, sc, in->result, pd);
+    return true;
 }
 
 static void xtensa_emit_cmp(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
@@ -1169,38 +1304,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     /* Narrow entry/zero SSA values from 64-bit to 32-bit when the slot is only
        widened by an unrelated 64-bit reuse later and no use of this SSA value
        actually reads the high word. */
-    uint16_t narrowed = 0u;
-    for (uint16_t v = 0; v < value_count; ++v) {
-        if (sc->intervals[v].width != 64u) continue;
-        if (ir.values[v].def_insn != ESPB_JIT_IR_NO_VALUE) continue;
-        bool used64 = false;
-        for (uint16_t i = 0; i < insn_count && !used64; ++i) {
-            if (sc->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
-            const uint8_t dop = sc->insns[i].decoded.opcode;
-            for (uint8_t k = 0; k < ir.insns[i].operand_count; ++k) {
-                if (ir.insns[i].operand[k] != v) continue;
-                if (sc->insns[i].i64_mask != 0u ||
-                    dop == 0x09u || dop == 0x0Au || dop == 0x0Bu ||
-                    dop == 0x0Du || dop == 0x0Fu || dop == 0x13u) {
-                    used64 = true;
-                    break;
-                }
-            }
-        }
-        for (uint16_t p = 0; p < ir.phi_count && !used64; ++p) {
-            for (uint16_t k = 0; k < ir.phis[p].input_count; ++k) {
-                if (ir.phi_inputs[ir.phis[p].first_input + k].value == v &&
-                    sc->intervals[ir.phis[p].result].width == 64u) {
-                    used64 = true;
-                    break;
-                }
-            }
-        }
-        if (!used64) {
-            sc->intervals[v].width = 32u;
-            ++narrowed;
-        }
-    }
+    const uint16_t narrowed = xt_narrow_i32_entries(sc, &ir, insn_count, value_count);
 
     bool body_touches_vregs = false;
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
@@ -1874,9 +1978,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     if (sc->is_remat[in->result]) break;
                     int16_t imm16;
                     memcpy(&imm16, opc_bytes + 2, sizeof(imm16));
-                    const uint8_t sk = (ctab.count < 24u && xt_can_skip_const(sc, &ir, idx, last, in->result, value_count)) ? 1u : 0u;
-                    xt_cset(&ctab, in->result, (int32_t)imm16, sk);
-                    if (sk) break;
+                    if (xt_record_const(sc, &ir, &ctab, idx, last, in->result, value_count, (int32_t)imm16)) break;
                     const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
                     ssa_emit_li32(ctx, &pool, pd, (int32_t)imm16);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -1887,9 +1989,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     if (sc->is_remat[in->result]) break;
                     int32_t imm32;
                     memcpy(&imm32, opc_bytes + 2, sizeof(imm32));
-                    const uint8_t sk = (ctab.count < 24u && xt_can_skip_const(sc, &ir, idx, last, in->result, value_count)) ? 1u : 0u;
-                    xt_cset(&ctab, in->result, imm32, sk);
-                    if (sk) break;
+                    if (xt_record_const(sc, &ir, &ctab, idx, last, in->result, value_count, imm32)) break;
                     const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
                     ssa_emit_li32(ctx, &pool, pd, imm32);
                     ssa_commit_lo(ctx, sc, in->result, pd);
@@ -1984,56 +2084,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                     int32_t c0 = 0, c1 = 0;
                     const bool k0 = xt_cget(sc, &ctab, in->operand[0], &c0);
                     const bool k1 = xt_cget(sc, &ctab, in->operand[1], &c1);
-                    if (k0 && k1 && (op == 0x20u || op == 0x21u || op == 0x28u ||
-                                     op == 0x29u || op == 0x2Au)) {
-                        int32_t fv = 0;
-                        if (op == 0x20u) fv = (int32_t)((uint32_t)c0 + (uint32_t)c1);
-                        else if (op == 0x21u) fv = (int32_t)((uint32_t)c0 - (uint32_t)c1);
-                        else if (op == 0x28u) fv = c0 & c1;
-                        else if (op == 0x29u) fv = c0 | c1;
-                        else fv = c0 ^ c1;
-                        const uint8_t sk = (ctab.count < 24u && xt_can_skip_const(sc, &ir, idx, last, in->result, value_count)) ? 1u : 0u;
-                        xt_cset(&ctab, in->result, fv, sk);
-                        if (sk) break;
-                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
-                        ssa_emit_li32(ctx, &pool, pd, fv);
-                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    if (xt_try_fold_alu32(ctx, sc, &pool, &ir, &ctab, in, op, idx, last, value_count, k0, c0, k1, c1))
                         break;
-                    }
-                    if ((op == 0x2Bu || op == 0x2Cu || op == 0x2Du) && k1) {
-                        const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
-                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
-                        const uint8_t sh = (uint8_t)((uint32_t)c1 & 31u);
-                        if (sh == 0u) xt_mov(ctx, pd, p1);
-                        else if (op == 0x2Bu) emit_slli(ctx, pd, p1, sh);
-                        else if (op == 0x2Cu) emit_srai(ctx, pd, p1, sh);
-                        else emit_srli(ctx, pd, p1, sh);
-                        ssa_commit_lo(ctx, sc, in->result, pd);
-                        break;
-                    }
-                    if ((op == 0x28u || op == 0x29u || op == 0x2Au) && (k0 || k1)) {
-                        const uint8_t pvar = ssa_read_lo(ctx, sc, k1 ? in->operand[0] : in->operand[1], XT_A9);
-                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
-                        const int32_t cv = k1 ? c1 : c0;
-                        if (op == 0x28u) ssa_emit_and_i32(ctx, &pool, pd, pvar, cv);
-                        else if (op == 0x29u) ssa_emit_or_i32(ctx, &pool, pd, pvar, cv);
-                        else ssa_emit_xor_i32(ctx, &pool, pd, pvar, cv);
-                        ssa_commit_lo(ctx, sc, in->result, pd);
-                        break;
-                    }
-                    if ((op == 0x20u || op == 0x21u) && (k1 || (op == 0x20u && k0))) {
-                        const bool use_c1 = k1;
-                        const int32_t cv = use_c1 ? c1 : c0;
-                        if (cv >= -128 && cv <= 127 && !(op == 0x21u && cv == -128)) {
-                            const uint8_t pvar = ssa_read_lo(ctx, sc, use_c1 ? in->operand[0] : in->operand[1], XT_A9);
-                            const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
-                            const int8_t simm = (op == 0x20u) ? (int8_t)cv : (int8_t)(-cv);
-                            if (simm == 0) xt_mov(ctx, pd, pvar);
-                            else emit_addi(ctx, pd, pvar, simm);
-                            ssa_commit_lo(ctx, sc, in->result, pd);
-                            break;
-                        }
-                    }
                     const bool can_bypass_alu = (op == 0x20u || op == 0x21u || op == 0x22u ||
                                                  op == 0x28u || op == 0x29u || op == 0x2Au);
                     const uint8_t p1 = (can_bypass_alu && in->operand[0] == bypass_val)
@@ -3003,30 +3055,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                 }
                 case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4:
                 case 0xC5: case 0xC6: case 0xC7: case 0xC8: case 0xC9: {
-                    int32_t c0 = 0, c1 = 0;
-                    if (xt_cget(sc, &ctab, in->operand[0], &c0) &&
-                        xt_cget(sc, &ctab, in->operand[1], &c1)) {
-                        int32_t r = 0;
-                        switch (op) {
-                            case 0xC0: r = (c0 == c1); break;
-                            case 0xC1: r = (c0 != c1); break;
-                            case 0xC2: r = (c0 <  c1); break;
-                            case 0xC3: r = (c0 >  c1); break;
-                            case 0xC4: r = (c0 <= c1); break;
-                            case 0xC5: r = (c0 >= c1); break;
-                            case 0xC6: r = ((uint32_t)c0 <  (uint32_t)c1); break;
-                            case 0xC7: r = ((uint32_t)c0 >  (uint32_t)c1); break;
-                            case 0xC8: r = ((uint32_t)c0 <= (uint32_t)c1); break;
-                            default:   r = ((uint32_t)c0 >= (uint32_t)c1); break;
-                        }
-                        const uint8_t sk = (ctab.count < 24u && xt_can_skip_const(sc, &ir, idx, last, in->result, value_count)) ? 1u : 0u;
-                        xt_cset(&ctab, in->result, r, sk);
-                        if (sk) break;
-                        const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
-                        emit_movi_n(ctx, pd, (int8_t)r);
-                        ssa_commit_lo(ctx, sc, in->result, pd);
+                    if (xt_try_fold_cmp32(ctx, sc, &ir, &ctab, in, op, idx, last, value_count))
                         break;
-                    }
                     xtensa_emit_cmp(ctx, sc, &pool, in, op, value_count, &ok);
                     break;
                 }
