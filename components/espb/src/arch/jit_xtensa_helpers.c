@@ -537,29 +537,6 @@ int64_t jit_helper_rems64(int64_t a, int64_t b) {
     return a % b;
 }
 
-// ===== I64 shift helpers (called from JIT code) =====
-// NOTE: Second argument is uint64_t to match the ABI of other i64 helpers,
-// but only the low 6 bits are used for the shift amount.
-__attribute__((noinline))
-int64_t jit_helper_shr64(int64_t a, uint64_t shift) {
-    // Arithmetic shift right (sign-extending)
-    return a >> (shift & 63);
-}
-
-__attribute__((noinline))
-uint64_t jit_helper_ushr64(uint64_t a, uint64_t shift) {
-    // Logical shift right (zero-extending)
-    return a >> (shift & 63);
-}
-
-__attribute__((noinline))
-int64_t jit_helper_shl64(int64_t a, uint64_t shift) {
-    // Shift left. Do it via uint64_t to avoid UB on signed left shift.
-    uint64_t u = (uint64_t)a;
-    u <<= (shift & 63);
-    return (int64_t)u;
-}
-
 // ===== F32<->F64 helpers (bits-preserving ABI) =====
 __attribute__((noinline))
 uint64_t jit_helper_fpromote_f32_to_f64_bits(uint32_t f32_bits) {
@@ -878,13 +855,6 @@ int32_t jit_helper_cvt_f64_i32_bits(uint64_t a_bits) {
     double a;
     memcpy(&a, &a_bits, sizeof(a));
     return (int32_t)a;
-}
-
-/* 64x64 -> 64 multiply for the SSA backend (args in a10/a11, a12/a13;
-   result in a10/a11). */
-__attribute__((noinline))
-uint64_t jit_helper_mul64(uint64_t a, uint64_t b) {
-    return a * b;
 }
 
 /* 64-bit ordered comparison for the SSA backend (args in a10-a13, pred in

@@ -83,10 +83,6 @@ int64_t jit_helper_divs64(int64_t a, int64_t b);
 uint64_t jit_helper_remu64(uint64_t a, uint64_t b);
 int64_t jit_helper_rems64(int64_t a, int64_t b);
 
-int64_t jit_helper_shr64(int64_t a, uint64_t shift);
-uint64_t jit_helper_ushr64(uint64_t a, uint64_t shift);
-int64_t jit_helper_shl64(int64_t a, uint64_t shift);
-uint64_t jit_helper_mul64(uint64_t a, uint64_t b);
 uint32_t jit_xtensa_cmp_i64_ordered(uint32_t a_lo, uint32_t a_hi, uint32_t b_lo, uint32_t b_hi, uint32_t pred);
 uint64_t jit_helper_fpromote_f32_to_f64_bits(uint32_t f32_bits);
 uint32_t jit_helper_fpround_f64_to_f32_bits(uint64_t f64_bits);

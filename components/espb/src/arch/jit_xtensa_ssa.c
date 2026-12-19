@@ -206,10 +206,11 @@ typedef struct {
    arguments land in them, then the remaining call-preserving a2-a3, then the
    call-clobbered a10-a12/a14 (non-crossing values only). a0/a1/a8/a9/a13/a15
    stay reserved for the ABI and the emitter. */
-static inline bool espb_xtensa_ssa_allocate_native_cfg(
+__attribute__((noinline))
+static bool xtensa_ssa_alloc_core(
     const EspbJitIR *ir,
     const EspbJitIRLiveInterval *intervals, uint16_t value_count,
-    const uint8_t *crosses_call,
+    const uint8_t *crosses_call, const uint8_t *skip_mask,
     uint16_t *order, uint16_t order_capacity,
     uint16_t *active, uint16_t active_capacity,
     uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
@@ -222,14 +223,31 @@ static inline bool espb_xtensa_ssa_allocate_native_cfg(
        prefer a4-a7 in pool order for zero-shuffle internal ABI entry. */
     bool any_cross = false;
     for (uint16_t v = 0; v < value_count; ++v) {
-        if (crosses_call[v]) { any_cross = true; break; }
+        if ((!skip_mask || !skip_mask[v]) && crosses_call[v]) { any_cross = true; break; }
     }
     return espb_jit_ssa_allocate_values_hinted_skip(
-        ir, intervals, value_count, crosses_call, NULL, pool, 10u,
+        ir, intervals, value_count, crosses_call, skip_mask, pool, 10u,
         any_cross ? 0x000000FCu : 0u,
         0u, order, order_capacity, active, active_capacity,
         physical_lo, physical_hi, physical_capacity, spill_slots,
         spill_capacity, out_spill_count, out_used_callee_saved);
+}
+
+static inline bool espb_xtensa_ssa_allocate_native_cfg(
+    const EspbJitIR *ir,
+    const EspbJitIRLiveInterval *intervals, uint16_t value_count,
+    const uint8_t *crosses_call,
+    uint16_t *order, uint16_t order_capacity,
+    uint16_t *active, uint16_t active_capacity,
+    uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
+    uint16_t *spill_slots, uint16_t spill_capacity,
+    uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
+{
+    return xtensa_ssa_alloc_core(
+        ir, intervals, value_count, crosses_call, NULL,
+        order, order_capacity, active, active_capacity,
+        physical_lo, physical_hi, physical_capacity,
+        spill_slots, spill_capacity, out_spill_count, out_used_callee_saved);
 }
 
 static bool xtensa_ssa_direct_arg_reg(uint8_t r) {
@@ -1056,16 +1074,10 @@ static bool jit_xtensa_try_compile_ssa_native(
             ++remat_found;
         }
         if (remat_found > 0u) {
-            static const uint8_t xt_pool[10] = { 4, 5, 6, 7, 2, 3, 10, 11, 12, 14 };
-            bool any_cross = false;
-            for (uint16_t v = 0; v < value_count; ++v) {
-                if (!sc->is_remat[v] && sc->crosses_call[v]) { any_cross = true; break; }
-            }
             uint16_t new_spills = 0u;
             uint32_t new_used = 0u;
-            if (!espb_jit_ssa_allocate_values_hinted_skip(
+            if (!xtensa_ssa_alloc_core(
                     &ir, sc->intervals, value_count, sc->crosses_call, sc->is_remat,
-                    xt_pool, 10u, any_cross ? 0x000000FCu : 0u, 0u,
                     sc->order, XTENSA_SSA_MAX_VALUES,
                     sc->active, XTENSA_SSA_MAX_VALUES,
                     sc->physical_lo, sc->physical_hi, XTENSA_SSA_MAX_VALUES,
@@ -1076,6 +1088,38 @@ static bool jit_xtensa_try_compile_ssa_native(
             }
             spill_count = new_spills;
             (void)new_used;
+        }
+    }
+
+    /* Pack non-overlapping spilled intervals into the lowest stack slots so
+       more spills fall inside the 2-byte L32I.N/S32I.N range (slots 0..3). */
+    if (spill_count > 1u && spill_count <= 117u) {
+        uint32_t slot_end[117];
+        uint16_t packed_count = 0u;
+        bool pack_ok = true;
+        for (uint16_t oi = 0; oi < value_count; ++oi) {
+            const uint16_t v = sc->order[oi];
+            if (sc->is_remat[v] || sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) continue;
+            const uint32_t vs = sc->intervals[v].first;
+            const uint32_t ve = sc->intervals[v].last;
+            uint16_t chosen = UINT16_MAX;
+            for (uint16_t s = 0; s < packed_count; ++s) {
+                if (vs > slot_end[s] && (vs - slot_end[s]) > 1u) { chosen = s; break; }
+            }
+            if (chosen == UINT16_MAX) {
+                if (packed_count >= spill_count) { pack_ok = false; break; }
+                chosen = packed_count++;
+            }
+            sc->active[v] = chosen;
+            slot_end[chosen] = ve;
+        }
+        if (pack_ok && packed_count > 0u && packed_count < spill_count) {
+            for (uint16_t oi = 0; oi < value_count; ++oi) {
+                const uint16_t v = sc->order[oi];
+                if (!sc->is_remat[v] && sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS)
+                    sc->spill_slots[v] = sc->active[v];
+            }
+            spill_count = packed_count;
         }
     }
 
