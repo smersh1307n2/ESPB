@@ -934,7 +934,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     bool body_touches_vregs = false;
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
-        if (dop == 0x09u || dop == 0x0Au || dop == 0x0Bu || dop == 0x0Du ||
+        if (dop == 0x09u || dop == 0x0Bu || dop == 0x0Du ||
             dop == 0x8Eu || dop == 0x8Fu || dop == 0x1Du || dop == 0x1Eu || dop == 0x1Fu) {
             body_touches_vregs = true;
             break;
