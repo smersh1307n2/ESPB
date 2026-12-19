@@ -211,7 +211,7 @@ __attribute__((noinline))
 static bool xtensa_ssa_alloc_core(
     const EspbJitIR *ir,
     const EspbJitIRLiveInterval *intervals, uint16_t value_count,
-    const uint8_t *crosses_call, const uint8_t *skip_mask, bool allow_a15,
+    const uint8_t *crosses_call, const uint8_t *skip_mask, const uint16_t *use_counts, bool allow_a15,
     uint16_t *order, uint16_t order_capacity,
     uint16_t *active, uint16_t active_capacity,
     uint8_t *physical_lo, uint8_t *physical_hi, uint16_t physical_capacity,
@@ -226,8 +226,8 @@ static bool xtensa_ssa_alloc_core(
     for (uint16_t v = 0; v < value_count; ++v) {
         if ((!skip_mask || !skip_mask[v]) && crosses_call[v]) { any_cross = true; break; }
     }
-    return espb_jit_ssa_allocate_values_hinted_skip(
-        ir, intervals, value_count, crosses_call, skip_mask, pool,
+    return espb_jit_ssa_allocate_values_hinted_skip_u(
+        ir, intervals, value_count, crosses_call, skip_mask, use_counts, pool,
         (allow_a15 && !any_cross) ? 11u : 10u,
         any_cross ? 0x000000FCu : 0u,
         0u, order, order_capacity, active, active_capacity,
@@ -277,7 +277,7 @@ static inline bool espb_xtensa_ssa_allocate_native_cfg(
     uint16_t *out_spill_count, uint32_t *out_used_callee_saved)
 {
     return xtensa_ssa_alloc_core(
-        ir, intervals, value_count, crosses_call, NULL, false,
+        ir, intervals, value_count, crosses_call, NULL, NULL, false,
         order, order_capacity, active, active_capacity,
         physical_lo, physical_hi, physical_capacity,
         spill_slots, spill_capacity, out_spill_count, out_used_callee_saved);
@@ -1089,6 +1089,42 @@ static bool jit_xtensa_try_compile_ssa_native(
         entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
     (void)used_callee_saved;
 
+    /* Narrow entry/zero SSA values from 64-bit to 32-bit when the slot is only
+       widened by an unrelated 64-bit reuse later and no use of this SSA value
+       actually reads the high word. */
+    uint16_t narrowed = 0u;
+    for (uint16_t v = 0; v < value_count; ++v) {
+        if (sc->intervals[v].width != 64u) continue;
+        if (ir.values[v].def_insn != ESPB_JIT_IR_NO_VALUE) continue;
+        bool used64 = false;
+        for (uint16_t i = 0; i < insn_count && !used64; ++i) {
+            if (sc->insn_to_block[i] == ESPB_JIT_IR_NO_BLOCK) continue;
+            const uint8_t dop = sc->insns[i].decoded.opcode;
+            for (uint8_t k = 0; k < ir.insns[i].operand_count; ++k) {
+                if (ir.insns[i].operand[k] != v) continue;
+                if (sc->insns[i].i64_mask != 0u ||
+                    dop == 0x09u || dop == 0x0Au || dop == 0x0Bu ||
+                    dop == 0x0Du || dop == 0x0Fu || dop == 0x13u) {
+                    used64 = true;
+                    break;
+                }
+            }
+        }
+        for (uint16_t p = 0; p < ir.phi_count && !used64; ++p) {
+            for (uint16_t k = 0; k < ir.phis[p].input_count; ++k) {
+                if (ir.phi_inputs[ir.phis[p].first_input + k].value == v &&
+                    sc->intervals[ir.phis[p].result].width == 64u) {
+                    used64 = true;
+                    break;
+                }
+            }
+        }
+        if (!used64) {
+            sc->intervals[v].width = 32u;
+            ++narrowed;
+        }
+    }
+
     bool body_touches_vregs = false;
     for (uint16_t ii = 0; ii < insn_count; ++ii) {
         const uint8_t dop = sc->insns[ii].decoded.opcode;
@@ -1103,13 +1139,13 @@ static bool jit_xtensa_try_compile_ssa_native(
        function has spills: pre-emitted L32R (3B) / MOVI.N (2B) is cheaper
        than holding a pool register or spill slot across hot loops. Also
        unlock a15 as an 11th GPR for pure leaf functions without v_regs. */
-    if (spill_count > 0u) {
-        const bool can_use_a15 = (!body_touches_vregs && !sc->has_call && num_args <= 4u);
+    if (spill_count > 0u || narrowed > 0u) {
+        const bool can_use_a15 = (spill_count > 0u && !body_touches_vregs && !sc->has_call && num_args <= 4u);
         uint16_t remat_found = 0u;
         for (uint16_t idx = 0; idx < insn_count; ++idx) {
             if (sc->insn_to_block[idx] == ESPB_JIT_IR_NO_BLOCK) continue;
             const uint8_t dop = sc->insns[idx].decoded.opcode;
-            if (dop != 0x16u && dop != 0x18u && dop != 0x1Cu) continue;
+            if (spill_count == 0u || (dop != 0x16u && dop != 0x18u && dop != 0x1Cu)) continue;
             const uint16_t v = ir.insns[idx].result;
             if (v >= value_count || sc->intervals[v].width != 32u) continue;
             const uint8_t *ob = body->code + sc->insns[idx].offset;
@@ -1127,12 +1163,12 @@ static bool jit_xtensa_try_compile_ssa_native(
             sc->remat_val[v] = imm;
             ++remat_found;
         }
-        if (remat_found > 0u || can_use_a15) {
+        if (remat_found > 0u || can_use_a15 || narrowed > 0u) {
             uint16_t new_spills = 0u;
             uint32_t new_used = 0u;
             if (!xtensa_ssa_alloc_core(
                     &ir, sc->intervals, value_count, sc->crosses_call, sc->is_remat,
-                    can_use_a15,
+                    sc->use_counts, can_use_a15,
                     sc->order, XTENSA_SSA_MAX_VALUES,
                     sc->active, XTENSA_SSA_MAX_VALUES,
                     sc->physical_lo, sc->physical_hi, XTENSA_SSA_MAX_VALUES,
@@ -1448,7 +1484,9 @@ static bool jit_xtensa_try_compile_ssa_native(
         const uint16_t first = blk->first_insn;
         const uint16_t last = (uint16_t)(first + blk->insn_count - 1u);
 
+        uint16_t bypass_val = ESPB_JIT_IR_NO_VALUE;
         for (uint16_t idx = first; idx <= last && ok; ++idx) {
+            uint16_t next_bypass = ESPB_JIT_IR_NO_VALUE;
             if (ctx->offset + 192u > ctx->capacity) { ok = false; break; }
             const EspbJitAnalysisInsn *an = &sc->insns[idx];
             const EspbJitIRInsn *in = &ir.insns[idx];
@@ -1534,6 +1572,15 @@ static bool jit_xtensa_try_compile_ssa_native(
                         cond_trampoline = (disp < -lim - 1 || disp > lim);
                     } else if (zero_form && !sc->has_call &&
                                (uint32_t)(insn_count - last) <= 120u) {
+                        cond_trampoline = false;
+                    } else if (!sc->has_call && fall_blk == next_emitted_block &&
+                               taken_blk != UINT16_MAX &&
+                               sc->rpo_index[taken_blk] == (uint16_t)(emit_index + 2u) &&
+                               ir.blocks[fall_blk].insn_count == 1u &&
+                               sc->insns[ir.blocks[fall_blk].first_insn].decoded.opcode == 0x02u &&
+                               ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves) <= 4u &&
+                               (ir.blocks[fall_blk].succ0 == UINT16_MAX ||
+                                ssa_collect_edge_moves(sc, &ir, fall_blk, ir.blocks[fall_blk].succ0, moves) <= 4u)) {
                         cond_trampoline = false;
                     } else {
                         cond_trampoline = true;
@@ -1850,9 +1897,13 @@ static bool jit_xtensa_try_compile_ssa_native(
                 case 0x20: case 0x21: case 0x22: case 0x23: case 0x24:
                 case 0x26: case 0x27: case 0x28: case 0x29: case 0x2A:
                 case 0x2B: case 0x2C: case 0x2D: {
-                    const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
+                    const bool can_bypass_alu = (op == 0x20u || op == 0x21u || op == 0x22u ||
+                                                 op == 0x28u || op == 0x29u || op == 0x2Au);
+                    const uint8_t p1 = (can_bypass_alu && in->operand[0] == bypass_val)
+                        ? XT_A8 : ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
                     const uint8_t p2 = (in->operand[1] == in->operand[0])
-                        ? p1 : ssa_read_lo(ctx, sc, in->operand[1], XT_A13);
+                        ? p1 : ((can_bypass_alu && in->operand[1] == bypass_val)
+                            ? XT_A8 : ssa_read_lo(ctx, sc, in->operand[1], XT_A13));
                     const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A8);
                     switch (op) {
                         case 0x20: emit_add3(ctx, pd, p1, p2); break;
@@ -2014,7 +2065,25 @@ static bool jit_xtensa_try_compile_ssa_native(
                 case 0x45: case 0x46: case 0x47: case 0x48: case 0x49:
                 case 0x4A: case 0x4B: {
                     const uint8_t p1 = ssa_read_lo(ctx, sc, in->operand[0], XT_A9);
-                    const uint8_t pd = ssa_dest_lo(sc, in->result, XT_A13);
+                    bool do_bypass = false;
+                    if ((op == 0x40u || op == 0x41u || op == 0x47u || op == 0x48u) &&
+                        idx < last &&
+                        in->result < value_count &&
+                        sc->use_counts[in->result] == 1u &&
+                        sc->intervals[in->result].width == 32u &&
+                        sc->physical_lo[in->result] == ESPB_JIT_SSA_NO_PHYS &&
+                        !sc->is_remat[in->result] &&
+                        !sc->vregs_resident[in->result]) {
+                        const uint8_t nop = sc->insns[idx + 1u].decoded.opcode;
+                        const EspbJitIRInsn *nin = &ir.insns[idx + 1u];
+                        if ((nop == 0x20u || nop == 0x21u || nop == 0x22u ||
+                             nop == 0x28u || nop == 0x29u || nop == 0x2Au) &&
+                            nin->operand_count >= 2u &&
+                            ((nin->operand[0] == in->result) ^ (nin->operand[1] == in->result))) {
+                            do_bypass = true;
+                        }
+                    }
+                    const uint8_t pd = do_bypass ? XT_A8 : ssa_dest_lo(sc, in->result, XT_A13);
                     const int8_t simm = (int8_t)opc_bytes[3];
                     const uint8_t uimm = opc_bytes[3];
                     switch (op) {
@@ -2092,7 +2161,8 @@ static bool jit_xtensa_try_compile_ssa_native(
                         default: ssa_emit_xor_i32(ctx, &pool, pd, p1, simm); break;
                     }
                     if (!ok) break;
-                    ssa_commit_lo(ctx, sc, in->result, pd);
+                    if (do_bypass) next_bypass = in->result;
+                    else ssa_commit_lo(ctx, sc, in->result, pd);
                     break;
                 }
                 case 0x50: case 0x51: case 0x52: case 0x53: case 0x54:
@@ -3342,6 +3412,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     ok = false;
                     break;
             }
+            bypass_val = next_bypass;
             if (!ok) {
                 printf("[XT-INSN-REJECT] func=%u op=0x%02x off=%u\n",
                        (unsigned)func_idx, (unsigned)op, (unsigned)an->offset);
