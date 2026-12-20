@@ -2543,6 +2543,36 @@ static uint32_t riscv_ssa_callee_arg_saved_mask(const EspbFunctionBody *callee,
     return saved_mask;
 }
 
+/* Return only callee-saved registers that actually hold caller values
+   live through this particular direct call. The allocator's intervals and
+   block positions use the same doubled instruction-position convention as
+   espb_jit_ir_mark_call_crossings_pred(). */
+static uint32_t riscv_ssa_live_callee_saved_mask_at_call(
+    const RiscvSsaCompileScratch *sc, const EspbJitIR *ir,
+    uint16_t value_count, uint16_t insn_idx) {
+    if (!sc || !ir || insn_idx >= RISCV_SSA_MAX_INSNS) return 0u;
+    const uint16_t block_id = sc->insn_to_block[insn_idx];
+    if (block_id == ESPB_JIT_IR_NO_BLOCK || block_id >= ir->block_count) return 0u;
+    const EspbJitIRBlock *block = &ir->blocks[block_id];
+    if (insn_idx < block->first_insn ||
+        insn_idx >= (uint16_t)(block->first_insn + block->insn_count)) return 0u;
+    const uint32_t call_pos =
+        (sc->block_positions[block_id] + 1u +
+         (uint32_t)(insn_idx - block->first_insn)) * 2u;
+    uint32_t live_mask = 0u;
+    for (uint16_t v = 0; v < value_count; ++v) {
+        if (sc->intervals[v].first >= call_pos ||
+            sc->intervals[v].last <= call_pos ||
+            sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) continue;
+        const uint8_t lo = sc->physical_lo[v];
+        const uint8_t hi = sc->physical_hi[v];
+        if (riscv_ssa_callee_saved_reg(lo)) live_mask |= UINT32_C(1) << lo;
+        if (sc->intervals[v].width == 64u && hi != ESPB_JIT_SSA_NO_PHYS &&
+            riscv_ssa_callee_saved_reg(hi)) live_mask |= UINT32_C(1) << hi;
+    }
+    return live_mask;
+}
+
 static bool riscv_ssa_opcode_may_call(uint8_t opcode) {
     switch (opcode) {
         case 0x0A: /* CALL: generic jit_call_espb_function helper */
@@ -2657,7 +2687,11 @@ static bool jit_riscv_try_compile_ssa_native(
                     call_arg_count == callee->jit_num_args &&
                     call_arg_count <= 4u && call_sig->num_returns <= 1u) {
                     uint8_t save_count = 0u;
-                    (void)riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, &save_count);
+                    uint32_t save_mask =
+                        riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, NULL);
+                    save_mask &= riscv_ssa_live_callee_saved_mask_at_call(
+                        sc, &ir, value_count, ii);
+                    for (uint32_t m = save_mask; m != 0u; m &= m - 1u) ++save_count;
                     if (save_count > max_call_arg_save_count)
                         max_call_arg_save_count = save_count;
                     direct_ok = true;
@@ -3215,9 +3249,12 @@ static bool jit_riscv_try_compile_ssa_native(
                             call_arg_count == callee->jit_num_args &&
                             call_arg_count <= 4u && call_sig->num_returns <= 1u) {
                             uint8_t call_saved_count = 0u;
-                            const uint32_t arg_saved_mask =
-                                riscv_ssa_callee_arg_saved_mask(callee, call_arg_count,
-                                                                &call_saved_count);
+                            uint32_t arg_saved_mask =
+                                riscv_ssa_callee_arg_saved_mask(callee, call_arg_count, NULL);
+                            arg_saved_mask &= riscv_ssa_live_callee_saved_mask_at_call(
+                                sc, &ir, value_count, idx);
+                            for (uint32_t m = arg_saved_mask; m != 0u; m &= m - 1u)
+                                ++call_saved_count;
                             if (call_saved_count <= max_call_arg_save_count) {
                                 uint8_t save_slot = 0u;
                                 for (uint8_t k = 0; k < 12u; ++k) {
