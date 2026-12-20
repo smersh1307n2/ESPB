@@ -67,6 +67,7 @@ EspbResult espb_jit_cache_init(EspbJitCache* cache, size_t capacity) {
  * @brief Освобождает JIT cache
  */
 void espb_jit_cache_free(EspbJitCache* cache) {
+    espb_jit_ssa_scratch_release();
     if (!cache || !cache->entries) {
         return;
     }

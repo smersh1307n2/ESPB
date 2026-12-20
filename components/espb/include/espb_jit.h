@@ -112,6 +112,11 @@ EspbResult espb_jit_compile_region(
     size_t* out_size
 );
 
+/* Release any cached SSA compile workspace held by the active JIT backend.
+ * Called once a module's precompile loop finishes and when the JIT cache is
+ * freed, so the transient scratch memory returns to the heap for execution. */
+void espb_jit_ssa_scratch_release(void);
+
 #ifdef __cplusplus
 }
 #endif

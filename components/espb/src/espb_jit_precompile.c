@@ -121,7 +121,11 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
     
     JIT_LOGI(TAG, "Precompilation complete: %u/%u HOT functions compiled successfully", 
             compiled_count, hot_count);
-    
+
+    /* The cached SSA compile workspace (~82 KiB on RISC-V) is only needed while
+     * compiling; hand it back to the heap before the module executes. */
+    espb_jit_ssa_scratch_release();
+
     return last_error;
 }
 

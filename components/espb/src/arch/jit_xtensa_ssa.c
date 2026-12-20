@@ -215,6 +215,13 @@ static void xtensa_ssa_scratch_free(XtensaSsaCompileScratch *sc)
     heap_caps_free(sc);
 }
 
+/* Arch hook shared with the RISC-V backend: the Xtensa workspace is allocated
+ * per compile call and freed by xtensa_ssa_scratch_free(), so there is nothing
+ * cached to release here. */
+void espb_jit_ssa_scratch_release(void)
+{
+}
+
 /* Xtensa native pool: internal-ABI argument registers first (a4-a7) so entry
    arguments land in them, then the remaining call-preserving a2-a3, then the
    call-clobbered a10-a12/a14 (non-crossing values only). a0/a1/a8/a9/a13/a15

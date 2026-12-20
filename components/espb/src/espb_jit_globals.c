@@ -24,13 +24,20 @@
 #define ESPB_JIT_DEBUG 0
 #endif
 
+/* Must mirror the interpreter's value_size_map byte-for-byte: BOOL is stored
+ * as a single byte, and globals live in the module data section right next to
+ * string constants. Reading a wider value pulls neighbouring bytes in — the
+ * JIT read all_tests_failed (BOOL, g[296]) as 4 bytes and captured "FAIL"
+ * (0x49414600), flipping the 13_all_tests verdict to FAIL under JIT only. */
 static inline uint8_t espb_value_size(EspbValueType t) {
     switch (t) {
-        case ESPB_TYPE_I8:  case ESPB_TYPE_U8:  return 1;
+        case ESPB_TYPE_I8:  case ESPB_TYPE_U8:
+        case ESPB_TYPE_BOOL: return 1;
         case ESPB_TYPE_I16: case ESPB_TYPE_U16: return 2;
-        case ESPB_TYPE_I32: case ESPB_TYPE_U32: case ESPB_TYPE_F32: case ESPB_TYPE_BOOL: case ESPB_TYPE_PTR: return 4;
+        case ESPB_TYPE_I32: case ESPB_TYPE_U32: case ESPB_TYPE_F32: case ESPB_TYPE_PTR: return 4;
         case ESPB_TYPE_I64: case ESPB_TYPE_U64: case ESPB_TYPE_F64: return 8;
-        default: return 8;
+        case ESPB_TYPE_V128: return 16;
+        default: return 0;
     }
 }
 
