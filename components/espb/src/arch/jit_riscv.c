@@ -5349,14 +5349,14 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
         return ESPB_ERR_MEMORY_ALLOC;
     }
     
-    // Проверяем, что память действительно в IRAM/ROM.
-    // На ESP32-C6 esp_ptr_in_dram() может возвращать true даже для IRAM-адресов,
-    // поэтому запрещаем только если адрес НЕ в IRAM и НЕ в ROM.
-    if (!esp_ptr_in_iram(exec_buffer) && !esp_ptr_in_rom(exec_buffer)) {
-        printf("JIT: exec_buffer not in IRAM/ROM: %p\n", exec_buffer);
-        heap_caps_free(exec_buffer);
-        return ESPB_ERR_MEMORY_ALLOC;
-    }
+    /* espb_exec_alloc() already requests MALLOC_CAP_EXEC from
+     * heap_caps_malloc; the allocator guarantees executable memory. Do not
+     * re-check the region here: esp_ptr_in_iram()/rom() false-negative valid
+     * exec-heap regions on QEMU/remapped targets (ESP32-C3 RTC fast at
+     * 0x50000000 is tagged INTERNAL|EXEC but is neither IRAM nor ROM), which
+     * both rejected good buffers (error -8 storm once the IRAM exec pool
+     * emptied) and crashed heap_caps_free on the freed pointer. The Xtensa
+     * backend already trusts the allocator the same way. */
     
     // Проверяем выравнивание (RISC-V требует 4-byte alignment)
     if (((uintptr_t)exec_buffer & 0x3) != 0) {
