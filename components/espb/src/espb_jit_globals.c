@@ -108,6 +108,10 @@ void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_re
             memset(&v_regs[rd], 0, sizeof(Value));
             SET_TYPE(v_regs[rd], ESPB_TYPE_PTR);
             V_PTR(v_regs[rd]) = (void*)addr;
+#if ESPB_JIT_DEBUG
+            printf("[jit] LD_GLOBAL g=%u type=PTR DATA_OFFSET -> &storage=%p (address quirk)\n",
+                   (unsigned)global_idx, (void*)addr);
+#endif
             return;
         }
     } else {
@@ -118,6 +122,16 @@ void espb_jit_ld_global(EspbInstance* instance, uint16_t global_idx, Value* v_re
     memset(&v_regs[rd], 0, sizeof(Value));
     memcpy(&V_RAW(v_regs[rd]), base, size);
     SET_TYPE(v_regs[rd], g->type);
+#if ESPB_JIT_DEBUG
+    {
+        uint32_t lo = 0, hi = 0;
+        memcpy(&lo, &V_RAW(v_regs[rd]), 4);
+        if (size > 4) memcpy(&hi, (const uint8_t *)&V_RAW(v_regs[rd]) + 4, 4);
+        printf("[jit] LD_GLOBAL g=%u type=%u size=%u -> lo=0x%08x hi=0x%08x base=%p\n",
+               (unsigned)global_idx, (unsigned)g->type, (unsigned)size,
+               lo, hi, (void*)base);
+    }
+#endif
 }
 
 void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value* v_regs, uint16_t num_virtual_regs, uint8_t rs) {
@@ -141,4 +155,14 @@ void espb_jit_st_global(EspbInstance* instance, uint16_t global_idx, const Value
 
     uint8_t size = espb_value_size(g->type);
     memcpy(target_addr, &V_RAW(v_regs[rs]), size);
+#if ESPB_JIT_DEBUG
+    {
+        uint32_t lo = 0, hi = 0;
+        memcpy(&lo, &V_RAW(v_regs[rs]), 4);
+        if (size > 4) memcpy(&hi, (const uint8_t *)&V_RAW(v_regs[rs]) + 4, 4);
+        printf("[jit] ST_GLOBAL g=%u type=%u size=%u <- lo=0x%08x hi=0x%08x target=%p\n",
+               (unsigned)global_idx, (unsigned)g->type, (unsigned)size,
+               lo, hi, (void*)target_addr);
+    }
+#endif
 }

@@ -1827,7 +1827,7 @@ static void jit_context_free(JitContext* ctx) {
 #define ESPB_SSA_MAX_PHIS RISCV_SSA_MAX_PHIS
 #define ESPB_SSA_MAX_PHI_INPUTS RISCV_SSA_MAX_PHI_INPUTS
 #define ESPB_SSA_MAX_FRONTIER RISCV_SSA_MAX_FRONTIER
-#define ESPB_SSA_REJECT do { heap_caps_free(sc); RISCV_SSA_REJECT(); } while (0)
+#define ESPB_SSA_REJECT do { riscv_ssa_scratch_free(sc); RISCV_SSA_REJECT(); } while (0)
 #define ESPB_SSA_LOGD RISCV_JIT_LOGD
 #define ESPB_SSA_MAY_CALL_FN riscv_ssa_opcode_may_call
 #define ESPB_SSA_ALLOCATE_FN espb_riscv_ssa_allocate_native_cfg
@@ -1889,7 +1889,11 @@ static inline bool espb_riscv_ssa_allocate_native_cfg(
 
 typedef struct {
     EspbJitIRBuildWorkspace ws;
-    EspbJitAnalysisInsn insns[RISCV_SSA_MAX_INSNS];
+    /* Large workspace arrays live in independent heap blocks: the aggregate
+     * scratch otherwise needs one >80 KiB contiguous 8-bit block, which fails
+     * on fragmented heaps (ESP32-C3 saw every precompile past ~17/53 reject
+     * with error -57 from the base calloc). Mirrors the Xtensa scratch. */
+    EspbJitAnalysisInsn *insns;
     EspbJitIRBlock blocks[RISCV_SSA_MAX_BLOCKS];
     uint8_t reachable_insns[RISCV_SSA_MAX_INSNS / 8u],
             leaders[RISCV_SSA_MAX_INSNS / 8u],
@@ -1904,7 +1908,7 @@ typedef struct {
     uint16_t phi_worklist[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_regs[RISCV_SSA_MAX_PHIS];
     uint16_t current[RISCV_SSA_MAX_REGS];
-    uint16_t out_values[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
+    uint16_t *out_values;
     uint32_t frontier_offsets[RISCV_SSA_MAX_BLOCKS + 1u];
     uint32_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
@@ -1942,11 +1946,24 @@ typedef struct {
         uint8_t funct3;
         uint8_t rs1;
         uint8_t rs2;
-    } patches[RISCV_SSA_MAX_PATCHES];
+    } *patches;
     uint16_t patch_count;
     uint8_t has_call;
     uint16_t direct_call_sites;
 } RiscvSsaCompileScratch;
+
+/* Keep the large workspace arrays in independent heap blocks. The aggregate
+ * scratch structure otherwise requires one >80 KiB contiguous 8-bit block,
+ * even though the target may have enough total free heap split across
+ * regions. Mirrors the Xtensa scratch layout. */
+static void riscv_ssa_scratch_free(RiscvSsaCompileScratch *sc)
+{
+    if (!sc) return;
+    heap_caps_free(sc->insns);
+    heap_caps_free(sc->out_values);
+    heap_caps_free(sc->patches);
+    heap_caps_free(sc);
+}
 
 typedef struct {
     uint8_t is_spill;
@@ -2660,7 +2677,32 @@ static bool jit_riscv_try_compile_ssa_native(
 
     RiscvSsaCompileScratch *sc = (RiscvSsaCompileScratch *)heap_caps_calloc(
         1u, sizeof(*sc), MALLOC_CAP_8BIT);
-    if (!sc) RISCV_SSA_REJECT();
+    if (!sc) {
+        printf("[SSA-SCRATCH-FAIL] func=%u size=%u free8=%u largest8=%u free_exec=%u largest_exec=%u\n",
+               (unsigned)func_idx, (unsigned)sizeof(*sc),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
+        RISCV_SSA_REJECT();
+    }
+    sc->insns = (EspbJitAnalysisInsn *)heap_caps_calloc(
+        RISCV_SSA_MAX_INSNS, sizeof(*sc->insns), MALLOC_CAP_8BIT);
+    sc->out_values = (uint16_t *)heap_caps_calloc(
+        RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS, sizeof(*sc->out_values), MALLOC_CAP_8BIT);
+    sc->patches = heap_caps_calloc(
+        RISCV_SSA_MAX_PATCHES, sizeof(*sc->patches), MALLOC_CAP_8BIT);
+    if (!sc->insns || !sc->out_values || !sc->patches) {
+        printf("[SSA-SCRATCH-PARTIAL-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\n",
+               (unsigned)func_idx, (unsigned)sizeof(*sc),
+               (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(*sc->insns)),
+               (unsigned)(RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(*sc->out_values)),
+               (unsigned)(RISCV_SSA_MAX_PATCHES * sizeof(*sc->patches)),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        riscv_ssa_scratch_free(sc);
+        RISCV_SSA_REJECT();
+    }
 
     /*
      * 1-3. Shared SSA frontend: decode, analysis, pruned SSA build,
@@ -2672,6 +2714,7 @@ static bool jit_riscv_try_compile_ssa_native(
     uint32_t used_callee_saved = 0u;
     uint64_t entry_mask = 0u, zero_mask = 0u, agg_i64_mask = 0u;
     EspbJitIR ir = {0};
+#define ESPB_JIT_SSA_OUT_VALUE_CAPACITY(sc) (RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS)
     ESPB_JIT_SSA_FRONTEND(sc, body, instance, func_idx, num_args, num_returns,
         reg_count, max_reg_used, insn_count, block_count, value_count,
         entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
@@ -2767,7 +2810,7 @@ static bool jit_riscv_try_compile_ssa_native(
     const int16_t call_inst_off = (int16_t)(call_vregs_off + 4);
     const int16_t call_ra_off = (int16_t)(call_inst_off + 4);
     const int16_t call_arg_save_off = (int16_t)(call_ra_off + 4);
-    if (total_frame_size > 2047u) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+    if (total_frame_size > 2047u) { riscv_ssa_scratch_free(sc); RISCV_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
     uint16_t entry_vals[RISCV_SSA_MAX_REGS];
@@ -2777,7 +2820,7 @@ static bool jit_riscv_try_compile_ssa_native(
         for (uint8_t r = 0; r < reg_count; ++r) {
             if (!(entry_mask & (UINT64_C(1) << r))) continue;
             while (av < value_count && !(ir.values[av].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) ++av;
-            if (av >= value_count) { heap_caps_free(sc); RISCV_SSA_REJECT(); }
+            if (av >= value_count) { riscv_ssa_scratch_free(sc); RISCV_SSA_REJECT(); }
             entry_vals[r] = av++;
         }
     }
@@ -2888,7 +2931,7 @@ static bool jit_riscv_try_compile_ssa_native(
         if (leaf_fast_entry) emit_c_mv(ctx, 31, 11);
         const int32_t a1_rel = (int32_t)internal_body_off - (int32_t)a1_skip_off;
         if (a1_rel < -4096 || a1_rel >= 4096) {
-            heap_caps_free(sc);
+            riscv_ssa_scratch_free(sc);
             RISCV_SSA_REJECT();
         }
         const uint32_t beq_ins = encode_branch_instr(0b000u, 11u, 0u, (int16_t)a1_rel);
@@ -5136,7 +5179,7 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     if (!ok || ctx->offset + 48u > ctx->capacity) {
-        heap_caps_free(sc);
+        riscv_ssa_scratch_free(sc);
         RISCV_SSA_REJECT();
     }
 
@@ -5174,7 +5217,7 @@ static bool jit_riscv_try_compile_ssa_native(
         const int32_t rel = (int32_t)target - (int32_t)sc->patches[p].patch_off;
         if (sc->patches[p].is_cond) {
             if (rel < -4096 || rel >= 4096) {
-                heap_caps_free(sc);
+                riscv_ssa_scratch_free(sc);
                 RISCV_SSA_REJECT();
             }
             uint32_t ins = encode_branch_instr(
@@ -5182,7 +5225,7 @@ static bool jit_riscv_try_compile_ssa_native(
             memcpy(ctx->buffer + sc->patches[p].patch_off, &ins, sizeof(ins));
         } else {
             if (rel < -1048576 || rel >= 1048576) {
-                heap_caps_free(sc);
+                riscv_ssa_scratch_free(sc);
                 RISCV_SSA_REJECT();
             }
             uint32_t ins = encode_jal_instr(0, rel);
@@ -5223,7 +5266,7 @@ static bool jit_riscv_try_compile_ssa_native(
     printf("[RISCV-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u direct=%u bytes=%u\n",
            (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
            (unsigned)sc->has_call, (unsigned)sc->direct_call_sites, (unsigned)ctx->offset);
-    heap_caps_free(sc);
+    riscv_ssa_scratch_free(sc);
     return true;
 }
 #undef RISCV_SSA_REJECT
