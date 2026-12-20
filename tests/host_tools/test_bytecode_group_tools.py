@@ -610,7 +610,7 @@ class WorkflowContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         xtensa_backend = (
-            REPO_ROOT / "components" / "espb" / "src" / "arch" / "jit_xtensa_inline.c"
+            REPO_ROOT / "components" / "espb" / "src" / "arch" / "jit_xtensa_ssa.c"
         ).read_text(encoding="utf-8")
         interpreter_runtime = (
             REPO_ROOT / "components" / "espb" / "src" / "espb_interpreter_runtime_oc.c"
@@ -625,11 +625,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('{"host_invoke_cb", (const void*)&host_invoke_cb}', harness)
         self.assertIn('{"host_invoke_cb2", (const void*)&host_invoke_cb2}', harness)
         self.assertIn('{"__atomic_exchange_8", (const void*)&qemu_atomic_exchange_8}', harness)
+        self.assertIn('{"esp_rom_get_cpu_ticks_per_us", (const void*)&esp_rom_get_cpu_ticks_per_us}', harness)
+        self.assertIn('{"esp_cpu_get_cycle_count", (const void*)&esp_cpu_get_cycle_count}', harness)
         self.assertIn('case 0xD7:', xtensa_backend)
         self.assertIn('case 0xDD:', xtensa_backend)
         self.assertIn('case 0xEC:', xtensa_backend)
         self.assertIn('case 0xF6:', xtensa_backend)
-        self.assertIn('"src/arch/jit_xtensa_inline.c"', component_cmake)
+        self.assertIn('"src/arch/jit_xtensa_ssa.c"', component_cmake)
         self.assertIn('pointer_value > 0 && pointer_value < instance->memory_size_bytes', interpreter_runtime)
         self.assertIn('raw_ptr > 0 && raw_ptr < instance->memory_size_bytes', jit_indirect_helper)
 
