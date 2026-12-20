@@ -3768,10 +3768,8 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_beq_phys(ctx, 7, 0, 0);            /* sh == 0 -> END */
                     const uint32_t brlt_off = (uint32_t)ctx->offset;
                     emit_bltu_phys(ctx, 7, 10, 0);          /* sh < 32 -> LT32 */
-                    const uint32_t breq_off = (uint32_t)ctx->offset;
-                    emit_beq_phys(ctx, 7, 10, 0);           /* sh == 32 -> EQ32 */
 
-                    /* GT32: sh > 32 */
+                    /* GE32: includes sh == 32, for which (sh-32) is zero. */
                     emit_sub_phys(ctx, 7, 7, 10);
                     if (op == 0x3Bu) {
                         emit_sll_phys(ctx, 6, 5, 7);        /* hi = lo << (sh-32) */
@@ -3786,7 +3784,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     const uint32_t j1_off = (uint32_t)ctx->offset;
                     emit_jal_phys(ctx, 0, 0);
 
-                    /* LT32: 0 < sh < 32 */
+                    /* LT32: sh is known non-zero from the first branch. */
                     if (op == 0x3Bu) {
                         emit_sub_phys(ctx, 11, 10, 7);      /* 32 - sh */
                         emit_srl_phys(ctx, 11, 5, 11);      /* carry = lo >> (32-sh) */
@@ -3801,28 +3799,12 @@ static bool jit_riscv_try_compile_ssa_native(
                         if (op == 0x3Cu) emit_sra_phys(ctx, 6, 6, 7);
                         else emit_srl_phys(ctx, 6, 6, 7);
                     }
-                    const uint32_t j2_off = (uint32_t)ctx->offset;
-                    emit_jal_phys(ctx, 0, 0);
 
-                    /* EQ32: sh == 32 */
-                    if (op == 0x3Bu) {
-                        emit_addi_phys(ctx, 6, 5, 0);       /* hi = lo */
-                        emit_addi_phys(ctx, 5, 0, 0);       /* lo = 0 */
-                    } else if (op == 0x3Cu) {
-                        emit_srai_phys(ctx, 5, 6, 31u);
-                        emit_srai_phys(ctx, 6, 6, 31u);
-                    } else {
-                        emit_addi_phys(ctx, 5, 6, 0);       /* lo = hi */
-                        emit_addi_phys(ctx, 6, 0, 0);       /* hi = 0 */
-                    }
-
-                    const uint32_t lt32_off = j1_off + 4u;      /* LT32 entry */
-                    const uint32_t eq32_off = j2_off + 4u;      /* EQ32 entry */
+                    const uint32_t lt32_off = j1_off + 4u;
                     const uint32_t end_off = (uint32_t)ctx->offset;
                     const int32_t brz_rel = (int32_t)(end_off - brz_off);
                     const int32_t brlt_rel = (int32_t)(lt32_off - brlt_off);
-                    const int32_t breq_rel = (int32_t)(eq32_off - breq_off);
-                    if (brz_rel >= 4096 || brlt_rel >= 4096 || breq_rel >= 4096) {
+                    if (brz_rel >= 4096 || brlt_rel >= 4096) {
                         ok = false;
                         break;
                     }
@@ -3830,12 +3812,8 @@ static bool jit_riscv_try_compile_ssa_native(
                     memcpy(ctx->buffer + brz_off, &ins, sizeof(ins));
                     ins = encode_branch_instr(0b110, 7, 10, (int16_t)brlt_rel);
                     memcpy(ctx->buffer + brlt_off, &ins, sizeof(ins));
-                    ins = encode_branch_instr(0b000, 7, 10, (int16_t)breq_rel);
-                    memcpy(ctx->buffer + breq_off, &ins, sizeof(ins));
                     ins = encode_jal_instr(0, (int32_t)(end_off - j1_off));
                     memcpy(ctx->buffer + j1_off, &ins, sizeof(ins));
-                    ins = encode_jal_instr(0, (int32_t)(end_off - j2_off));
-                    memcpy(ctx->buffer + j2_off, &ins, sizeof(ins));
 
                     ssa_commit_lo(ctx, sc, in->result, 5);
                     ssa_commit_hi(ctx, sc, in->result, 6);
