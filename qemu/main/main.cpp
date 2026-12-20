@@ -7,6 +7,8 @@
 #include "espb_jit_precompile.h"
 #include "espb_embedded_modules.h"
 #include "esp_system.h"
+#include "esp_cpu.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -137,6 +139,8 @@ static const EspbSymbol qemu_named_symbols[] = {
     {"strcpy", (const void*)&strcpy}, {"strcmp", (const void*)&strcmp},
     {"memcpy", (const void*)&memcpy}, {"memcmp", (const void*)&memcmp},
     {"memset", (const void*)&memset},
+    {"esp_rom_get_cpu_ticks_per_us", (const void*)&esp_rom_get_cpu_ticks_per_us},
+    {"esp_cpu_get_cycle_count", (const void*)&esp_cpu_get_cycle_count},
     {"__atomic_fetch_add_4", (const void*)&qemu_atomic_fetch_add_4},
     {"__atomic_exchange_4", (const void*)&qemu_atomic_exchange_4},
     {"__atomic_compare_exchange_4", (const void*)&qemu_atomic_compare_exchange_4},
