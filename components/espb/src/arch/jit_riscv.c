@@ -2784,10 +2784,9 @@ static bool jit_riscv_try_compile_ssa_native(
         emit_sw_phys(ctx, 1, call_ra_off, 2);    /* ra = return into dispatcher */
     }
 
-    /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls).
-    /* Internal entry normally starts at the function prologue. A leaf with
-       no frame or saved registers may start after public argument loads.
-       Call-taking bodies reload the v_regs base from the frame slot. */
+    /* x31 holds the public v_regs base; internal register-only entries use
+       zero. Leaf entries may begin after public argument loads. Call-taking
+       bodies reload the base from their frame slot. */
     size_t internal_entry_offset = SIZE_MAX;
     uint32_t a1_skip_off = UINT32_MAX;
     const bool leaf_fast_entry = internal_abi && !sc->has_call &&
