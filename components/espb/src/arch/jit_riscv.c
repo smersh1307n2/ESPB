@@ -2785,12 +2785,14 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     /* Reserve t6 (x31) as v_regs pointer (0 for internal register-only calls).
-       Internal entry is the function start: the a1 == 0 check skips the
-       v_regs argument loads, the prologue above always runs. Call-taking
-       bodies reload the base from the frame slot instead. */
+    /* Internal entry normally starts at the function prologue. A leaf with
+       no frame or saved registers may start after public argument loads.
+       Call-taking bodies reload the v_regs base from the frame slot. */
     size_t internal_entry_offset = SIZE_MAX;
     uint32_t a1_skip_off = UINT32_MAX;
-    if (!sc->has_call) emit_c_mv(ctx, 31, 11);
+    const bool leaf_fast_entry = internal_abi && !sc->has_call &&
+        total_frame_size == 0u && saved_count == 0u;
+    if (!sc->has_call && !leaf_fast_entry) emit_c_mv(ctx, 31, 11);
     if (internal_abi) {
         a1_skip_off = (uint32_t)ctx->offset;
         emit_beq_phys(ctx, 11, 0, 0); /* a1 == 0: internal entry, skip v_regs arg loads */
@@ -2813,10 +2815,15 @@ static bool jit_riscv_try_compile_ssa_native(
     }
 
     if (internal_abi) {
-        /* Internal entry is the function start: prologue runs, then the a1
-           check above skips the v_regs argument loads. */
-        internal_entry_offset = 0;
-        const int32_t a1_rel = (int32_t)ctx->offset - (int32_t)a1_skip_off;
+        /* Leaf functions with no frame or saved registers can expose a second
+           entry directly after public argument loads. Direct callers already
+           stage arguments in their physical homes, so this skips the branch
+           and v_regs loads without bypassing any required prologue. */
+        const uint32_t internal_body_off = (uint32_t)ctx->offset;
+        internal_entry_offset = leaf_fast_entry ? internal_body_off : 0u;
+        /* This instruction is shared by public and internal entry paths. */
+        if (leaf_fast_entry) emit_c_mv(ctx, 31, 11);
+        const int32_t a1_rel = (int32_t)internal_body_off - (int32_t)a1_skip_off;
         if (a1_rel < -4096 || a1_rel >= 4096) {
             heap_caps_free(sc);
             RISCV_SSA_REJECT();
