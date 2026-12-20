@@ -54,7 +54,9 @@ def check_module_register_bounds(module_path: Path) -> None:
             op = ins["opcode"]
             ext = ins["extended"]
             regs: list[int] = []
-            if op in (0x03, 0x04, 0x08, 0x0C, 0x0D, 0x8F) or (0x18 <= op <= 0x1F):
+            if op == 0x1F:  # ST_GLOBAL global_idx(u16), Rs(u8)
+                regs = [code[off + 3]]
+            elif op in (0x03, 0x04, 0x08, 0x0C, 0x0D, 0x8F) or (0x18 <= op <= 0x1E):
                 regs = [code[off + 1]]
             elif (
                 op in (0x0B, 0x2E, 0x2F, 0x3E, 0x3F, 0x66, 0x67, 0x6E, 0x6F, 0x8E, 0xDE, 0xDF, 0xEC, 0xED)
