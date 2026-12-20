@@ -117,6 +117,22 @@ void *espb_exec_realloc(void *ptr, size_t size)
 
 void espb_exec_free(void *ptr)
 {
-    if (ptr)
-        heap_caps_free(ptr);
+    if (!ptr) return;
+    /* esp-qemu (ESP32-C3) registers the RTCRAM segment (0x5000021C, ~7 KiB)
+     * in the EXEC-capable heap, and heap_caps_free() on an RTCRAM block
+     * panics with a Store access fault while walking its metadata, even for
+     * a block this allocator just handed out (run #1472/#1918: the panic hit
+     * at module unload when the JIT cache freed compiled buffers). Compile,
+     * write and execute from RTCRAM all work, so keep using it for JIT code
+     * but leak it on free instead of crashing; the whole segment is 7 KiB,
+     * which bounds the leak. */
+    if (!esp_ptr_in_iram(ptr)) {
+        static bool rtc_leak_logged = false;
+        if (!rtc_leak_logged) {
+            ESP_LOGW(TAG, "leaking exec buffer %p (non-IRAM RTCRAM free is unsafe on this target)", ptr);
+            rtc_leak_logged = true;
+        }
+        return;
+    }
+    heap_caps_free(ptr);
 }
