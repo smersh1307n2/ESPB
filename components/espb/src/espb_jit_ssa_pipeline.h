@@ -40,6 +40,11 @@
  *     &fe_spill_count, &fe_used_callee_saved)).
  */
 
+#ifndef ESPB_JIT_SSA_OUT_VALUE_CAPACITY
+#define ESPB_JIT_SSA_OUT_VALUE_CAPACITY(sc) \
+    (sizeof((sc)->out_values) / sizeof((sc)->out_values[0]))
+#endif
+
 #define ESPB_JIT_SSA_FRONTEND(sc, body, instance, func_idx, num_args, num_returns, \
     reg_count, max_reg_used, insn_count, block_count, value_count, \
     entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir) \
@@ -1158,7 +1163,7 @@ do { \
             .leaders_byte_capacity = sizeof(sc->leaders), \
             .queue_capacity = ESPB_SSA_MAX_INSNS, \
             .register_capacity = ESPB_SSA_MAX_REGS, \
-            .out_value_capacity = sizeof(sc->out_values) / sizeof(sc->out_values[0]), \
+            .out_value_capacity = ESPB_JIT_SSA_OUT_VALUE_CAPACITY(sc), \
             .frontier_offset_capacity = ESPB_SSA_MAX_BLOCKS + 1u, \
             .frontier_edge_capacity = ESPB_SSA_MAX_FRONTIER, \
             .frontier_cursor_capacity = ESPB_SSA_MAX_BLOCKS, \

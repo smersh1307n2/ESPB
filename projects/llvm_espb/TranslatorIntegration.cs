@@ -270,7 +270,8 @@ namespace ESPB_Runtime
 
                 if (EnableLlvmOptimizations)
                 {
-                    string customPasses = "mem2reg,instcombine,sroa,mem2reg";
+                    // Lower fixed-width vector IR to scalar instructions before ESPB code generation.
+                    string customPasses = "mem2reg,instcombine,sroa,mem2reg,scalarizer,instcombine";
                     _logger.WriteLine($"Running optimization pipeline: {customPasses}");
 
                     var options = LLVM.CreatePassBuilderOptions();

@@ -299,14 +299,10 @@ EspbResult execute_jit_code(EspbInstance *instance, void *jit_code, const Value 
         printf("JIT: Error - jit_code is NULL\n");
         return ESPB_ERR_INVALID_OPERAND;
     }
-    
-    // Валидация JIT кода перед выполнением.
-    // На ESP32-C6 esp_ptr_in_dram() может ошибочно срабатывать на IRAM-адресах,
-    // поэтому допускаем IRAM/ROM и запрещаем всё остальное.
-    if (!esp_ptr_in_iram(jit_code) && !esp_ptr_in_rom(jit_code)) {
-        printf("[JIT ERROR] JIT code at %p is not in IRAM/ROM!\n", jit_code);
-        return ESPB_ERR_INVALID_OPERAND;
-    }
+    /* jit_code comes from EspbFunctionBody and is installed only after
+     * espb_exec_alloc(MALLOC_CAP_EXEC) succeeds. esp_ptr_in_iram()/rom()
+     * can false-negative valid executable heap regions on QEMU/remapped targets. */
+
     
     // Проверяем валидность instance
     if (!instance || !instance->module) {

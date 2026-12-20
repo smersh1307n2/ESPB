@@ -150,7 +150,7 @@ typedef struct {
 
 typedef struct {
     EspbJitIRBuildWorkspace ws;
-    EspbJitAnalysisInsn insns[XTENSA_SSA_MAX_INSNS];
+    EspbJitAnalysisInsn *insns;
     EspbJitIRBlock blocks[XTENSA_SSA_MAX_BLOCKS];
     uint8_t reachable_insns[XTENSA_SSA_MAX_INSNS / 8u],
             leaders[XTENSA_SSA_MAX_INSNS / 8u],
@@ -165,7 +165,7 @@ typedef struct {
     uint16_t phi_worklist[XTENSA_SSA_MAX_BLOCKS];
     uint16_t phi_regs[XTENSA_SSA_MAX_PHIS];
     uint16_t current[XTENSA_SSA_MAX_REGS];
-    uint16_t out_values[XTENSA_SSA_MAX_BLOCKS * XTENSA_SSA_MAX_REGS];
+    uint16_t *out_values;
     uint32_t frontier_offsets[XTENSA_SSA_MAX_BLOCKS + 1u];
     uint32_t frontier_cursor[XTENSA_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[XTENSA_SSA_MAX_FRONTIER];
@@ -196,12 +196,24 @@ typedef struct {
         uint32_t patch_off;
         uint16_t target_block; /* UINT16_MAX = shared epilogue */
         uint8_t is_cond;       /* 1 = Bcc/BZ imm8, 0 = j imm18 */
-    } patches[XTENSA_SSA_MAX_PATCHES];
+    } *patches;
     uint16_t patch_count;
     uint8_t has_call;
     uint8_t use_a15;
     uint16_t direct_call_sites;
 } XtensaSsaCompileScratch;
+
+/* Keep the large workspace arrays in independent heap blocks. The aggregate
+ * scratch structure otherwise requires one >80 KiB contiguous 8-bit block,
+ * even though the target may have enough total free heap split across regions. */
+static void xtensa_ssa_scratch_free(XtensaSsaCompileScratch *sc)
+{
+    if (!sc) return;
+    heap_caps_free(sc->insns);
+    heap_caps_free(sc->out_values);
+    heap_caps_free(sc->patches);
+    heap_caps_free(sc);
+}
 
 /* Xtensa native pool: internal-ABI argument registers first (a4-a7) so entry
    arguments land in them, then the remaining call-preserving a2-a3, then the
@@ -1185,10 +1197,11 @@ static void xtensa_emit_cmp(XtensaJitContext *ctx, XtensaSsaCompileScratch *sc,
 #define ESPB_SSA_MAX_PHIS XTENSA_SSA_MAX_PHIS
 #define ESPB_SSA_MAX_PHI_INPUTS XTENSA_SSA_MAX_PHI_INPUTS
 #define ESPB_SSA_MAX_FRONTIER XTENSA_SSA_MAX_FRONTIER
-#define ESPB_SSA_REJECT do { heap_caps_free(sc); XTENSA_SSA_REJECT(); } while (0)
+#define ESPB_SSA_REJECT do { xtensa_ssa_scratch_free(sc); XTENSA_SSA_REJECT(); } while (0)
 #define ESPB_SSA_LOGD XTENSA_JIT_LOGD
 #define ESPB_SSA_MAY_CALL_FN xtensa_ssa_opcode_may_call
 #define ESPB_SSA_ALLOCATE_FN espb_xtensa_ssa_allocate_native_cfg
+#define ESPB_JIT_SSA_OUT_VALUE_CAPACITY(sc) (XTENSA_SSA_MAX_BLOCKS * XTENSA_SSA_MAX_REGS)
 #include "../espb_jit_ssa_pipeline.h"
 
 /* Pick a fourth i64 scratch register from the physical pool that neither
@@ -1284,7 +1297,32 @@ static bool jit_xtensa_try_compile_ssa_native(
 
     XtensaSsaCompileScratch *sc = (XtensaSsaCompileScratch *)heap_caps_calloc(
         1u, sizeof(*sc), MALLOC_CAP_8BIT);
-    if (!sc) XTENSA_SSA_REJECT();
+    if (!sc) {
+        printf("[SSA-SCRATCH-FAIL] func=%u size=%u free8=%u largest8=%u free_exec=%u largest_exec=%u\n",
+               (unsigned)func_idx, (unsigned)sizeof(*sc),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
+        XTENSA_SSA_REJECT();
+    }
+    sc->insns = (EspbJitAnalysisInsn *)heap_caps_calloc(
+        XTENSA_SSA_MAX_INSNS, sizeof(*sc->insns), MALLOC_CAP_8BIT);
+    sc->out_values = (uint16_t *)heap_caps_calloc(
+        XTENSA_SSA_MAX_BLOCKS * XTENSA_SSA_MAX_REGS, sizeof(*sc->out_values), MALLOC_CAP_8BIT);
+    sc->patches = heap_caps_calloc(
+        XTENSA_SSA_MAX_PATCHES, sizeof(*sc->patches), MALLOC_CAP_8BIT);
+    if (!sc->insns || !sc->out_values || !sc->patches) {
+        printf("[SSA-SCRATCH-PARTIAL-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\n",
+               (unsigned)func_idx, (unsigned)sizeof(*sc),
+               (unsigned)(XTENSA_SSA_MAX_INSNS * sizeof(*sc->insns)),
+               (unsigned)(XTENSA_SSA_MAX_BLOCKS * XTENSA_SSA_MAX_REGS * sizeof(*sc->out_values)),
+               (unsigned)(XTENSA_SSA_MAX_PATCHES * sizeof(*sc->patches)),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        xtensa_ssa_scratch_free(sc);
+        XTENSA_SSA_REJECT();
+    }
 
     /*
      * 1-3. Shared SSA frontend: decode, analysis, pruned SSA build,
@@ -1355,7 +1393,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                     sc->physical_lo, sc->physical_hi, XTENSA_SSA_MAX_VALUES,
                     sc->spill_slots, XTENSA_SSA_MAX_VALUES,
                     &new_spills, &new_used)) {
-                heap_caps_free(sc);
+                xtensa_ssa_scratch_free(sc);
                 XTENSA_SSA_REJECT();
             }
             spill_count = new_spills;
@@ -1372,7 +1410,7 @@ static bool jit_xtensa_try_compile_ssa_native(
        Offsets must stay within the direct L32I/S32I range (1020 bytes) so no
        emitter ever needs its a7 scratch address path. */
     const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
-    if (spill_count > 117u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+    if (spill_count > 117u) { xtensa_ssa_scratch_free(sc); XTENSA_SSA_REJECT(); }
     bool body_has_var_import = false;
     for (uint32_t p = 0; p + 4u < body->code_size; ++p) {
         if (body->code[p] == 0x09u && body->code[p + 3u] == 0xAAu) {
@@ -1396,7 +1434,7 @@ static bool jit_xtensa_try_compile_ssa_native(
                                            (body_has_var_import ? 36u : 20u));
     uint16_t frame = (uint16_t)(((frame_data + save_area) + 15u) & ~15u);
     if (frame < 96u) frame = 96u;
-    if (frame > 1024u) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+    if (frame > 1024u) { xtensa_ssa_scratch_free(sc); XTENSA_SSA_REJECT(); }
 
     /* Recover initial SSA value IDs per entry register. */
     uint16_t entry_vals[XTENSA_SSA_MAX_REGS];
@@ -1406,7 +1444,7 @@ static bool jit_xtensa_try_compile_ssa_native(
         for (uint8_t r = 0; r < reg_count; ++r) {
             if (!(entry_mask & (UINT64_C(1) << r))) continue;
             while (av < value_count && !(ir.values[av].flags & ESPB_JIT_IR_VALUE_ARGUMENT)) ++av;
-            if (av >= value_count) { heap_caps_free(sc); XTENSA_SSA_REJECT(); }
+            if (av >= value_count) { xtensa_ssa_scratch_free(sc); XTENSA_SSA_REJECT(); }
             entry_vals[r] = av++;
         }
     }
@@ -1588,7 +1626,7 @@ static bool jit_xtensa_try_compile_ssa_native(
             if (internal_needs_instance)
                 emit_s32i(ctx, XT_A2, XT_A1, inst_off);
         } else if (!patch_bcc_signed_at(ctx, a3_skip_off, (int32_t)ctx->offset)) {
-            heap_caps_free(sc);
+            xtensa_ssa_scratch_free(sc);
             XTENSA_SSA_REJECT();
         }
         if (need_internal_shuffle) {
@@ -3116,13 +3154,15 @@ static bool jit_xtensa_try_compile_ssa_native(
                     if ((uint16_t)(max_reg_used + 1u) > cib_num_regs)
                         cib_num_regs = (uint16_t)(max_reg_used + 1u);
                     if (cib_num_regs < 24u) cib_num_regs = 24u;
-                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
+                    /* Read the indirect target before assigning A10: the physical
+                     * allocator may keep fv in A10, which carries instance to helper. */
                     if (sc->vregs_resident[fv] == 0u && sc->physical_lo[fv] != ESPB_JIT_SSA_NO_PHYS) {
                         const uint8_t f_lo = ssa_read_lo(ctx, sc, fv, XT_A9);
                         xt_mov(ctx, XT_A11, f_lo);
                     } else {
                         emit_l32i(ctx, XT_A11, XT_A15, (uint16_t)(cib_func_reg * 8u));
                     }
+                    emit_l32i(ctx, XT_A10, XT_A1, inst_off);
                     ssa_emit_li32(ctx, &pool, XT_A12, (int32_t)cib_type_idx);
                     xt_mov(ctx, XT_A13, XT_A15);
                     ssa_emit_li32(ctx, &pool, XT_A14, (int32_t)cib_num_regs);
@@ -3740,7 +3780,7 @@ static bool jit_xtensa_try_compile_ssa_native(
         printf("[XT-GEN-REJECT] func=%u ok=%d err=%d off=%u cap=%u\n",
                (unsigned)func_idx, (int)ok, (int)ctx->error,
                (unsigned)ctx->offset, (unsigned)ctx->capacity);
-        heap_caps_free(sc);
+        xtensa_ssa_scratch_free(sc);
         XTENSA_SSA_REJECT();
     }
 
@@ -3752,7 +3792,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     emit_s32i(ctx, XT_A2, XT_A15, 0u);
     emit_s32i(ctx, XT_A3, XT_A15, 4u);
     if (!patch_bcc_signed_at(ctx, skip_wb_off, (int32_t)ctx->offset)) {
-        heap_caps_free(sc);
+        xtensa_ssa_scratch_free(sc);
         XTENSA_SSA_REJECT();
     }
     emit_retw(ctx);
@@ -3762,13 +3802,13 @@ static bool jit_xtensa_try_compile_ssa_native(
             ? epilogue_off : sc->block_native_off[sc->patches[p].target_block];
         if (sc->patches[p].is_cond) {
             if (!patch_bcc_signed_at(ctx, sc->patches[p].patch_off, (int32_t)target)) {
-                heap_caps_free(sc);
+                xtensa_ssa_scratch_free(sc);
                 XTENSA_SSA_REJECT();
             }
         } else {
             const int32_t delta = (int32_t)target - (int32_t)(sc->patches[p].patch_off + 3u);
             if (delta < -131071 || delta > 131071) {
-                heap_caps_free(sc);
+                xtensa_ssa_scratch_free(sc);
                 XTENSA_SSA_REJECT();
             }
             patch_j_at(ctx, sc->patches[p].patch_off, delta);
@@ -3777,7 +3817,7 @@ static bool jit_xtensa_try_compile_ssa_native(
 
     flush_literal_pool(ctx, &pool);
     if (ctx->error) {
-        heap_caps_free(sc);
+        xtensa_ssa_scratch_free(sc);
         XTENSA_SSA_REJECT();
     }
 
@@ -3826,7 +3866,7 @@ static bool jit_xtensa_try_compile_ssa_native(
     printf("[XTENSA-SSA-USE] func=%u path=ssa_native phis=%u spills=%u call=%u direct=%u bytes=%u\n",
            (unsigned)func_idx, (unsigned)ir.phi_count, (unsigned)spill_count,
            (unsigned)sc->has_call, (unsigned)sc->direct_call_sites, (unsigned)ctx->offset);
-    heap_caps_free(sc);
+    xtensa_ssa_scratch_free(sc);
     return true;
 }
 #undef XTENSA_SSA_REJECT
@@ -3851,12 +3891,11 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
     ((EspbFunctionBody*)body)->jit_compact_call_frame = false;
     ((EspbFunctionBody*)body)->jit_call_zero_mask = 0xFF;
     ((EspbFunctionBody*)body)->jit_i32_high_clear_mask = 0xFF;
-    size_t jit_buffer_size = body->code_size * 24u;
-    /* The SSA generator reserves 256 bytes of headroom per block and 192 per
-       instruction; the minimum buffer must cover prologue + those headrooms +
-       the epilogue, or tiny functions are rejected unconditionally. */
+    /* Observed Xtensa SSA expansion stays below 6.1x bytecode size. Keep
+       headroom, but avoid retaining oversized executable buffers per function. */
+    size_t jit_buffer_size = body->code_size * 8u;
     if (jit_buffer_size < 768) jit_buffer_size = 768;
-    const size_t MAX_JIT_BUFFER = 32 * 1024;
+    const size_t MAX_JIT_BUFFER = 16 * 1024;
     if (jit_buffer_size > MAX_JIT_BUFFER) jit_buffer_size = MAX_JIT_BUFFER;
     if (jit_buffer_size == 0) {
         *out_code = NULL;
@@ -3870,11 +3909,9 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
         return ESPB_ERR_MEMORY_ALLOC;
     }
 
-    if (!esp_ptr_in_iram(exec_buffer) && !esp_ptr_in_rom(exec_buffer)) {
-        printf("JIT: exec_buffer not in IRAM/ROM: %p\n", exec_buffer);
-        heap_caps_free(exec_buffer);
-        return ESPB_ERR_MEMORY_ALLOC;
-    }
+    /* espb_exec_alloc() already requests MALLOC_CAP_EXEC. Do not re-check
+     * the returned address with esp_ptr_in_iram(): that helper can reject
+     * executable heap regions on remapped/QEMU targets. */
 
     if (((uintptr_t)exec_buffer & 0x3) != 0) {
         printf("JIT WARNING: exec_buffer not 4-byte aligned: %p\n", exec_buffer);
@@ -3905,6 +3942,20 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
                 *out_code = NULL;
                 *out_size = 0;
                 return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+            }
+        }
+        /* Release unused executable capacity before the next HOT function.
+           This keeps the heap contiguous for the large SSA scratch allocation. */
+        if (ctx.offset >= 4u && ctx.offset < jit_buffer_size) {
+            void *compact = espb_exec_realloc(exec_buffer, ctx.offset);
+            if (compact) {
+                exec_buffer = (uint8_t*)compact;
+                xtensa_sync_code(exec_buffer, ctx.offset);
+                printf("[XTENSA-JIT-BUFFER] func=%u capacity=%u final=%u\n",
+                       (unsigned)func_idx, (unsigned)jit_buffer_size, (unsigned)ctx.offset);
+            } else {
+                printf("[XTENSA-JIT-BUFFER] func=%u compact_failed capacity=%u final=%u\n",
+                       (unsigned)func_idx, (unsigned)jit_buffer_size, (unsigned)ctx.offset);
             }
         }
         *out_code = exec_buffer;

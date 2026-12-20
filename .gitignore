@@ -4,3 +4,21 @@
 /qemu/main/interp__*.espb
 /qemu/main/jit__*.espb
 /qemu/main/bench_*.espb
+
+# Local ESP-IDF build output and diagnostics (keep source/configuration tracked).
+/build/
+/build_c3/
+/build_c3_compare/
+/build_xtensa/
+/build_attempt.log
+/build_hwloop_probe.cmd
+/.work/
+/ESPB_LOCAL_FIX_20261219/
+/projects/llvm_espb/bin/
+/projects/llvm_espb/obj/
+**/__pycache__/
+
+# Local snapshots and scratch files; never part of the source release.
+*.tmp
+*.bak
+*.before*

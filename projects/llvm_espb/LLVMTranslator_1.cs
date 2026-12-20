@@ -2341,8 +2341,10 @@ namespace ESPB_Runtime
             if (op == 0x18 || op == 0x1A || op == 0x1C) { size = 6; return pc + size <= code.Count; }
             // LDC.I64.IMM, LDC.F64.IMM: [op][Rd:u8][imm:i64] = 10 bytes
             if (op == 0x19 || op == 0x1B) { size = 10; return pc + size <= code.Count; }
-            // LD_GLOBAL_ADDR, LD_GLOBAL, ST_GLOBAL: [op][Rd/Rs:u8][global_idx:u16] = 4 bytes
-            if (op == 0x1D || op == 0x1E || op == 0x1F) { size = 4; return pc + size <= code.Count; }
+            // LD_GLOBAL_ADDR / LD_GLOBAL: [op][Rd:u8][global_idx:u16] = 4 bytes
+            if (op == 0x1D || op == 0x1E) { size = 4; return pc + size <= code.Count; }
+            // ST_GLOBAL: [op][global_idx:u16][Rs:u8] = 4 bytes
+            if (op == 0x1F) { size = 4; return pc + size <= code.Count; }
             
             // ==== ARITHMETIC I32 (0x20-0x2F) ====
             // Binary ops: [op][Rd][R1][R2] = 4 bytes (0x20-0x2D)
@@ -4396,8 +4398,13 @@ namespace ESPB_Runtime
                 }
                 byte op = bytecode[pc];
 
-                if (op == 0x03 || op == 0x04 || op == 0x08 || op == 0x0C || op == 0x0D ||
-                    (op >= 0x18 && op <= 0x1F) || op == 0x8F)
+                if (op == 0x1F)
+                {
+                    // ST_GLOBAL encoding is [op][global_idx:u16][Rs:u8].
+                    if (pc + 3 < bytecode.Length) CheckReg(pc + 3);
+                }
+                else if (op == 0x03 || op == 0x04 || op == 0x08 || op == 0x0C || op == 0x0D ||
+                         (op >= 0x18 && op <= 0x1E) || op == 0x8F)
                 {
                     if (pc + 1 < bytecode.Length) CheckReg(pc + 1);
                 }
