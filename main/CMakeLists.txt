@@ -21,6 +21,10 @@ set(ESPB_MODULE_FILES
     "10_freertos_timer.jit.espb"
     "11_fibonacci.interpreter.espb"
     "11_fibonacci.jit.espb"
+    "12_fibonacci_performance.interpreter.espb"
+    "12_fibonacci_performance.jit.espb"
+    "13_all_tests.interpreter.espb"
+    "13_all_tests.jit.espb"
 )
 
 set(ESPB_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")

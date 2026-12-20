@@ -278,7 +278,7 @@ jobs:
               cp "$jit_module" "modules/opcode_groups/$stem.espb"
               count=$((count + 1))
             done
-            test "$count" -eq 11
+            test "$count" -eq 13
             echo "ESPB_OPCODE_GROUPS_SOURCE_RUN=seed"
             echo "ESPB_OPCODE_GROUPS_STAGED=$count"
           else
@@ -307,12 +307,14 @@ jobs:
               "09_freertos_task": "freertos_task",
               "10_freertos_timer": "freertos_timer",
               "11_fibonacci": "fibonacci",
+              "12_fibonacci_performance": "fibonacci_performance",
+              "13_all_tests": "all_tests",
           }
           groups = manifest.get("groups")
-          if not isinstance(groups, list) or manifest.get("group_count") != 11 or len(groups) != 11:
-              raise SystemExit("Manifest must contain exactly 11 paired test groups")
+          if not isinstance(groups, list) or manifest.get("group_count") != 13 or len(groups) != 13:
+              raise SystemExit("Manifest must contain exactly 13 paired test groups")
           names = [item.get("name") for item in groups if isinstance(item, dict)]
-          if len(names) != 11 or len(set(names)) != 11 or set(names) != set(expected_groups):
+          if len(names) != 13 or len(set(names)) != 13 or set(names) != set(expected_groups):
               raise SystemExit(f"Manifest group set mismatch: {names}")
           paired = Path(".work/paired")
           seed = Path("modules/qemu_seed")
@@ -351,7 +353,7 @@ jobs:
                   f"Artifact pair set mismatch: jit={sorted(actual_jit)} "
                   f"interpreter={sorted(actual_interpreter)}"
               )
-          print("PAIRED_CORPUS_VERIFIED groups=11 manifest=.work/paired/manifest.json")
+          print("PAIRED_CORPUS_VERIFIED groups=13 manifest=.work/paired/manifest.json")
           PY
             count=0
             mkdir -p "$RUNNER_TEMP/espb_opcode_pairs"
@@ -366,16 +368,16 @@ jobs:
               cp "$jit_module" "modules/opcode_groups/$stem.espb"
               count=$((count + 1))
             done
-            test "$count" -eq 11
+            test "$count" -eq 13
 
-            # Keep all 11 LLVM-translated test groups paired and byte-identical
+            # Keep all 13 LLVM-translated test groups paired and byte-identical
             # between interpreter and JIT. Add the historical Fibonacci module
             # only as a separate control benchmark, never as a replacement for
-            # the translated 11_fibonacci group.
+            # the translated 11_fibonacci group plus performance and all-tests groups.
             git -c safe.directory="$GITHUB_WORKSPACE" fetch --no-tags origin main
-            git -c safe.directory="$GITHUB_WORKSPACE" show origin/main:main/test.espb > "$RUNNER_TEMP/espb_opcode_pairs/12_fibonacci_historical.espb"
-            test -s "$RUNNER_TEMP/espb_opcode_pairs/12_fibonacci_historical.espb"
-            cp "$RUNNER_TEMP/espb_opcode_pairs/12_fibonacci_historical.espb" modules/opcode_groups/12_fibonacci_historical.espb
+            git -c safe.directory="$GITHUB_WORKSPACE" show origin/main:main/test.espb > "$RUNNER_TEMP/espb_opcode_pairs/14_fibonacci_historical.espb"
+            test -s "$RUNNER_TEMP/espb_opcode_pairs/14_fibonacci_historical.espb"
+            cp "$RUNNER_TEMP/espb_opcode_pairs/14_fibonacci_historical.espb" modules/opcode_groups/14_fibonacci_historical.espb
             echo "ESPB_FIBONACCI_CONTROL_SOURCE=main/test.espb"
             echo "ESPB_TRANSLATED_OPCODE_GROUPS=$count"
             echo "ESPB_OPCODE_GROUPS_SOURCE_RUN=${{ steps.paired_run.outputs.run_id }}"

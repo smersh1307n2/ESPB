@@ -1,7 +1,7 @@
 {
   "schema": "espb-qemu-paired-tests/v1",
   "branch": "ESPB_WORK",
-  "group_count": 11,
+  "group_count": 13,
   "groups": [
     {
       "name": "01_integer32",
@@ -112,6 +112,26 @@
       "interpreter": "11_fibonacci.interpreter.espb",
       "interpreter_git_blob_sha": "0e309815377b5059d8973c750407bfc93a7e7f7a",
       "interpreter_size_bytes": 779
+    },
+    {
+      "name": "12_fibonacci_performance",
+      "qemu_group": "fibonacci_performance",
+      "jit": "12_fibonacci_performance.jit.espb",
+      "jit_git_blob_sha": "e300d04d4d902d783fb43838e35eba3cc4e7ffa1",
+      "jit_size_bytes": 1573,
+      "interpreter": "12_fibonacci_performance.interpreter.espb",
+      "interpreter_git_blob_sha": "f66b21ee1975af40514972b2ce7cca8d4952f2f0",
+      "interpreter_size_bytes": 1573
+    },
+    {
+      "name": "13_all_tests",
+      "qemu_group": "all_tests",
+      "jit": "13_all_tests.jit.espb",
+      "jit_git_blob_sha": "348edcb2e4f5b552d30f106465674354490a6d75",
+      "jit_size_bytes": 45509,
+      "interpreter": "13_all_tests.interpreter.espb",
+      "interpreter_git_blob_sha": "88654f640ea288cdf6b54a25f8e1d879d169902b",
+      "interpreter_size_bytes": 45509
     }
   ]
 }
