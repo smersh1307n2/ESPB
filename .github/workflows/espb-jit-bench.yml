@@ -302,3 +302,53 @@ jobs:
             build/flasher_args.json
           if-no-files-found: error
           retention-days: 14
+
+  physical_esp32c3_firmware:
+    name: Physical ESP32-C3 benchmark firmware
+    needs: translate
+    timeout-minutes: 25
+    runs-on: ubuntu-22.04
+    container:
+      image: espressif/idf:v5.4.1
+    steps:
+      - name: Checkout ESPB_WORK
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download paired benchmark modules
+        uses: actions/download-artifact@v4
+        with:
+          name: espb-jit-bench-paired
+          path: .work/jit_bench/paired
+
+      - name: Build physical ESP32-C3 firmware with the exact paired benchmark corpus
+        shell: bash
+        env:
+          ESPB_JIT_BENCH_DIR: ${{ github.workspace }}/.work/jit_bench/paired
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py set-target esp32c3
+          idf.py build
+          test -s build/ESPB_Test.bin
+          grep -qx 'CONFIG_ESP32C3_DEFAULT_CPU_FREQ_MHZ=160' sdkconfig
+          echo "ESPB_PHYSICAL_C3_FIRMWARE_BIN_BYTES=$(stat -c%s build/ESPB_Test.bin)"
+          echo "ESPB_PHYSICAL_C3_BENCH_MODULES=$(find main -maxdepth 1 -name 'bench_*.espb' | wc -l)"
+          test "$(find main -maxdepth 1 -name 'bench_*.espb' | wc -l)" -eq 20
+          grep -q 'physical_jit_bench.cpp' build/build.ninja
+          grep -q 'tests/jit_bench/10_i64_call_live_through.c' build/build.ninja
+
+      - name: Upload physical ESP32-C3 benchmark firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: espb-jit-bench-esp32c3-firmware-${{ github.run_id }}
+          path: |
+            build/ESPB_Test.bin
+            build/ESPB_Test.elf
+            build/ESPB_Test.map
+            build/flasher_args.json
+          if-no-files-found: error
+          retention-days: 14
