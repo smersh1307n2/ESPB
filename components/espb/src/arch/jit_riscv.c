@@ -1841,11 +1841,16 @@ static void jit_context_free(JitContext* ctx) {
  * parallel copies (including critical-edge splitting for BR_IF), fuses
  * single-use CMP + BR_IF, and emits compact RV32IMC code.
  */
+/* RISCV_SSA_MAX_VALUES caps the aggregate scratch below the QEMU ESP32-C3
+ * 8-bit heap's largest contiguous block (81920 B): at 512 values the scratch
+ * is 82856 B and every precompile past the first modules failed to allocate
+ * it (error -57 storm). Observed SSA value counts stay far below 448
+ * (max seen: 137 in the 13_all_tests corpus). */
 enum {
     RISCV_SSA_MAX_INSNS = 288,
     RISCV_SSA_MAX_BLOCKS = 64,
     RISCV_SSA_MAX_REGS = 64,
-    RISCV_SSA_MAX_VALUES = 512,
+    RISCV_SSA_MAX_VALUES = 448,
     RISCV_SSA_MAX_PHIS = 256,
     RISCV_SSA_MAX_PHI_INPUTS = 512,
     RISCV_SSA_MAX_FRONTIER = 256,
