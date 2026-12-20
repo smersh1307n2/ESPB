@@ -2508,6 +2508,70 @@ static bool ssa_cmp_branch_x0(uint8_t cmp_op, uint8_t k0, uint8_t k1,
     }
 }
 
+
+/* CFG reachability used only for machine-code layout. Keep the SSA allocator's
+   original RPO intervals intact; this pass runs after allocation. */
+static bool ssa_block_reaches(RiscvSsaCompileScratch *sc, const EspbJitIR *ir,
+                              uint16_t start, uint16_t target) {
+    if (!sc || !ir || start >= ir->block_count || target >= ir->block_count) return false;
+    if (start == target) return true;
+    /* CFG work buffers are dead after IR construction/RPO analysis. Reuse them
+       instead of placing two MAX_BLOCKS arrays on the compiler stack. */
+    memset(sc->cfg_visited, 0, ir->block_count * sizeof(sc->cfg_visited[0]));
+    uint16_t head = 0u, tail = 0u;
+    sc->cfg_visited[start] = 1u;
+    sc->cfg_stack[tail++] = start;
+    while (head < tail) {
+        const uint16_t block = sc->cfg_stack[head++];
+        uint16_t succ[ESPB_JIT_IR_MAX_EXTRA_SUCC + 2u];
+        const uint8_t count = espb_jit_ir_block_succ_list(&ir->blocks[block], succ);
+        for (uint8_t i = 0u; i < count; ++i) {
+            const uint16_t next = succ[i];
+            if (next == target) return true;
+            if (next < ir->block_count && !sc->cfg_visited[next] && tail < ir->block_count) {
+                sc->cfg_visited[next] = 1u;
+                sc->cfg_stack[tail++] = next;
+            }
+        }
+    }
+    return false;
+}
+
+static uint16_t ssa_reorder_loop_fallthrough(RiscvSsaCompileScratch *sc,
+                                             const EspbJitIR *ir,
+                                             const EspbFunctionBody *body,
+                                             uint16_t insn_count,
+                                             uint16_t block_count) {
+    if (!sc || !ir || !body) return 0u;
+    uint16_t swaps = 0u;
+    for (uint16_t b = 0u; b < block_count; ++b) {
+        const EspbJitIRBlock *blk = &ir->blocks[b];
+        if (blk->insn_count == 0u) continue;
+        const uint16_t last = (uint16_t)(blk->first_insn + blk->insn_count - 1u);
+        if (last >= insn_count || ir->insns[last].opcode != 0x03u) continue;
+        if (sc->insns[last].target_offset == body->code_size) continue;
+        const uint16_t taken = blk->succ0;
+        const uint16_t fall = (last + 1u < insn_count &&
+            sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
+                ? sc->insn_to_block[last + 1u] : UINT16_MAX;
+        if (taken >= block_count || fall >= block_count || taken == fall) continue;
+        const bool taken_loops = ssa_block_reaches(sc, ir, taken, b);
+        const bool fall_loops = ssa_block_reaches(sc, ir, fall, b);
+        const uint16_t b_pos = sc->rpo_index[b];
+        const uint16_t taken_pos = sc->rpo_index[taken];
+        const uint16_t fall_pos = sc->rpo_index[fall];
+        const bool prefer_taken = taken_loops && !fall_loops &&
+            fall_pos == (uint16_t)(b_pos + 1u) && taken_pos > fall_pos;
+        const bool prefer_fall = fall_loops && !taken_loops &&
+            taken_pos == (uint16_t)(b_pos + 1u) && fall_pos > taken_pos;
+        if (prefer_taken || prefer_fall) {
+            sc->rpo_index[taken] = fall_pos;
+            sc->rpo_index[fall] = taken_pos;
+            ++swaps;
+        }
+    }
+    return swaps;
+}
 #define RISCV_SSA_REJECT() do { RISCV_JIT_LOGD("[SSA-REJECT] func=%u line=%u\n", (unsigned)func_idx, (unsigned)__LINE__); return false; } while (0)
 
 /*
@@ -2917,6 +2981,8 @@ static bool jit_riscv_try_compile_ssa_native(
         }
     }
 
+    (void)ssa_reorder_loop_fallthrough(sc, &ir, body, insn_count, block_count);
+
     for (uint16_t emit_index = 0; emit_index < block_count && ok; ++emit_index) {
         uint16_t b = ESPB_JIT_IR_NO_BLOCK;
         uint16_t next_emitted_block = ESPB_JIT_IR_NO_BLOCK;
@@ -2968,46 +3034,76 @@ static bool jit_riscv_try_compile_ssa_native(
                 const uint16_t taken_blk = taken_is_exit ? UINT16_MAX : blk->succ0;
                 const uint16_t fall_blk = (last + 1u < insn_count && sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
                     ? sc->insn_to_block[last + 1u] : UINT16_MAX;
-                const uint16_t taken_moves = (!taken_is_exit)
+                uint16_t taken_moves = (!taken_is_exit)
                     ? ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves) : 0u;
+                bool branch_inverted_for_fallthrough = false;
 
-                if (!taken_is_exit && taken_moves == 0u) {
-                    const uint32_t br_off = (uint32_t)ctx->offset;
-                    emit_instr(ctx, encode_branch_instr(f3, lhs, rhs, 0));
-                    if (!ssa_add_patch(sc, br_off, taken_blk, 1u, f3, lhs, rhs)) { ok = false; break; }
-                } else {
-                    const uint32_t inv_off = (uint32_t)ctx->offset;
-                    emit_instr(ctx, encode_branch_instr((uint8_t)(f3 ^ 1u), lhs, rhs, 0));
-                    if (taken_is_exit) {
-                        const uint16_t ev = br_in->operand[1];
-                        const uint8_t rlo = ssa_read_lo(ctx, sc, ev, 10);
-                        if (rlo != 10u) emit_addi_phys(ctx, 10, rlo, 0);
-                        if (sc->intervals[ev].width == 64u) {
-                            const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
-                            if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
-                        } else {
-                            emit_addi_phys(ctx, 11, 0, 0);
+                /* If the taken successor is laid out next (typically the loop
+                   body) and the cold fall edge needs no copies, invert the
+                   condition: hot taken execution becomes straight-line code. */
+                if (!taken_is_exit && taken_blk == next_emitted_block &&
+                    fall_blk != UINT16_MAX) {
+                    const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
+                    if (fall_moves == 0u) {
+                        const uint8_t inv_f3 = (uint8_t)(f3 ^ 1u);
+                        const uint32_t br_off = (uint32_t)ctx->offset;
+                        emit_instr(ctx, encode_branch_instr(inv_f3, lhs, rhs, 0));
+                        if (!ssa_add_patch(sc, br_off, fall_blk, 1u, inv_f3, lhs, rhs)) {
+                            ok = false;
+                            break;
                         }
-                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
-                    } else {
-                        ssa_emit_parallel_moves(ctx, moves, taken_moves);
-                        if (!ssa_emit_uncond_edge(ctx, sc, taken_blk, emit_index)) { ok = false; break; }
+                        const uint16_t hot_moves = ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves);
+                        ssa_emit_parallel_moves(ctx, moves, hot_moves);
+                        branch_inverted_for_fallthrough = true;
+
                     }
-                    const int32_t skip_rel = (int32_t)(ctx->offset - inv_off);
-                    if (skip_rel >= 4096) { ok = false; break; }
-                    uint32_t inv_ins = encode_branch_instr((uint8_t)(f3 ^ 1u), lhs, rhs, (int16_t)skip_rel);
-                    memcpy(ctx->buffer + inv_off, &inv_ins, sizeof(inv_ins));
                 }
 
-                if (fall_blk == UINT16_MAX) {
-                    emit_addi_phys(ctx, 10, 0, 0);
-                    emit_addi_phys(ctx, 11, 0, 0);
-                    if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
-                } else {
-                    const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
-                    ssa_emit_parallel_moves(ctx, moves, fall_moves);
-                    if (fall_blk != next_emitted_block) {
-                        if (!ssa_emit_uncond_edge(ctx, sc, fall_blk, emit_index)) { ok = false; break; }
+                if (!branch_inverted_for_fallthrough) {
+                    /* The inversion probe may have reused the edge-move buffer
+                       for the cold edge. Rebuild the taken-edge list for fallback. */
+                    if (!taken_is_exit)
+                        taken_moves = ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves);
+                    if (!taken_is_exit && taken_moves == 0u) {
+                        const uint32_t br_off = (uint32_t)ctx->offset;
+                        emit_instr(ctx, encode_branch_instr(f3, lhs, rhs, 0));
+                        if (!ssa_add_patch(sc, br_off, taken_blk, 1u, f3, lhs, rhs)) { ok = false; break; }
+                    } else {
+                        const uint32_t inv_off = (uint32_t)ctx->offset;
+                        emit_instr(ctx, encode_branch_instr((uint8_t)(f3 ^ 1u), lhs, rhs, 0));
+                        if (taken_is_exit) {
+                            const uint16_t ev = br_in->operand[1];
+                            const uint8_t rlo = ssa_read_lo(ctx, sc, ev, 10);
+                            if (rlo != 10u) emit_addi_phys(ctx, 10, rlo, 0);
+                            if (sc->intervals[ev].width == 64u) {
+                                const uint8_t rhi = ssa_read_hi(ctx, sc, ev, 11);
+                                if (rhi != 11u) emit_addi_phys(ctx, 11, rhi, 0);
+                            } else {
+                                emit_addi_phys(ctx, 11, 0, 0);
+                            }
+                            if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
+                        } else {
+                            ssa_emit_parallel_moves(ctx, moves, taken_moves);
+                            if (!ssa_emit_uncond_edge(ctx, sc, taken_blk, emit_index)) { ok = false; break; }
+                        }
+                        const int32_t skip_rel = (int32_t)(ctx->offset - inv_off);
+                        if (skip_rel >= 4096) { ok = false; break; }
+                        uint32_t inv_ins = encode_branch_instr((uint8_t)(f3 ^ 1u), lhs, rhs, (int16_t)skip_rel);
+                        memcpy(ctx->buffer + inv_off, &inv_ins, sizeof(inv_ins));
+                    }
+                }
+
+                if (!branch_inverted_for_fallthrough) {
+                    if (fall_blk == UINT16_MAX) {
+                        emit_addi_phys(ctx, 10, 0, 0);
+                        emit_addi_phys(ctx, 11, 0, 0);
+                        if (!ssa_emit_uncond_edge(ctx, sc, UINT16_MAX, emit_index)) { ok = false; break; }
+                    } else {
+                        const uint16_t fall_moves = ssa_collect_edge_moves(sc, &ir, b, fall_blk, moves);
+                        ssa_emit_parallel_moves(ctx, moves, fall_moves);
+                        if (fall_blk != next_emitted_block) {
+                            if (!ssa_emit_uncond_edge(ctx, sc, fall_blk, emit_index)) { ok = false; break; }
+                        }
                     }
                 }
                 break; /* consumed both CMP and BR_IF */
@@ -3061,7 +3157,7 @@ static bool jit_riscv_try_compile_ssa_native(
                     const uint16_t taken_blk = taken_is_exit ? UINT16_MAX : blk->succ0;
                     const uint16_t fall_blk = (last + 1u < insn_count && sc->insn_to_block[last + 1u] != ESPB_JIT_IR_NO_BLOCK)
                         ? sc->insn_to_block[last + 1u] : UINT16_MAX;
-                    const uint16_t taken_moves = (!taken_is_exit)
+                    uint16_t taken_moves = (!taken_is_exit)
                         ? ssa_collect_edge_moves(sc, &ir, b, taken_blk, moves) : 0u;
                     if (!taken_is_exit && taken_moves == 0u) {
                         const uint32_t br_off = (uint32_t)ctx->offset;
