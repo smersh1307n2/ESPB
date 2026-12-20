@@ -4589,13 +4589,17 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_lw_phys(ctx, 31, call_vregs_off, 2); /* v_regs base */
                     for (uint8_t ai = 0; ai < cib_args; ++ai) {
                         const uint16_t av = in->operand[ai + 1u];
+                        /* Store each argument into the v_regs slot the helper
+                         * reads: arg i lives at slot i with slot == func_reg
+                         * skipped (same skip as the helper's src_reg walk). */
+                        const uint8_t cib_slot = an->decoded.operand_reg[ai + 1u];
                         const uint8_t plo = ssa_read_lo(ctx, sc, av, 5);
-                        emit_sw_phys(ctx, plo, (int16_t)(ai * 8u), 31);
+                        emit_sw_phys(ctx, plo, (int16_t)(cib_slot * 8u), 31);
                         if (sc->intervals[av].width == 64u) {
                             const uint8_t phi_w = ssa_read_hi(ctx, sc, av, 6);
-                            emit_sw_phys(ctx, phi_w, (int16_t)(ai * 8u + 4u), 31);
+                            emit_sw_phys(ctx, phi_w, (int16_t)(cib_slot * 8u + 4u), 31);
                         } else {
-                            emit_sw_phys(ctx, 0, (int16_t)(ai * 8u + 4u), 31);
+                            emit_sw_phys(ctx, 0, (int16_t)(cib_slot * 8u + 4u), 31);
                         }
                     }
                     const uint8_t pf_val = ssa_read_lo(ctx, sc, in->operand[0], 5);

@@ -3132,17 +3132,21 @@ static bool jit_xtensa_try_compile_ssa_native(
                     for (uint8_t ai = 0; ai < cib_args; ++ai) {
                         const uint16_t av = in->operand[ai + 1u];
                         if (av == ESPB_JIT_IR_NO_VALUE) { ok = false; break; }
+                        /* Publish each argument into the v_regs slot the helper
+                         * reads: arg i lives at slot i with slot == func_reg
+                         * skipped (same skip as the helper's src_reg walk). */
+                        const uint8_t cib_slot = an->decoded.operand_reg[ai + 1u];
                         if (sc->vregs_resident[av] == 0u && sc->physical_lo[av] != ESPB_JIT_SSA_NO_PHYS) {
-                            xt_publish_to_vregs(ctx, sc, av, (uint8_t)ai);
+                            xt_publish_to_vregs(ctx, sc, av, cib_slot);
                         } else {
                             const uint8_t s_lo = ssa_read_lo(ctx, sc, av, XT_A9);
-                            emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(ai * 8u));
+                            emit_s32i(ctx, s_lo, XT_A15, (uint16_t)(cib_slot * 8u));
                             if (sc->intervals[av].width == 64u) {
                                 const uint8_t s_hi = ssa_read_hi(ctx, sc, av, XT_A13);
-                                emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(ai * 8u + 4u));
+                                emit_s32i(ctx, s_hi, XT_A15, (uint16_t)(cib_slot * 8u + 4u));
                             } else {
                                 emit_movi_n(ctx, XT_A9, 0);
-                                emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(ai * 8u + 4u));
+                                emit_s32i(ctx, XT_A9, XT_A15, (uint16_t)(cib_slot * 8u + 4u));
                             }
                         }
                     }

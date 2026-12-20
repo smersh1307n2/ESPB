@@ -665,15 +665,21 @@ EspbResult espb_instantiate(EspbInstance **out_instance, const EspbModule *modul
     // to start after any data placed at offset 0 by passive segments.
     // This is now initialized in init_execution_context
 
+    ESP_LOGI(TAG, "Instantiate: element segments begin (count=%u)",
+             (unsigned)instance->module->num_element_segments);
     res = espb_initialize_element_segments(instance);
     if (res != ESPB_OK) goto instantiate_error;
 
+    ESP_LOGI(TAG, "Instantiate: creating execution context");
     ExecutionContext *exec_ctx = init_execution_context();
     if (!exec_ctx) {
         res = ESPB_ERR_MEMORY_ALLOC;
         goto instantiate_error;
     }
     exec_ctx->next_alloc_offset = instance->passive_data_at_offset_zero_size;
+    ESP_LOGI(TAG, "Instantiate: exec ctx ready, running start function (has_start=%u idx=%lu)",
+             (unsigned)instance->module->has_start_function,
+             (unsigned long)instance->module->start_function_index);
     res = espb_run_start_function(instance, exec_ctx);
     if (res != ESPB_OK) {
         free_execution_context(exec_ctx);

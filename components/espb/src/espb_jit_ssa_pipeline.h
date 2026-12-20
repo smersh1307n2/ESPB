@@ -585,9 +585,19 @@ do { \
                     } \
                     in->read_mask |= (UINT64_C(1) << r1); \
                     in->decoded.operand_reg[0] = r1; \
+                    /* Arguments occupy the register slots around the function \
+                       pointer: slot 0,1,... with slot == r1 skipped. The \
+                       translator emits args exactly this way (Rfunc=0 with two \
+                       args keeps them in R1 and R2) and the indirect-call \
+                       helpers read them back with the same skip \
+                       (src_reg = i, ++src_reg when func_ptr_reg <= src_reg). */ \
+                    uint8_t ci_slot = 0u; \
                     for (uint8_t ai = 0; ai < ci_args; ++ai) { \
-                        in->read_mask |= (UINT64_C(1) << ai); \
-                        in->decoded.operand_reg[ai + 1u] = ai; \
+                        if (ci_slot == r1) ++ci_slot; \
+                        if (ci_slot >= ESPB_SSA_MAX_REGS) { ESPB_SSA_REJECT; } \
+                        in->read_mask |= (UINT64_C(1) << ci_slot); \
+                        in->decoded.operand_reg[ai + 1u] = ci_slot; \
+                        ++ci_slot; \
                     } \
                     in->decoded.operand_count = (uint8_t)(ci_args + 1u); \
                     in->write_mask |= 0x1u;   /* result lands in v_regs[0] */ \
