@@ -1920,8 +1920,6 @@ typedef struct {
     EspbJitIRLiveInterval intervals[RISCV_SSA_MAX_VALUES];
     uint16_t order[RISCV_SSA_MAX_VALUES], active[RISCV_SSA_MAX_VALUES];
     uint16_t spill_slots[RISCV_SSA_MAX_VALUES];
-    /* Spill-slot end positions for RISC-V-specific 4-byte slot coloring. */
-    uint32_t spill_slot_end[RISCV_SSA_MAX_VALUES * 2u];
     uint8_t physical_lo[RISCV_SSA_MAX_VALUES], physical_hi[RISCV_SSA_MAX_VALUES];
     uint8_t crosses_call[RISCV_SSA_MAX_VALUES];
     /* ADDR_OF: value is canonical in v_regs[reg-1]; reads reload from there. */
@@ -2077,7 +2075,7 @@ static RiscvSsaLoc ssa_val_loc(const RiscvSsaCompileScratch *sc, uint16_t v, boo
         uint8_t reg = hi ? sc->physical_hi[v] : sc->physical_lo[v];
         return (RiscvSsaLoc){0u, reg, 0u};
     }
-    return (RiscvSsaLoc){1u, 0u, (uint16_t)(sc->spill_slots[v] * 4u + (hi ? 4u : 0u))};
+    return (RiscvSsaLoc){1u, 0u, (uint16_t)(sc->spill_slots[v] * 8u + (hi ? 4u : 0u))};
 }
 
 static void ssa_emit_move_loc(JitContext *ctx, RiscvSsaLoc dst, RiscvSsaLoc src) {
@@ -2176,7 +2174,7 @@ static uint8_t ssa_read_lo(JitContext *ctx, const RiscvSsaCompileScratch *sc,
         return scratch_reg;
     }
     if (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) return sc->physical_lo[v];
-    emit_lw_phys(ctx, scratch_reg, (int16_t)(sc->spill_slots[v] * 4u), 2);
+    emit_lw_phys(ctx, scratch_reg, (int16_t)(sc->spill_slots[v] * 8u), 2);
     return scratch_reg;
 }
 
@@ -2189,7 +2187,7 @@ static uint8_t ssa_read_hi(JitContext *ctx, const RiscvSsaCompileScratch *sc,
         return scratch_reg;
     }
     if (sc->physical_lo[v] != ESPB_JIT_SSA_NO_PHYS) return sc->physical_hi[v];
-    emit_lw_phys(ctx, scratch_reg, (int16_t)(sc->spill_slots[v] * 4u + 4u), 2);
+    emit_lw_phys(ctx, scratch_reg, (int16_t)(sc->spill_slots[v] * 8u + 4u), 2);
     return scratch_reg;
 }
 
@@ -2210,7 +2208,7 @@ static void ssa_commit_lo(JitContext *ctx, const RiscvSsaCompileScratch *sc,
         return;
     }
     if (sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) {
-        emit_sw_phys(ctx, reg, (int16_t)(sc->spill_slots[v] * 4u), 2);
+        emit_sw_phys(ctx, reg, (int16_t)(sc->spill_slots[v] * 8u), 2);
     } else if (sc->physical_lo[v] != reg) {
         emit_addi_phys(ctx, sc->physical_lo[v], reg, 0);
     }
@@ -2225,7 +2223,7 @@ static void ssa_commit_hi(JitContext *ctx, const RiscvSsaCompileScratch *sc,
         return;
     }
     if (sc->physical_lo[v] == ESPB_JIT_SSA_NO_PHYS) {
-        emit_sw_phys(ctx, reg, (int16_t)(sc->spill_slots[v] * 4u + 4u), 2);
+        emit_sw_phys(ctx, reg, (int16_t)(sc->spill_slots[v] * 8u + 4u), 2);
     } else if (sc->physical_hi[v] != reg) {
         emit_addi_phys(ctx, sc->physical_hi[v], reg, 0);
     }
@@ -2614,46 +2612,6 @@ static bool jit_riscv_try_compile_ssa_native(
         reg_count, max_reg_used, insn_count, block_count, value_count,
         entry_mask, zero_mask, spill_count, used_callee_saved, agg_i64_mask, ir);
 
-    /*
-     * The generic linear-scan allocator gives every spilled SSA value a
-     * unique 8-byte slot. RV32 only needs 4 bytes for I32 values, and spill
-     * lifetimes are already available here. Re-color the RISC-V spill area
-     * by live interval, packing I32 values into 4-byte words and keeping I64
-     * pairs 8-byte aligned. This is backend-local: Xtensa's spill layout and
-     * the shared allocator remain unchanged.
-     */
-    memset(sc->spill_slot_end, 0xFF, sizeof(sc->spill_slot_end));
-    uint16_t spill_word_count = 0u;
-    for (uint16_t oi = 0; oi < value_count; ++oi) {
-        const uint16_t v = sc->order[oi];
-        if (sc->spill_slots[v] == ESPB_JIT_SSA_NO_SPILL) continue;
-        const uint8_t needed = sc->intervals[v].width == 64u ? 2u : 1u;
-        const uint32_t first = sc->intervals[v].first;
-        const uint32_t last = sc->intervals[v].last;
-        uint16_t chosen = ESPB_JIT_SSA_NO_SPILL;
-        for (uint16_t slot = 0; (uint32_t)slot + needed <= spill_word_count; ++slot) {
-            if (needed == 2u && (slot & 1u)) continue;
-            if (sc->spill_slot_end[slot] != UINT32_MAX &&
-                sc->spill_slot_end[slot] >= first) continue;
-            if (needed == 2u && sc->spill_slot_end[slot + 1u] != UINT32_MAX &&
-                sc->spill_slot_end[slot + 1u] >= first) continue;
-            chosen = slot;
-            break;
-        }
-        if (chosen == ESPB_JIT_SSA_NO_SPILL) {
-            if (needed == 2u && (spill_word_count & 1u)) ++spill_word_count;
-            if ((uint32_t)spill_word_count + needed > RISCV_SSA_MAX_VALUES * 2u) {
-                heap_caps_free(sc);
-                RISCV_SSA_REJECT();
-            }
-            chosen = spill_word_count;
-            spill_word_count = (uint16_t)(spill_word_count + needed);
-        }
-        sc->spill_slot_end[chosen] = last;
-        if (needed == 2u) sc->spill_slot_end[chosen + 1u] = last;
-        sc->spill_slots[v] = chosen; /* 4-byte word index */
-    }
-
 
     static const uint8_t callee_saved_regs[12] = {
         19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u,
@@ -2666,7 +2624,7 @@ static bool jit_riscv_try_compile_ssa_native(
         if (used_callee_saved & (UINT32_C(1) << r)) saved_regs[saved_count++] = r;
     }
 
-    const uint16_t spill_bytes = (uint16_t)(spill_word_count * 4u);
+    const uint16_t spill_bytes = (uint16_t)(spill_count * 8u);
     /*
      * Local direct calls may target arguments allocated in callee-saved
      * registers. Reserve a reusable save area for those registers so the
@@ -2847,10 +2805,10 @@ static bool jit_riscv_try_compile_ssa_native(
                 emit_lw_phys(ctx, sc->physical_hi[ev], (int16_t)(a * 8u + 4u), 11);
         } else {
             emit_lw_phys(ctx, 5, (int16_t)(a * 8u), 11);
-            emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 4u), 2);
+            emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 8u), 2);
             if (sc->intervals[ev].width == 64u) {
                 emit_lw_phys(ctx, 5, (int16_t)(a * 8u + 4u), 11);
-                emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 4u + 4u), 2);
+                emit_sw_phys(ctx, 5, (int16_t)(sc->spill_slots[ev] * 8u + 4u), 2);
             }
         }
     }
@@ -2882,9 +2840,9 @@ static bool jit_riscv_try_compile_ssa_native(
             if (sc->intervals[ev].width == 64u)
                 emit_addi_phys(ctx, sc->physical_hi[ev], 0, 0);
         } else {
-            emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 4u), 2);
+            emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 8u), 2);
             if (sc->intervals[ev].width == 64u)
-                emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 4u + 4u), 2);
+                emit_sw_phys(ctx, 0, (int16_t)(sc->spill_slots[ev] * 8u + 4u), 2);
         }
     }
 
@@ -3759,7 +3717,7 @@ static bool jit_riscv_try_compile_ssa_native(
                             ssa_commit_lo(ctx, sc, in->result, 5);
                             ssa_commit_hi(ctx, sc, in->result, acc);
                         } else {
-                            const int16_t slot = (int16_t)(sc->spill_slots[in->result] * 4u);
+                            const int16_t slot = (int16_t)(sc->spill_slots[in->result] * 8u);
                             emit_sw_phys(ctx, b_lo, slot, 2);          /* save b_lo */
                             ssa_emit_m_ext(ctx, 3u, 7, 5, 7);          /* acc = mulhu(a_lo,b_lo) */
                             emit_sw_phys(ctx, 7, (int16_t)(slot + 4), 2);
@@ -3797,7 +3755,7 @@ static bool jit_riscv_try_compile_ssa_native(
                 }
                 case 0x3B: case 0x3C: case 0x3D: { /* SHL/SHR/USHR.I64: shamt = lo(op1) & 63 */
                     if (sc->physical_lo[in->operand[0]] == ESPB_JIT_SSA_NO_PHYS) {
-                        const int16_t s0 = (int16_t)(sc->spill_slots[in->operand[0]] * 4u);
+                        const int16_t s0 = (int16_t)(sc->spill_slots[in->operand[0]] * 8u);
                         emit_lw_phys(ctx, 5, s0, 2);
                         emit_lw_phys(ctx, 6, (int16_t)(s0 + 4), 2);
                     } else {
@@ -3805,7 +3763,7 @@ static bool jit_riscv_try_compile_ssa_native(
                         emit_addi_phys(ctx, 6, sc->physical_hi[in->operand[0]], 0);
                     }
                     if (sc->physical_lo[in->operand[1]] == ESPB_JIT_SSA_NO_PHYS) {
-                        emit_lw_phys(ctx, 7, (int16_t)(sc->spill_slots[in->operand[1]] * 4u), 2);
+                        emit_lw_phys(ctx, 7, (int16_t)(sc->spill_slots[in->operand[1]] * 8u), 2);
                     } else {
                         emit_addi_phys(ctx, 7, sc->physical_lo[in->operand[1]], 0);
                     }
