@@ -1903,7 +1903,7 @@ typedef struct {
 
 typedef struct {
     EspbJitIRBuildWorkspace ws;
-    EspbJitAnalysisInsn insns[RISCV_SSA_MAX_INSNS];
+    EspbJitAnalysisInsn *insns;
     EspbJitIRBlock blocks[RISCV_SSA_MAX_BLOCKS];
     uint8_t reachable_insns[RISCV_SSA_MAX_INSNS / 8u],
             leaders[RISCV_SSA_MAX_INSNS / 8u],
@@ -1918,7 +1918,7 @@ typedef struct {
     uint16_t phi_worklist[RISCV_SSA_MAX_BLOCKS];
     uint16_t phi_regs[RISCV_SSA_MAX_PHIS];
     uint16_t current[RISCV_SSA_MAX_REGS];
-    uint16_t out_values[RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS];
+    uint16_t *out_values;
     uint32_t frontier_offsets[RISCV_SSA_MAX_BLOCKS + 1u];
     uint32_t frontier_cursor[RISCV_SSA_MAX_BLOCKS];
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
@@ -1949,7 +1949,7 @@ typedef struct {
     uint8_t insn_skip_ldc[RISCV_SSA_MAX_INSNS];
     uint64_t in_mask[RISCV_SSA_MAX_INSNS];
     uint32_t block_native_off[RISCV_SSA_MAX_BLOCKS];
-    RiscvSsaPatch patches[RISCV_SSA_MAX_PATCHES];
+    RiscvSsaPatch *patches;
     uint16_t patch_count;
     uint8_t has_call;
     uint16_t direct_call_sites;
@@ -1958,36 +1958,55 @@ typedef struct {
 static void riscv_ssa_scratch_free(RiscvSsaCompileScratch *sc)
 {
     if (!sc) return;
+    heap_caps_free(sc->insns);
+    heap_caps_free(sc->out_values);
+    heap_caps_free(sc->patches);
     heap_caps_free(sc);
 }
 
-/* One workspace instance is reused across every compile call. On ESP32-C3 the
- * 13_all_tests precompile re-allocated the aggregate scratch per function and
- * the interleaved smaller allocations fragmented the 8-bit heap until the
- * ~80 KiB contiguous calloc failed (error -57 storm, jit_not_ready at 25/53).
- * The cached workspace is acquired on first use and released by
- * espb_jit_ssa_scratch_release() once the precompile loop finishes or the JIT
- * cache is freed. JIT compilation runs on the main task, so no locking. */
+/* Keep the large variable-count work arrays in independent heap blocks.
+ * This mirrors the Xtensa workspace layout: no single allocation needs to
+ * contain the CFG/SSA scratch plus instruction, edge-state and patch arrays.
+ * Retain the blocks across precompile calls to avoid heap churn. */
 static RiscvSsaCompileScratch *riscv_ssa_scratch_cache = NULL;
 
 static RiscvSsaCompileScratch *riscv_ssa_scratch_acquire(uint32_t func_idx)
 {
-    if (riscv_ssa_scratch_cache) {
-        /* Reset the workspace to a calloc-equivalent state for the next
-         * compile. The heap block pointers stay embedded, so a whole-struct
-         * memset is both correct and cheap. */
-        memset(riscv_ssa_scratch_cache, 0, sizeof(*riscv_ssa_scratch_cache));
-        return riscv_ssa_scratch_cache;
+    RiscvSsaCompileScratch *sc = riscv_ssa_scratch_cache;
+    if (sc) {
+        EspbJitAnalysisInsn *insns = sc->insns;
+        uint16_t *out_values = sc->out_values;
+        RiscvSsaPatch *patches = sc->patches;
+        memset(sc, 0, sizeof(*sc));
+        sc->insns = insns;
+        sc->out_values = out_values;
+        sc->patches = patches;
+        memset(insns, 0, RISCV_SSA_MAX_INSNS * sizeof(*insns));
+        memset(out_values, 0,
+               RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(*out_values));
+        memset(patches, 0, RISCV_SSA_MAX_PATCHES * sizeof(*patches));
+        return sc;
     }
-    RiscvSsaCompileScratch *sc = (RiscvSsaCompileScratch *)heap_caps_calloc(
-        1u, sizeof(*sc), MALLOC_CAP_8BIT);
-    if (!sc) {
-        printf("[SSA-SCRATCH-FAIL] func=%u size=%u free8=%u largest8=%u free_exec=%u largest_exec=%u\n",
-               (unsigned)func_idx, (unsigned)sizeof(*sc),
+
+    sc = (RiscvSsaCompileScratch *)heap_caps_calloc(1u, sizeof(*sc), MALLOC_CAP_8BIT);
+    if (sc) {
+        sc->insns = (EspbJitAnalysisInsn *)heap_caps_calloc(
+            RISCV_SSA_MAX_INSNS, sizeof(*sc->insns), MALLOC_CAP_8BIT);
+        sc->out_values = (uint16_t *)heap_caps_calloc(
+            RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS,
+            sizeof(*sc->out_values), MALLOC_CAP_8BIT);
+        sc->patches = (RiscvSsaPatch *)heap_caps_calloc(
+            RISCV_SSA_MAX_PATCHES, sizeof(*sc->patches), MALLOC_CAP_8BIT);
+    }
+    if (!sc || !sc->insns || !sc->out_values || !sc->patches) {
+        printf("[SSA-SCRATCH-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\\n",
+               (unsigned)func_idx, (unsigned)(sc ? sizeof(*sc) : 0u),
+               (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(EspbJitAnalysisInsn)),
+               (unsigned)(RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(uint16_t)),
+               (unsigned)(RISCV_SSA_MAX_PATCHES * sizeof(RiscvSsaPatch)),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_EXEC),
-               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_EXEC));
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        riscv_ssa_scratch_free(sc);
         return NULL;
     }
     riscv_ssa_scratch_cache = sc;
