@@ -46,18 +46,27 @@ jobs:
         run: |
           set -o pipefail
           . "$IDF_PATH/export.sh"
+          # Each matrix leg must start from defaults, not the checked-in sdkconfig
+          # from the developer's previous execution mode.
+          rm -f sdkconfig
           case "${{ matrix.mode }}" in
             interpreter)
               idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.interpreter-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_INTERPRETER=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_INTERPRETER_ENABLED=y' sdkconfig
+              grep -qx '# CONFIG_ESPB_JIT_ENABLED is not set' sdkconfig
               ;;
             jit)
               idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.jit-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_JIT=y' sdkconfig
+              grep -qx '# CONFIG_ESPB_INTERPRETER_ENABLED is not set' sdkconfig
+              grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
               ;;
             both)
               idf.py set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_BOTH=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_INTERPRETER_ENABLED=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
               ;;
             *)
               echo "Unknown ESPB execution mode: ${{ matrix.mode }}" >&2
