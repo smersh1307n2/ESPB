@@ -4744,6 +4744,8 @@ static bool jit_riscv_try_compile_ssa_native(
                     emit_call_helper(ctx, (uintptr_t)(op == 0x0Bu ?
                         (const void *)&espb_jit_call_indirect :
                         (const void *)&espb_jit_call_indirect_ptr));
+                    /* x31/t6 is caller-saved: the C helper may clobber it. */
+                    emit_lw_phys(ctx, 31, call_vregs_off, 2);
                     if (in->result != ESPB_JIT_IR_NO_VALUE) {
                         const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                         const uint8_t pd_hi = ssa_dest_hi(sc, in->result, 6);
