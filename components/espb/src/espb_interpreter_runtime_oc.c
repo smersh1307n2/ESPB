@@ -50,11 +50,9 @@
 #endif
 
 // JIT должен давать 0 overhead, когда отключен в Kconfig
-#if CONFIG_ESPB_JIT_ENABLED
-#include "espb_jit_dispatcher.h" // Для espb_execute_function
+#include "espb_jit_dispatcher.h" // Selected execution-mode dispatcher
 
 // (JIT cold-path helpers находятся ниже, после объявления TAG)
-#endif
 
 #include "esp_system.h"
 
@@ -817,6 +815,7 @@ ExecutionContext* init_execution_context(void) {
         return NULL;
     }
 
+#if CONFIG_ESPB_INTERPRETER_ENABLED
     ctx->call_stack = (RuntimeFrame*)malloc(CALL_STACK_INITIAL_CAPACITY * sizeof(RuntimeFrame));
     if (!ctx->call_stack) {
         ESP_LOGE(TAG, "Failed to allocate memory for call stack");
@@ -825,7 +824,6 @@ ExecutionContext* init_execution_context(void) {
     }
     // Frames are initialized on push; only the active capacity is allocated.
     ctx->call_stack_capacity = CALL_STACK_INITIAL_CAPACITY;
-
 
     ctx->shadow_stack_buffer = (uint8_t*)malloc(INITIAL_SHADOW_STACK_CAPACITY);
     if (!ctx->shadow_stack_buffer) {
@@ -838,15 +836,14 @@ ExecutionContext* init_execution_context(void) {
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
     ESP_LOGD(TAG, "Initialized shadow stack with capacity: %d bytes", INITIAL_SHADOW_STACK_CAPACITY);
 #endif
+#endif
 
     ctx->call_stack_top = 0;
     ctx->sp = 0;
-    ctx->fp = 0; // Инициализируем указатель кадра
-    
-    // ОПТИМИЗАЦИЯ: Инициализируем флаги системы колбэков
+    ctx->fp = 0;
     ctx->callback_system_initialized = false;
     ctx->feature_callback_auto_active = false;
-    
+
     return ctx;
 }
 
