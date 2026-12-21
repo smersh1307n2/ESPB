@@ -16,6 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "sdkconfig.h"
 #include "espb_api.h"
 #include "espb_interpreter.h"
 #include "espb_host_symbols.h"
