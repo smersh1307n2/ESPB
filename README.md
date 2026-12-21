@@ -1,97 +1,172 @@
 # ESPB Interpreter Component
 
-
-## Support ESPB ❤️
-
-ESPB is a solo-maintained open-source project. Your support helps accelerate development!
-
-Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
-
-Please support via:
-- **Boosty** (main channel — RU + international cards, subscriptions, one-time):  
-  https://boosty.to/espb
-  
-  https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
-  https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
-
-
-Funds go directly to:
-- On-device AOT compilation
-- Offline/local converter
-- JIT optimizations
-- Cross-platform toolchain
-- Tests, docs & examples
-
-Thank you — even $3–5 makes a real difference! 🚀
-
-
 ## Overview
 
-**ESPB** is a lightweight, embeddable bytecode interpreter designed for the ESP-IDF framework. It enables the loading and execution of pre-compiled code modules in a sandboxed environment on ESP32 microcontrollers. The interpreter is written in C and integrates tightly with FreeRTOS and `libffi` to provide a powerful Foreign Function Interface (FFI) for calling native C/C++ functions from the interpreted code.
+**ESPB** is a lightweight, embeddable bytecode interpreter designed for the ESP-IDF framework. It enables loading and execution of pre-compiled code modules in a sandboxed environment on ESP32 microcontrollers. The interpreter is written in C and integrates with FreeRTOS and `libffi` to provide a Foreign Function Interface (FFI) for calling native C/C++ functions from interpreted code.
 
-This component is ideal for applications that require dynamic code loading, safe execution of third-party logic, or a way to update parts of the application logic without a full firmware OTA update.
+This component is useful for applications that require dynamic code loading, safe execution of third-party logic, or updating application logic without a full firmware OTA update.
 
 ## Core Features
 
-*   **Sandboxed Execution**: Code runs within a dedicated memory space, with controlled access to system resources.
-*   **Custom Bytecode Format (`.espb`)**: A section-based binary format optimized for low-memory environments, inspired by formats like WebAssembly.
-*   **Rich Type System**: Supports common value types, including integers (8 to 64-bit), floats, doubles, and pointers.
-*   **Advanced FFI**: Seamlessly call native C functions from the bytecode using `libffi`.
-*   **Host Bindings & Callbacks**:
-    *   Import native functions into the sandbox.
-    *   Pass interpreter functions as callbacks to native functions.
-    *   Automatic marshalling for pointer arguments (e.g., handling IN/OUT buffers).
-*   **Memory Management**: Includes a custom heap manager (`multi_heap`) to manage memory allocations within the sandbox.
-*   **Thread-Safety**: Designed to be thread-safe using FreeRTOS mutexes for instance-level operations.
+* **Sandboxed Execution**: Code runs within a dedicated memory space, with controlled access to system resources.
+* **Custom Bytecode Format (`.espb`)**: A section-based binary format optimized for low-memory environments, inspired by formats such as WebAssembly.
+* **Rich Type System**: Supports integers (8 to 64-bit), floats, doubles, and pointers.
+* **Advanced FFI**: Calls native C functions from bytecode using `libffi`.
+* **Host Bindings & Callbacks**:
+  * Import native functions into the sandbox.
+  * Pass interpreter functions as callbacks to native functions.
+  * Automatic marshalling for pointer arguments (e.g. IN/OUT buffers).
+* **Memory Management**: A custom heap manager (`multi_heap`) manages allocations within the sandbox.
+* **Thread-Safety**: Instance-level operations use FreeRTOS synchronization primitives.
 
 ## JIT Compilation
 
-ESPB now includes a Just-In-Time (JIT) compiler for improved execution performance. The JIT engine translates ESPB bytecode to native machine code at runtime, providing significant speedups compared to interpreted execution.
+ESPB includes a Just-In-Time (JIT) compiler that translates ESPB bytecode into native machine code at runtime.
 
 ### Supported Architectures
 
 * **Xtensa** (ESP32 series)
 * **RISC-V** (ESP32-C series)
 
-> **Note**: Currently, JIT compilation has been tested only on ESP32, ESP32-C3, ESP32-C6. Other targets are supported but may require additional validation.
+JIT has been exercised on ESP32, ESP32-C3 and ESP32-C6. Other targets may require additional validation.
 
-### How It Works
+### Execution Modes
 
-The JIT compiler translates each ESPB bytecode instruction into corresponding native instructions for the target architecture. This allows the virtual machine to execute native code directly, eliminating the interpretation overhead.
+The runtime supports these execution policies:
+
+* **Interpreter**: Execute functions in the interpreter. `JIT_HOT` annotations are ignored.
+* **JIT**: Compile all functions in the loaded module to native code. A module must be compilable in this mode; do not treat an interpreter fallback as a successful JIT-only run.
+* **Interpreter + JIT**: Compile functions marked `JIT_HOT` to native code and execute other functions in the interpreter.
 
 ### JIT_HOT Functions
 
-Only functions marked with the `JIT_HOT` attribute are compiled to native code via JIT and executed as native machine code. All other functions continue to run in the standard interpreted mode. This selective compilation approach allows you to optimize performance-critical functions while maintaining the flexibility and safety of interpretation for the rest of your code.
+In the mixed **Interpreter + JIT** mode, functions marked with the `JIT_HOT` attribute are compiled to native code and executed as native machine code. Other functions remain interpreted.
 
-To mark a function for JIT compilation, add the `JIT_HOT` attribute to the function in your LLVM IR source before compiling to ESPB bytecode. For detailed instructions and examples, please refer to the companion project: [ESP32_PRJ_TO_LLVM](https://github.com/smersh1307n2/ESP32_PRJ_TO_LLVM).
+For example, mark a function in the LLVM IR source before translating it to ESPB bytecode:
+
+```c
+__attribute__((annotate("espb_jit_hot")))
+int performance_critical(int value) {
+    return value * 2;
+}
+```
+
+For translation instructions and examples, see the companion project: [ESP32_PRJ_TO_LLVM](https://github.com/smersh1307n2/ESP32_PRJ_TO_LLVM).
+
+## Hardware Test Results (21 December 2026)
+
+The following results were collected on physical boards using the ESPB_WORK test firmware. They are measurements from this specific test run, not universal performance guarantees.
+
+### Test conditions
+
+| Parameter | ESP32-C3 | ESP32 (Xtensa) |
+|---|---:|---:|
+| Target architecture | RISC-V | Xtensa |
+| CPU frequency (runtime UART report) | 160 MHz | 240 MHz |
+| ESP-IDF compiler optimization profile | DEBUG | DEBUG |
+| Build directory | `build_c3` | `build_xtensa` |
+| Board connection during this run | COM7 | COM10 |
+
+* ESP-IDF version: v5.4.
+* Both targets were built with the DEBUG optimization profile (not PERF).
+* The same test firmware and paired ESPB test modules were used on both boards.
+* The hardware runner loaded 13 module pairs in Interpreter and JIT variants: 26 module executions per board. The run reached `13_all_tests` in both modes.
+* The separate physical JIT microbenchmark suite contains 10 paired workloads. Each workload executes 1,024 iterations per sample; seven samples are collected and the median cycle count is reported.
+* The benchmark reports Native, Interpreter and JIT execution cycles. JIT compilation time and generated JIT code size are reported separately; compilation time is not included in the execution-cycle comparison.
+* Cycle counts are board-clock cycles. Since the boards ran at different frequencies (160 vs 240 MHz), compare raw cycle counts within each board; for cross-board time comparisons use cycles divided by the clock frequency.
+
+### Physical JIT microbenchmarks
+
+All ten workloads reported `result=PASS` on both boards. The 64-bit result value matched between Native, Interpreter and JIT for every workload on each board.
+
+#### ESP32-C3 — 160 MHz
+
+| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT code bytes |
+|---|---:|---:|---:|---:|
+| Arithmetic | 42,030 | 1,439,929 | 47,510 | 782 |
+| Branches | 31,615 | 1,438,558 | 64,751 | 446 |
+| Memory | 30,589 | 1,436,444 | 45,751 | 386 |
+| Calls | 81,953 | 3,679,062 | 148,937 | 526 |
+| Multiply immediate | 6,161 | 1,372,541 | 7,399 | 68 |
+| SSA leaf | 22 | 1,372,645 | 221 | 24 |
+| Register pressure | 61 | 1,439,948 | 255 | 128 |
+| i64 register pressure | 30 | 1,372,158 | 246 | 108 |
+| i64 call live-through | 580 | 1,437,022 | 1,944 | 2,022 |
+| Fibonacci | 1,099,840 | 16,963,072 | 1,527,265 | 556 |
+
+Total generated JIT code across these ten workloads: **5,046 bytes**.
+
+#### ESP32 Xtensa — 240 MHz
+
+| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT code bytes |
+|---|---:|---:|---:|---:|
+| Arithmetic | 55,361 | 2,124,957 | 57,748 | 594 |
+| Branches | 47,359 | 2,124,978 | 72,826 | 328 |
+| Memory | 37,958 | 2,124,018 | 46,889 | 296 |
+| Calls | 102,426 | 4,412,202 | 165,336 | 387 |
+| Multiply immediate | 6,168 | 2,082,357 | 7,398 | 69 |
+| SSA leaf | 29 | 2,082,357 | 212 | 36 |
+| Register pressure | 87 | 2,124,015 | 265 | 141 |
+| i64 register pressure | 70 | 2,104,122 | 245 | 108 |
+| i64 call live-through | 754 | 2,124,960 | 2,250 | 1,666 |
+| Fibonacci | 1,326,301 | 22,130,662 | 2,416,006 | 516 |
+
+Total generated JIT code across these ten workloads: **4,141 bytes**.
+
+### Fibonacci performance module
+
+The separate `12_fibonacci_performance` module ran 7,000 calls on each board. The firmware reported:
+
+| Board | Mode | Total cycles (7,000 calls) | Average cycles per call |
+|---|---|---:|---:|
+| ESP32-C3, 160 MHz | Interpreter | 107,924,497 | 15,417 |
+| ESP32-C3, 160 MHz | JIT | 10,207,090 | 1,458 |
+| ESP32 Xtensa, 240 MHz | Interpreter | 139,242,718 | 19,891 |
+| ESP32 Xtensa, 240 MHz | JIT | 15,977,439 | 2,282 |
+
+### Full test module
+
+The `13_all_tests` module was loaded and executed in both Interpreter and JIT modes on both boards. The logs report `all_tests=PASS arg=1112` for all four runs. The visible checks include indirect calls and tables, control-flow operations, and memory copy/fill. The compare-exchange message containing `(failure)` is the expected failed compare-exchange case: the expected value is updated to the actual value (100), while the atomic variable remains 100.
+
+**Test-reporting limitation:** `13_all_tests` currently reports an aggregate result and diagnostic text rather than a machine-readable count of every individual assertion. Therefore, the aggregate PASS should not be interpreted as a formal per-assertion test report. The dedicated 10-case microbenchmark suite does provide an explicit `passed=10 expected=10` result on each board.
+
+### Results summary
+
+* The dedicated microbenchmark suite passed **10/10** cases on ESP32-C3 and **10/10** on ESP32 Xtensa.
+* Native, Interpreter and JIT produced matching result values in all ten paired benchmark workloads.
+* JIT execution was faster than Interpreter in all ten workloads on both boards.
+* The Fibonacci workload remains slower in JIT than Native: approximately 1.39x Native time on ESP32-C3 and 1.82x Native time on ESP32 Xtensa, based on the measured cycles at each board's clock.
+* Cross-board comparisons must account for the different CPU frequencies. For example, the JIT Fibonacci workload is about 9.55 ms on C3 and 10.07 ms on Xtensa when converting the reported cycles using the configured CPU clocks.
+
+These measurements are useful as a reproducible baseline for subsequent JIT and interpreter changes. For a valid before/after comparison, keep the firmware configuration, module inputs, CPU frequency, and measurement procedure unchanged.
 
 ## Architecture
 
-
 The ESPB component consists of several key modules:
 
-*   **Parser** ([`espb_interpreter_parser.h`](include/espb_interpreter_parser.h)): Responsible for reading and validating the `.espb` binary file. It parses the header, section table, and all other sections (Types, Functions, Code, Imports, Exports, Data, etc.).
-*   **Runtime** ([`espb_interpreter_runtime.h`](include/espb_interpreter_runtime.h)): The execution engine. It manages the virtual machine state, including the operand stack, call stack, and virtual registers. It executes the bytecode instructions.
-*   **Public API** ([`espb_api.h`](include/espb_api.h)): Provides the main entry points for host applications to interact with the interpreter, such as loading modules and calling functions.
-*   **FFI & Callback System** ([`ffi_freertos.h`](include/ffi_freertos.h), [`espb_callback_system.h`](include/espb_callback_system.h)): Manages the interaction between the interpreter and native code. It resolves imported host symbols and uses `libffi` to construct and invoke function calls. It also handles creating native closures for ESPB functions passed as callbacks.
-*   **Heap Manager** ([`espb_heap_manager.h`](include/espb_heap_manager.h)): A wrapper around `multi_heap` that provides a dedicated heap for each module instance.
+* **Parser** ([`espb_interpreter_parser.h`](include/espb_interpreter_parser.h)): Reads and validates the `.espb` binary file, including its header, section table, and sections such as Types, Functions, Code, Imports, Exports and Data.
+* **Runtime** ([`espb_interpreter_runtime.h`](include/espb_interpreter_runtime.h)): Manages VM state, including the operand stack, call stack and virtual registers, and executes bytecode instructions.
+* **Public API** ([`espb_api.h`](include/espb_api.h)): Entry points for loading modules and calling exported functions.
+* **FFI & Callback System** ([`ffi_freertos.h`](include/ffi_freertos.h), [`espb_callback_system.h`](include/espb_callback_system.h)): Resolves imported host symbols, invokes native functions through `libffi`, and creates native closures for ESPB callbacks.
+* **Heap Manager** ([`espb_heap_manager.h`](include/espb_heap_manager.h)): Wraps `multi_heap` to provide a dedicated heap for each module instance.
 
-## The `.espb` Binary Format
+## The .espb Binary Format
 
-The `.espb` format is defined by a header and a series of sections.
+The `.espb` format consists of a header and a series of sections.
 
-*   **Header** (`EspbHeader`): Contains a magic number (`'ESPB'`), version, flags, and the number of sections.
-*   **Section Table**: An array of `SectionHeaderEntry` structs, each describing a section's ID, offset, and size.
+* **Header** (`EspbHeader`): Contains the magic number (`ESPB`), version, flags and section count.
+* **Section Table**: An array of `SectionHeaderEntry` structures describing section IDs, offsets and sizes.
 
 Key sections include:
-*   `Types`: Defines all function signatures used in the module.
-*   `Imports`: Lists all host functions, globals, or memories that the module requires.
-*   `Functions`: Associates each internal function with a type signature.
-*   `Code`: Contains the actual bytecode for each function.
-*   `Exports`: Lists the functions that are exposed to the host application.
-*   `Data`: Defines data segments to be loaded into the module's linear memory.
-*   `Relocations`: Contains information needed to link the module at runtime (e.g., patching addresses of functions and data).
-*   `cbmeta` / `immeta`: Custom metadata sections for advanced FFI features like automatic callback creation and pointer marshalling.
+
+* `Types`: Function signatures.
+* `Imports`: Required host functions, globals or memories.
+* `Functions`: Internal functions and their type signatures.
+* `Code`: Bytecode for each function.
+* `Exports`: Functions exposed to the host.
+* `Data`: Data segments loaded into module linear memory.
+* `Relocations`: Runtime relocation information for functions and data.
+* `cbmeta` / `immeta`: Metadata for FFI callbacks and pointer marshalling.
 
 ## Public API Usage
 
@@ -99,20 +174,15 @@ The main API functions are declared in [`espb_api.h`](include/espb_api.h).
 
 ### Data Types
 
-*   `espb_handle_t`: An opaque handle representing a loaded module instance.
-*   `Value`: A union representing a value of any supported type on the operand stack.
-*   `EspbResult`: An enum for status and error codes.
+* `espb_handle_t`: An opaque handle representing a loaded module instance.
+* `Value`: A union representing a value of any supported type on the operand stack.
+* `EspbResult`: An enum for status and error codes.
 
 ### Core Functions
 
-*   `espb_load_module(const uint8_t *data, size_t size, espb_handle_t *handle)`:
-    Parses, validates, and instantiates an ESPB module from a byte buffer. On success, it returns a handle to the new instance.
-
-*   `espb_unload_module(espb_handle_t handle)`:
-    Frees all resources associated with a module instance, including its memory, globals, and any created FFI closures.
-
-*   `espb_call_function_sync(espb_handle_t handle, const char* name, const Value *args, uint32_t num_args, Value *results)`:
-    Synchronously calls an exported function by name. It takes an array of `Value` arguments and can return a result.
+* `espb_load_module(const uint8_t *data, size_t size, espb_handle_t *handle)`: Parses, validates and instantiates an ESPB module from a byte buffer.
+* `espb_unload_module(espb_handle_t handle)`: Frees resources associated with a module instance, including memory, globals and FFI closures.
+* `espb_call_function_sync(espb_handle_t handle, const char* name, const Value *args, uint32_t num_args, Value *results)`: Calls an exported function by name.
 
 ### Example
 
@@ -120,81 +190,94 @@ The main API functions are declared in [`espb_api.h`](include/espb_api.h).
 #include "espb_api.h"
 #include "esp_log.h"
 
-// Assume 'my_module_espb_data' is a const uint8_t[] array containing the bytecode
 extern const uint8_t my_module_espb_data[];
 extern const size_t my_module_espb_size;
 
-void run_espb_code() {
+void run_espb_code(void) {
     espb_handle_t module_handle = NULL;
-    EspbResult res;
+    EspbResult res = espb_load_module(
+        my_module_espb_data, my_module_espb_size, &module_handle);
 
-    // 1. Load the module
-    res = espb_load_module(my_module_espb_data, my_module_espb_size, &module_handle);
     if (res != ESPB_OK) {
-        ESP_LOGE("ESPB", "Failed to load module, error: %d", res);
+        ESP_LOGE("ESPB", "Failed to load module: %d", res);
         return;
     }
 
-    // 2. Prepare arguments for a function call
-    // Let's call a function: `int add(int a, int b)`
-    Value args[2];
-    args[0] = ESPB_I32(10);
-    args[1] = ESPB_I32(32);
-
-    // 3. Prepare a variable for the result
+    Value args[2] = { ESPB_I32(10), ESPB_I32(32) };
     Value result;
 
-    // 4. Call the exported function
     res = espb_call_function_sync(module_handle, "add", args, 2, &result);
-    if (res != ESPB_OK) {
-        ESP_LOGE("ESPB", "Failed to call function 'add', error: %d", res);
-    } else {
-        ESP_LOGI("ESPB", "Result of add(10, 32) is: %d", result.value.i32);
+    if (res == ESPB_OK) {
+        ESP_LOGI("ESPB", "add(10, 32) = %d", result.value.i32);
     }
 
-    // 5. Unload the module and free resources
     espb_unload_module(module_handle);
 }
 ```
 
 ## Building
 
-The component is configured via `CMakeLists.txt` and is registered as a standard `idf_component`.
+The component is configured via `CMakeLists.txt` and registered as a standard ESP-IDF component.
 
 ## License
 
-Components espb and libffi is licensed under the **GNU Affero General Public License v3.0**. See the [`LICENSE`](LICENSE) file for details.
+Components espb and libffi are licensed under the **GNU Affero General Public License v3.0**. See the [`LICENSE`](LICENSE) file for details.
 
 ## Configuration for RISC-V Targets
 
-When using this component on ESP32 RISC-V targets, special configuration is required for closures (callbacks) to work correctly.
-You must **disable** memory protection in the SDK Configuration (`menuconfig`). This is required because `libffi` needs to write executable trampoline code to RAM, which is prevented by memory protection.
+When using this component on ESP32 RISC-V targets, special configuration may be required for closures (callbacks).
 
-*   Go to `Component config` -> `ESP System Settings` -> `Memory protection`
-*   Uncheck `Enable memory protection`.
+For the tested `libffi` trampoline implementation, memory protection must be disabled because `libffi` writes executable trampoline code to RAM, which memory protection can prevent:
+
+* Open `Component config` -> `ESP System Settings` -> `Memory protection`.
+* Disable `Enable memory protection`.
+
+Review the security implications for your application before changing this setting.
 
 ## Stack and IRAM Settings for Examples
 
-The following settings have been verified for the provided examples. You may need to adjust them based on your application's needs.
+The following settings have been verified for the provided examples. Adjust them to your application's requirements.
 
-*   **Main Task Stack Size**: `8192`
-    *   `Component config` -> `ESP System Settings` -> `Main task stack size`
-*   **Timer Task Stack Size**: `8192`
-    *   `Component config` -> `ESP System Settings` -> `Timer task stack size`
-*   **Initial Shadow Stack Size**: `4096`
-    *   `Component config` -> `ESP32C3-specific` -> `Initial shadow stack size (bytes)`
-*   **Shadow Stack Increment Size**: `4096`
-    *   `Component config` -> `ESP32C3-specific` -> `Shadow stack increment size (bytes)`
-*   **Enable IRAM Pool for Closures**:
-    *   Go to `Component config` -> `libffi`
-    *   Check `Use IRAM memory pool for closures`
-*   **IRAM Pool Size**: `1024`
-    *   Set `IRAM memory pool size (bytes)` to `1024`.
+* **Main Task Stack Size**: `8192`
+  * `Component config` -> `ESP System Settings` -> `Main task stack size`
+* **Timer Task Stack Size**: `8192`
+  * `Component config` -> `ESP System Settings` -> `Timer task stack size`
+* **Initial Shadow Stack Size**: `4096`
+  * `Component config` -> `ESP32C3-specific` -> `Initial shadow stack size (bytes)`
+* **Shadow Stack Increment Size**: `4096`
+  * `Component config` -> `ESP32C3-specific` -> `Shadow stack increment size (bytes)`
+* **Enable IRAM Pool for Closures**:
+  * `Component config` -> `libffi` -> `Use IRAM memory pool for closures`
+* **IRAM Pool Size**: `1024` bytes.
 
-   ### Translation
+## Translation
 
 The generated LLVM IR can be translated using the web-based translator:
 
-**[http://espb.runasp.net/](http://espb.runasp.net/)**
+**[ESPB Web Translator](http://espb.runasp.net/)**
 
-For translation, you must use the binary file `linked_module.bc`.
+For translation, use the `linked_module.bc` binary file.
+
+---
+
+## Support ESPB ❤️
+
+ESPB is a solo-maintained open-source project. Your support helps accelerate development.
+
+Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
+
+Please support via **Boosty** (main channel — RU + international cards, subscriptions, one-time):
+
+* https://boosty.to/espb
+* https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
+* https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
+
+Funds go directly to:
+
+* On-device AOT compilation
+* Offline/local converter
+* JIT optimizations
+* Cross-platform toolchain
+* Tests, documentation and examples
+
+Thank you for supporting ESPB! 🚀
