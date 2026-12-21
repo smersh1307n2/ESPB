@@ -424,9 +424,10 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
         return;
     }
     
-    // The compiled-JIT fast path does not need an ExecutionContext.
-    // Allocate the thread-local context only for interpreter/dispatcher fallback.
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+    // Combined mode needs a context only if a callee has no JIT body.
     static __thread ExecutionContext* temp_exec_ctx = NULL;
+#endif
     
     const EspbModule* module = instance->module;
     if (local_func_idx >= module->num_functions) return;
@@ -485,6 +486,7 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
 slow_path:
     // SLOW PATH: function not JIT-compiled, use dispatcher (respects HOT flag)
     ;
+#if CONFIG_ESPB_INTERPRETER_ENABLED
     if (!temp_exec_ctx) {
         temp_exec_ctx = init_execution_context();
         if (!temp_exec_ctx) {
@@ -492,15 +494,22 @@ slow_path:
             return;
         }
     }
+#endif
     Value args[8];
     for (uint8_t i = 0; i < num_args && i < 8; i++) {
         args[i] = v_regs[i];
     }
     
     Value result;
-    // Use espb_execute_function which respects HOT flag - non-HOT functions 
-    // will be executed via interpreter, HOT functions will be JIT-compiled
-    EspbResult call_res = espb_execute_function(instance, temp_exec_ctx, global_func_idx, args, &result);
+    // The dispatcher enforces the selected mode: JIT-only never falls back,
+    // while combined mode honors HOT and uses the interpreter for other functions.
+    EspbResult call_res = espb_execute_function(instance,
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+                                                temp_exec_ctx,
+#else
+                                                NULL,
+#endif
+                                                global_func_idx, args, &result);
     if (call_res != ESPB_OK) {
         memset(&result, 0, sizeof(result));
     }
