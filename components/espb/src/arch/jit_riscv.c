@@ -5440,6 +5440,19 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
 #if defined(ESP_PLATFORM) && !defined(HOST_JIT_DEBUG)
         __asm__ volatile("fence.i" ::: "memory");
 #endif
+        /*
+         * The initial buffer is deliberately over-provisioned while emitting,
+         * but retaining code_size * 20 bytes for every compiled function wastes
+         * executable heap. Keep only the emitted machine code once compilation
+         * has completed; this is especially important on ESP32-C3 where the
+         * executable heap is a small shared resource.
+         */
+        if (ctx.offset != 0u && ctx.offset < jit_buffer_size) {
+            void *compact = espb_exec_realloc(exec_buffer, ctx.offset);
+            if (compact) {
+                exec_buffer = (uint8_t *)compact;
+            }
+        }
         *out_code = exec_buffer;
         *out_size = ctx.offset;
         return ESPB_OK;
