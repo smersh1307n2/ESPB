@@ -1014,16 +1014,14 @@ static void espb_callback_dispatch(void *pvParameter) {
         ESP_LOGE(TAG, "Failed to create execution context for callback dispatch");
         return;
     }
-#if CONFIG_ESPB_JIT_ENABLED
+    // Route callbacks through the selected execution mode. In JIT-only
+    // builds this entry point has no interpreter fallback.
     espb_execute_function(ctx->instance, callback_exec_ctx, ctx->func_idx, &arg, NULL);
-#else
-    // JIT выключен => вызываем напрямую интерпретаторный путь, без espb_execute_function
-    espb_call_function(ctx->instance, callback_exec_ctx, ctx->func_idx, &arg, NULL);
-#endif
     free_execution_context(callback_exec_ctx);
 }
 //__attribute__((noinline, optimize("O0")))
 //IRAM_ATTR 
+#if CONFIG_ESPB_INTERPRETER_ENABLED
 EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
     // Проверка входных параметров
     
@@ -5488,3 +5486,5 @@ EspbResult original_espb_call_function(EspbInstance *instance, uint32_t func_idx
 }
 
 /* Revalidate the restored Xtensa/RISC-V interpreter baseline. */
+
+#endif /* CONFIG_ESPB_INTERPRETER_ENABLED */
