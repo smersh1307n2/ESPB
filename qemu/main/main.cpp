@@ -355,7 +355,7 @@ extern "C" void app_main(void)
 
         if (jit_mode) {
             const int64_t jit_compile_start_us = esp_timer_get_time();
-            result = espb_jit_precompile_hot_functions(handle->instance, NULL);
+            result = espb_jit_precompile_selected_functions(handle->instance, NULL);
             if (result != ESPB_OK) {
                 printf("[ESPB_TEST] precompile_partial=%s error=%d\n", module.name, (int)result);
             }
