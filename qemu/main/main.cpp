@@ -257,6 +257,20 @@ static void qemu_warmup_process_caches(void)
         }
         prev_free = now_free;
     }
+
+    /* Subnormal classes need their own Bigint sizes; cover the far tail so
+     * even a stray low-level diagnostic that prints raw bits as f64 cannot
+     * grow the mprec caches inside a traced window. */
+    static const double tiny_values[] = {
+        4.9406564584124654e-324, 2.2250738585072014e-308, 1.0e-310, 1.0e-320,
+    };
+    for (unsigned i = 0; i < sizeof(tiny_values) / sizeof(tiny_values[0]); ++i) {
+        snprintf(buf, sizeof(buf), "%f|%e|%g|%.17e|%.*f",
+                 tiny_values[i], tiny_values[i], tiny_values[i], tiny_values[i], 17,
+                 tiny_values[i]);
+        snprintf(buf, sizeof(buf), "%.17e|%f", strtod(buf, NULL), strtod(buf, NULL));
+        (void)strtod(buf, NULL);
+    }
 }
 
 extern "C" void app_main(void)

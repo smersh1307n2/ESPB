@@ -63,8 +63,15 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function -Wno-return
 target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu99>)
 target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++11>)
 
-# JIT debug statistics (helper calls)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE JIT_STATS=1 ESPB_JIT_DEBUG=1)
+# JIT debug statistics (helper calls) stay off for CI builds: the forced
+# ESPB_JIT_DEBUG=1 makes every JIT import call printf the raw argument bits
+# as f32=%f/f64=%f, so newlib's dtoa has to format garbage denormals inside
+# each JIT window. That dominates the QEMU runtime (jit_exec_us tens of
+# seconds) and grows the process-global mprec caches inside the per-module
+# heap-leak invariant windows, tripping the >512 B unload check. The
+# per-file `#ifndef ESPB_JIT_DEBUG -> 0` defaults apply instead; enable the
+# flag explicitly for a focused debugging session only.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE JIT_STATS=0 ESPB_JIT_DEBUG=0)
 
 # Focused runtime diagnostics for ALLOCA in JIT-generated code.
 if(CONFIG_ESPB_JIT_ALLOCA_TRACE)
