@@ -1567,29 +1567,23 @@ static void emit_call_helper(JitContext* ctx, uintptr_t func_addr) {
     }
 #endif
 
-    // Fast path: PC-relative auipc+jalr (2 instructions) if reachable.
-    // Fallback: absolute lui+addi+jalr (3 instructions).
-    uintptr_t call_pc = (uintptr_t)(ctx->buffer + ctx->offset);
-    int64_t rel = (int64_t)func_addr - (int64_t)call_pc;
-
-    if (rel > (int64_t)INT32_MAX || rel < (int64_t)INT32_MIN) {
-#ifdef JIT_STATS
-        ctx->helper_call_fallback_abs_count++;
-#endif
-        uint32_t hi20 = (uint32_t)((func_addr + 0x800) >> 12);
-        uint32_t lo12 = (uint32_t)(func_addr & 0xFFF);
-        emit_instr(ctx, (hi20 << 12) | (5 << 7) | 0x37); // lui t0
-        emit_instr(ctx, (lo12 << 20) | (5 << 15) | (0x0 << 12) | (5 << 7) | 0x13); // addi t0,t0,lo12
-        emit_jalr_phys(ctx, 1, 5, 0);
-        // Fall through to restore s1/s2
-    }
-    else {
-        int64_t hi20 = (rel + 0x800) >> 12;
-        int64_t lo12 = rel - (hi20 << 12);
-        uint32_t auipc_imm = ((uint32_t)hi20 & 0xFFFFF) << 12;
-        emit_instr(ctx, auipc_imm | (5u << 7) | 0b0010111);
-        emit_jalr_phys(ctx, 1, 5, (int16_t)lo12);
-    }
+    /* Absolute call only (lui+addi+jalr, 3 instructions).
+     *
+     * The PC-relative auipc+jalr fast path is unsafe on targets where the
+     * exec buffer may be reallocated after emission: espb_jit_compile_function()
+     * trims every buffer with heap_caps_realloc() and realloc may MOVE the
+     * block. Every encoded auipc/jalr pair then targets func_addr + delta and
+     * jumps into unrelated code. ESP32-C3 QEMU run #50729779095: each reboot
+     * faulted with Instruction access fault at MEPC 0x41ff44e2 (a flash helper
+     * address plus the move delta), and the paired benchmark's corrupted call
+     * landed exactly on espb_call_function's entry, which dereferenced the
+     * JIT-calling-convention registers (Load access fault, MTVAL=0x716).
+     * Absolute lui-based sequences stay valid wherever the buffer lands. */
+    uint32_t hi20 = (uint32_t)(((uint64_t)func_addr + 0x800) >> 12);
+    uint32_t lo12 = (uint32_t)(func_addr & 0xFFF);
+    emit_instr(ctx, (hi20 << 12) | (5 << 7) | 0x37); // lui t0
+    emit_instr(ctx, (lo12 << 20) | (5 << 15) | (0x0 << 12) | (5 << 7) | 0x13); // addi t0,t0,lo12
+    emit_jalr_phys(ctx, 1, 5, 0);
 
     // s1/s2 preserved by callee (ABI), no need to restore
 }
@@ -3478,14 +3472,16 @@ static bool jit_riscv_try_compile_ssa_native(
                                 const uintptr_t direct_target =
                                     (uintptr_t)callee->jit_code_internal;
                                 const uint32_t direct_call_off = (uint32_t)ctx->offset;
-                                const int64_t direct_delta = (int64_t)direct_target -
-                                    (int64_t)((uintptr_t)ctx->buffer + ctx->offset);
-                                if ((direct_delta & 1) == 0 &&
-                                    direct_delta >= -1048576 && direct_delta <= 1048574) {
-                                    emit_jal_phys(ctx, 1, (int32_t)direct_delta);
-                                } else {
-                                    emit_call_helper(ctx, direct_target);
-                                }
+                                (void)direct_call_off;
+                                /* Absolute call only (emit_call_helper):
+                                 * a PC-relative JAL would break when this
+                                 * buffer is trimmed (heap_caps_realloc) and
+                                 * moved after emission, landing at
+                                 * direct_target + move_delta. The callee was
+                                 * fully compiled and trimmed before this
+                                 * caller, so its internal entry address is
+                                 * final and safe to encode absolutely. */
+                                emit_call_helper(ctx, direct_target);
                                 if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
@@ -5447,10 +5443,24 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
          * has completed; this is especially important on ESP32-C3 where the
          * executable heap is a small shared resource.
          */
-        if (ctx.offset != 0u && ctx.offset < jit_buffer_size) {
+#if defined(CONFIG_IDF_TARGET_ESP32C3) && defined(ESP_PLATFORM)
+        /* On the ESP32-C3 QEMU image the RTCRAM segment (0x50000000, ~7 KiB)
+         * is part of the EXEC-capable heap and heap_caps_free() on its blocks
+         * faults (Store access fault, see espb_exec_free()). heap_caps_realloc()
+         * frees the old block whenever it moves one, so only IRAM-resident
+         * buffers may be trimmed; RTCRAM-resident buffers keep their
+         * over-provisioned size (rare fallback path). */
+        const bool trim_allowed = esp_ptr_in_iram(exec_buffer);
+#else
+        const bool trim_allowed = true;
+#endif
+        if (trim_allowed && ctx.offset != 0u && ctx.offset < jit_buffer_size) {
             /* jit_code_internal is an interior pointer into exec_buffer. A
              * shrinking realloc may move the allocation, so preserve its
-             * offset and rebase it before publishing the compiled function. */
+             * offset and rebase it before publishing the compiled function.
+             * The emitted code tolerates the move: emit_call_helper() and the
+             * direct SSA call path encode absolute targets only, so no
+             * PC-relative reference goes stale. */
             EspbFunctionBody *mutable_body = (EspbFunctionBody *)body;
             uintptr_t internal_offset = UINTPTR_MAX;
             uintptr_t old_base = (uintptr_t)exec_buffer;
