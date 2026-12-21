@@ -15,6 +15,7 @@
 #include "freertos/timers.h"
 #include "espb_host_symbols.h"
 #include "espb_fast_symbols.h"
+#include "esp_heap_trace.h"
 
 // The opaque public handle is intentionally opened only in this QEMU test
 // translation unit. Keep this layout in sync with espb_api.c; production API
@@ -217,6 +218,17 @@ static int32_t qemu_native_atomic_i32_probe(void)
 
 extern "C" bool espb_jit_bench_run(void);
 
+/* Diagnostic: standalone heap tracing around each module load->unload window
+ * localizes the allocations that survive espb_unload_module (the CI heap-leak
+ * invariant flags >512 B per module). HEAP_TRACE_LEAKS keeps only allocations
+ * that are still live when tracing stops, and heap_trace_dump() prints each
+ * surviving block with caller PCs, which symbolize against ESPB_QEMU.elf.
+ * CONFIG_HEAP_TRACING_STANDALONE enables the API; tracing is only active
+ * inside these windows, so the benchmark suite is unaffected. */
+#define ESPB_QEMU_HEAP_TRACE_RECORDS 768
+static heap_trace_record_t s_heap_trace_records[ESPB_QEMU_HEAP_TRACE_RECORDS];
+static bool s_heap_trace_ready = false;
+
 extern "C" void app_main(void)
 {
     printf("--- ESPB dual-mode QEMU tests ---\n");
@@ -247,6 +259,11 @@ extern "C" void app_main(void)
     };
 
     printf("[ESPB_TEST] module_count=%u\n", (unsigned)espb_embedded_module_count);
+
+    s_heap_trace_ready =
+        (heap_trace_init_standalone(s_heap_trace_records, ESPB_QEMU_HEAP_TRACE_RECORDS) == ESP_OK);
+    printf("[HEAPTRACE] init_ready=%d records=%u\n",
+           (int)s_heap_trace_ready, (unsigned)ESPB_QEMU_HEAP_TRACE_RECORDS);
 
     size_t first_jit_index = espb_embedded_module_count;
     size_t jit_atomics_index = espb_embedded_module_count;
@@ -286,6 +303,12 @@ extern "C" void app_main(void)
         const UBaseType_t stack_hwm_before = uxTaskGetStackHighWaterMark(NULL);
 
         espb_handle_t handle = NULL;
+        if (s_heap_trace_ready) {
+            /* Re-init per window: each dump reports only allocations created
+             * (and still live) inside this module's load->unload window. */
+            heap_trace_init_standalone(s_heap_trace_records, ESPB_QEMU_HEAP_TRACE_RECORDS);
+            heap_trace_start(HEAP_TRACE_LEAKS);
+        }
         const int64_t load_start_us = esp_timer_get_time();
         EspbResult result = espb_load_module(module.data, module.size, &handle);
         if (result != ESPB_OK) {
@@ -411,6 +434,11 @@ extern "C" void app_main(void)
         espb_unload_module(handle);
         unload_us = esp_timer_get_time() - unload_start_us;
         const uint32_t heap_after_unload = esp_get_free_heap_size();
+        if (s_heap_trace_ready) {
+            printf("[HEAPTRACE] dump module=%s\n", module.name);
+            heap_trace_stop();
+            heap_trace_dump();
+        }
         const UBaseType_t stack_hwm_delta =
             stack_hwm_before > stack_hwm_after ? stack_hwm_before - stack_hwm_after : 0;
         printf("[ESPB_MEM] module=%s heap_before=%u heap_loaded=%u heap_ready=%u heap_after_exec=%u heap_after_unload=%u min_heap_before=%u min_heap_after=%u stack_hwm_before_words=%u stack_hwm_after_words=%u stack_hwm_peak_delta_words=%u\n",
