@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+#include "sdkconfig.h"
 #include "espb_interpreter_common_types.h"
 #include "espb_jit_analysis.h"
 #include "espb_jit_opcode_info.h"
@@ -384,9 +385,10 @@ void jit_call_espb_function(EspbInstance* instance, uint32_t local_func_idx, Val
         return;
     }
     
-    // The compiled-JIT fast path does not need an ExecutionContext.
-    // Keep the thread-local context lazy for interpreter/dispatcher fallback only.
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+    // Combined mode needs a context only for interpreter calls/fallback.
     static __thread ExecutionContext* temp_exec_ctx = NULL;
+#endif
 
     const EspbModule* module = instance->module;
     
@@ -408,33 +410,27 @@ void jit_call_espb_function(EspbInstance* instance, uint32_t local_func_idx, Val
 
     EspbFunctionBody *callee_body = &((EspbModule*)module)->function_bodies[local_func_idx];
     
-    // ИНТЕГРАЦИЯ HOT: Проверяем флаг HOT перед попыткой компиляции
-    bool is_hot = (callee_body->header.flags & ESPB_FUNC_FLAG_HOT) != 0;
-    
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+    // Combined mode: only HOT callees are JIT candidates.
+    const bool is_hot = (callee_body->header.flags & ESPB_FUNC_FLAG_HOT) != 0;
     if (!is_hot) {
-        // Не-HOT функция - сразу вызываем через интерпретатор (не пытаемся компилировать)
         Value args[8];
-        for (uint8_t i = 0; i < num_args; i++) {
-            args[i] = v_regs[i];
-        }
-        
+        for (uint8_t i = 0; i < num_args; i++) args[i] = v_regs[i];
         Value result;
         memset(&result, 0, sizeof(result));
         if (!temp_exec_ctx) {
             temp_exec_ctx = init_execution_context();
             if (!temp_exec_ctx) {
-                printf("[jit] ERROR: Failed to create ExecutionContext\n");
+                printf("[jit] ERROR: Failed to create ExecutionContext\\n");
                 return;
             }
         }
-        espb_call_function(instance, temp_exec_ctx, global_func_idx, args, &result);
-        
-        if (sig->num_returns > 0) {
-            v_regs[0] = result;
-        }
+        (void)espb_execute_function(instance, temp_exec_ctx, global_func_idx, args, &result);
+        if (sig->num_returns > 0) v_regs[0] = result;
         return;
     }
-    
+#endif
+
     // FAST PATH: если HOT функция уже JIT-скомпилирована, вызываем напрямую, минуя диспетчер
     if (callee_body->is_jit_compiled && callee_body->jit_code != NULL) {
         typedef void (*JitFunc)(EspbInstance*, Value*);
@@ -494,37 +490,32 @@ slow_path:
         ;
     }
 
-    // SLOW PATH: initialize fallback context only when the fast path was unavailable.
+    Value args[8];
+    for (uint8_t i = 0; i < num_args; i++) args[i] = v_regs[i];
+    Value result;
+    memset(&result, 0, sizeof(result));
+#if CONFIG_ESPB_INTERPRETER_ENABLED
     if (!temp_exec_ctx) {
         temp_exec_ctx = init_execution_context();
         if (!temp_exec_ctx) {
-            printf("[jit] ERROR: Failed to create ExecutionContext\n");
+            printf("[jit] ERROR: Failed to create ExecutionContext\\n");
             return;
         }
     }
-
-    // SLOW PATH: use dispatcher (compilation + call).
-    Value args[8];
-    for (uint8_t i = 0; i < num_args; i++) {
-        args[i] = v_regs[i];
+    EspbResult call_res = espb_execute_function(instance, temp_exec_ctx, global_func_idx, args, &result);
+    if (call_res != ESPB_OK) {
+        printf("[jit] Combined-mode call failed for func_idx=%u (error %d)\\n", global_func_idx, call_res);
+        return;
     }
-
-    Value result;
-    memset(&result, 0, sizeof(result));
-    if (!callee_body->jit_compile_failed) {
-        EspbResult call_res = espb_execute_function_jit_only(instance, temp_exec_ctx, global_func_idx, args, &result);
-        if (call_res != ESPB_OK) {
-            // Fallback на интерпретатор, если JIT не смог скомпилировать функцию
-            printf("[jit] JIT failed for func_idx=%u (error %d), falling back to interpreter\n", global_func_idx, call_res);
-        } else if (sig->num_returns > 0) {
-            v_regs[0] = result;
-            return;
-        }
+#else
+    // JIT-only: no interpreter context and absolutely no interpreter fallback.
+    EspbResult call_res = espb_execute_function_jit_only(instance, NULL, global_func_idx, args, &result);
+    if (call_res != ESPB_OK) {
+        printf("[jit] JIT-only call failed for func_idx=%u (error %d)\\n", global_func_idx, call_res);
+        return;
     }
-    espb_call_function(instance, temp_exec_ctx, global_func_idx, args, &result);
-    if (sig->num_returns > 0) {
-        v_regs[0] = result;
-    }
+#endif
+    if (sig->num_returns > 0) v_regs[0] = result;
 }
 
 // ОТКАТ ОПТИМИЗАЦИИ #5: Регистровая оптимизация неэффективна
