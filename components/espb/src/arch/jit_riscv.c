@@ -1926,14 +1926,14 @@ typedef struct {
     uint16_t frontier_blocks[RISCV_SSA_MAX_FRONTIER];
     uint16_t frontier_marks[RISCV_SSA_MAX_BLOCKS];
     EspbJitRegMask use_masks[RISCV_SSA_MAX_BLOCKS], live_in_masks[RISCV_SSA_MAX_BLOCKS];
-    EspbJitIRInsn ir_insns[RISCV_SSA_MAX_INSNS];
-    EspbJitIRInsnSemantics semantics[RISCV_SSA_MAX_INSNS];
-    EspbJitIRPhi phis[RISCV_SSA_MAX_PHIS];
-    EspbJitIRPhiInput phi_inputs[RISCV_SSA_MAX_PHI_INPUTS];
-    EspbJitIRValue values[RISCV_SSA_MAX_VALUES];
+    EspbJitIRInsn *ir_insns;
+    EspbJitIRInsnSemantics *semantics;
+    EspbJitIRPhi *phis;
+    EspbJitIRPhiInput *phi_inputs;
+    EspbJitIRValue *values;
     uint8_t register_types[RISCV_SSA_MAX_REGS], register_widths[RISCV_SSA_MAX_REGS];
     uint32_t block_positions[RISCV_SSA_MAX_BLOCKS];
-    EspbJitIRLiveInterval intervals[RISCV_SSA_MAX_VALUES];
+    EspbJitIRLiveInterval *intervals;
     uint16_t order[RISCV_SSA_MAX_VALUES], active[RISCV_SSA_MAX_VALUES];
     uint16_t spill_slots[RISCV_SSA_MAX_VALUES];
     uint8_t physical_lo[RISCV_SSA_MAX_VALUES], physical_hi[RISCV_SSA_MAX_VALUES];
@@ -1949,7 +1949,7 @@ typedef struct {
     uint8_t value_force_x0[RISCV_SSA_MAX_VALUES];
     uint8_t insn_fused_cmp[RISCV_SSA_MAX_INSNS];
     uint8_t insn_skip_ldc[RISCV_SSA_MAX_INSNS];
-    uint64_t in_mask[RISCV_SSA_MAX_INSNS];
+    uint64_t *in_mask;
     uint32_t block_native_off[RISCV_SSA_MAX_BLOCKS];
     RiscvSsaPatch *patches;
     uint16_t patch_count;
@@ -1963,6 +1963,13 @@ static void riscv_ssa_scratch_free(RiscvSsaCompileScratch *sc)
     heap_caps_free(sc->insns);
     heap_caps_free(sc->out_values);
     heap_caps_free(sc->patches);
+    heap_caps_free(sc->ir_insns);
+    heap_caps_free(sc->semantics);
+    heap_caps_free(sc->phis);
+    heap_caps_free(sc->phi_inputs);
+    heap_caps_free(sc->values);
+    heap_caps_free(sc->intervals);
+    heap_caps_free(sc->in_mask);
     heap_caps_free(sc);
 }
 
@@ -1979,19 +1986,27 @@ static RiscvSsaCompileScratch *riscv_ssa_scratch_acquire(uint32_t func_idx)
         EspbJitAnalysisInsn *insns = sc->insns;
         uint16_t *out_values = sc->out_values;
         RiscvSsaPatch *patches = sc->patches;
+        EspbJitIRInsn *ir_insns = sc->ir_insns;
+        EspbJitIRInsnSemantics *semantics = sc->semantics;
+        EspbJitIRPhi *phis = sc->phis;
+        EspbJitIRPhiInput *phi_inputs = sc->phi_inputs;
+        EspbJitIRValue *values = sc->values;
+        EspbJitIRLiveInterval *intervals = sc->intervals;
+        uint64_t *in_mask = sc->in_mask;
         memset(sc, 0, sizeof(*sc));
         sc->insns = insns;
         sc->out_values = out_values;
         sc->patches = patches;
-        memset(insns, 0, RISCV_SSA_MAX_INSNS * sizeof(*insns));
-        memset(out_values, 0,
-               RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(*out_values));
-        memset(patches, 0, RISCV_SSA_MAX_PATCHES * sizeof(*patches));
-        return sc;
-    }
-
-    sc = (RiscvSsaCompileScratch *)heap_caps_calloc(1u, sizeof(*sc), MALLOC_CAP_8BIT);
-    if (sc) {
+        sc->ir_insns = ir_insns;
+        sc->semantics = semantics;
+        sc->phis = phis;
+        sc->phi_inputs = phi_inputs;
+        sc->values = values;
+        sc->intervals = intervals;
+        sc->in_mask = in_mask;
+    } else {
+        sc = (RiscvSsaCompileScratch *)heap_caps_calloc(1u, sizeof(*sc), MALLOC_CAP_8BIT);
+        if (!sc) goto alloc_fail;
         sc->insns = (EspbJitAnalysisInsn *)heap_caps_calloc(
             RISCV_SSA_MAX_INSNS, sizeof(*sc->insns), MALLOC_CAP_8BIT);
         sc->out_values = (uint16_t *)heap_caps_calloc(
@@ -1999,22 +2014,64 @@ static RiscvSsaCompileScratch *riscv_ssa_scratch_acquire(uint32_t func_idx)
             sizeof(*sc->out_values), MALLOC_CAP_8BIT);
         sc->patches = (RiscvSsaPatch *)heap_caps_calloc(
             RISCV_SSA_MAX_PATCHES, sizeof(*sc->patches), MALLOC_CAP_8BIT);
+        sc->ir_insns = (EspbJitIRInsn *)heap_caps_calloc(
+            RISCV_SSA_MAX_INSNS, sizeof(*sc->ir_insns), MALLOC_CAP_8BIT);
+        sc->semantics = (EspbJitIRInsnSemantics *)heap_caps_calloc(
+            RISCV_SSA_MAX_INSNS, sizeof(*sc->semantics), MALLOC_CAP_8BIT);
+        sc->phis = (EspbJitIRPhi *)heap_caps_calloc(
+            RISCV_SSA_MAX_PHIS, sizeof(*sc->phis), MALLOC_CAP_8BIT);
+        sc->phi_inputs = (EspbJitIRPhiInput *)heap_caps_calloc(
+            RISCV_SSA_MAX_PHI_INPUTS, sizeof(*sc->phi_inputs), MALLOC_CAP_8BIT);
+        sc->values = (EspbJitIRValue *)heap_caps_calloc(
+            RISCV_SSA_MAX_VALUES, sizeof(*sc->values), MALLOC_CAP_8BIT);
+        sc->intervals = (EspbJitIRLiveInterval *)heap_caps_calloc(
+            RISCV_SSA_MAX_VALUES, sizeof(*sc->intervals), MALLOC_CAP_8BIT);
+        sc->in_mask = (uint64_t *)heap_caps_calloc(
+            RISCV_SSA_MAX_INSNS, sizeof(*sc->in_mask), MALLOC_CAP_8BIT);
     }
-    if (!sc || !sc->insns || !sc->out_values || !sc->patches) {
-        printf("[SSA-SCRATCH-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\n",
+
+    if (!sc || !sc->insns || !sc->out_values || !sc->patches ||
+        !sc->ir_insns || !sc->semantics || !sc->phis || !sc->phi_inputs ||
+        !sc->values || !sc->intervals || !sc->in_mask) {
+        printf("[SSA-SCRATCH-FAIL] func=%u base=%u insns=%u out=%u patches=%u ir=%u sem=%u phi=%u phi_in=%u values=%u intervals=%u masks=%u free8=%u largest8=%u\n",
                (unsigned)func_idx, (unsigned)(sc ? sizeof(*sc) : 0u),
                (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(EspbJitAnalysisInsn)),
                (unsigned)(RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(uint16_t)),
                (unsigned)(RISCV_SSA_MAX_PATCHES * sizeof(RiscvSsaPatch)),
+               (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(EspbJitIRInsn)),
+               (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(EspbJitIRInsnSemantics)),
+               (unsigned)(RISCV_SSA_MAX_PHIS * sizeof(EspbJitIRPhi)),
+               (unsigned)(RISCV_SSA_MAX_PHI_INPUTS * sizeof(EspbJitIRPhiInput)),
+               (unsigned)(RISCV_SSA_MAX_VALUES * sizeof(EspbJitIRValue)),
+               (unsigned)(RISCV_SSA_MAX_VALUES * sizeof(EspbJitIRLiveInterval)),
+               (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(uint64_t)),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         riscv_ssa_scratch_free(sc);
         return NULL;
     }
+
+    /* Reused workspaces are reset without reallocating their backing arrays. */
+    memset(sc->insns, 0, RISCV_SSA_MAX_INSNS * sizeof(*sc->insns));
+    memset(sc->out_values, 0, RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(*sc->out_values));
+    memset(sc->patches, 0, RISCV_SSA_MAX_PATCHES * sizeof(*sc->patches));
+    memset(sc->ir_insns, 0, RISCV_SSA_MAX_INSNS * sizeof(*sc->ir_insns));
+    memset(sc->semantics, 0, RISCV_SSA_MAX_INSNS * sizeof(*sc->semantics));
+    memset(sc->phis, 0, RISCV_SSA_MAX_PHIS * sizeof(*sc->phis));
+    memset(sc->phi_inputs, 0, RISCV_SSA_MAX_PHI_INPUTS * sizeof(*sc->phi_inputs));
+    memset(sc->values, 0, RISCV_SSA_MAX_VALUES * sizeof(*sc->values));
+    memset(sc->intervals, 0, RISCV_SSA_MAX_VALUES * sizeof(*sc->intervals));
+    memset(sc->in_mask, 0, RISCV_SSA_MAX_INSNS * sizeof(*sc->in_mask));
     riscv_ssa_scratch_cache = sc;
     return sc;
-}
 
+alloc_fail:
+    printf("[SSA-SCRATCH-FAIL] func=%u base=0 free8=%u largest8=%u\n",
+           (unsigned)func_idx,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return NULL;
+}
 void espb_jit_ssa_scratch_release(void)
 {
     RiscvSsaCompileScratch *sc = riscv_ssa_scratch_cache;
