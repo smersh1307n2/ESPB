@@ -27,8 +27,14 @@ set(ESPB_SRCS
     "src/espb_runtime_ffi_call.c"
     "src/espb_runtime_ffi_types.c"
     "src/espb_runtime_ffi_pack.c"
-    "src/espb_jit_precompile.c"
 )
+
+# JIT compiler/precompiler sources are omitted entirely in interpreter-only builds.
+if(CONFIG_ESPB_JIT_ENABLED)
+    list(APPEND ESPB_SRCS
+        "src/espb_jit_precompile.c"
+    )
+endif()
 
 # --- Architecture-specific sources ---
 # JIT backends: RISC-V and Xtensa both use the shared SSA physical-register
