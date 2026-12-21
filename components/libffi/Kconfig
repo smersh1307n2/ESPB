@@ -1,6 +1,6 @@
 menu "libffi Configuration"
 
-    depends on ESPB_INTERPRETER_ENABLED
+    depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
     
     config LIBFFI_USE_IRAM_POOL
         bool "Use IRAM memory pool for closures"
