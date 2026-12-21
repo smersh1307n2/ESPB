@@ -39,7 +39,9 @@
 #include "espb_interpreter.h"
 #include "espb_jit_dispatcher.h"
 #include "espb_jit.h"
+#if CONFIG_ESPB_JIT_ENABLED
 #include "espb_jit_precompile.h"
+#endif
 // espb_interpreter.h должен включать espb_interpreter_common_types.h
 
 // ВКЛЮЧАЕМ ЗАГОЛОВОК ДЛЯ ПЕРЕНЕСЕННОЙ ФУНКЦИИ
@@ -614,46 +616,52 @@ EspbResult espb_instantiate(EspbInstance **out_instance, const EspbModule *modul
         goto instantiate_error;
     }
     
-    // Подсчитываем количество HOT функций (если 0 — JIT не нужен вообще)
-    uint32_t hot_function_count = 0;
+    // Execution mode controls whether HOT is relevant.
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+    uint32_t jit_target_count = 0;
     for (uint32_t i = 0; i < module->num_functions; i++) {
         if (module->function_bodies[i].header.flags & ESPB_FUNC_FLAG_HOT) {
-            hot_function_count++;
+            jit_target_count++;
         }
     }
-    
-    // Сохраняем для fast-path в диспетчере/интерпретаторе
-    instance->jit_hot_function_count = hot_function_count;
+    instance->jit_hot_function_count = jit_target_count;
+#else
+    // JIT-only: every function is a compilation target; HOT is ignored.
+    uint32_t jit_target_count = module->num_functions;
+    instance->jit_hot_function_count = jit_target_count;
+#endif
 
-    // Инициализируем cache с размером = количество HOT функций (минимум 1, максимум 64)
-    size_t cache_capacity = hot_function_count > 0 ? hot_function_count : 1;
-    if (cache_capacity > 64) cache_capacity = 64; // Ограничиваем максимум
-    
+    size_t cache_capacity = jit_target_count > 0 ? jit_target_count : 1;
+    if (cache_capacity > 64) cache_capacity = 64;
+
     res = espb_jit_cache_init(instance->jit_cache, cache_capacity);
     if (res != ESPB_OK) {
-        fprintf(stderr, "Runtime: Failed to initialize JIT cache.\n");
+        fprintf(stderr, "Runtime: Failed to initialize JIT cache.\\n");
         goto instantiate_error;
     }
-    ESP_LOGI(TAG, "JIT cache initialized with capacity=%zu for %u HOT functions", 
-             cache_capacity, hot_function_count);
-    
-    // Предварительная компиляция HOT функций
-    if (hot_function_count > 0) {
-        ESP_LOGI(TAG, "Starting precompilation of %u HOT functions...", hot_function_count);
+
+    if (jit_target_count > 0) {
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+        ESP_LOGI(TAG, "Starting precompilation of %u HOT functions...", jit_target_count);
+#else
+        ESP_LOGI(TAG, "JIT-only: compiling all %u module functions (HOT flags ignored)...", jit_target_count);
+#endif
         res = espb_jit_precompile_hot_functions(instance, NULL);
+#if CONFIG_ESPB_INTERPRETER_ENABLED
         if (res != ESPB_OK) {
-            ESP_LOGW(TAG, "Some HOT functions failed to precompile (error %d), continuing...", res);
-            // Не прерываем загрузку модуля, даже если некоторые функции не скомпилировались
-        } else {
-            ESP_LOGI(TAG, "All HOT functions precompiled successfully");
+            ESP_LOGW(TAG, "Some HOT functions failed to precompile (error %d), continuing with interpreter fallback...", res);
         }
-        
-        // Выводим статистику
+#else
+        if (res != ESPB_OK) {
+            ESP_LOGE(TAG, "JIT-only compilation failed (error %d); refusing module instantiation.", res);
+            goto instantiate_error;
+        }
+#endif
         uint32_t total, hot, compiled;
         size_t jit_size;
         if (espb_jit_get_stats(instance, &total, &hot, &compiled, &jit_size) == ESPB_OK) {
-            ESP_LOGI(TAG, "JIT Stats: %u/%u HOT functions compiled, total size: %zu bytes", 
-                     compiled, hot, jit_size);
+            ESP_LOGI(TAG, "JIT Stats: %u/%u target functions compiled, total size: %zu bytes",
+                     compiled, jit_target_count, jit_size);
         }
     }
 #else
