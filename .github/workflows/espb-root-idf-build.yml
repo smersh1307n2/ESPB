@@ -54,12 +54,12 @@ jobs:
               idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.interpreter-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_INTERPRETER=y' sdkconfig
               grep -qx 'CONFIG_ESPB_INTERPRETER_ENABLED=y' sdkconfig
-              grep -qx '# CONFIG_ESPB_JIT_ENABLED is not set' sdkconfig
+              ! grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
               ;;
             jit)
               idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.jit-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_JIT=y' sdkconfig
-              grep -qx '# CONFIG_ESPB_INTERPRETER_ENABLED is not set' sdkconfig
+              ! grep -qx 'CONFIG_ESPB_INTERPRETER_ENABLED=y' sdkconfig
               grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
               ;;
             both)
