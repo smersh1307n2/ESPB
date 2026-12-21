@@ -5431,7 +5431,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
             uint32_t first_instr;
             memcpy(&first_instr, exec_buffer, 4);
             if (first_instr == 0 || first_instr == 0xFFFFFFFF) {
-                free(exec_buffer);
+                espb_exec_free(exec_buffer);
                 *out_code = NULL;
                 *out_size = 0;
                 return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
@@ -5448,7 +5448,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
          * executable heap is a small shared resource.
          */
         if (ctx.offset != 0u && ctx.offset < jit_buffer_size) {
-            void *compact = espb_exec_realloc(exec_buffer, ctx.offset);
+            void *compact = heap_caps_realloc(exec_buffer, ctx.offset, MALLOC_CAP_EXEC);
             if (compact) {
                 exec_buffer = (uint8_t *)compact;
             }
@@ -5461,7 +5461,7 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     jit_context_free(&ctx);
     ((EspbFunctionBody*)body)->jit_compile_failed = true;
     printf("[RISCV-SSA] func=%u rejected by SSA pipeline, using interpreter\n", (unsigned)func_idx);
-    heap_caps_free(exec_buffer);
+    espb_exec_free(exec_buffer);
     *out_code = NULL;
     *out_size = 0;
     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
