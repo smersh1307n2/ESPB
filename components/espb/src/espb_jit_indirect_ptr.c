@@ -18,6 +18,7 @@
 #include "espb_jit_indirect_ptr.h"
 
 #include "espb_api.h"
+#include "espb_jit_dispatcher.h"
 #include "espb_interpreter_runtime_oc.h" // init_execution_context, espb_call_function
 #include "ffi.h"
 #include "espb_runtime_ffi_call.h"
@@ -119,7 +120,7 @@ void espb_jit_call_indirect_ptr(EspbInstance* instance,
             uint32_t global_idx = local_idx + module->num_imported_funcs;
             Value result;
             memset(&result, 0, sizeof(result));
-            espb_call_function(instance, exec_ctx, global_idx, args, &result);
+            espb_execute_function(instance, exec_ctx, global_idx, args, &result);
             if (sig->num_returns > 0) {
                 v_regs[0] = result;
             }
@@ -312,7 +313,7 @@ void espb_jit_call_indirect(EspbInstance* instance,
     uint32_t global_func_idx = local_func_idx + module->num_imported_funcs;
     Value result;
     memset(&result, 0, sizeof(result));
-    espb_call_function(instance, exec_ctx, global_func_idx, args, &result);
+    espb_execute_function(instance, exec_ctx, global_func_idx, args, &result);
     
     // Сохраняем результат в v_regs[0]
     if (sig->num_returns > 0) {
