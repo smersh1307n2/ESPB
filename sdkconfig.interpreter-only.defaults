@@ -1,0 +1,2 @@
+# Interpreter-only configuration used by the ESPB CI build matrix.
+CONFIG_ESPB_EXECUTION_MODE_INTERPRETER=y
