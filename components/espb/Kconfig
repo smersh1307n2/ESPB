@@ -2,19 +2,39 @@
 
 menu "ESPB Configuration"
 
-    config ESPB_INTERPRETER_ENABLED
-        bool "Enable ESPB Interpreter"
-        default y
+    choice ESPB_EXECUTION_MODE
+        prompt "Execution mode"
+        default ESPB_EXECUTION_MODE_BOTH
         help
-            Enable the ESPB interpreter functionality.
+            Select which ESPB execution engines are included in the firmware.
+
+        config ESPB_EXECUTION_MODE_INTERPRETER
+            bool "Interpreter"
+            help
+                Build ESPB with interpreter execution only.
+
+        config ESPB_EXECUTION_MODE_JIT
+            bool "JIT"
+            help
+                Build ESPB with JIT execution only. Functions that cannot be
+                compiled by JIT return an error; there is no interpreter fallback.
+
+        config ESPB_EXECUTION_MODE_BOTH
+            bool "Interpreter + JIT"
+            help
+                Build both execution engines. JIT is used when possible and
+                the interpreter remains available as a fallback.
+    endchoice
+
+    # Compatibility symbols used by existing source and component Kconfig files.
+    # These are derived from the single execution-mode choice and are not user options.
+    config ESPB_INTERPRETER_ENABLED
+        bool
+        default y if ESPB_EXECUTION_MODE_INTERPRETER || ESPB_EXECUTION_MODE_BOTH
 
     config ESPB_JIT_ENABLED
-        bool "Enable JIT Compilation"
-        depends on ESPB_INTERPRETER_ENABLED
-        default y
-        help
-            Enable Just-In-Time (JIT) compilation for ESPB functions.
-            This can significantly improve performance for frequently called functions.
+        bool
+        default y if ESPB_EXECUTION_MODE_JIT || ESPB_EXECUTION_MODE_BOTH
 
     config ESPB_JIT_ALLOCA_TRACE
         bool "Enable JIT ALLOCA diagnostics"
@@ -27,7 +47,7 @@ menu "ESPB Configuration"
 
     config ESPB_IDF_GPIO
         bool "Enable GPIO symbols in idf_fast table"
-        depends on ESPB_INTERPRETER_ENABLED
+        depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
         default y
         help
             If enabled, the idf_fast symbol table will contain GPIO-related entries.
@@ -35,7 +55,7 @@ menu "ESPB Configuration"
 
     config ESPB_LINEAR_MEMORY_SIZE
         int "Linear memory size (bytes)"
-        depends on ESPB_INTERPRETER_ENABLED
+        depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
         default 65536
         range 1024 4194304
         help
