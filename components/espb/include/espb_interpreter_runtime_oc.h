@@ -18,6 +18,7 @@
 #ifndef ESPB_INTERPRETER_RUNTIME_OC_H
 #define ESPB_INTERPRETER_RUNTIME_OC_H
 
+#include "sdkconfig.h"
 #include "espb_interpreter_common_types.h"
 
 #ifdef __cplusplus
@@ -37,7 +38,9 @@ void free_execution_context(ExecutionContext *ctx);
  * @param results Указатель на массив для возвращаемых значений типа Value. Количество должно соответствовать сигнатуре функции. Может быть NULL, если возвращаемых значений нет или они не нужны.
  * @return EspbResult Код результата выполнения. ESPB_OK в случае успеха.
  */
+#if CONFIG_ESPB_INTERPRETER_ENABLED
 EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
+#endif
 
 #ifdef __cplusplus
 }
