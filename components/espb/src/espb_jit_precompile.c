@@ -15,6 +15,7 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+#include "sdkconfig.h"
 #include "espb_jit_precompile.h"
 #include "espb_jit.h"
 #include "espb_interpreter.h"
@@ -37,7 +38,7 @@
 
 static const char* TAG = "espb_jit_precompile";
 
-EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_precompile_progress_cb progress_cb) {
+EspbResult espb_jit_precompile_selected_functions(EspbInstance* instance, espb_jit_precompile_progress_cb progress_cb) {
     if (!instance || !instance->module) {
         ESP_LOGE(TAG, "Invalid instance");
         return ESPB_ERR_INVALID_OPERAND;
@@ -48,12 +49,15 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
     uint32_t hot_count = 0;
     uint32_t compiled_count = 0;
     
-    // Первый проход: подсчитываем количество HOT функций
+    // Interpreter + JIT selects HOT functions. JIT-only selects every function.
     for (uint32_t i = 0; i < module->num_functions; i++) {
-        EspbFunctionBody* body = &module->function_bodies[i];
-        if (body->header.flags & ESPB_FUNC_FLAG_HOT) {
+#if CONFIG_ESPB_INTERPRETER_ENABLED
+        if (module->function_bodies[i].header.flags & ESPB_FUNC_FLAG_HOT) {
             hot_count++;
         }
+#else
+        hot_count++;
+#endif
     }
     
     if (hot_count == 0) {
@@ -61,7 +65,7 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
         return ESPB_OK;
     }
     
-    JIT_LOGI(TAG, "Precompiling %u HOT functions...", hot_count);
+    JIT_LOGI(TAG, "Precompiling %u selected functions...", hot_count);
     
     // Compile leaf HOT functions first, then non-leaf HOT functions in reverse
     // index order so callees expose direct/register-only JIT entry points before callers.
@@ -71,9 +75,11 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
             const uint32_t i = (pass == 0) ? step : (module->num_functions - 1u - step);
             EspbFunctionBody* body = &module->function_bodies[i];
 
+            #if CONFIG_ESPB_INTERPRETER_ENABLED
             if (!(body->header.flags & ESPB_FUNC_FLAG_HOT)) {
                 continue;
             }
+#endif
             const bool is_leaf = (body->header.flags & ESPB_FUNC_FLAG_IS_LEAF) != 0;
             if ((pass == 0 && !is_leaf) || (pass == 1 && is_leaf)) {
                 continue;
@@ -105,10 +111,10 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
                     espb_jit_cache_insert(instance->jit_cache, global_func_idx, jit_code, jit_size);
                 }
 
-                JIT_LOGI(TAG, "[%u/%u] Precompiled HOT function #%u (%zu bytes)",
+                JIT_LOGI(TAG, "[%u/%u] Precompiled function #%u (%zu bytes)",
                         current, hot_count, i, jit_size);
             } else {
-                JIT_LOGW(TAG, "[%u/%u] Failed to precompile HOT function #%u (error %d)",
+                JIT_LOGW(TAG, "[%u/%u] Failed to precompile function #%u (error %d)",
                         current, hot_count, i, res);
                 last_error = res;
             }
@@ -119,7 +125,7 @@ EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_pr
         }
     }
     
-    JIT_LOGI(TAG, "Precompilation complete: %u/%u HOT functions compiled successfully", 
+    JIT_LOGI(TAG, "Precompilation complete: %u/%u selected functions compiled successfully", 
             compiled_count, hot_count);
 
     /* The cached SSA compile workspace (~82 KiB on RISC-V) is only needed while
