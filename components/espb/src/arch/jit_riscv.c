@@ -1999,7 +1999,7 @@ static RiscvSsaCompileScratch *riscv_ssa_scratch_acquire(uint32_t func_idx)
             RISCV_SSA_MAX_PATCHES, sizeof(*sc->patches), MALLOC_CAP_8BIT);
     }
     if (!sc || !sc->insns || !sc->out_values || !sc->patches) {
-        printf("[SSA-SCRATCH-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\\n",
+        printf("[SSA-SCRATCH-FAIL] func=%u base=%u insns=%u out=%u patches=%u free8=%u largest8=%u\n",
                (unsigned)func_idx, (unsigned)(sc ? sizeof(*sc) : 0u),
                (unsigned)(RISCV_SSA_MAX_INSNS * sizeof(EspbJitAnalysisInsn)),
                (unsigned)(RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS * sizeof(uint16_t)),
