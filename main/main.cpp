@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <math.h>
 
 #include "espb_api.h"
 #include "espb_host_symbols.h"
@@ -33,6 +34,28 @@ static uint64_t demo_atomic_exchange_8(volatile void *address, uint64_t value, i
     taskENTER_CRITICAL(&demo_atomic_mux); const uint64_t old = *target; *target = value;
     taskEXIT_CRITICAL(&demo_atomic_mux); return old;
 }
+static uint32_t demo_atomic_fetch_add_4(volatile void *address, uint32_t value, int memory_order) {
+    (void)memory_order; volatile uint32_t *target = (volatile uint32_t *)address;
+    taskENTER_CRITICAL(&demo_atomic_mux); const uint32_t old = *target; *target = old + value;
+    taskEXIT_CRITICAL(&demo_atomic_mux); return old;
+}
+static uint32_t demo_atomic_exchange_4(volatile void *address, uint32_t value, int memory_order) {
+    (void)memory_order; volatile uint32_t *target = (volatile uint32_t *)address;
+    taskENTER_CRITICAL(&demo_atomic_mux); const uint32_t old = *target; *target = value;
+    taskEXIT_CRITICAL(&demo_atomic_mux); return old;
+}
+static bool demo_atomic_compare_exchange_4(volatile void *address, void *expected,
+                                           uint32_t desired, bool weak,
+                                           int success_order, int failure_order) {
+    (void)weak; (void)success_order; (void)failure_order;
+    volatile uint32_t *target = (volatile uint32_t *)address;
+    uint32_t *expected_value = (uint32_t *)expected;
+    taskENTER_CRITICAL(&demo_atomic_mux);
+    const bool exchanged = (*target == *expected_value);
+    if (exchanged) *target = desired; else *expected_value = *target;
+    taskEXIT_CRITICAL(&demo_atomic_mux);
+    return exchanged;
+}
 static TimerHandle_t demo_xTimerCreate(const char *name, TickType_t period, UBaseType_t reload, void *id, TimerCallbackFunction_t cb) {
     if (period == 0) { ESP_LOGW("ESPB", "timer period zero; clamping to one tick"); period = 1; }
     return xTimerCreate(name, period, reload, id, cb);
@@ -41,7 +64,13 @@ static const EspbSymbolFast app_fast_symbols[] = {
 #include "symbols/custom_fast.sym"
 };
 static const EspbSymbol app_named_symbols[] = {
-    {"printf", (const void *)&printf}, {"puts", (const void *)&puts}, {"esp_cpu_get_cycle_count", (const void *)&host_esp_cpu_get_cycle_count}, {"esp_rom_get_cpu_ticks_per_us", (const void *)&esp_rom_get_cpu_ticks_per_us}, {"host_invoke_cb", (const void *)&host_invoke_cb},
+    {"printf", (const void *)&printf}, {"puts", (const void *)&puts}, {"putchar", (const void *)&putchar},
+    {"strcmp", (const void *)&strcmp}, {"memcmp", (const void *)&memcmp},
+    {"sqrtf", (const void *)&sqrtf}, {"sqrt", (const void *)static_cast<double (*)(double)>(&::sqrt)},
+    {"__atomic_fetch_add_4", (const void *)&demo_atomic_fetch_add_4},
+    {"__atomic_exchange_4", (const void *)&demo_atomic_exchange_4},
+    {"__atomic_compare_exchange_4", (const void *)&demo_atomic_compare_exchange_4},
+    {"esp_cpu_get_cycle_count", (const void *)&host_esp_cpu_get_cycle_count}, {"esp_rom_get_cpu_ticks_per_us", (const void *)&esp_rom_get_cpu_ticks_per_us}, {"host_invoke_cb", (const void *)&host_invoke_cb},
     {"host_invoke_cb2", (const void *)&host_invoke_cb2}, {"set_magic_number", (const void *)&native_set_magic_number},
     {"my_custom_print", (const void *)&my_custom_print}, {"__atomic_exchange_8", (const void *)&demo_atomic_exchange_8},
     {"vTaskDelay", (const void *)&vTaskDelay}, {"xTaskCreatePinnedToCore", (const void *)&xTaskCreatePinnedToCore},
@@ -95,6 +124,14 @@ extern const uint8_t module_11_fibonacci_interpreter_espb_start[] asm("_binary_1
 extern const uint8_t module_11_fibonacci_interpreter_espb_end[] asm("_binary_11_fibonacci_interpreter_espb_end");
 extern const uint8_t module_11_fibonacci_jit_espb_start[] asm("_binary_11_fibonacci_jit_espb_start");
 extern const uint8_t module_11_fibonacci_jit_espb_end[] asm("_binary_11_fibonacci_jit_espb_end");
+extern const uint8_t module_12_fibonacci_performance_interpreter_espb_start[] asm("_binary_12_fibonacci_performance_interpreter_espb_start");
+extern const uint8_t module_12_fibonacci_performance_interpreter_espb_end[] asm("_binary_12_fibonacci_performance_interpreter_espb_end");
+extern const uint8_t module_12_fibonacci_performance_jit_espb_start[] asm("_binary_12_fibonacci_performance_jit_espb_start");
+extern const uint8_t module_12_fibonacci_performance_jit_espb_end[] asm("_binary_12_fibonacci_performance_jit_espb_end");
+extern const uint8_t module_13_all_tests_interpreter_espb_start[] asm("_binary_13_all_tests_interpreter_espb_start");
+extern const uint8_t module_13_all_tests_interpreter_espb_end[] asm("_binary_13_all_tests_interpreter_espb_end");
+extern const uint8_t module_13_all_tests_jit_espb_start[] asm("_binary_13_all_tests_jit_espb_start");
+extern const uint8_t module_13_all_tests_jit_espb_end[] asm("_binary_13_all_tests_jit_espb_end");
 
 static const EmbeddedModule modules[] = {
     {"01_integer32.interpreter.espb", module_01_integer32_interpreter_espb_start, (size_t)(module_01_integer32_interpreter_espb_end - module_01_integer32_interpreter_espb_start), false},
@@ -119,6 +156,10 @@ static const EmbeddedModule modules[] = {
     {"10_freertos_timer.jit.espb", module_10_freertos_timer_jit_espb_start, (size_t)(module_10_freertos_timer_jit_espb_end - module_10_freertos_timer_jit_espb_start), true},
     {"11_fibonacci.interpreter.espb", module_11_fibonacci_interpreter_espb_start, (size_t)(module_11_fibonacci_interpreter_espb_end - module_11_fibonacci_interpreter_espb_start), false},
     {"11_fibonacci.jit.espb", module_11_fibonacci_jit_espb_start, (size_t)(module_11_fibonacci_jit_espb_end - module_11_fibonacci_jit_espb_start), true},
+    {"12_fibonacci_performance.interpreter.espb", module_12_fibonacci_performance_interpreter_espb_start, (size_t)(module_12_fibonacci_performance_interpreter_espb_end - module_12_fibonacci_performance_interpreter_espb_start), false},
+    {"12_fibonacci_performance.jit.espb", module_12_fibonacci_performance_jit_espb_start, (size_t)(module_12_fibonacci_performance_jit_espb_end - module_12_fibonacci_performance_jit_espb_start), true},
+    {"13_all_tests.interpreter.espb", module_13_all_tests_interpreter_espb_start, (size_t)(module_13_all_tests_interpreter_espb_end - module_13_all_tests_interpreter_espb_start), false},
+    {"13_all_tests.jit.espb", module_13_all_tests_jit_espb_start, (size_t)(module_13_all_tests_jit_espb_end - module_13_all_tests_jit_espb_start), true},
 };
 
 #if CONFIG_ESP_TASK_WDT_EN
