@@ -646,7 +646,7 @@ EspbResult espb_instantiate(EspbInstance **out_instance, const EspbModule *modul
 #else
         ESP_LOGI(TAG, "JIT-only: compiling all %u module functions (HOT flags ignored)...", jit_target_count);
 #endif
-        res = espb_jit_precompile_hot_functions(instance, NULL);
+        res = espb_jit_precompile_selected_functions(instance, NULL);
 #if CONFIG_ESPB_INTERPRETER_ENABLED
         if (res != ESPB_OK) {
             ESP_LOGW(TAG, "Some HOT functions failed to precompile (error %d), continuing with interpreter fallback...", res);
