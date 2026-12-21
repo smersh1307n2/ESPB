@@ -139,7 +139,7 @@ bool measure_espb(const EspbEmbeddedModule &module,
     uint64_t compile_us = 0;
     if (jit_mode) {
         const int64_t compile_start = esp_timer_get_time();
-        status = espb_jit_precompile_hot_functions(handle->instance, NULL);
+        status = espb_jit_precompile_selected_functions(handle->instance, NULL);
         compile_us = (uint64_t)(esp_timer_get_time() - compile_start);
         if (status != ESPB_OK) {
             printf("[ESPB_BENCH] compile_failed module=%s error=%d\n", module.name, (int)status);
