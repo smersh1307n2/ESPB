@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build:
-    name: Root ESP-IDF / ${{ matrix.target }}
+    name: Root ESP-IDF / ${{ matrix.target }} / ${{ matrix.mode }}
     timeout-minutes: 20
     runs-on: ubuntu-22.04
     container:
