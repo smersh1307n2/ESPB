@@ -480,6 +480,10 @@ jobs:
           grep -F -- "--- ESPB dual-mode QEMU tests finished ---" qemu.log
           # This workflow runs interpreter/JIT module suites; native-source groups are tested separately.
 
+          if grep -E -m1 '(^|[[:space:]])(❌ )?FAIL:|ERROR:' qemu.log; then
+            echo "Runtime semantic failure reported by test code"
+            exit 1
+          fi
           if grep -E -m1 '\[ESPB_TEST\] (load_failed|warmup_failed|call_failed|precompile_failed|jit_not_ready|interpreter_not_clean|core_bench_failed)=' qemu.log; then
             echo "ESPB module execution failed"
             exit 1
