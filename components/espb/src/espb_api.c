@@ -137,6 +137,12 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
         handle->cached_export_func_idx = func_idx_to_call;
     }
 
+#if CONFIG_ESPB_JIT_ENABLED && !CONFIG_ESPB_INTERPRETER_ENABLED
+    // JIT-only mode: compile on first call and return an error if compilation
+    // is unsupported. No interpreter context or fallback is created.
+    return espb_execute_function_jit_only(handle->instance, NULL,
+                                           func_idx_to_call, args, results);
+#else
     // БЫСТРЫЙ ПУТЬ: уже скомпилированная JIT-функция выполняется без
     // выделения ExecutionContext (calloc + стеки), который JIT-пути не нужен.
     EspbResult jit_result;
@@ -155,3 +161,5 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
 
     return result;
 }
+
+#endif /* CONFIG_ESPB_JIT_ENABLED && !CONFIG_ESPB_INTERPRETER_ENABLED */
