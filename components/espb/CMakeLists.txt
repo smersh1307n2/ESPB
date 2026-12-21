@@ -1,6 +1,8 @@
-# Компонент ESPB: включает интерпретатор и libffi
+# ESPB shared runtime, selected execution engine, and libffi.
 
-# 1. Исходные файлы самого интерпретатора
+# 1. Shared module/runtime sources. The bytecode execution body inside
+#    espb_interpreter_runtime_oc.c is guarded by CONFIG_ESPB_INTERPRETER_ENABLED;
+#    its ExecutionContext lifecycle remains shared with JIT-only callbacks.
 set(ESPB_SRCS
     "src/espb_heap_manager.c"
     "src/espb_cpp_symbols.cpp"
