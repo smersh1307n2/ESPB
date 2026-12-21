@@ -11,21 +11,23 @@ menu "ESPB Configuration"
         config ESPB_EXECUTION_MODE_INTERPRETER
             bool "Interpreter"
             help
-                Build ESPB with interpreter execution only.
+                Build ESPB with interpreter execution only. JIT is not included
+                or invoked, and JIT_HOT annotations are ignored.
 
         config ESPB_EXECUTION_MODE_JIT
             bool "JIT"
             help
-                Build ESPB with JIT execution only. Functions are compiled on
-                demand, including functions without the HOT flag. Functions that
-                cannot be compiled by JIT return an error; there is no interpreter fallback.
+                Build ESPB with JIT execution only. Every function in the module
+                is compiled during module instantiation, regardless of JIT_HOT.
+                If any function cannot be compiled, module instantiation fails.
+                There is no interpreter fallback.
 
         config ESPB_EXECUTION_MODE_BOTH
             bool "Interpreter + JIT"
             help
-                Build both execution engines. HOT functions use JIT when
-                compilation succeeds; other functions and JIT failures fall back
-                to the interpreter.
+                Build both execution engines. JIT_HOT functions are precompiled
+                and use JIT when compilation succeeds; non-HOT functions and
+                functions whose JIT compilation fails use the interpreter.
     endchoice
 
     # Compatibility symbols used by existing source and component Kconfig files.
