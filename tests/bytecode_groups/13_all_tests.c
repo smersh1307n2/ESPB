@@ -46,6 +46,7 @@ __attribute__((noinline)) static int all_tests_contains(const char *text, const 
 __attribute__((noinline)) static void all_tests_note_printf(const char *format, ...)
 {
     if (all_tests_contains(format, "ERROR:") ||
+        all_tests_contains(format, "FAIL:") ||
         all_tests_contains(format, "FAILURE:") ||
         all_tests_contains(format, "failed - see errors above")) {
         all_tests_failed = 1;
