@@ -5448,9 +5448,25 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
          * executable heap is a small shared resource.
          */
         if (ctx.offset != 0u && ctx.offset < jit_buffer_size) {
+            /* jit_code_internal is an interior pointer into exec_buffer. A
+             * shrinking realloc may move the allocation, so preserve its
+             * offset and rebase it before publishing the compiled function. */
+            EspbFunctionBody *mutable_body = (EspbFunctionBody *)body;
+            uintptr_t internal_offset = UINTPTR_MAX;
+            uintptr_t old_base = (uintptr_t)exec_buffer;
+            uintptr_t internal_addr = (uintptr_t)mutable_body->jit_code_internal;
+            if (mutable_body->jit_code_internal &&
+                internal_addr >= old_base &&
+                internal_addr < old_base + ctx.offset) {
+                internal_offset = internal_addr - old_base;
+            }
+
             void *compact = heap_caps_realloc(exec_buffer, ctx.offset, MALLOC_CAP_EXEC);
             if (compact) {
                 exec_buffer = (uint8_t *)compact;
+                if (internal_offset != UINTPTR_MAX) {
+                    mutable_body->jit_code_internal = exec_buffer + internal_offset;
+                }
             }
         }
         *out_code = exec_buffer;
