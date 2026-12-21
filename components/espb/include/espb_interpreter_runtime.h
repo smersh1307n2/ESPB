@@ -18,6 +18,7 @@
 #ifndef ESPB_INTERPRETER_RUNTIME_H
 #define ESPB_INTERPRETER_RUNTIME_H
 
+#include "sdkconfig.h"
 #include "espb_interpreter_common_types.h"
 // <stdint.h>, <stddef.h> уже включены через common_types
 
@@ -35,7 +36,9 @@ EspbResult espb_initialize_data_segments(EspbInstance *instance);
 EspbResult espb_initialize_element_segments(EspbInstance *instance);
 
 EspbResult espb_run_start_function(EspbInstance *instance, ExecutionContext *exec_ctx);
+#if CONFIG_ESPB_INTERPRETER_ENABLED
 EspbResult espb_call_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results);
+#endif
 
 ExecutionContext* init_execution_context(void);
 void free_execution_context(ExecutionContext *ctx);
