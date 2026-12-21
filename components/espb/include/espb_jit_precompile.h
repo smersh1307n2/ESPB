@@ -44,7 +44,7 @@ typedef void (*espb_jit_precompile_progress_cb)(uint32_t current, uint32_t total
  * @return ESPB_OK если все HOT функции скомпилированы успешно,
  *         или код последней ошибки компиляции (компиляция продолжится для остальных функций)
  */
-EspbResult espb_jit_precompile_hot_functions(EspbInstance* instance, espb_jit_precompile_progress_cb progress_cb);
+EspbResult espb_jit_precompile_selected_functions(EspbInstance* instance, espb_jit_precompile_progress_cb progress_cb);
 
 /**
  * @brief Предварительно компилирует конкретную функцию по индексу
