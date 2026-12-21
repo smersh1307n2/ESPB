@@ -199,59 +199,50 @@ static EspbResult espb_jit_compile_install(EspbInstance *instance, uint32_t func
 #endif
 
 EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
-#if CONFIG_ESPB_JIT_ENABLED
+#if CONFIG_ESPB_JIT_ENABLED && !CONFIG_ESPB_INTERPRETER_ENABLED
+    // JIT-only firmware must never fall back to the interpreter.
+    (void)exec_ctx;
+    return espb_execute_function_jit_only(instance, NULL, func_idx, args, results);
+#elif CONFIG_ESPB_JIT_ENABLED && CONFIG_ESPB_INTERPRETER_ENABLED
     if (!instance || !instance->module) {
         return ESPB_ERR_INVALID_OPERAND;
     }
 
-    // FAST PATH: если в модуле вообще нет HOT функций, JIT не может быть использован.
-    // В этом случае важно не платить за какие-либо JIT-проверки и сразу идти в интерпретатор.
     if (__builtin_expect(instance->jit_hot_function_count == 0, 1)) {
         return espb_call_function(instance, exec_ctx, func_idx, args, results);
     }
 
-    // Проверка, что func_idx находится в пределах внутренних функций модуля
     uint32_t num_imported_funcs = instance->module->num_imported_funcs;
     if (func_idx < num_imported_funcs || func_idx >= (num_imported_funcs + instance->module->num_functions)) {
-        // TODO: Обработка вызова импортированных функций, если это необходимо
-        // В данный момент диспетчер работает только для внутренних функций.
         return espb_call_function(instance, exec_ctx, func_idx, args, results);
     }
 
     uint32_t local_func_idx = func_idx - num_imported_funcs;
     EspbFunctionBody *body = &instance->module->function_bodies[local_func_idx];
-
-    // Проверяем флаг ESPB_FUNC_FLAG_HOT (0x40) - должна ли функция компилироваться через JIT
     bool is_hot_function = (body->header.flags & ESPB_FUNC_FLAG_HOT) != 0;
 
-    // Проверяем, скомпилирована ли функция
     if (body->is_jit_compiled && body->jit_code != NULL) {
-        // JIT-путь
         uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
         return execute_jit_compiled(instance, body, args, num_args, results);
     }
-    
-    // Функция НЕ скомпилирована
-    // Компилируем ТОЛЬКО если установлен флаг ESPB_FUNC_FLAG_HOT
+
     if (!is_hot_function) {
-        // Функция НЕ помечена как HOT - выполняем через интерпретатор (по умолчанию)
         return espb_call_function(instance, exec_ctx, func_idx, args, results);
     }
 
-    // Функция помечена как HOT - пытаемся JIT-компиляцию (если SSA её ранее не отклонил)
     if (!body->jit_compile_failed) {
         EspbResult jit_res = espb_jit_compile_install(instance, func_idx, body, 0);
-
         if (jit_res == ESPB_OK) {
-            // Выполняем через JIT
             uint8_t num_args = espb_get_declared_num_args_for_local(instance, local_func_idx);
             return execute_jit_compiled(instance, body, args, num_args, results);
         }
     }
-    // JIT недоступен (SSA отклонил или не HOT) - выполняем в интерпретаторе
+    return espb_call_function(instance, exec_ctx, func_idx, args, results);
+#elif CONFIG_ESPB_INTERPRETER_ENABLED
     return espb_call_function(instance, exec_ctx, func_idx, args, results);
 #else
-    return espb_call_function(instance, exec_ctx, func_idx, args, results);
+    (void)instance; (void)exec_ctx; (void)func_idx; (void)args; (void)results;
+    return ESPB_ERR_UNSUPPORTED;
 #endif
 }
 
