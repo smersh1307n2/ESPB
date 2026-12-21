@@ -1831,6 +1831,8 @@ static void jit_context_free(JitContext* ctx) {
 #define ESPB_SSA_LOGD RISCV_JIT_LOGD
 #define ESPB_SSA_MAY_CALL_FN riscv_ssa_opcode_may_call
 #define ESPB_SSA_ALLOCATE_FN espb_riscv_ssa_allocate_native_cfg
+/* out_values is a separately allocated pointer, not an inline array. */
+#define ESPB_JIT_SSA_OUT_VALUE_CAPACITY(sc) (RISCV_SSA_MAX_BLOCKS * RISCV_SSA_MAX_REGS)
 #include "../espb_jit_ssa_pipeline.h"
 /*
  * General SSA-based native RV32IMC compiler pass.
