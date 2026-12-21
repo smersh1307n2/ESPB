@@ -155,10 +155,12 @@ extern "C" void app_main(void) {
         espb_handle_t handle = NULL; const int64_t t0 = esp_timer_get_time();
         EspbResult result = espb_load_module(m.data, m.size, &handle); const int64_t load_us = esp_timer_get_time() - t0;
         if (result != ESPB_OK) { printf("[ESPB] load_failed module=%s error=%d\n", m.name, (int)result); return; }
+#if CONFIG_ESPB_JIT_ENABLED
         if (m.jit) { const int64_t c0 = esp_timer_get_time(); result = espb_jit_precompile_selected_functions(handle->instance, NULL);
             const int64_t compile_us = esp_timer_get_time() - c0;
             if (result != ESPB_OK) { printf("[ESPB] jit_precompile_failed module=%s error=%d\n", m.name, (int)result); espb_unload_module(handle); return; }
             printf("[ESPB] jit_precompiled module=%s elapsed_us=%lld\n", m.name, (long long)compile_us); }
+#endif
         const int64_t c0 = esp_timer_get_time(); result = espb_call_function_sync(handle, "app_main", args, 3, NULL);
         const int64_t call_us = esp_timer_get_time() - c0;
         if (result != ESPB_OK) { printf("[ESPB] call_failed module=%s error=%d\n", m.name, (int)result); espb_unload_module(handle); return; }
