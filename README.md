@@ -77,39 +77,39 @@ The following results were collected on physical boards using the ESPB_WORK test
 
 ### Physical JIT microbenchmarks
 
-All ten workloads reported `result=PASS` on both boards. The 64-bit result value matched between Native, Interpreter and JIT for every workload on each board.
+All ten workloads reported `result=PASS` on both boards. The 64-bit result value matched between Native, Interpreter and JIT for every workload on each board. The **JIT / Native** column is the ratio `JIT cycles ÷ Native cycles`; for example, `1.50x` means JIT takes 50% more execution cycles than Native. Ratios are rounded to two decimal places.
 
 #### ESP32-C3 — 160 MHz
 
-| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT code bytes |
-|---|---:|---:|---:|---:|
-| Arithmetic | 42,030 | 1,439,929 | 47,510 | 782 |
-| Branches | 31,615 | 1,438,558 | 64,751 | 446 |
-| Memory | 30,589 | 1,436,444 | 45,751 | 386 |
-| Calls | 81,953 | 3,679,062 | 148,937 | 526 |
-| Multiply immediate | 6,161 | 1,372,541 | 7,399 | 68 |
-| SSA leaf | 22 | 1,372,645 | 221 | 24 |
-| Register pressure | 61 | 1,439,948 | 255 | 128 |
-| i64 register pressure | 30 | 1,372,158 | 246 | 108 |
-| i64 call live-through | 580 | 1,437,022 | 1,944 | 2,022 |
-| Fibonacci | 1,099,840 | 16,963,072 | 1,527,265 | 556 |
+| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT / Native | JIT code bytes |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 42,030 | 1,439,929 | 47,510 | 1.13x | 782 |
+| Branches | 31,615 | 1,438,558 | 64,751 | 2.05x | 446 |
+| Memory | 30,589 | 1,436,444 | 45,751 | 1.50x | 386 |
+| Calls | 81,953 | 3,679,062 | 148,937 | 1.82x | 526 |
+| Multiply immediate | 6,161 | 1,372,541 | 7,399 | 1.20x | 68 |
+| SSA leaf | 22 | 1,372,645 | 221 | 10.05x | 24 |
+| Register pressure | 61 | 1,439,948 | 255 | 4.18x | 128 |
+| i64 register pressure | 30 | 1,372,158 | 246 | 8.20x | 108 |
+| i64 call live-through | 580 | 1,437,022 | 1,944 | 3.35x | 2,022 |
+| Fibonacci | 1,099,840 | 16,963,072 | 1,527,265 | 1.39x | 556 |
 
 Total generated JIT code across these ten workloads: **5,046 bytes**.
 
 #### ESP32 Xtensa — 240 MHz
 
-| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT code bytes |
-|---|---:|---:|---:|---:|
-| Arithmetic | 55,361 | 2,124,957 | 57,748 | 594 |
-| Branches | 47,359 | 2,124,978 | 72,826 | 328 |
-| Memory | 37,958 | 2,124,018 | 46,889 | 296 |
-| Calls | 102,426 | 4,412,202 | 165,336 | 387 |
-| Multiply immediate | 6,168 | 2,082,357 | 7,398 | 69 |
-| SSA leaf | 29 | 2,082,357 | 212 | 36 |
-| Register pressure | 87 | 2,124,015 | 265 | 141 |
-| i64 register pressure | 70 | 2,104,122 | 245 | 108 |
-| i64 call live-through | 754 | 2,124,960 | 2,250 | 1,666 |
-| Fibonacci | 1,326,301 | 22,130,662 | 2,416,006 | 516 |
+| Workload | Native cycles | Interpreter cycles | JIT cycles | JIT / Native | JIT code bytes |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 55,361 | 2,124,957 | 57,748 | 1.04x | 594 |
+| Branches | 47,359 | 2,124,978 | 72,826 | 1.54x | 328 |
+| Memory | 37,958 | 2,124,018 | 46,889 | 1.24x | 296 |
+| Calls | 102,426 | 4,412,202 | 165,336 | 1.61x | 387 |
+| Multiply immediate | 6,168 | 2,082,357 | 7,398 | 1.20x | 69 |
+| SSA leaf | 29 | 2,082,357 | 212 | 7.31x | 36 |
+| Register pressure | 87 | 2,124,015 | 265 | 3.05x | 141 |
+| i64 register pressure | 70 | 2,104,122 | 245 | 3.50x | 108 |
+| i64 call live-through | 754 | 2,124,960 | 2,250 | 2.98x | 1,666 |
+| Fibonacci | 1,326,301 | 22,130,662 | 2,416,006 | 1.82x | 516 |
 
 Total generated JIT code across these ten workloads: **4,141 bytes**.
 
