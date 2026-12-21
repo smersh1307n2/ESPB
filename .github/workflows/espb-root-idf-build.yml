@@ -32,6 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [esp32, esp32c3]
+        mode: [interpreter, jit, both]
     steps:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
@@ -45,7 +46,24 @@ jobs:
         run: |
           set -o pipefail
           . "$IDF_PATH/export.sh"
-          idf.py set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
+          case "${{ matrix.mode }}" in
+            interpreter)
+              idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.interpreter-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
+              grep -qx 'CONFIG_ESPB_EXECUTION_MODE_INTERPRETER=y' sdkconfig
+              ;;
+            jit)
+              idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.jit-only.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
+              grep -qx 'CONFIG_ESPB_EXECUTION_MODE_JIT=y' sdkconfig
+              ;;
+            both)
+              idf.py set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
+              grep -qx 'CONFIG_ESPB_EXECUTION_MODE_BOTH=y' sdkconfig
+              ;;
+            *)
+              echo "Unknown ESPB execution mode: ${{ matrix.mode }}" >&2
+              exit 1
+              ;;
+          esac
           idf.py build 2>&1 | tee -a root-build.log
           idf.py size-components 2>&1 | tee -a root-build.log
 
@@ -53,7 +71,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: espb-root-idf-${{ matrix.target }}-${{ github.run_id }}
+          name: espb-root-idf-${{ matrix.target }}-${{ matrix.mode }}-${{ github.run_id }}
           path: |
             root-build.log
             build/*.elf
