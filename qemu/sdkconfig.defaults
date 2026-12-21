@@ -14,7 +14,3 @@ CONFIG_ESPB_DEBUG_CHECKS=n
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
 
-# Diagnostic: standalone heap tracing with caller PCs to localize the
-# per-module heap leak flagged by the unload invariant. Tracing itself is
-# only started around each module load->unload window by the QEMU firmware.
-CONFIG_HEAP_TRACING_STANDALONE=y
