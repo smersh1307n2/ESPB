@@ -118,6 +118,7 @@ void *espb_exec_realloc(void *ptr, size_t size)
 void espb_exec_free(void *ptr)
 {
     if (!ptr) return;
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
     /* esp-qemu (ESP32-C3) registers the RTCRAM segment (0x5000021C, ~7 KiB)
      * in the EXEC-capable heap, and heap_caps_free() on an RTCRAM block
      * panics with a Store access fault while walking its metadata, even for
@@ -134,5 +135,12 @@ void espb_exec_free(void *ptr)
         }
         return;
     }
+#else
+    /* Other targets (ESP32): exec buffers may land in the D/IRAM DRAM alias
+     * region (heap_init: 3FFE0440 / 3FFE4350 "D/IRAM"), which heap_caps_free()
+     * handles as a normal heap block. The RTCRAM-free fault is specific to the
+     * ESP32-C3 QEMU image, so free normally here; leaking these buffers trips
+     * the CI heap-leak invariant after every JIT module unload. */
+#endif
     heap_caps_free(ptr);
 }
