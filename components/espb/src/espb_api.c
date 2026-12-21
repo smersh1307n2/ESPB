@@ -161,6 +161,5 @@ EspbResult espb_call_function_sync(espb_handle_t handle, const char* function_na
     free_execution_context(exec_ctx);
 
     return result;
-}
-
 #endif /* CONFIG_ESPB_JIT_ENABLED && !CONFIG_ESPB_INTERPRETER_ENABLED */
+}
