@@ -248,6 +248,7 @@ EspbResult espb_execute_function(EspbInstance *instance, ExecutionContext *exec_
 
 EspbResult espb_execute_function_jit_only(EspbInstance *instance, ExecutionContext *exec_ctx, uint32_t func_idx, const Value *args, Value *results) {
 #if CONFIG_ESPB_JIT_ENABLED
+    (void)exec_ctx;
     if (!instance || !instance->module) {
         return ESPB_ERR_INVALID_OPERAND;
     }
