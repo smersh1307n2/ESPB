@@ -140,6 +140,104 @@ The `13_all_tests` module was loaded and executed in both Interpreter and JIT mo
 
 These measurements are useful as a reproducible baseline for subsequent JIT and interpreter changes. For a valid before/after comparison, keep the firmware configuration, module inputs, CPU frequency, and measurement procedure unchanged.
 
+## Physical AOT-on-device Results (22 December 2026)
+
+AOT-on-device was tested on physical ESP32 Xtensa and ESP32-C3 boards using
+the same ten-workload corpus listed above. Unlike the JIT baseline, the AOT
+modules were compiled on the device, persisted in the dedicated Flash
+partition, and then executed after reboot from the mapped XIP objects.
+
+### Test procedure
+
+- ESP32 Xtensa: 240 MHz; ESP32-C3: 160 MHz; ESP-IDF v5.4.
+- The ten paired workloads were Arithmetic, Branches, Memory, Calls,
+  Multiply immediate, SSA leaf, Register pressure, i64 register pressure,
+  i64 call live-through and Fibonacci.
+- Boot 1 compiled the ten JIT-annotated modules on-device and stored the AOT
+  objects in the dedicated `espb_aot` partition.
+- After reboot, boot 2 reused the persisted objects through XIP. The AOT path
+  was required to run without JIT or interpreter fallback.
+- Each workload used 1,024 iterations, one warm-up and seven timed samples;
+  the median cycle count is reported. Native, Interpreter, JIT and AOT results
+  were checked for matching return values. Both boards reported
+  `PASS 10/10` and `heap_ok=1`.
+- AOT load time includes source parsing, compatibility and CRC validation,
+  instantiation and mapping; it is not MMU mapping time alone.
+
+### Startup, code and storage
+
+| Metric | ESP32 Xtensa | ESP32-C3 RISC-V |
+|---|---:|---:|
+| On-device compile + store + map (first boot) | 3,266,786 µs | 908,012 µs |
+| Reuse/load of all 10 XIP objects (second boot) | 428,927 µs | 431,598 µs |
+| Average XIP load per module | 42.89 ms | 43.16 ms |
+| JIT machine-code bytes | 4,141 | 5,046 |
+| AOT executable-code bytes | 4,196 | 4,984 |
+| AOT serialized-object bytes | 5,500 | 6,288 |
+| Flash allocation for 10 AOT modules | 655,360 bytes | 655,360 bytes |
+| Test firmware `.bin` size | 624,208 bytes | 608,912 bytes |
+
+The firmware `.bin` includes the benchmark harness and embedded source modules;
+it is not the size of the persisted AOT payload. AOT object and executable
+machine-code sizes are shown separately.
+
+The current store allocates one 64-KiB XIP slot per module: 640 KiB of slot
+space for only 5.5–6.3 KiB of serialized objects. This is the main storage
+inefficiency in the current ten-module test. Packing multiple objects into
+shared XIP pages is a follow-up design target; it must preserve independent
+module replacement and crash-safe catalog updates.
+
+### Execution cycles
+
+The final column is the AOT cycle count relative to RAM JIT:
+`(AOT / JIT - 1) × 100%`. Negative values mean AOT was faster.
+
+#### ESP32-C3 — 160 MHz
+
+| Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 42,029 | 1,371,776 | 47,513 | 47,810 | +0.6% |
+| Branches | 31,614 | 1,365,666 | 64,754 | 65,048 | +0.5% |
+| Memory | 30,588 | 1,373,627 | 46,084 | 46,205 | +0.3% |
+| Calls | 81,952 | 3,681,105 | 148,936 | 139,840 | -6.1% |
+| Multiply immediate | 6,160 | 1,362,903 | 7,402 | 7,699 | +4.0% |
+| SSA leaf | 21 | 1,372,296 | 224 | 520 | +132.1% |
+| Register pressure | 61 | 1,423,916 | 258 | 555 | +115.1% |
+| i64 register pressure | 29 | 1,372,791 | 249 | 546 | +119.3% |
+| i64 call live-through | 579 | 1,405,855 | 1,944 | 2,037 | +4.8% |
+| Fibonacci | 1,099,830 | 16,568,137 | 1,527,268 | 1,525,340 | -0.1% |
+
+#### ESP32 Xtensa — 240 MHz
+
+| Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 55,361 | 2,081,298 | 57,748 | 59,004 | +2.2% |
+| Branches | 47,359 | 2,081,289 | 72,826 | 73,137 | +0.4% |
+| Memory | 37,958 | 2,102,147 | 46,910 | 46,076 | -1.8% |
+| Calls | 102,426 | 4,431,896 | 165,356 | 165,499 | +0.1% |
+| Multiply immediate | 6,168 | 2,060,487 | 7,398 | 7,707 | +4.2% |
+| SSA leaf | 29 | 2,060,489 | 212 | 527 | +148.6% |
+| Register pressure | 87 | 2,102,151 | 265 | 574 | +116.6% |
+| i64 register pressure | 70 | 2,081,315 | 245 | 554 | +126.1% |
+| i64 call live-through | 754 | 2,102,138 | 2,271 | 3,373 | +48.5% |
+| Fibonacci | 1,326,302 | 21,443,966 | 2,416,084 | 2,417,000 | +0.0% |
+
+### Findings
+
+- For loop-heavy workloads (Arithmetic, Branches, Memory, Calls and
+  Fibonacci), AOT XIP is within about 2.2% of RAM JIT on both targets.
+- Tiny SSA leaf and register-pressure calls are 2.1–2.5× slower through the
+  current AOT runtime call path. The current dispatcher counts function
+  imports and searches exports by name on every call; this repeated lookup
+  dominates short functions.
+- Xtensa i64 call live-through is 48.5% slower than JIT, compared with 4.8%
+  on C3. The Xtensa AOT call/GOT helper path needs a focused audit.
+- AOT executable code size is close to JIT: +1.3% on Xtensa and -1.2% on C3.
+
+The detailed run log and methodology are recorded in
+`AOT_JIT_BENCH_RESULTS.md`; the reproducible test project is
+`tests/aot_jit_bench`.
+
 ## Architecture
 
 The ESPB component consists of several key modules:
