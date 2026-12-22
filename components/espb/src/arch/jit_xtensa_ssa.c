@@ -4001,3 +4001,39 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
     *out_size = 0;
     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
 }
+
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+EspbResult espb_jit_compile_into_buf(EspbInstance *instance,
+                                     uint32_t func_idx,
+                                     const EspbFunctionBody *body,
+                                     uint8_t *buf,
+                                     size_t cap,
+                                     size_t *out_size) {
+    if (!instance || !body || !buf || cap < 64u || !out_size) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    *out_size = 0u;
+    XtensaJitContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    uint8_t sig_num_args = 0u;
+    uint8_t sig_num_returns = 0u;
+    if (instance->module && instance->module->function_signature_indices &&
+        func_idx >= instance->module->num_imported_funcs) {
+        const uint32_t local_func_idx = func_idx - instance->module->num_imported_funcs;
+        if (local_func_idx < instance->module->num_functions) {
+            const uint16_t sig_idx = instance->module->function_signature_indices[local_func_idx];
+            if (sig_idx < instance->module->num_signatures) {
+                sig_num_args = instance->module->signatures[sig_idx].num_params;
+                sig_num_returns = instance->module->signatures[sig_idx].num_returns;
+            }
+        }
+    }
+    if (!jit_xtensa_try_compile_ssa_native(instance, func_idx, body, &ctx, buf, cap,
+                                           sig_num_args, sig_num_returns) ||
+        ctx.error || ctx.offset == 0u || ctx.offset > cap) {
+        return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+    }
+    *out_size = ctx.offset;
+    return ESPB_OK;
+}
+#endif /* ESPB_ENABLE_AOT_GOT */

@@ -262,6 +262,29 @@ EspbResult espb_aot_store_write_module(uint32_t module_id,
                                        uint32_t *out_data_offset);
 EspbResult espb_aot_store_remove_module(uint32_t module_id);
 
+/* AOT codegen mode flag (checked only in AOT builds; zero cost otherwise). */
+bool espb_aot_codegen_is_active(void);
+void espb_aot_codegen_set_active(bool active);
+
+/* Backend hook: compile one function into caller-provided contiguous buffer. */
+EspbResult espb_jit_compile_into_buf(EspbInstance *instance,
+                                     uint32_t func_idx,
+                                     const EspbFunctionBody *body,
+                                     uint8_t *buf,
+                                     size_t cap,
+                                     size_t *out_size);
+
+/* Compile all functions of an instantiated module into espb_aot (XIP + GOT). */
+EspbResult espb_aot_compile_module(EspbInstance *instance,
+                                   uint32_t module_id,
+                                   uint32_t module_version);
+
+/* Optional one-shot preload registration consumed by the next espb_instantiate(). */
+void espb_aot_set_preload_module(uint32_t module_id,
+                                 uint32_t expected_version,
+                                 EspbAotModuleHandle *out_handle);
+bool espb_aot_try_preload_pending(EspbInstance *instance);
+
 /* Validate & map AOT module via Flash XIP and bind EspbFunctionBody + EspbJitCache. */
 EspbResult espb_aot_load_module_xip(EspbInstance *instance,
                                     uint32_t module_id,

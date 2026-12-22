@@ -15,7 +15,11 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-#include "espb_heap_manager.h" // Убедитесь, что инклюд есть
+#include "espb_heap_manager.h"
+#include "sdkconfig.h"
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+#include "espb_aot.h"
+#endif // Убедитесь, что инклюд есть
 
 #ifndef ESPB_JIT_DEBUG
 #define ESPB_JIT_DEBUG 0
@@ -640,7 +644,12 @@ EspbResult espb_instantiate(EspbInstance **out_instance, const EspbModule *modul
         goto instantiate_error;
     }
 
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    const bool aot_preloaded = espb_aot_try_preload_pending(instance);
+    if (!aot_preloaded && jit_target_count > 0) {
+#else
     if (jit_target_count > 0) {
+#endif
 #if CONFIG_ESPB_INTERPRETER_ENABLED
         ESP_LOGI(TAG, "Starting precompilation of %u HOT functions...", jit_target_count);
 #else

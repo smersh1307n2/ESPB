@@ -23,6 +23,9 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+#include "espb_aot.h"
+#endif
 #include <stddef.h>
 #include <string.h>
 
@@ -1261,11 +1264,30 @@ static inline void emit_call_direct_entry(XtensaJitContext* ctx, XtensaLiteralPo
             return;
         }
     }
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+    if (espb_aot_codegen_is_active()) {
+        ctx->error = true;
+        return;
+    }
+#endif
     emit_load_u32_to_a8(ctx, pool, (uint32_t)target);
     emit_callx8_a8(ctx);
 }
 
 static inline void emit_call_helper(XtensaJitContext* ctx, XtensaLiteralPool* pool, void* helper_func) {
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+    if (espb_aot_codegen_is_active()) {
+        const int32_t slot = espb_aot_got_lookup_slot((uintptr_t)helper_func);
+        if (slot < 0) {
+            ctx->error = true;
+            return;
+        }
+        emit_load_u32_to_a8(ctx, pool, (uint32_t)ESPB_AOT_GOT_BASE);
+        emit_l32i(ctx, 8u, 8u, (uint16_t)((uint32_t)slot * 4u));
+        emit_callx8_a8(ctx);
+        return;
+    }
+#endif
     uintptr_t pc_abs = (uintptr_t)(ctx->buffer + ctx->offset);
     uintptr_t tgt_abs = (uintptr_t)helper_func;
     const bool prev_error = ctx->error;

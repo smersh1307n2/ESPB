@@ -58,6 +58,7 @@ if(CONFIG_ESPB_ENABLE_AOT)
     list(APPEND ESPB_SRCS
         "src/espb_aot_got.c"
         "src/espb_aot_store.c"
+        "src/espb_aot_compiler.c"
     )
 endif()
 

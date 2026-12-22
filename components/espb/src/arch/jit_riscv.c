@@ -16,6 +16,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "sdkconfig.h"
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+#include "espb_aot.h"
+#endif
 #include "espb_interpreter_common_types.h"
 #include "espb_jit_analysis.h"
 #include "espb_jit_opcode_info.h"
@@ -334,6 +337,9 @@ typedef struct {
     bool last_cmp_fused;
     uint8_t last_cmp_lhs_phys;
     uint8_t last_cmp_rhs_phys;
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+    bool error;
+#endif
 } JitContext;
 
 // Forward decls for peephole helpers (emit_* defined later)
@@ -1544,6 +1550,22 @@ static void jit_helper_table_set(EspbInstance* instance, uint32_t table_idx, uin
 }
 
 static void emit_call_helper(JitContext* ctx, uintptr_t func_addr) {
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+    if (espb_aot_codegen_is_active()) {
+        const int32_t slot = espb_aot_got_lookup_slot(func_addr);
+        if (slot < 0) {
+            ctx->error = true;
+            return;
+        }
+        const uint32_t got_slot_addr = (uint32_t)(ESPB_AOT_GOT_BASE + ((uint32_t)slot * 4u));
+        const uint32_t hi20 = (uint32_t)(((uint64_t)got_slot_addr + 0x800u) >> 12);
+        const uint32_t lo12 = (uint32_t)(got_slot_addr & 0xFFFu);
+        emit_instr(ctx, (hi20 << 12) | (5u << 7) | 0x37u);                            /* lui t0, hi20 */
+        emit_instr(ctx, (lo12 << 20) | (5u << 15) | (0x2u << 12) | (5u << 7) | 0x03u); /* lw t0, lo12(t0) */
+        emit_jalr_phys(ctx, 1u, 5u, 0);                                               /* jalr ra, 0(t0) */
+        return;
+    }
+#endif
     // NOTE: s1(x9) and s2(x18) are callee-saved by ABI, so helper should preserve them.
     // We rely on this instead of manually saving/restoring, which was causing issues.
 
@@ -1784,6 +1806,9 @@ static void jit_context_init(JitContext* ctx, uint8_t* buffer, size_t capacity) 
 
     ctx->last_cmp_result_reg = 0xFF;
     ctx->last_cmp_in_t0 = false;
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+    ctx->error = false;
+#endif
 }
 
 
@@ -3472,7 +3497,26 @@ static bool jit_riscv_try_compile_ssa_native(
                                  * fully compiled and trimmed before this
                                  * caller, so its internal entry address is
                                  * final and safe to encode absolutely. */
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+                                if (espb_aot_codegen_is_active()) {
+                                    const int32_t delta = (int32_t)((intptr_t)direct_target - (intptr_t)(ctx->buffer + ctx->offset));
+                                    if ((delta & 1) == 0 && delta >= -1048576 && delta <= 1048574) {
+                                        const uint32_t u = (uint32_t)delta;
+                                        const uint32_t insn = (((u >> 20) & 1u) << 31) |
+                                                              (((u >> 1) & 0x3FFu) << 21) |
+                                                              (((u >> 11) & 1u) << 20) |
+                                                              (((u >> 12) & 0xFFu) << 12) |
+                                                              (1u << 7) | 0x6Fu;
+                                        emit_instr(ctx, insn);
+                                    } else {
+                                        ctx->error = true;
+                                    }
+                                } else {
+                                    emit_call_helper(ctx, direct_target);
+                                }
+#else
                                 emit_call_helper(ctx, direct_target);
+#endif
                                 if (in->result != ESPB_JIT_IR_NO_VALUE) {
                                     const uint8_t pd_lo = ssa_dest_lo(sc, in->result, 5);
                                     if (pd_lo != 10u) emit_addi_phys(ctx, pd_lo, 10, 0);
@@ -5554,5 +5598,44 @@ void espb_aot_got_fill_riscv_static(void **got) {
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_LEU_I64] = (void *)&jit_helper_cmp_leu_i64;
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_GE_I64] = (void *)&jit_helper_cmp_ge_i64;
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_GEU_I64] = (void *)&jit_helper_cmp_geu_i64;
+}
+#endif /* ESPB_ENABLE_AOT_GOT */
+
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+EspbResult espb_jit_compile_into_buf(EspbInstance *instance,
+                                     uint32_t func_idx,
+                                     const EspbFunctionBody *body,
+                                     uint8_t *buf,
+                                     size_t cap,
+                                     size_t *out_size) {
+    if (!instance || !body || !buf || cap < 64u || !out_size) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    *out_size = 0u;
+    JitContext ctx;
+    jit_context_init(&ctx, buf, cap);
+    uint8_t sig_num_args = 0u;
+    uint8_t sig_num_returns = 0u;
+    if (instance->module && instance->module->function_signature_indices &&
+        func_idx >= instance->module->num_imported_funcs) {
+        const uint32_t local_func_idx = func_idx - instance->module->num_imported_funcs;
+        if (local_func_idx < instance->module->num_functions) {
+            const uint16_t sig_idx = instance->module->function_signature_indices[local_func_idx];
+            if (sig_idx < instance->module->num_signatures) {
+                sig_num_args = instance->module->signatures[sig_idx].num_params;
+                sig_num_returns = instance->module->signatures[sig_idx].num_returns;
+            }
+        }
+    }
+    const bool ok = jit_riscv_try_compile_ssa_native(instance, func_idx, body, &ctx, buf,
+                                                     sig_num_args, sig_num_returns);
+    const size_t emitted = ctx.offset;
+    const bool err = ctx.error;
+    jit_context_free(&ctx);
+    if (!ok || err || emitted == 0u || emitted > cap) {
+        return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+    }
+    *out_size = emitted;
+    return ESPB_OK;
 }
 #endif /* ESPB_ENABLE_AOT_GOT */

@@ -7,8 +7,14 @@ on:
     paths:
       - 'tests/aot_probe/**'
       - 'tests/aot_store_test/**'
+      - 'tests/aot_e2e_test/**'
+      - 'components/espb/CMakeLists.txt'
       - 'components/espb/include/espb_aot.h'
       - 'components/espb/src/espb_aot_*.c'
+      - 'components/espb/src/espb_interpreter_runtime.c'
+      - 'components/espb/src/arch/jit_xtensa_emit.h'
+      - 'components/espb/src/arch/jit_xtensa_ssa.c'
+      - 'components/espb/src/arch/jit_riscv.c'
       - '.github/workflows/aot-xip-probe.yml'
   workflow_dispatch:
 
@@ -26,6 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [esp32, esp32c3]
+
     steps:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
@@ -86,21 +93,25 @@ jobs:
       fail-fast: false
       matrix:
         target: [esp32, esp32c3]
+
     steps:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
       - name: Install Espressif QEMU
         shell: bash
         run: |
           python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa qemu-riscv32
+
       - name: Build AOT store test (CONFIG_ESPB_ENABLE_AOT=y)
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
           idf.py -C tests/aot_store_test set-target "${{ matrix.target }}"
           idf.py -C tests/aot_store_test build
+
       - name: Run AOT store & XIP test in QEMU
         shell: bash
         run: |
@@ -116,3 +127,50 @@ jobs:
             exit 1
           fi
           grep -q "\[AOT_STORE_TEST\] RESULT=PASS" aot-store.log
+
+  e2e-test:
+    name: AOT E2E reboot & XIP test / ${{ matrix.target }}
+    timeout-minutes: 15
+    runs-on: ubuntu-22.04
+    container:
+      image: espressif/idf:v5.4.1
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32c3]
+
+    steps:
+      - name: Checkout ESPB_WORK
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install Espressif QEMU
+        shell: bash
+        run: |
+          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa qemu-riscv32
+
+      - name: Build AOT E2E test (CONFIG_ESPB_ENABLE_AOT=y)
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -C tests/aot_e2e_test set-target "${{ matrix.target }}"
+          idf.py -C tests/aot_e2e_test build
+
+      - name: Run AOT E2E compile->reboot->XIP test in QEMU
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          set +e
+          python3 tools/qemu/run_qemu.py --log-file aot-e2e.log --timeout 180 -- idf.py -C tests/aot_e2e_test qemu
+          qemu_status=$?
+          set -e
+          tr -d '\r' < aot-e2e.log > aot-e2e.log.tmp && mv aot-e2e.log.tmp aot-e2e.log
+          grep -E "\[AOT_E2E\]|\[ESPB_DETAIL\]|\[ESPB_GROUP\]|espb_aot_|XTENSA-SSA|RISCV-SSA|Guru Meditation|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" aot-e2e.log || tail -n 120 aot-e2e.log
+          if grep -Eq "Guru Meditation Error|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" aot-e2e.log; then
+            echo "QEMU panic detected!"
+            exit 1
+          fi
+          grep -q "\[AOT_E2E\] BOOT1_COMPILED" aot-e2e.log
+          grep -q "\[ESPB_GROUP\] fibonacci=PASS" aot-e2e.log
+          grep -q "\[AOT_E2E\] RESULT=PASS" aot-e2e.log
