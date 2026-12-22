@@ -3958,9 +3958,30 @@ EspbResult espb_jit_compile_function_xtensa(EspbInstance* instance, uint32_t fun
         /* Release unused executable capacity before the next HOT function.
            This keeps the heap contiguous for the large SSA scratch allocation. */
         if (ctx.offset >= 4u && ctx.offset < jit_buffer_size) {
-            void *compact = espb_exec_realloc(exec_buffer, ctx.offset);
+            /* jit_code_internal is an interior pointer into exec_buffer.
+             * Preserve its offset before shrinking and rebase it if realloc
+             * moves the block; avoid espb_exec_realloc()'s alloc+memcpy+free
+             * fallback because Xtensa emits PC-relative CALL8 instructions. */
+            EspbFunctionBody *mutable_body = (EspbFunctionBody *)body;
+            const uintptr_t old_base = (uintptr_t)exec_buffer;
+            const uintptr_t internal_addr = (uintptr_t)mutable_body->jit_code_internal;
+            uintptr_t internal_offset = UINTPTR_MAX;
+            if (mutable_body->jit_code_internal &&
+                internal_addr >= old_base &&
+                internal_addr < old_base + ctx.offset) {
+                internal_offset = internal_addr - old_base;
+            }
+            void *compact = heap_caps_realloc(exec_buffer, ctx.offset, MALLOC_CAP_EXEC);
             if (compact) {
-                exec_buffer = (uint8_t*)compact;
+                const bool moved = ((uint8_t *)compact != exec_buffer);
+                exec_buffer = (uint8_t *)compact;
+                if (internal_offset != UINTPTR_MAX) {
+                    mutable_body->jit_code_internal = exec_buffer + internal_offset;
+                }
+                if (moved) {
+                    printf("[XTENSA-JIT-BUFFER] func=%u WARNING: shrink realloc moved %p -> %p\n",
+                           (unsigned)func_idx, (void *)old_base, (void *)exec_buffer);
+                }
                 xtensa_sync_code(exec_buffer, ctx.offset);
                 printf("[XTENSA-JIT-BUFFER] func=%u capacity=%u final=%u\n",
                        (unsigned)func_idx, (unsigned)jit_buffer_size, (unsigned)ctx.offset);
