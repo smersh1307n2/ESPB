@@ -237,10 +237,6 @@ The final column is the AOT cycle count relative to RAM JIT:
   XIP instruction-fetch/call path needs further isolation and profiling.
 - AOT executable code size is close to JIT: +1.3% on Xtensa and -1.2% on C3.
 
-The detailed run log and methodology are recorded in
-`AOT_JIT_BENCH_RESULTS.md`; the reproducible test project is
-`tests/aot_jit_bench`.
-
 ## Architecture
 
 The ESPB component consists of several key modules:
