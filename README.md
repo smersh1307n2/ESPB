@@ -169,13 +169,13 @@ partition, and then executed after reboot from the mapped XIP objects.
 | Metric | ESP32 Xtensa | ESP32-C3 RISC-V |
 |---|---:|---:|
 | On-device compile + store + map (first boot) | 3,266,786 µs | 908,012 µs |
-| Reuse/load of all 10 XIP objects (second boot) | 428,927 µs | 431,598 µs |
-| Average XIP load per module | 42.89 ms | 43.16 ms |
+| Reuse/load of all 10 XIP objects (second boot) | 428,857 µs | 433,020 µs |
+| Average XIP load per module | 42.89 ms | 43.30 ms |
 | JIT machine-code bytes | 4,141 | 5,046 |
 | AOT executable-code bytes | 4,196 | 4,984 |
 | AOT serialized-object bytes | 5,500 | 6,288 |
 | Flash allocation for 10 AOT modules | 655,360 bytes | 655,360 bytes |
-| Test firmware `.bin` size | 624,208 bytes | 608,912 bytes |
+| Test firmware `.bin` size | 624,480 bytes | 609,072 bytes |
 
 The firmware `.bin` includes the benchmark harness and embedded source modules;
 it is not the size of the persisted AOT payload. AOT object and executable
