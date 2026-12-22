@@ -21,7 +21,7 @@ SOC_RESERVE_MEMORY_REGION(ESPB_AOT_GOT_BASE,
 static const char *TAG = "espb_aot_got";
 static bool s_got_initialized = false;
 
-/* External declarations used purely to take runtime entry addresses. */
+/* Common external runtime symbols (slots 0..10; memcpy/memset from <string.h>). */
 extern void espb_heap_free(void);
 extern void espb_heap_malloc(void);
 extern void espb_heap_realloc(void);
@@ -31,6 +31,9 @@ extern void espb_jit_heap_calloc(void);
 extern void espb_jit_ld_global(void);
 extern void espb_jit_ld_global_addr(void);
 extern void espb_jit_st_global(void);
+
+#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
+/* Xtensa external helper symbols (slots 11..87). */
 extern void jit_helper_divs64(void);
 extern void jit_helper_divu64(void);
 extern void jit_helper_rems64(void);
@@ -77,8 +80,6 @@ extern void jit_helper_cvt_i64_f64_bits(void);
 extern void jit_helper_cvt_u32_f32_bits(void);
 extern void jit_helper_cvt_u32_f64_bits(void);
 extern void jit_helper_cvt_u64_f32_bits(void);
-
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
 extern void espb_jit_alloca_ex(void);
 extern void espb_jit_call_import_xt(void);
 extern void jit_call_espb_function_xtensa(void);
@@ -111,6 +112,7 @@ extern void jit_xtensa_atomic_fetch_xor_8(void);
 extern void jit_xtensa_atomic_exchange_8(void);
 extern void jit_xtensa_atomic_cmpxchg_8_val(void);
 #elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
+/* RISC-V external helper symbols (slots 89..90); 11..56, 88, 91..107 are static in jit_riscv.c. */
 extern void espb_jit_call_import(void);
 extern void jit_call_espb_function(void);
 extern void espb_aot_got_fill_riscv_static(void **got);
@@ -145,7 +147,7 @@ EspbResult espb_aot_got_init(void) {
 
     memset(got, 0, ESPB_AOT_GOT_SIZE);
 
-    /* Common slots 0..56 */
+    /* Common external slots 0..10 */
     got[ESPB_AOT_GOT_ESPB_HEAP_FREE] = (void *)&espb_heap_free;
     got[ESPB_AOT_GOT_ESPB_HEAP_MALLOC] = (void *)&espb_heap_malloc;
     got[ESPB_AOT_GOT_ESPB_HEAP_REALLOC] = (void *)&espb_heap_realloc;
@@ -157,6 +159,9 @@ EspbResult espb_aot_got_init(void) {
     got[ESPB_AOT_GOT_ESPB_JIT_ST_GLOBAL] = (void *)&espb_jit_st_global;
     got[ESPB_AOT_GOT_MEMCPY] = (void *)&memcpy;
     got[ESPB_AOT_GOT_MEMSET] = (void *)&memset;
+
+#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
+    /* Xtensa slots 11..87 */
     got[ESPB_AOT_GOT_JIT_HELPER_DIVS64] = (void *)&jit_helper_divs64;
     got[ESPB_AOT_GOT_JIT_HELPER_DIVU64] = (void *)&jit_helper_divu64;
     got[ESPB_AOT_GOT_JIT_HELPER_REMS64] = (void *)&jit_helper_rems64;
@@ -203,9 +208,6 @@ EspbResult espb_aot_got_init(void) {
     got[ESPB_AOT_GOT_JIT_HELPER_CVT_U32_F32_BITS] = (void *)&jit_helper_cvt_u32_f32_bits;
     got[ESPB_AOT_GOT_JIT_HELPER_CVT_U32_F64_BITS] = (void *)&jit_helper_cvt_u32_f64_bits;
     got[ESPB_AOT_GOT_JIT_HELPER_CVT_U64_F32_BITS] = (void *)&jit_helper_cvt_u64_f32_bits;
-
-#if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
-    /* Xtensa-only slots 57..87 */
     got[ESPB_AOT_GOT_ESPB_JIT_ALLOCA_EX] = (void *)&espb_jit_alloca_ex;
     got[ESPB_AOT_GOT_ESPB_JIT_CALL_IMPORT_XT] = (void *)&espb_jit_call_import_xt;
     got[ESPB_AOT_GOT_JIT_CALL_ESPB_FUNCTION_XTENSA] = (void *)&jit_call_espb_function_xtensa;
@@ -238,7 +240,7 @@ EspbResult espb_aot_got_init(void) {
     got[ESPB_AOT_GOT_JIT_XTENSA_ATOMIC_EXCHANGE_8] = (void *)&jit_xtensa_atomic_exchange_8;
     got[ESPB_AOT_GOT_JIT_XTENSA_ATOMIC_CMPXCHG_8_VAL] = (void *)&jit_xtensa_atomic_cmpxchg_8_val;
 #elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
-    /* RISC-V external slots 89..90 + static helpers 88, 91..107 */
+    /* RISC-V external slots 89..90 + static helpers 11..56, 88, 91..107 */
     got[ESPB_AOT_GOT_ESPB_JIT_CALL_IMPORT] = (void *)&espb_jit_call_import;
     got[ESPB_AOT_GOT_JIT_CALL_ESPB_FUNCTION] = (void *)&jit_call_espb_function;
     espb_aot_got_fill_riscv_static(got);
