@@ -76,8 +76,28 @@ typedef void (*JitFunc)(EspbInstance *instance, Value *v_regs);
 
 1. В `GOT_BENCHMARK_RESULTS.md` использован `movi a14, 0x3FFDC000`, но `0x3FFDC000` **не помещается в 12-битный `MOVI`** — на Xtensa нужен `L32R`.
 2. Регистр **`a14` в `jit_xtensa_ssa.c` НЕ свободен** (используется как 5-й аргумент в 11 точках вызова helpers, включая `espb_jit_call_import_xt`, `espb_jit_alloca_ex`, `call_indirect*`, `jit_xtensa_cmp_i64_ordered`, `table_*`, `atomic_*`).
-3. Выделение области через `CONFIG_ESP32_FIXED_STATIC_RAM_SIZE` недостаточно надёжно: для продакшена требуется **`NOLOAD`-секция в linker script с проверкой `ASSERT`**, подтверждённая против memory map `ESP-IDF v5.4` (WiFi/BT/ROM/heap) отдельно для **ESP32 (Xtensa)** и **ESP32-C3 (RISC-V)**.
-4. Нельзя автоматически распространять адрес ESP32 на ESP32-S2/S3 или ESP32-C3 на другие RISC-V чипы.
+3. Выделение области через `CONFIG_ESP32_FIXED_STATIC_RAM_SIZE` недостаточно надёжно: для продакшена требуется **`SOC_RESERVE_MEMORY_REGION` / `NOLOAD`-секция в linker script с проверкой `ASSERT`**, подтверждённая против memory map `ESP-IDF v5.4` (WiFi/BT/ROM/heap) отдельно для **ESP32 (Xtensa)** и **ESP32-C3 (RISC-V)**.
+4. **Опасные адреса в `GOT_BENCHMARK_RESULTS.md`** (подтверждено по реальным `.map` файлам `ESP-IDF v5.4.1`):
+   - `0x3FFDC000` (ESP32) попадает в середину DRAM-кучи (`_heap_start=0x3ffb4e30.._heap_end=0x40000000`, `dram0_0_seg=0x3ffb0000..0x3ffdc200`);
+   - `0x3FCD0000` (ESP32-C3) выходит **за пределы `dram0_0_seg` (`0x3fc80000..0x3fcce710`)** в область ROM data/stack!
+5. Нельзя автоматически распространять адрес ESP32 на ESP32-S2/S3 или ESP32-C3 на другие RISC-V чипы.
+
+### Проверенные кандидаты фиксированной GOT (`ESP-IDF v5.4.1`, `tests/aot_probe`)
+
+| Таргет | `dram0_0_seg` (`.map`) | `ESPB_GOT_BASE_*` (512 B) | Статус QEMU (`8e39d95`, run `51058684434`) |
+| --- | --- | --- | --- |
+| **ESP32 (Xtensa)** | `0x3ffb0000..0x3ffdc200` (`_heap_end=0x40000000`) | **`0x3FFDFE00`** (`0x3FFDFE00..0x3FFE0000`, верхние 512 B SRAM2) | `in_dram=1 hit_static=0 hit_heap=0 heap_ok=1/1`, `RESULT=PASS` |
+| **ESP32-C3 (RISC-V)** | `0x3fc80000..0x3fcce710` (`_data_start=0x3fc8c000`) | **`0x3FCCE000`** (`0x3FCCE000..0x3FCCE200`, ниже границы ROM `0x3fcce710`) | `in_dram=1 hit_static=0 hit_heap=0 heap_ok=1/1`, `RESULT=PASS` |
+
+> **Примечание по BT/Wi-Fi**: если в продакшн-прошивке включается BT/BLE-контроллер на ESP32, диапазон SRAM2 (`0x3ffdfe00..0x3ffe0000`) нужно дополнительно перепроверить против резервирования памяти контроллера и закрепить через `NOLOAD`/`SOC_RESERVE_MEMORY_REGION` (на стенде проверено без BT/Wi-Fi).
+
+### Практический нюанс XIP на Xtensa (найдено на `tests/aot_probe`)
+
+- В ручном `.S`-коде на Xtensa директива `.long` перед `entry` в секции `.text.*` **без `.begin no-transform`** выносится ассемблером за пределы `[aot_stub_start, aot_stub_end)` (`off_helper=0`), из-за чего `l32r` после копирования во Flash XIP читает мусор перед `mmap_inst_ptr` (`LoadProhibited`).
+- Использование `.begin no-transform` (или прямая запись байтов AOT-эмиттером с 4-байтным пулом внутри блока кода) гарантирует расположение `.Lgot_base` внутри модуля (`off_helper=4`, `stub_w0=0x3ffdfe00`).
+- Подтверждённые результаты `esp_partition_mmap(..., ESP_PARTITION_MMAP_INST, ...)` с подменой `GOT[0]` в runtime без перезаписи Flash:
+  - **ESP32**: `mmap_inst_ptr=0x400f0000`, `r0=83(83) r1=1072(1072) r2=148(148) r3=35(35) r4=120(120)` — **PASS**;
+  - **ESP32-C3**: `mmap_inst_ptr=0x42030000`, `r0=83(83) r1=1072(1072) r2=148(148) r3=35(35) r4=120(120)` — **PASS**.
 
 ### Рекомендуемые последовательности вызова (0 занятых callee-saved GPR)
 
@@ -369,8 +389,8 @@ typedef struct {
 
 ## 7. Минимальный план проверки (до изменения рабочего JIT)
 
-1. **Linker map check (ESP32 и ESP32-C3, ESP-IDF v5.4)**: подтвердить конкретные `NOLOAD`-адреса `ESPB_GOT_BASE_XTENSA` и `ESPB_GOT_BASE_RISCV`, не конфликтующие с heap/WiFi/BT/ROM.
-2. **XIP smoke-test (изолированный стенд, QEMU → плата)**: замапить 64 KB страницу `espb_aot` с `ESP_PARTITION_MMAP_INST`, выполнить минимальный stub (`L32R` из IROM + `L32I` из `GOT_BASE` + `CALLX8` на Xtensa; `LUI+LW+JALR` на RISC-V) и проверить возврат.
+1. ~~**Linker map check (ESP32 и ESP32-C3, ESP-IDF v5.4)**~~ — **проверено для базового конфига без BT/Wi-Fi**: `0x3FFDFE00` (ESP32), `0x3FCCE000` (ESP32-C3). Осталось перепроверить при включении BT/Wi-Fi и закрепить `NOLOAD` в linker script / `SOC_RESERVE_MEMORY_REGION` (с явной проверкой символа в `.map`).
+2. ~~**XIP smoke-test в QEMU**~~ — **пройдено на обоих таргетах** (`tests/aot_probe`, commit `8e39d95`, run `51058684434`: `RESULT=PASS` на ESP32 и ESP32-C3, включая PC-relative вложенный вызов и runtime-подмену `GOT[0]`). Осталось прогнать тот же `tests/aot_probe` на физическом железе.
 3. **Защита владения в `espb_jit_cache.c`** (под `#if ESPB_ENABLE_AOT`): не вызывать `heap_caps_free()` для XIP-указателей.
 4. **Вертикальный срез**: 1 простой `.espb` → компиляция в AOT-режиме с `ESPB_ENABLE_AOT_GOT=1` → запись в `espb_aot` → перезагрузка → запуск через GOT → проверка результата.
 5. **Сверка zero-overhead**: убедиться в CI, что при `ESPB_ENABLE_AOT=0` размеры `ESPB_Test.bin` для `interpreter`, `jit`, `both` совпадают с базой.
