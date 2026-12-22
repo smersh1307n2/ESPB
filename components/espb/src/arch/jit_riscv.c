@@ -5485,3 +5485,28 @@ EspbResult espb_jit_compile_function(EspbInstance* instance, uint32_t func_idx, 
     *out_size = 0;
     return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
 }
+
+#if defined(ESPB_ENABLE_AOT_GOT) && ESPB_ENABLE_AOT_GOT
+#include "espb_aot.h"
+
+void espb_aot_got_fill_riscv_static(void **got) {
+    got[ESPB_AOT_GOT_ESPB_JIT_ALLOCA_EX_RETURN_REGS] = (void *)&espb_jit_alloca_ex_return_regs;
+    got[ESPB_AOT_GOT_JIT_HELPER_ADD_F64] = (void *)&jit_helper_add_f64;
+    got[ESPB_AOT_GOT_JIT_HELPER_SUB_F64] = (void *)&jit_helper_sub_f64;
+    got[ESPB_AOT_GOT_JIT_HELPER_MUL_F64] = (void *)&jit_helper_mul_f64;
+    got[ESPB_AOT_GOT_JIT_HELPER_DIV_F64] = (void *)&jit_helper_div_f64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CVT_F32_I32] = (void *)&jit_helper_cvt_f32_i32;
+    got[ESPB_AOT_GOT_JIT_HELPER_CVT_F32_I64] = (void *)&jit_helper_cvt_f32_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CVT_F32_U32] = (void *)&jit_helper_cvt_f32_u32;
+    got[ESPB_AOT_GOT_JIT_HELPER_CVT_F32_U64] = (void *)&jit_helper_cvt_f32_u64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CVT_F64_I32] = (void *)&jit_helper_cvt_f64_i32;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_LTS_I64] = (void *)&jit_helper_cmp_lts_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_LTU_I64] = (void *)&jit_helper_cmp_ltu_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_GT_I64] = (void *)&jit_helper_cmp_gt_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_GTU_I64] = (void *)&jit_helper_cmp_gtu_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_LE_I64] = (void *)&jit_helper_cmp_le_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_LEU_I64] = (void *)&jit_helper_cmp_leu_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_GE_I64] = (void *)&jit_helper_cmp_ge_i64;
+    got[ESPB_AOT_GOT_JIT_HELPER_CMP_GEU_I64] = (void *)&jit_helper_cmp_geu_i64;
+}
+#endif /* ESPB_ENABLE_AOT_GOT */

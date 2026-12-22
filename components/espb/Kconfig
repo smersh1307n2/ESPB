@@ -40,6 +40,17 @@ menu "ESPB Configuration"
         bool
         default y if ESPB_EXECUTION_MODE_JIT || ESPB_EXECUTION_MODE_BOTH
 
+    config ESPB_ENABLE_AOT
+        bool "Enable AOT on device (Flash XIP + fixed RAM GOT)"
+        depends on ESPB_JIT_ENABLED
+        default n
+        help
+            Enable persistent on-device AOT storage (espb_aot partition with
+            dual A/B superblocks/catalogs), Flash XIP execution via
+            esp_partition_mmap(ESP_PARTITION_MMAP_INST), fixed-address RAM GOT
+            (ABI v1), and executable-ownership tracking in espb_jit_cache.c.
+            Keep disabled for zero overhead in Interpreter, JIT, and Both modes.
+
     config ESPB_JIT_ALLOCA_TRACE
         bool "Enable JIT ALLOCA diagnostics"
         depends on ESPB_JIT_ENABLED

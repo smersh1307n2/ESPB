@@ -76,7 +76,13 @@ void espb_jit_cache_free(EspbJitCache* cache) {
     for (size_t i = 0; i < cache->count; i++) {
         if (cache->entries[i].is_valid && cache->entries[i].jit_code) {
             // JIT code is allocated from executable-capable heap (MALLOC_CAP_EXEC), so free via heap_caps_free.
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+            if (cache->entries[i].exec_owner == ESPB_EXEC_OWNER_HEAP) {
+                heap_caps_free(cache->entries[i].jit_code);
+            }
+#else
             heap_caps_free(cache->entries[i].jit_code);
+#endif
         }
     }
 
@@ -112,6 +118,44 @@ void* espb_jit_cache_lookup(EspbJitCache* cache, uint32_t func_idx) {
 /**
  * @brief Добавляет скомпилированную функцию в cache
  */
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+EspbResult espb_jit_cache_insert_owned(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size, uint8_t exec_owner) {
+    if (!cache || !cache->entries || !jit_code) {
+        return ESPB_ERR_INVALID_OPERAND; // Используем существующую константу
+    }
+
+    // Проверяем, не переполнен ли cache
+    if (cache->count >= cache->capacity) {
+        JIT_LOGW(TAG, "JIT cache is full (capacity=%zu), cannot insert func_idx=%u",
+                 cache->capacity, func_idx);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+
+    // Проверяем, нет ли уже этой функции в cache
+    if (espb_jit_cache_lookup(cache, func_idx) != NULL) {
+        JIT_LOGD(TAG, "Function func_idx=%u already in cache, skipping", func_idx);
+        return ESPB_OK;
+    }
+
+    // Добавляем новую запись
+    EspbJitCacheEntry* entry = &cache->entries[cache->count];
+    entry->func_idx = func_idx;
+    entry->jit_code = jit_code;
+    entry->code_size = code_size;
+    entry->is_valid = true;
+    entry->exec_owner = exec_owner;
+
+    cache->count++;
+
+    JIT_LOGI(TAG, "Inserted func_idx=%u into cache (code_size=%zu, owner=%u, total=%zu/%zu)",
+             func_idx, code_size, (unsigned)exec_owner, cache->count, cache->capacity);
+    return ESPB_OK;
+}
+
+EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size) {
+    return espb_jit_cache_insert_owned(cache, func_idx, jit_code, code_size, ESPB_EXEC_OWNER_HEAP);
+}
+#else
 EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size) {
     if (!cache || !cache->entries || !jit_code) {
         return ESPB_ERR_INVALID_OPERAND; // Используем существующую константу
@@ -143,6 +187,7 @@ EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* j
              func_idx, code_size, cache->count, cache->capacity);
     return ESPB_OK;
 }
+#endif
 
 /**
  * @brief Удаляет запись из cache
@@ -157,7 +202,13 @@ void espb_jit_cache_remove(EspbJitCache* cache, uint32_t func_idx) {
             // Освобождаем скомпилированный код
             if (cache->entries[i].jit_code) {
                 // See espb_jit_cache_free(): JIT code must be freed with heap_caps_free.
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+                if (cache->entries[i].exec_owner == ESPB_EXEC_OWNER_HEAP) {
+                    heap_caps_free(cache->entries[i].jit_code);
+                }
+#else
                 heap_caps_free(cache->entries[i].jit_code);
+#endif
             }
 
             // Сдвигаем остальные записи

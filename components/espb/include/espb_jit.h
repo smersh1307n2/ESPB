@@ -18,6 +18,7 @@
 #ifndef ESPB_JIT_H
 #define ESPB_JIT_H
 
+#include "sdkconfig.h"
 #include "espb_interpreter_common_types.h"
 
 #ifdef __cplusplus
@@ -31,11 +32,21 @@ extern "C" {
 /**
  * @brief Запись в JIT cache
  */
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+typedef enum {
+    ESPB_EXEC_OWNER_HEAP = 0,
+    ESPB_EXEC_OWNER_AOT_XIP = 1,
+} EspbExecOwner;
+#endif
+
 typedef struct {
     uint32_t func_idx;          // Индекс функции
     void* jit_code;             // Указатель на скомпилированный нативный код
     size_t code_size;           // Размер кода в байтах
     bool is_valid;              // Флаг валидности записи
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    uint8_t exec_owner;         // EspbExecOwner: HEAP vs AOT_XIP (do not free XIP!)
+#endif
 } EspbJitCacheEntry;
 
 /**
@@ -69,6 +80,9 @@ void* espb_jit_cache_lookup(EspbJitCache* cache, uint32_t func_idx);
  * @brief Добавляет скомпилированную функцию в cache
  */
 EspbResult espb_jit_cache_insert(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size);
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+EspbResult espb_jit_cache_insert_owned(EspbJitCache* cache, uint32_t func_idx, void* jit_code, size_t code_size, uint8_t exec_owner);
+#endif
 
 /**
  * @brief Удаляет запись из cache

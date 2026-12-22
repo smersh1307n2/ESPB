@@ -54,12 +54,21 @@ if(CONFIG_ESPB_JIT_ENABLED AND CONFIG_IDF_TARGET_ARCH_XTENSA)
     list(APPEND ESPB_SRCS "src/arch/jit_xtensa_helpers.c")
 endif()
 
+set(ESPB_EXTRA_REQUIRES "")
+if(CONFIG_ESPB_ENABLE_AOT)
+    list(APPEND ESPB_SRCS
+        "src/espb_aot_got.c"
+        "src/espb_aot_store.c"
+    )
+    list(APPEND ESPB_EXTRA_REQUIRES "esp_partition")
+endif()
+
 # 2. Регистрируем основной компонент espb
 idf_component_register(SRCS ${ESPB_SRCS}
                       # Публичные заголовочные файлы компонента
                       INCLUDE_DIRS "include" "src"
                       # Приватные зависимости - наш компонент зависит от libffi и esp_timer
-                      REQUIRES "libffi" "esp_timer" "driver" "esp_mm"
+                      REQUIRES "libffi" "esp_timer" "driver" "esp_mm" ${ESPB_EXTRA_REQUIRES}
 )
 
 # Добавляем директорию symbols как приватную (только для этого компонента)
@@ -80,6 +89,9 @@ target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=g
 # per-file `#ifndef ESPB_JIT_DEBUG -> 0` defaults apply instead; enable the
 # flag explicitly for a focused debugging session only.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE JIT_STATS=0 ESPB_JIT_DEBUG=0)
+if(CONFIG_ESPB_ENABLE_AOT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPB_ENABLE_AOT=1 ESPB_ENABLE_AOT_GOT=1)
+endif()
 
 # Focused runtime diagnostics for ALLOCA in JIT-generated code.
 if(CONFIG_ESPB_JIT_ALLOCA_TRACE)
