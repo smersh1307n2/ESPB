@@ -1,9 +1,9 @@
-if(CONFIG_IDF_TARGET_ESP32)
+if(IDF_TARGET STREQUAL "esp32")
     set(AOT_STUB_SRC "aot_stub_xtensa.S")
-elseif(CONFIG_IDF_TARGET_ESP32C3)
+elseif(IDF_TARGET STREQUAL "esp32c3")
     set(AOT_STUB_SRC "aot_stub_riscv.S")
 else()
-    message(FATAL_ERROR "Unsupported target for espb_aot_probe")
+    message(FATAL_ERROR "Unsupported target for espb_aot_probe: ${IDF_TARGET}")
 endif()
 
 idf_component_register(
