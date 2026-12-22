@@ -172,5 +172,12 @@ jobs:
             exit 1
           fi
           grep -q "\[AOT_E2E\] BOOT1_COMPILED" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2A_XIP_REUSE_FIB" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2B_VER_UPGRADE_V2" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2C_SRC_CRC_UPDATE" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2D_CORRUPT_SELF_HEAL" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2E_FALLBACK_JIT" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2E_FALLBACK_INTERP" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2F_CUSTOM_CB" aot-e2e.log
           grep -q "\[ESPB_GROUP\] fibonacci=PASS" aot-e2e.log
           grep -q "\[AOT_E2E\] RESULT=PASS" aot-e2e.log

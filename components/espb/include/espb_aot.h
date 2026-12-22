@@ -25,7 +25,7 @@ extern "C" {
 
 #define ESPB_AOT_MAGIC_SB         0x544F4145u  /* "EAOT" */
 #define ESPB_AOT_MAGIC_MOD        0x4D544F41u  /* "AOTM" */
-#define ESPB_AOT_FMT_VER          1u
+#define ESPB_AOT_FMT_VER          2u
 #define ESPB_AOT_GOT_VER          1u
 #define ESPB_AOT_GOT_SLOTS        128u
 #define ESPB_AOT_GOT_SIZE         (ESPB_AOT_GOT_SLOTS * 4u) /* 512 bytes */
@@ -188,6 +188,7 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint32_t module_id;
     uint32_t module_version;
+    uint32_t source_crc32;     /* CRC32 of source .espb bytes (0 if unspecified) */
     uint32_t data_offset;      /* 64 KB-aligned offset inside espb_aot */
     uint32_t total_size;       /* full serialized object size */
     uint32_t abi_version;      /* ESPB_AOT_GOT_VER */
@@ -203,6 +204,7 @@ typedef struct __attribute__((packed)) {
     uint32_t got_abi_version;  /* ESPB_AOT_GOT_VER */
     uint32_t got_base_addr;    /* expected ESPB_AOT_GOT_BASE */
     uint32_t instance_hash;    /* espb_aot_instance_layout_hash() */
+    uint32_t source_crc32;     /* CRC32 of source .espb bytes (0 if unspecified) */
     uint32_t code_offset;      /* 4-byte aligned offset from object start */
     uint32_t code_size;
     uint32_t func_count;
@@ -234,12 +236,16 @@ typedef struct {
     size_t mapped_size;
     uint32_t module_id;
     uint32_t module_version;
+    uint32_t source_crc32;
     uint32_t func_count;
     bool is_mapped;
 } EspbAotModuleHandle;
 
 /* Layout hash binding AOT modules to EspbInstance/Value ABI. */
 uint32_t espb_aot_instance_layout_hash(void);
+
+/* Compute CRC32 for arbitrary byte buffer (source .espb verification). */
+uint32_t espb_aot_calc_bytes_crc32(const uint8_t *data, size_t size);
 
 /* Compute CRC32 for a serialized module object (header.mod_crc32 treated as 0). */
 uint32_t espb_aot_calc_module_crc32(const uint8_t *obj, size_t obj_size);
@@ -254,6 +260,13 @@ int32_t espb_aot_got_lookup_slot(uintptr_t fn_addr);
 EspbResult espb_aot_store_init(const char *partition_label);
 EspbResult espb_aot_store_get_info(uint32_t *out_generation, uint16_t *out_active_catalog, uint32_t *out_count);
 EspbResult espb_aot_store_find(uint32_t module_id, EspbAotCatalogEntry *out_entry);
+EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
+                                          uint32_t module_version,
+                                          uint32_t source_crc32,
+                                          uint32_t flags,
+                                          const uint8_t *obj,
+                                          size_t obj_size,
+                                          uint32_t *out_data_offset);
 EspbResult espb_aot_store_write_module(uint32_t module_id,
                                        uint32_t module_version,
                                        uint32_t flags,
@@ -262,9 +275,11 @@ EspbResult espb_aot_store_write_module(uint32_t module_id,
                                        uint32_t *out_data_offset);
 EspbResult espb_aot_store_remove_module(uint32_t module_id);
 
-/* AOT codegen mode flag (checked only in AOT builds; zero cost otherwise). */
+/* AOT codegen / precompile-suppression flags (active only during AOT calls). */
 bool espb_aot_codegen_is_active(void);
 void espb_aot_codegen_set_active(bool active);
+bool espb_aot_is_jit_precompile_suppressed(void);
+void espb_aot_set_jit_precompile_suppressed(bool suppressed);
 
 /* Backend hook: compile one function into caller-provided contiguous buffer. */
 EspbResult espb_jit_compile_into_buf(EspbInstance *instance,
@@ -275,22 +290,154 @@ EspbResult espb_jit_compile_into_buf(EspbInstance *instance,
                                      size_t *out_size);
 
 /* Compile all functions of an instantiated module into espb_aot (XIP + GOT). */
+EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
+                                      uint32_t module_id,
+                                      uint32_t module_version,
+                                      uint32_t source_crc32);
 EspbResult espb_aot_compile_module(EspbInstance *instance,
                                    uint32_t module_id,
                                    uint32_t module_version);
 
 /* Optional one-shot preload registration consumed by the next espb_instantiate(). */
+void espb_aot_set_preload_module_ex(uint32_t module_id,
+                                    uint32_t expected_version,
+                                    uint32_t expected_source_crc32,
+                                    EspbAotModuleHandle *out_handle);
 void espb_aot_set_preload_module(uint32_t module_id,
                                  uint32_t expected_version,
                                  EspbAotModuleHandle *out_handle);
 bool espb_aot_try_preload_pending(EspbInstance *instance);
 
 /* Validate & map AOT module via Flash XIP and bind EspbFunctionBody + EspbJitCache. */
+EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
+                                       uint32_t module_id,
+                                       uint32_t expected_version,
+                                       uint32_t expected_source_crc32,
+                                       EspbAotModuleHandle *out_handle);
 EspbResult espb_aot_load_module_xip(EspbInstance *instance,
                                     uint32_t module_id,
                                     uint32_t expected_version,
                                     EspbAotModuleHandle *out_handle);
 void espb_aot_unload_module(EspbInstance *instance, EspbAotModuleHandle *handle);
+
+/* Storage-agnostic .espb source interface (works with LittleFS, SPIFFS, FATFS/SD,
+ * embedded memory/ROM, raw flash partitions, network buffers, etc.). */
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version; /* 0 = ignore version check */
+    uint32_t source_crc32;   /* 0 = compute CRC32 from acquired bytes */
+    size_t   source_size;    /* 0 if unknown before acquire */
+} EspbAotSourceMeta;
+
+typedef struct EspbAotModuleSource {
+    void *ctx;
+    /* Optional metadata probe (NULL if unsupported). */
+    EspbResult (*probe)(void *ctx, EspbAotSourceMeta *out_meta);
+    /* Acquire contiguous .espb bytes (must remain valid until release()). */
+    EspbResult (*acquire)(void *ctx,
+                          const uint8_t **out_data,
+                          size_t *out_size,
+                          EspbAotSourceMeta *out_meta);
+    /* Optional release callback invoked on unload (NULL for static/borrowed memory). */
+    void (*release)(void *ctx, const uint8_t *data, size_t size);
+} EspbAotModuleSource;
+
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version;
+    const uint8_t *data;
+    size_t size;
+    uint32_t source_crc32; /* optional precomputed CRC32, or 0 */
+} EspbAotMemorySourceCtx;
+
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version;
+    const char *path;
+    uint32_t source_crc32; /* optional expected/override CRC32, or 0 */
+} EspbAotFileSourceCtx;
+
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version;
+    const esp_partition_t *partition;
+    size_t offset;
+    size_t size;
+    uint32_t source_crc32; /* optional precomputed CRC32, or 0 */
+} EspbAotPartitionSourceCtx;
+
+void espb_aot_source_init_memory(EspbAotModuleSource *out_source,
+                                 EspbAotMemorySourceCtx *ctx,
+                                 uint32_t module_id,
+                                 uint32_t module_version,
+                                 const uint8_t *data,
+                                 size_t size,
+                                 uint32_t source_crc32);
+
+/* Generic POSIX VFS adapter (fopen/fread/stat): works with LittleFS, SPIFFS,
+ * FATFS/SD, or host files without pulling any filesystem component into espb. */
+void espb_aot_source_init_file(EspbAotModuleSource *out_source,
+                               EspbAotFileSourceCtx *ctx,
+                               uint32_t module_id,
+                               uint32_t module_version,
+                               const char *vfs_path);
+
+void espb_aot_source_init_partition(EspbAotModuleSource *out_source,
+                                    EspbAotPartitionSourceCtx *ctx,
+                                    uint32_t module_id,
+                                    uint32_t module_version,
+                                    const esp_partition_t *partition,
+                                    size_t offset,
+                                    size_t size);
+
+typedef enum {
+    ESPB_AOT_EXEC_NONE = 0,
+    ESPB_AOT_EXEC_XIP_REUSED = 1,
+    ESPB_AOT_EXEC_XIP_COMPILED = 2,
+    ESPB_AOT_EXEC_JIT_FALLBACK = 3,
+    ESPB_AOT_EXEC_INTERP_FALLBACK = 4,
+} EspbAotExecMode;
+
+typedef enum {
+    ESPB_AOT_POLICY_AUTO = 0,            /* Reuse XIP if valid; compile+store+XIP on miss/stale; fallback */
+    ESPB_AOT_POLICY_XIP_ONLY = 1,        /* Reuse valid XIP only; never AOT-compile */
+    ESPB_AOT_POLICY_FORCE_RECOMPILE = 2, /* Always compile from source & replace catalog atomically */
+} EspbAotLoadPolicy;
+
+typedef struct {
+    EspbAotLoadPolicy policy;
+    bool check_source_crc;
+    bool allow_jit_fallback;
+    bool allow_interp_fallback;
+} EspbAotLoadOptions;
+
+typedef struct {
+    EspbModule *module;
+    EspbInstance *instance;
+    EspbAotModuleHandle aot_handle;
+    EspbAotModuleSource source;
+    const uint8_t *src_data;
+    size_t src_size;
+    uint32_t module_id;
+    uint32_t module_version;
+    uint32_t source_crc32;
+    EspbAotExecMode exec_mode;
+    bool stale_replaced;
+} EspbAotRuntimeModule;
+
+EspbAotLoadOptions espb_aot_default_load_options(void);
+
+EspbResult espb_aot_load_or_compile(const EspbAotModuleSource *source,
+                                    const EspbAotLoadOptions *opts,
+                                    EspbAotRuntimeModule *out_mod);
+
+EspbResult espb_aot_runtime_module_call(EspbAotRuntimeModule *rt_mod,
+                                        const char *func_name,
+                                        const Value *args,
+                                        uint32_t num_args,
+                                        Value *results);
+
+void espb_aot_runtime_module_unload(EspbAotRuntimeModule *rt_mod);
 
 #ifdef __cplusplus
 }

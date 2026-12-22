@@ -646,7 +646,7 @@ EspbResult espb_instantiate(EspbInstance **out_instance, const EspbModule *modul
 
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
     const bool aot_preloaded = espb_aot_try_preload_pending(instance);
-    if (!aot_preloaded && jit_target_count > 0) {
+    if (!aot_preloaded && !espb_aot_is_jit_precompile_suppressed() && jit_target_count > 0) {
 #else
     if (jit_target_count > 0) {
 #endif

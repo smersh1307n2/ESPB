@@ -33,9 +33,10 @@ static inline size_t align_up_sz(size_t v, size_t a) {
     return (v + a - 1u) & ~(a - 1u);
 }
 
-EspbResult espb_aot_compile_module(EspbInstance *instance,
-                                   uint32_t module_id,
-                                   uint32_t module_version) {
+EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
+                                      uint32_t module_id,
+                                      uint32_t module_version,
+                                      uint32_t source_crc32) {
     if (!instance || !instance->module || !instance->module->function_bodies) {
         return ESPB_ERR_INVALID_OPERAND;
     }
@@ -209,6 +210,7 @@ EspbResult espb_aot_compile_module(EspbInstance *instance,
     hdr.got_abi_version = ESPB_AOT_GOT_VER;
     hdr.got_base_addr = ESPB_AOT_GOT_BASE;
     hdr.instance_hash = espb_aot_instance_layout_hash();
+    hdr.source_crc32 = source_crc32;
     hdr.code_offset = (uint32_t)code_off;
     hdr.code_size = (uint32_t)code_size;
     hdr.func_count = compiled_count;
@@ -227,8 +229,8 @@ EspbResult espb_aot_compile_module(EspbInstance *instance,
     free(descs);
 
     uint32_t stored_off = 0u;
-    EspbResult wr = espb_aot_store_write_module(
-        module_id, module_version, mod_flags, obj, obj_size, &stored_off);
+    EspbResult wr = espb_aot_store_write_module_ex(
+        module_id, module_version, source_crc32, mod_flags, obj, obj_size, &stored_off);
     free(obj);
     if (wr == ESPB_OK) {
         ESP_LOGI(TAG, "Compiled & stored AOT module 0x%08lx ver=%lu funcs=%lu/%lu code=%u B obj=%u B off=0x%lx",
@@ -237,6 +239,12 @@ EspbResult espb_aot_compile_module(EspbInstance *instance,
                  (unsigned)code_size, (unsigned)obj_size, (unsigned long)stored_off);
     }
     return wr;
+}
+
+EspbResult espb_aot_compile_module(EspbInstance *instance,
+                                   uint32_t module_id,
+                                   uint32_t module_version) {
+    return espb_aot_compile_module_ex(instance, module_id, module_version, 0u);
 }
 
 #endif /* CONFIG_ESPB_ENABLE_AOT */

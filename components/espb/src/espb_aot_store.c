@@ -44,6 +44,13 @@ static uint32_t calc_cat_crc(const EspbAotCatalogEntry *cat, uint32_t count) {
     return esp_rom_crc32_le(0, (const uint8_t *)cat, count * sizeof(EspbAotCatalogEntry));
 }
 
+uint32_t espb_aot_calc_bytes_crc32(const uint8_t *data, size_t size) {
+    if (!data || size == 0u) {
+        return 0u;
+    }
+    return esp_rom_crc32_le(0, data, size);
+}
+
 uint32_t espb_aot_calc_module_crc32(const uint8_t *obj, size_t obj_size) {
     if (!obj || obj_size < sizeof(EspbAotModuleHeader)) {
         return 0u;
@@ -354,12 +361,13 @@ EspbResult espb_aot_store_find(uint32_t module_id, EspbAotCatalogEntry *out_entr
     return ESPB_ERR_SECTION_NOT_FOUND;
 }
 
-EspbResult espb_aot_store_write_module(uint32_t module_id,
-                                       uint32_t module_version,
-                                       uint32_t flags,
-                                       const uint8_t *obj,
-                                       size_t obj_size,
-                                       uint32_t *out_data_offset) {
+EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
+                                          uint32_t module_version,
+                                          uint32_t source_crc32,
+                                          uint32_t flags,
+                                          const uint8_t *obj,
+                                          size_t obj_size,
+                                          uint32_t *out_data_offset) {
     if (!s_part) {
         return ESPB_ERR_INVALID_STATE;
     }
@@ -431,6 +439,7 @@ EspbResult espb_aot_store_write_module(uint32_t module_id,
     EspbAotCatalogEntry *e = &next_cat[replace_idx];
     e->module_id = module_id;
     e->module_version = module_version;
+    e->source_crc32 = (source_crc32 != 0u) ? source_crc32 : hdr.source_crc32;
     e->data_offset = data_offset;
     e->total_size = (uint32_t)obj_size;
     e->abi_version = ESPB_AOT_GOT_VER;
@@ -447,6 +456,16 @@ EspbResult espb_aot_store_write_module(uint32_t module_id,
         *out_data_offset = data_offset;
     }
     return ESPB_OK;
+}
+
+EspbResult espb_aot_store_write_module(uint32_t module_id,
+                                       uint32_t module_version,
+                                       uint32_t flags,
+                                       const uint8_t *obj,
+                                       size_t obj_size,
+                                       uint32_t *out_data_offset) {
+    return espb_aot_store_write_module_ex(
+        module_id, module_version, 0u, flags, obj, obj_size, out_data_offset);
 }
 
 EspbResult espb_aot_store_remove_module(uint32_t module_id) {
@@ -478,10 +497,11 @@ EspbResult espb_aot_store_remove_module(uint32_t module_id) {
     return res;
 }
 
-EspbResult espb_aot_load_module_xip(EspbInstance *instance,
-                                    uint32_t module_id,
-                                    uint32_t expected_version,
-                                    EspbAotModuleHandle *out_handle) {
+EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
+                                       uint32_t module_id,
+                                       uint32_t expected_version,
+                                       uint32_t expected_source_crc32,
+                                       EspbAotModuleHandle *out_handle) {
     if (!s_part || !espb_aot_got_is_initialized()) {
         return ESPB_ERR_INVALID_STATE;
     }
@@ -496,6 +516,9 @@ EspbResult espb_aot_load_module_xip(EspbInstance *instance,
         return res;
     }
     if (expected_version != 0u && entry.module_version != expected_version) {
+        return ESPB_ERR_UNSUPPORTED_VERSION;
+    }
+    if (expected_source_crc32 != 0u && entry.source_crc32 != expected_source_crc32) {
         return ESPB_ERR_UNSUPPORTED_VERSION;
     }
     if (entry.abi_version != ESPB_AOT_GOT_VER ||
@@ -518,6 +541,10 @@ EspbResult espb_aot_load_module_xip(EspbInstance *instance,
     }
     if (!validate_module_header(&hdr, entry.total_size)) {
         return ESPB_ERR_VALIDATION_FAILED;
+    }
+    if (expected_source_crc32 != 0u && hdr.source_crc32 != 0u &&
+        hdr.source_crc32 != expected_source_crc32) {
+        return ESPB_ERR_UNSUPPORTED_VERSION;
     }
     uint32_t flash_crc = 0u;
     if (!calc_flash_module_crc32(entry.data_offset, entry.total_size, &flash_crc) ||
@@ -615,9 +642,17 @@ EspbResult espb_aot_load_module_xip(EspbInstance *instance,
     out_handle->mapped_size = map_size;
     out_handle->module_id = entry.module_id;
     out_handle->module_version = entry.module_version;
+    out_handle->source_crc32 = entry.source_crc32;
     out_handle->func_count = hdr.func_count;
     out_handle->is_mapped = true;
     return ESPB_OK;
+}
+
+EspbResult espb_aot_load_module_xip(EspbInstance *instance,
+                                    uint32_t module_id,
+                                    uint32_t expected_version,
+                                    EspbAotModuleHandle *out_handle) {
+    return espb_aot_load_module_xip_ex(instance, module_id, expected_version, 0u, out_handle);
 }
 
 void espb_aot_unload_module(EspbInstance *instance, EspbAotModuleHandle *handle) {
@@ -658,15 +693,24 @@ void espb_aot_unload_module(EspbInstance *instance, EspbAotModuleHandle *handle)
 static bool s_preload_pending = false;
 static uint32_t s_preload_module_id = 0u;
 static uint32_t s_preload_expected_version = 0u;
+static uint32_t s_preload_expected_source_crc = 0u;
 static EspbAotModuleHandle *s_preload_out_handle = NULL;
+
+void espb_aot_set_preload_module_ex(uint32_t module_id,
+                                    uint32_t expected_version,
+                                    uint32_t expected_source_crc32,
+                                    EspbAotModuleHandle *out_handle) {
+    s_preload_module_id = module_id;
+    s_preload_expected_version = expected_version;
+    s_preload_expected_source_crc = expected_source_crc32;
+    s_preload_out_handle = out_handle;
+    s_preload_pending = (out_handle != NULL);
+}
 
 void espb_aot_set_preload_module(uint32_t module_id,
                                  uint32_t expected_version,
                                  EspbAotModuleHandle *out_handle) {
-    s_preload_module_id = module_id;
-    s_preload_expected_version = expected_version;
-    s_preload_out_handle = out_handle;
-    s_preload_pending = (out_handle != NULL);
+    espb_aot_set_preload_module_ex(module_id, expected_version, 0u, out_handle);
 }
 
 bool espb_aot_try_preload_pending(EspbInstance *instance) {
@@ -675,10 +719,12 @@ bool espb_aot_try_preload_pending(EspbInstance *instance) {
     }
     const uint32_t mod_id = s_preload_module_id;
     const uint32_t exp_ver = s_preload_expected_version;
+    const uint32_t exp_crc = s_preload_expected_source_crc;
     EspbAotModuleHandle *out_h = s_preload_out_handle;
     s_preload_pending = false;
+    s_preload_expected_source_crc = 0u;
     s_preload_out_handle = NULL;
-    EspbResult res = espb_aot_load_module_xip(instance, mod_id, exp_ver, out_h);
+    EspbResult res = espb_aot_load_module_xip_ex(instance, mod_id, exp_ver, exp_crc, out_h);
     if (res == ESPB_OK) {
         ESP_LOGI(TAG, "Preloaded AOT module 0x%08lx (ver=%lu, funcs=%lu) via Flash XIP",
                  (unsigned long)mod_id, (unsigned long)out_h->module_version, (unsigned long)out_h->func_count);

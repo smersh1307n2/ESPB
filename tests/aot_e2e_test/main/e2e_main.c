@@ -1,21 +1,29 @@
 /*
  * End-to-end AOT on-device vertical slice test (QEMU / hardware):
- *   Boot 1: parse & instantiate real .espb modules, compile into espb_aot
- *           (contiguous XIP + fixed RAM GOT ABI v1), commit atomically,
- *           then perform a real esp_restart().
- *   Boot 2: initialize GOT + store, preload both modules directly from Flash
- *           XIP (zero JIT compile), verify every jit_code pointer lies inside
- *           the mapped Flash window (not IRAM), execute app_main via GOT,
- *           verify heap integrity, and print [AOT_E2E] RESULT=PASS.
+ *   - Storage-agnostic EspbAotModuleSource:
+ *       * POSIX VFS file source (tested here on SPIFFS; same adapter works on LittleFS/FATFS/SD)
+ *       * Memory buffer source
+ *       * Custom callback source (probe/acquire/release lifecycle check)
+ *   - Boot 1: clean store + write .espb to VFS, compile & execute via XIP, reboot (esp_restart).
+ *   - Boot 2:
+ *       * XIP reuse across reboot (ESPB_AOT_EXEC_XIP_REUSED, zero JIT compile)
+ *       * Version upgrade v1 -> v2 auto-recompile & A/B replacement
+ *       * Same-version source_crc32 change auto-recompile
+ *       * Flash AOT corruption / ABI invalidation self-heal
+ *       * Fallback paths: ESPB_AOT_EXEC_JIT_FALLBACK & ESPB_AOT_EXEC_INTERP_FALLBACK
+ *       * Custom callback release + heap integrity check
  */
-#include <stdio.h>
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_partition.h"
+#include "esp_spiffs.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 
@@ -23,8 +31,6 @@
 #include "espb_api.h"
 #include "espb_callback_system.h"
 #include "espb_host_symbols.h"
-#include "espb_interpreter.h"
-#include "espb_jit_dispatcher.h"
 
 extern void iram_pool_init_wrapper(void);
 
@@ -33,20 +39,16 @@ extern const uint8_t fib_espb_end[] asm("_binary_11_fibonacci_jit_espb_end");
 extern const uint8_t calls_espb_start[] asm("_binary_test_04_calls_calls_espb_start");
 extern const uint8_t calls_espb_end[] asm("_binary_test_04_calls_calls_espb_end");
 
-#define AOT_E2E_BOOT_MAGIC  0xA07E2E01u
-#define AOT_E2E_MOD_ID_FIB  0x1100F1B0u
-#define AOT_E2E_MOD_ID_CALL 0x0400CA11u
-#define AOT_E2E_MOD_VER     1u
+#define AOT_E2E_BOOT_MAGIC    0xA07E2E02u
+#define AOT_E2E_MOD_ID_FIB    0x1100F1B0u
+#define AOT_E2E_MOD_ID_CALL   0x0400CA11u
+#define AOT_E2E_MOD_ID_CUSTOM 0x0400C057u
+#define AOT_E2E_MOD_ID_UNCACH 0x99000001u
+#define AOT_E2E_VFS_BASE      "/modules"
+#define AOT_E2E_FIB_VFS_PATH  "/modules/fib.espb"
 
 RTC_NOINIT_ATTR static uint32_t s_boot_magic;
 RTC_NOINIT_ATTR static uint32_t s_boot_stage;
-
-typedef struct {
-    const char *name;
-    uint32_t module_id;
-    const uint8_t *data;
-    size_t size;
-} E2eModuleSpec;
 
 static const EspbSymbol s_test_named_symbols[] = {
     {"printf", (const void *)&printf},
@@ -55,85 +57,165 @@ static const EspbSymbol s_test_named_symbols[] = {
     ESP_ELFSYM_END
 };
 
-static uint32_t count_func_imports(const EspbModule *mod) {
-    uint32_t n = 0u;
-    for (uint32_t i = 0; i < mod->num_imports; ++i) {
-        if (mod->imports[i].kind == ESPB_IMPORT_KIND_FUNC) {
-            ++n;
-        }
+static bool mount_modules_vfs(void) {
+    esp_vfs_spiffs_conf_t conf = {
+        .base_path = AOT_E2E_VFS_BASE,
+        .partition_label = "espb_modules",
+        .max_files = 4,
+        .format_if_mount_failed = true,
+    };
+    esp_err_t err = esp_vfs_spiffs_register(&conf);
+    if (err != ESP_OK) {
+        printf("[AOT_E2E] spiffs mount failed: %d\n", (int)err);
+        return false;
     }
-    return n;
+    return true;
 }
 
-static bool find_export_func(const EspbModule *mod, const char *name, uint32_t *out_global_idx) {
-    const uint32_t func_imports = count_func_imports(mod);
-    for (uint32_t i = 0; i < mod->num_exports; ++i) {
-        if (mod->exports[i].kind == ESPB_IMPORT_KIND_FUNC &&
-            strcmp(mod->exports[i].name, name) == 0) {
-            *out_global_idx = mod->exports[i].index + func_imports;
-            return true;
-        }
+static bool write_file_bytes(const char *path, const uint8_t *data, size_t size) {
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        printf("[AOT_E2E] fopen wb failed: %s\n", path);
+        return false;
     }
-    return false;
+    const size_t n = fwrite(data, 1u, size, f);
+    fclose(f);
+    return (n == size);
 }
 
-static void init_espb_runtime_once(void) {
-    iram_pool_init_wrapper();
-    espb_callback_system_init();
-    init_cpp_symbols();
-    espb_register_symbol_table(0, s_test_named_symbols);
+static bool verify_xip_pointers(const EspbAotRuntimeModule *rt, const char *tag) {
+    if (!rt->aot_handle.is_mapped || rt->aot_handle.func_count == 0u) {
+        printf("[AOT_E2E] %s not mapped (mapped=%d funcs=%lu)\n",
+               tag, (int)rt->aot_handle.is_mapped, (unsigned long)rt->aot_handle.func_count);
+        return false;
+    }
+    const uintptr_t base = (uintptr_t)rt->aot_handle.mapped_base;
+    const uintptr_t end = base + rt->aot_handle.mapped_size;
+    for (uint32_t i = 0; i < rt->module->num_functions; ++i) {
+        const EspbFunctionBody *b = &rt->module->function_bodies[i];
+        if (b->is_jit_compiled) {
+            const uintptr_t p = (uintptr_t)b->jit_code;
+            if (p < base || p >= end || esp_ptr_in_iram(b->jit_code)) {
+                printf("[AOT_E2E] %s bad XIP ptr f=%lu p=%p [%p,%p) iram=%d\n",
+                       tag, (unsigned long)i, b->jit_code,
+                       (void *)base, (void *)end, (int)esp_ptr_in_iram(b->jit_code));
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
-static bool run_boot1_compile(const E2eModuleSpec *specs, size_t count) {
-    printf("[AOT_E2E] BOOT1 starting (count=%u, got_base=0x%08lx)\n",
-           (unsigned)count, (unsigned long)ESPB_AOT_GOT_BASE);
+static bool run_and_check(EspbAotRuntimeModule *rt, int64_t expected_i64, const char *tag) {
+    const char *msg = "Hello from AOT Source API";
+    Value args[3] = { ESPB_I32(1112), ESPB_PTR(msg), ESPB_PTR(NULL) };
+    Value res_val;
+    memset(&res_val, 0, sizeof(res_val));
+    const int64_t t0 = esp_timer_get_time();
+    EspbResult r = espb_aot_runtime_module_call(rt, "app_main", args, 3u, &res_val);
+    const int64_t dt = esp_timer_get_time() - t0;
+    printf("[AOT_E2E] %s mode=%d stale=%d ver=%lu crc=0x%08lx res=%d ret=%lld call_us=%lld\n",
+           tag,
+           (int)rt->exec_mode,
+           (int)rt->stale_replaced,
+           (unsigned long)rt->module_version,
+           (unsigned long)rt->source_crc32,
+           (int)r,
+           (long long)res_val.i64,
+           (long long)dt);
+    return (r == ESPB_OK && res_val.i64 == expected_i64);
+}
 
-    for (size_t i = 0; i < count; ++i) {
-        const E2eModuleSpec *s = &specs[i];
-        EspbModule *mod = NULL;
-        EspbInstance *inst = NULL;
-        EspbResult res = espb_parse_module(&mod, s->data, s->size);
-        if (res != ESPB_OK || !mod) {
-            printf("[AOT_E2E] BOOT1 parse_failed name=%s res=%d\n", s->name, (int)res);
-            return false;
-        }
-        res = espb_instantiate(&inst, mod);
-        if (res != ESPB_OK || !inst) {
-            printf("[AOT_E2E] BOOT1 instantiate_failed name=%s res=%d\n", s->name, (int)res);
-            espb_free_module(mod);
-            return false;
-        }
-        const int64_t t0 = esp_timer_get_time();
-        res = espb_aot_compile_module(inst, s->module_id, AOT_E2E_MOD_VER);
-        const int64_t elapsed_us = esp_timer_get_time() - t0;
-        espb_free_instance(inst);
-        espb_free_module(mod);
-        if (res != ESPB_OK) {
-            printf("[AOT_E2E] BOOT1 compile_failed name=%s res=%d\n", s->name, (int)res);
-            return false;
-        }
-        EspbAotCatalogEntry entry;
-        res = espb_aot_store_find(s->module_id, &entry);
-        if (res != ESPB_OK) {
-            printf("[AOT_E2E] BOOT1 find_failed name=%s res=%d\n", s->name, (int)res);
-            return false;
-        }
-        printf("[AOT_E2E] BOOT1_MODULE name=%s id=0x%08lx ver=%lu off=0x%lx size=%lu crc=0x%08lx us=%lld\n",
-               s->name,
-               (unsigned long)s->module_id,
-               (unsigned long)entry.module_version,
-               (unsigned long)entry.data_offset,
-               (unsigned long)entry.total_size,
-               (unsigned long)entry.mod_crc32,
-               (long long)elapsed_us);
+typedef struct {
+    const uint8_t *orig_data;
+    size_t size;
+    uint32_t module_id;
+    uint32_t module_version;
+    uint32_t acquire_calls;
+    uint32_t release_calls;
+} CustomCbCtx;
+
+static EspbResult custom_probe(void *ctx, EspbAotSourceMeta *out_meta) {
+    const CustomCbCtx *c = (const CustomCbCtx *)ctx;
+    out_meta->module_id = c->module_id;
+    out_meta->module_version = c->module_version;
+    out_meta->source_crc32 = 0u;
+    out_meta->source_size = c->size;
+    return ESPB_OK;
+}
+
+static EspbResult custom_acquire(void *ctx, const uint8_t **out_data, size_t *out_size, EspbAotSourceMeta *out_meta) {
+    CustomCbCtx *c = (CustomCbCtx *)ctx;
+    uint8_t *copy = (uint8_t *)malloc(c->size);
+    if (!copy) {
+        return ESPB_ERR_OUT_OF_MEMORY;
     }
+    memcpy(copy, c->orig_data, c->size);
+    c->acquire_calls++;
+    *out_data = copy;
+    *out_size = c->size;
+    if (out_meta) {
+        out_meta->module_id = c->module_id;
+        out_meta->module_version = c->module_version;
+        out_meta->source_crc32 = 0u;
+        out_meta->source_size = c->size;
+    }
+    return ESPB_OK;
+}
 
-    if (!heap_caps_check_integrity_all(true)) {
-        printf("[AOT_E2E] BOOT1 heap_corrupted\n");
+static void custom_release(void *ctx, const uint8_t *data, size_t size) {
+    (void)size;
+    CustomCbCtx *c = (CustomCbCtx *)ctx;
+    c->release_calls++;
+    free((void *)(uintptr_t)data);
+}
+
+static bool run_boot1(void) {
+    const size_t fib_sz = (size_t)(fib_espb_end - fib_espb_start);
+    const size_t calls_sz = (size_t)(calls_espb_end - calls_espb_start);
+
+    if (!write_file_bytes(AOT_E2E_FIB_VFS_PATH, fib_espb_start, fib_sz)) {
         return false;
     }
 
-    printf("[AOT_E2E] BOOT1_COMPILED count=%u rebooting\n", (unsigned)count);
+    EspbAotLoadOptions opts = espb_aot_default_load_options();
+
+    /* 1. POSIX VFS source (SPIFFS here, identical adapter for LittleFS/FATFS/SD) */
+    EspbAotModuleSource fib_src;
+    EspbAotFileSourceCtx fib_ctx;
+    espb_aot_source_init_file(&fib_src, &fib_ctx, AOT_E2E_MOD_ID_FIB, 1u, AOT_E2E_FIB_VFS_PATH);
+
+    EspbAotRuntimeModule rt_fib;
+    EspbResult r = espb_aot_load_or_compile(&fib_src, &opts, &rt_fib);
+    if (r != ESPB_OK || rt_fib.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+        !verify_xip_pointers(&rt_fib, "boot1_fib") ||
+        !run_and_check(&rt_fib, 28LL, "BOOT1_VFS_FIB")) {
+        espb_aot_runtime_module_unload(&rt_fib);
+        return false;
+    }
+    espb_aot_runtime_module_unload(&rt_fib);
+
+    /* 2. Memory buffer source */
+    EspbAotModuleSource call_src;
+    EspbAotMemorySourceCtx call_ctx;
+    espb_aot_source_init_memory(&call_src, &call_ctx, AOT_E2E_MOD_ID_CALL, 1u, calls_espb_start, calls_sz, 0u);
+
+    EspbAotRuntimeModule rt_call;
+    r = espb_aot_load_or_compile(&call_src, &opts, &rt_call);
+    if (r != ESPB_OK || rt_call.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+        !verify_xip_pointers(&rt_call, "boot1_call") ||
+        !run_and_check(&rt_call, 3794755490LL, "BOOT1_MEM_CALL")) {
+        espb_aot_runtime_module_unload(&rt_call);
+        return false;
+    }
+    espb_aot_runtime_module_unload(&rt_call);
+
+    if (!heap_caps_check_integrity_all(true)) {
+        printf("[AOT_E2E] BOOT1 heap corrupted\n");
+        return false;
+    }
+
+    printf("[AOT_E2E] BOOT1_COMPILED count=2 rebooting\n");
     fflush(stdout);
     s_boot_magic = AOT_E2E_BOOT_MAGIC;
     s_boot_stage = 2u;
@@ -141,127 +223,190 @@ static bool run_boot1_compile(const E2eModuleSpec *specs, size_t count) {
     return false;
 }
 
-static bool run_boot2_xip_exec(const E2eModuleSpec *specs, size_t count) {
-    printf("[AOT_E2E] BOOT2 starting after reboot (count=%u, got_base=0x%08lx)\n",
-           (unsigned)count, (unsigned long)ESPB_AOT_GOT_BASE);
+static bool run_boot2(void) {
+    const size_t fib_sz = (size_t)(fib_espb_end - fib_espb_start);
+    const size_t calls_sz = (size_t)(calls_espb_end - calls_espb_start);
+    EspbAotLoadOptions opts = espb_aot_default_load_options();
 
-    const char *msg = "Hello from AOT XIP";
-    Value args[3] = { ESPB_I32(1112), ESPB_PTR(msg), ESPB_PTR(NULL) };
-
-    for (size_t i = 0; i < count; ++i) {
-        const E2eModuleSpec *s = &specs[i];
-        EspbModule *mod = NULL;
-        EspbInstance *inst = NULL;
-        EspbAotModuleHandle aot_handle;
-        memset(&aot_handle, 0, sizeof(aot_handle));
-
-        EspbResult res = espb_parse_module(&mod, s->data, s->size);
-        if (res != ESPB_OK || !mod) {
-            printf("[AOT_E2E] BOOT2 parse_failed name=%s res=%d\n", s->name, (int)res);
+    /* 2A. Reuse XIP after reboot (VFS source + Memory source) */
+    {
+        EspbAotModuleSource fib_src;
+        EspbAotFileSourceCtx fib_ctx;
+        espb_aot_source_init_file(&fib_src, &fib_ctx, AOT_E2E_MOD_ID_FIB, 1u, AOT_E2E_FIB_VFS_PATH);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&fib_src, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
+            rt.stale_replaced ||
+            !verify_xip_pointers(&rt, "boot2a_fib") ||
+            !run_and_check(&rt, 28LL, "BOOT2A_XIP_REUSE_FIB")) {
+            espb_aot_runtime_module_unload(&rt);
             return false;
         }
-
-        /* Register one-shot XIP preload so espb_instantiate() skips JIT compilation. */
-        espb_aot_set_preload_module(s->module_id, AOT_E2E_MOD_VER, &aot_handle);
-        const int64_t t0 = esp_timer_get_time();
-        res = espb_instantiate(&inst, mod);
-        const int64_t load_us = esp_timer_get_time() - t0;
-        if (res != ESPB_OK || !inst) {
-            printf("[AOT_E2E] BOOT2 instantiate_failed name=%s res=%d\n", s->name, (int)res);
-            espb_free_module(mod);
+        espb_aot_runtime_module_unload(&rt);
+    }
+    {
+        EspbAotModuleSource call_src;
+        EspbAotMemorySourceCtx call_ctx;
+        espb_aot_source_init_memory(&call_src, &call_ctx, AOT_E2E_MOD_ID_CALL, 1u, calls_espb_start, calls_sz, 0u);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&call_src, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
+            rt.stale_replaced ||
+            !verify_xip_pointers(&rt, "boot2a_call") ||
+            !run_and_check(&rt, 3794755490LL, "BOOT2A_XIP_REUSE_CALL")) {
+            espb_aot_runtime_module_unload(&rt);
             return false;
         }
+        espb_aot_runtime_module_unload(&rt);
+    }
 
-        if (!aot_handle.is_mapped || aot_handle.func_count == 0u) {
-            printf("[AOT_E2E] BOOT2 xip_not_mapped name=%s mapped=%d funcs=%lu\n",
-                   s->name, (int)aot_handle.is_mapped, (unsigned long)aot_handle.func_count);
-            espb_aot_unload_module(inst, &aot_handle);
-            espb_free_instance(inst);
-            espb_free_module(mod);
+    /* 2B. Version upgrade v1 -> v2 (auto-recompile + A/B catalog replacement + reuse v2) */
+    {
+        EspbAotModuleSource fib_v2;
+        EspbAotFileSourceCtx fib_v2_ctx;
+        espb_aot_source_init_file(&fib_v2, &fib_v2_ctx, AOT_E2E_MOD_ID_FIB, 2u, AOT_E2E_FIB_VFS_PATH);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&fib_v2, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+            !rt.stale_replaced ||
+            rt.module_version != 2u ||
+            !verify_xip_pointers(&rt, "boot2b_v2_compile") ||
+            !run_and_check(&rt, 28LL, "BOOT2B_VER_UPGRADE_V2")) {
+            espb_aot_runtime_module_unload(&rt);
             return false;
         }
+        espb_aot_runtime_module_unload(&rt);
 
-        const uintptr_t map_base = (uintptr_t)aot_handle.mapped_base;
-        const uintptr_t map_end = map_base + aot_handle.mapped_size;
-        uint32_t xip_funcs = 0u;
-        for (uint32_t f = 0; f < mod->num_functions; ++f) {
-            const EspbFunctionBody *b = &mod->function_bodies[f];
-            if (b->is_jit_compiled) {
-                const uintptr_t p = (uintptr_t)b->jit_code;
-                if (p < map_base || p >= map_end || esp_ptr_in_iram(b->jit_code)) {
-                    printf("[AOT_E2E] BOOT2 bad_func_ptr name=%s f=%lu ptr=%p range=[%p,%p) in_iram=%d\n",
-                           s->name, (unsigned long)f, b->jit_code,
-                           (void *)map_base, (void *)map_end, (int)esp_ptr_in_iram(b->jit_code));
-                    espb_aot_unload_module(inst, &aot_handle);
-                    espb_free_instance(inst);
-                    espb_free_module(mod);
-                    return false;
-                }
-                ++xip_funcs;
-            }
-        }
-        printf("[AOT_E2E] BOOT2_XIP_LOADED name=%s id=0x%08lx funcs=%lu/%lu base=%p size=%u load_us=%lld\n",
-               s->name,
-               (unsigned long)s->module_id,
-               (unsigned long)xip_funcs,
-               (unsigned long)mod->num_functions,
-               aot_handle.mapped_base,
-               (unsigned)aot_handle.mapped_size,
-               (long long)load_us);
-
-        uint32_t entry_idx = 0u;
-        if (!find_export_func(mod, "app_main", &entry_idx)) {
-            printf("[AOT_E2E] BOOT2 app_main_not_found name=%s\n", s->name);
-            espb_aot_unload_module(inst, &aot_handle);
-            espb_free_instance(inst);
-            espb_free_module(mod);
+        if (espb_aot_load_or_compile(&fib_v2, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
+            rt.module_version != 2u ||
+            !run_and_check(&rt, 28LL, "BOOT2B_VER_REUSE_V2")) {
+            espb_aot_runtime_module_unload(&rt);
             return false;
         }
+        espb_aot_runtime_module_unload(&rt);
+    }
 
-        EspbResult call_res = ESPB_ERR_RUNTIME_ERROR;
-        Value result_val;
-        memset(&result_val, 0, sizeof(result_val));
-        const int64_t c0 = esp_timer_get_time();
-        const bool ran_direct_xip = espb_try_call_jit_compiled(inst, entry_idx, args, &result_val, &call_res);
-        const int64_t call_us = esp_timer_get_time() - c0;
+    /* 2C. Same version (v1) but updated source_crc32 -> auto-recompile */
+    {
+        EspbAotModuleSource call_crc;
+        EspbAotMemorySourceCtx call_crc_ctx;
+        espb_aot_source_init_memory(&call_crc, &call_crc_ctx, AOT_E2E_MOD_ID_CALL, 1u, calls_espb_start, calls_sz, 0xCAFEBABEu);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&call_crc, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+            !rt.stale_replaced ||
+            rt.source_crc32 != 0xCAFEBABEu ||
+            !verify_xip_pointers(&rt, "boot2c_src_crc") ||
+            !run_and_check(&rt, 3794755490LL, "BOOT2C_SRC_CRC_UPDATE")) {
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+        espb_aot_runtime_module_unload(&rt);
+    }
 
-        printf("[AOT_E2E] BOOT2_EXEC name=%s direct_xip=%d res=%d ret_i64=%lld call_us=%lld\n",
-               s->name, (int)ran_direct_xip, (int)call_res,
-               (long long)result_val.i64, (long long)call_us);
+    /* 2D. Corrupt cached Flash AOT object (simulate stale/invalid cache) -> self-heal recompile */
+    {
+        EspbAotCatalogEntry entry;
+        if (espb_aot_store_find(AOT_E2E_MOD_ID_CALL, &entry) != ESPB_OK) {
+            printf("[AOT_E2E] BOOT2D store_find failed\n");
+            return false;
+        }
+        const esp_partition_t *aot_part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESPB_AOT_PARTITION_SUBTYPE, ESPB_AOT_PARTITION_LABEL);
+        const uint32_t zero_word = 0u;
+        if (!aot_part ||
+            esp_partition_write(aot_part, entry.data_offset + offsetof(EspbAotModuleHeader, mod_crc32),
+                                &zero_word, sizeof(zero_word)) != ESP_OK) {
+            printf("[AOT_E2E] BOOT2D corrupt flash write failed\n");
+            return false;
+        }
+        EspbAotModuleSource call_heal;
+        EspbAotMemorySourceCtx call_heal_ctx;
+        espb_aot_source_init_memory(&call_heal, &call_heal_ctx, AOT_E2E_MOD_ID_CALL, 1u, calls_espb_start, calls_sz, 0xCAFEBABEu);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&call_heal, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+            !rt.stale_replaced ||
+            !verify_xip_pointers(&rt, "boot2d_heal") ||
+            !run_and_check(&rt, 3794755490LL, "BOOT2D_CORRUPT_SELF_HEAL")) {
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+        espb_aot_runtime_module_unload(&rt);
+    }
 
-        espb_aot_unload_module(inst, &aot_handle);
-        espb_free_instance(inst);
-        espb_free_module(mod);
+    /* 2E. Fallback paths when AOT XIP is unavailable (XIP_ONLY on uncached ID) */
+    {
+        EspbAotModuleSource fib_uncached;
+        EspbAotMemorySourceCtx fib_uncached_ctx;
+        espb_aot_source_init_memory(&fib_uncached, &fib_uncached_ctx, AOT_E2E_MOD_ID_UNCACH, 1u, fib_espb_start, fib_sz, 0u);
 
-        if (!ran_direct_xip || call_res != ESPB_OK) {
-            printf("[AOT_E2E] BOOT2 exec_failed name=%s direct_xip=%d res=%d\n",
-                   s->name, (int)ran_direct_xip, (int)call_res);
+        EspbAotLoadOptions jit_fb_opts = espb_aot_default_load_options();
+        jit_fb_opts.policy = ESPB_AOT_POLICY_XIP_ONLY;
+        jit_fb_opts.allow_jit_fallback = true;
+        jit_fb_opts.allow_interp_fallback = false;
+        EspbAotRuntimeModule rt_jit;
+        if (espb_aot_load_or_compile(&fib_uncached, &jit_fb_opts, &rt_jit) != ESPB_OK ||
+            rt_jit.exec_mode != ESPB_AOT_EXEC_JIT_FALLBACK ||
+            !run_and_check(&rt_jit, 28LL, "BOOT2E_FALLBACK_JIT")) {
+            espb_aot_runtime_module_unload(&rt_jit);
+            return false;
+        }
+        espb_aot_runtime_module_unload(&rt_jit);
+
+        EspbAotLoadOptions interp_fb_opts = espb_aot_default_load_options();
+        interp_fb_opts.policy = ESPB_AOT_POLICY_XIP_ONLY;
+        interp_fb_opts.allow_jit_fallback = false;
+        interp_fb_opts.allow_interp_fallback = true;
+        EspbAotRuntimeModule rt_interp;
+        if (espb_aot_load_or_compile(&fib_uncached, &interp_fb_opts, &rt_interp) != ESPB_OK ||
+            rt_interp.exec_mode != ESPB_AOT_EXEC_INTERP_FALLBACK ||
+            !run_and_check(&rt_interp, 28LL, "BOOT2E_FALLBACK_INTERP")) {
+            espb_aot_runtime_module_unload(&rt_interp);
+            return false;
+        }
+        espb_aot_runtime_module_unload(&rt_interp);
+    }
+
+    /* 2F. Custom callback source lifecycle (probe/acquire/release) */
+    {
+        CustomCbCtx cctx = {
+            .orig_data = calls_espb_start,
+            .size = calls_sz,
+            .module_id = AOT_E2E_MOD_ID_CUSTOM,
+            .module_version = 1u,
+            .acquire_calls = 0u,
+            .release_calls = 0u,
+        };
+        EspbAotModuleSource csrc = {
+            .ctx = &cctx,
+            .probe = custom_probe,
+            .acquire = custom_acquire,
+            .release = custom_release,
+        };
+        EspbAotRuntimeModule rt_custom;
+        if (espb_aot_load_or_compile(&csrc, &opts, &rt_custom) != ESPB_OK ||
+            rt_custom.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+            !verify_xip_pointers(&rt_custom, "boot2f_custom") ||
+            !run_and_check(&rt_custom, 3794755490LL, "BOOT2F_CUSTOM_CB")) {
+            espb_aot_runtime_module_unload(&rt_custom);
+            return false;
+        }
+        espb_aot_runtime_module_unload(&rt_custom);
+        if (cctx.acquire_calls != 1u || cctx.release_calls != 1u) {
+            printf("[AOT_E2E] BOOT2F callback counts acq=%lu rel=%lu\n",
+                   (unsigned long)cctx.acquire_calls, (unsigned long)cctx.release_calls);
             return false;
         }
     }
 
     const bool heap_ok = heap_caps_check_integrity_all(true);
-    printf("[AOT_E2E] BOOT2_HEAP ok=%d\n", (int)heap_ok);
+    printf("[AOT_E2E] BOOT2_ALL_CHECKS heap_ok=%d\n", (int)heap_ok);
     return heap_ok;
 }
 
 void app_main(void) {
-    const E2eModuleSpec specs[] = {
-        {
-            "11_fibonacci.jit.espb",
-            AOT_E2E_MOD_ID_FIB,
-            fib_espb_start,
-            (size_t)(fib_espb_end - fib_espb_start),
-        },
-        {
-            "test_04_calls_calls.espb",
-            AOT_E2E_MOD_ID_CALL,
-            calls_espb_start,
-            (size_t)(calls_espb_end - calls_espb_start),
-        },
-    };
-    const size_t spec_count = sizeof(specs) / sizeof(specs[0]);
-
     if (espb_aot_got_init() != ESPB_OK) {
         printf("[AOT_E2E] got_init_failed\n");
         printf("[AOT_E2E] RESULT=FAIL\n");
@@ -272,19 +417,26 @@ void app_main(void) {
         printf("[AOT_E2E] RESULT=FAIL\n");
         return;
     }
-    init_espb_runtime_once();
+    if (!mount_modules_vfs()) {
+        printf("[AOT_E2E] RESULT=FAIL\n");
+        return;
+    }
+
+    iram_pool_init_wrapper();
+    espb_callback_system_init();
+    init_cpp_symbols();
+    espb_register_symbol_table(0, s_test_named_symbols);
 
     const bool is_boot2 = (s_boot_magic == AOT_E2E_BOOT_MAGIC && s_boot_stage == 2u);
     if (!is_boot2) {
-        if (!run_boot1_compile(specs, spec_count)) {
+        if (!run_boot1()) {
             printf("[AOT_E2E] RESULT=FAIL\n");
         }
         return;
     }
 
-    /* Prevent reboot loops if Boot 2 ever resets unexpectedly. */
     s_boot_stage = 3u;
-    if (run_boot2_xip_exec(specs, spec_count)) {
+    if (run_boot2()) {
         printf("[AOT_E2E] RESULT=PASS\n");
     } else {
         printf("[AOT_E2E] RESULT=FAIL\n");

@@ -21,6 +21,7 @@ SOC_RESERVE_MEMORY_REGION(ESPB_AOT_GOT_BASE,
 static const char *TAG = "espb_aot_got";
 static bool s_got_initialized = false;
 static bool s_aot_codegen_active = false;
+static bool s_jit_precompile_suppressed = false;
 
 /* Common external runtime symbols (slots 0..10; memcpy/memset from <string.h>). */
 extern void espb_heap_free(void);
@@ -270,6 +271,14 @@ bool espb_aot_codegen_is_active(void) {
 
 void espb_aot_codegen_set_active(bool active) {
     s_aot_codegen_active = active;
+}
+
+bool espb_aot_is_jit_precompile_suppressed(void) {
+    return s_jit_precompile_suppressed;
+}
+
+void espb_aot_set_jit_precompile_suppressed(bool suppressed) {
+    s_jit_precompile_suppressed = suppressed;
 }
 
 int32_t espb_aot_got_lookup_slot(uintptr_t fn_addr) {

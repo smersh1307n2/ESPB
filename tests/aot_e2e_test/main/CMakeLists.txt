@@ -4,5 +4,5 @@ idf_component_register(
     EMBED_FILES
         "../../../modules/qemu_seed/11_fibonacci.jit.espb"
         "../../../modules/qemu_seed/test_04_calls_calls.espb"
-    REQUIRES espb esp_partition esp_rom soc heap spi_flash esp_system esp_timer
+    REQUIRES espb esp_partition esp_rom soc heap spi_flash esp_system esp_timer spiffs
 )
