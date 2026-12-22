@@ -96,6 +96,9 @@ void app_main(void) {
     printf("[AOT_PROBE] stub_size=%u off_helper=%u off_slot1=%u off_nested=%u\n",
            (unsigned)stub_size, (unsigned)off_helper,
            (unsigned)off_slot1, (unsigned)off_nested);
+    printf("[AOT_PROBE] stub_w0=0x%08lx stub_w1=0x%08lx\n",
+           (unsigned long)((const uint32_t *)aot_stub_start)[0],
+           (unsigned long)((const uint32_t *)aot_stub_start)[1]);
 
     esp_err_t err = esp_partition_erase_range(part, 0, 0x10000u);
     if (err != ESP_OK) {

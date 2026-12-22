@@ -1,13 +1,14 @@
 #include "aot_probe_cfg.h"
 
     .section .text.aot_stub, "ax"
-    .align 4
+    .begin no-transform
+    .balign 4
     .global aot_stub_start
 aot_stub_start:
 .Lgot_base:
-    .word ESPB_AOT_GOT_BASE
+    .long ESPB_AOT_GOT_BASE
 
-    .align 4
+    .balign 4
     .global aot_stub_fn_helper
 aot_stub_fn_helper:
     entry   a1, 32
@@ -18,7 +19,7 @@ aot_stub_fn_helper:
     mov     a2, a10
     retw.n
 
-    .align 4
+    .balign 4
     .global aot_stub_fn_slot1
 aot_stub_fn_slot1:
     entry   a1, 32
@@ -29,7 +30,7 @@ aot_stub_fn_slot1:
     mov     a2, a10
     retw.n
 
-    .align 4
+    .balign 4
     .global aot_stub_fn_nested
 aot_stub_fn_nested:
     entry   a1, 32
@@ -38,6 +39,7 @@ aot_stub_fn_nested:
     addi    a2, a10, 100
     retw.n
 
-    .align 4
+    .balign 4
     .global aot_stub_end
 aot_stub_end:
+    .end no-transform

@@ -45,6 +45,17 @@ jobs:
           grep -E "^\s+0x[0-9a-f]+\s+(_data_start|_data_end|_bss_start|_bss_end|_heap_start|_heap_end)" tests/aot_probe/build/espb_aot_probe.map | head -n 20
           echo "=== Reserved memory symbol check ==="
           grep -n "espb_aot_got" tests/aot_probe/build/espb_aot_probe.map || true
+          echo "=== aot_stub symbols & disasm ==="
+          OBJDUMP="xtensa-esp32-elf-objdump"
+          NM="xtensa-esp32-elf-nm"
+          if [ "${{ matrix.target }}" = "esp32c3" ]; then
+            OBJDUMP="riscv32-esp-elf-objdump"
+            NM="riscv32-esp-elf-nm"
+          fi
+          "$NM" -n tests/aot_probe/build/espb_aot_probe.elf | grep "aot_stub" || true
+          "$OBJDUMP" -s -d -j .text.aot_stub tests/aot_probe/build/esp-idf/main/CMakeFiles/__idf_main.dir/aot_stub_*.S.obj || true
+          "$OBJDUMP" -s -j .literal.text.aot_stub tests/aot_probe/build/esp-idf/main/CMakeFiles/__idf_main.dir/aot_stub_*.S.obj || true
+          "$OBJDUMP" -h tests/aot_probe/build/esp-idf/main/CMakeFiles/__idf_main.dir/aot_stub_*.S.obj || true
 
       - name: Run AOT XIP probe in QEMU
         shell: bash
