@@ -168,7 +168,7 @@ partition, and then executed after reboot from the mapped XIP objects.
 
 | Metric | ESP32 Xtensa | ESP32-C3 RISC-V |
 |---|---:|---:|
-| On-device compile + store + map (first boot) | 3,266,786 µs | 908,012 µs |
+| On-device compile + store + map (first boot) | 3,286,452 µs | 908,012 µs |
 | Reuse/load of all 10 XIP objects (second boot) | 428,857 µs | 433,020 µs |
 | Average XIP load per module | 42.89 ms | 43.30 ms |
 | JIT machine-code bytes | 4,141 | 5,046 |
@@ -196,42 +196,42 @@ The final column is the AOT cycle count relative to RAM JIT:
 
 | Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
 |---|---:|---:|---:|---:|---:|
-| Arithmetic | 42,029 | 1,371,776 | 47,513 | 47,717 | +0.4% |
-| Branches | 31,614 | 1,365,666 | 64,754 | 64,955 | +0.3% |
-| Memory | 30,588 | 1,373,627 | 46,084 | 46,112 | +0.1% |
-| Calls | 81,952 | 3,681,105 | 148,936 | 139,747 | -6.2% |
-| Multiply immediate | 6,160 | 1,362,903 | 7,402 | 7,606 | +2.8% |
-| SSA leaf | 21 | 1,372,296 | 224 | 427 | +95.0% |
-| Register pressure | 61 | 1,423,916 | 258 | 462 | +82.6% |
-| i64 register pressure | 29 | 1,372,791 | 249 | 453 | +85.7% |
-| i64 call live-through | 579 | 1,405,855 | 1,944 | 1,944 | +0.1% |
-| Fibonacci | 1,099,830 | 16,568,137 | 1,527,268 | 1,525,247 | -0.1% |
+| Arithmetic | 43,051 | 1,372,498 | 47,508 | 47,717 | +0.4% |
+| Branches | 32,130 | 1,356,028 | 64,749 | 64,955 | +0.3% |
+| Memory | 29,501 | 1,397,406 | 46,082 | 46,112 | +0.1% |
+| Calls | 80,929 | 3,681,124 | 148,934 | 139,747 | -6.2% |
+| Multiply immediate | 7,185 | 1,372,701 | 7,397 | 7,606 | +2.8% |
+| SSA leaf | 22 | 1,363,245 | 219 | 427 | +95.0% |
+| Register pressure | 61 | 1,422,705 | 253 | 462 | +82.6% |
+| i64 register pressure | 28 | 1,373,187 | 244 | 453 | +85.7% |
+| i64 call live-through | 571 | 1,421,082 | 1,942 | 1,944 | +0.1% |
+| Fibonacci | 1,009,222 | 16,558,271 | 1,527,266 | 1,525,247 | -0.1% |
 
 #### ESP32 Xtensa — 240 MHz
 
 | Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
 |---|---:|---:|---:|---:|---:|
-| Arithmetic | 55,361 | 2,081,298 | 57,748 | 58,906 | +2.0% |
-| Branches | 47,359 | 2,081,289 | 72,826 | 73,039 | +0.3% |
-| Memory | 37,958 | 2,102,147 | 46,910 | 45,979 | -2.0% |
-| Calls | 102,426 | 4,431,896 | 165,356 | 165,402 | +0.0% |
-| Multiply immediate | 6,168 | 2,060,487 | 7,398 | 7,609 | +2.9% |
-| SSA leaf | 29 | 2,060,489 | 212 | 429 | +102.4% |
-| Register pressure | 87 | 2,102,151 | 265 | 476 | +79.6% |
-| i64 register pressure | 70 | 2,081,315 | 245 | 456 | +86.1% |
-| i64 call live-through | 754 | 2,102,138 | 2,271 | 3,276 | +44.2% |
-| Fibonacci | 1,326,302 | 21,443,966 | 2,416,084 | 2,416,901 | +0.0% |
+| Arithmetic | 55,361 | 2,082,251 | 57,748 | 58,906 | +2.0% |
+| Branches | 47,359 | 2,082,239 | 72,826 | 73,039 | +0.3% |
+| Memory | 37,958 | 2,102,137 | 46,910 | 45,979 | -2.0% |
+| Calls | 102,426 | 4,431,296 | 165,356 | 165,402 | +0.0% |
+| Multiply immediate | 6,168 | 2,061,443 | 7,398 | 7,609 | +2.9% |
+| SSA leaf | 29 | 2,061,424 | 212 | 429 | +102.4% |
+| Register pressure | 87 | 2,103,092 | 265 | 476 | +79.6% |
+| i64 register pressure | 70 | 2,082,260 | 245 | 456 | +86.1% |
+| i64 call live-through | 754 | 2,104,018 | 2,271 | 3,276 | +44.3% |
+| Fibonacci | 1,326,302 | 21,449,693 | 2,416,082 | 2,416,901 | +0.0% |
 
 ### Findings
 
 - For loop-heavy workloads (Arithmetic, Branches, Memory, Calls and
   Fibonacci), AOT XIP is within about 2.2% of RAM JIT on both targets.
-- The benchmark now resolves the \`app_main\` export once and uses the
+- The benchmark now resolves the `app_main` export once and uses the
   module-local function index for timed calls. This removes repeated export
   name lookup and import counting from the hot path. Tiny SSA leaf and
   register-pressure cases improved by roughly 17–19% versus the initial AOT
   run, but still include fixed AOT runtime-call overhead.
-- Xtensa i64 call live-through remains 44.2% slower than JIT, compared with
+- Xtensa i64 call live-through remains 44.3% slower than JIT, compared with
   0.1% on C3. The generated Xtensa AOT caller already uses direct internal
   calls, so this remaining difference is not the repeated export lookup; the
   XIP instruction-fetch/call path needs further isolation and profiling.

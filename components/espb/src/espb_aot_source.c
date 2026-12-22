@@ -440,37 +440,46 @@ EspbResult espb_aot_load_or_compile(const EspbAotModuleSource *source,
     return final_err;
 }
 
-EspbResult espb_aot_runtime_module_call(EspbAotRuntimeModule *rt_mod,
-                                        const char *func_name,
-                                        const Value *args,
-                                        uint32_t num_args,
-                                        Value *results) {
-    (void)num_args;
-    if (!rt_mod || !rt_mod->instance || !rt_mod->module || !func_name) {
+EspbResult espb_aot_runtime_module_resolve(const EspbAotRuntimeModule *rt_mod,
+                                           const char *func_name,
+                                           uint32_t *out_global_func_idx) {
+    if (!rt_mod || !rt_mod->instance || !rt_mod->module ||
+        !func_name || !out_global_func_idx) {
         return ESPB_ERR_INVALID_OPERAND;
     }
-    uint32_t func_imports = 0u;
-    for (uint32_t i = 0; i < rt_mod->module->num_imports; ++i) {
-        if (rt_mod->module->imports[i].kind == ESPB_IMPORT_KIND_FUNC) {
-            ++func_imports;
-        }
-    }
-    bool found = false;
-    uint32_t global_idx = 0u;
+
+    const uint32_t func_imports = rt_mod->module->num_imported_funcs;
     for (uint32_t i = 0; i < rt_mod->module->num_exports; ++i) {
-        if (rt_mod->module->exports[i].kind == ESPB_IMPORT_KIND_FUNC &&
-            strcmp(rt_mod->module->exports[i].name, func_name) == 0) {
-            global_idx = rt_mod->module->exports[i].index + func_imports;
-            found = true;
-            break;
+        const EspbExportDesc *exp = &rt_mod->module->exports[i];
+        if (exp->kind == ESPB_IMPORT_KIND_FUNC &&
+            exp->name && strcmp(exp->name, func_name) == 0) {
+            if (exp->index >= rt_mod->module->num_functions) {
+                return ESPB_ERR_INVALID_FUNC_INDEX;
+            }
+            *out_global_func_idx = exp->index + func_imports;
+            return ESPB_OK;
         }
     }
-    if (!found) {
+    return ESPB_ERR_INVALID_FUNC_INDEX;
+}
+
+EspbResult espb_aot_runtime_module_call_index(EspbAotRuntimeModule *rt_mod,
+                                              uint32_t global_func_idx,
+                                              const Value *args,
+                                              uint32_t num_args,
+                                              Value *results) {
+    (void)num_args;
+    if (!rt_mod || !rt_mod->instance || !rt_mod->module) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (global_func_idx < rt_mod->module->num_imported_funcs ||
+        global_func_idx >= rt_mod->module->num_imported_funcs +
+                           rt_mod->module->num_functions) {
         return ESPB_ERR_INVALID_FUNC_INDEX;
     }
 
     EspbResult jit_res = ESPB_OK;
-    if (espb_try_call_jit_compiled(rt_mod->instance, global_idx, args, results, &jit_res)) {
+    if (espb_try_call_jit_compiled(rt_mod->instance, global_func_idx, args, results, &jit_res)) {
         return jit_res;
     }
 
@@ -479,12 +488,26 @@ EspbResult espb_aot_runtime_module_call(EspbAotRuntimeModule *rt_mod,
     if (!exec_ctx) {
         return ESPB_ERR_MEMORY_ALLOC;
     }
-    EspbResult res = espb_execute_function(rt_mod->instance, exec_ctx, global_idx, args, results);
+    EspbResult res = espb_execute_function(rt_mod->instance, exec_ctx, global_func_idx, args, results);
     free_execution_context(exec_ctx);
     return res;
 #else
-    return espb_execute_function_jit_only(rt_mod->instance, NULL, global_idx, args, results);
+    return espb_execute_function_jit_only(rt_mod->instance, NULL, global_func_idx, args, results);
 #endif
+}
+
+EspbResult espb_aot_runtime_module_call(EspbAotRuntimeModule *rt_mod,
+                                        const char *func_name,
+                                        const Value *args,
+                                        uint32_t num_args,
+                                        Value *results) {
+    uint32_t global_func_idx = 0u;
+    EspbResult res = espb_aot_runtime_module_resolve(rt_mod, func_name, &global_func_idx);
+    if (res != ESPB_OK) {
+        return res;
+    }
+    return espb_aot_runtime_module_call_index(rt_mod, global_func_idx,
+                                               args, num_args, results);
 }
 
 void espb_aot_runtime_module_unload(EspbAotRuntimeModule *rt_mod) {

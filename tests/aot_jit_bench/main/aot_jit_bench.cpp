@@ -1,0 +1,595 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "espb_api.h"
+#include "espb_interpreter_runtime.h"
+#include "espb_jit_precompile.h"
+#include "espb_aot.h"
+#include "espb_embedded_modules.h"
+#include "esp_cpu.h"
+#include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_partition.h"
+#include "esp_heap_caps.h"
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+struct espb_module_handle_t {
+    EspbInstance *instance;
+    EspbModule *module;
+    uint32_t num_func_imports;
+};
+
+typedef uint64_t (*NativeBenchFunction)(uint32_t, uint32_t);
+
+extern "C" uint64_t espb_native_bench_arithmetic(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_branches(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_memory(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_calls(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_mul_imm(uint32_t, uint32_t);
+extern "C" uint32_t espb_native_bench_ssa_leaf(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_fibonacci(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_register_pressure(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_i64_register_pressure(uint32_t, uint32_t);
+extern "C" uint64_t espb_native_bench_i64_call_live_through(uint32_t, uint32_t);
+
+static uint64_t native_ssa_leaf(uint32_t left, uint32_t right)
+{
+    return (uint64_t)espb_native_bench_ssa_leaf(left, right);
+}
+
+namespace {
+
+constexpr uint32_t kIterations = 1024u;
+constexpr uint32_t kSeed = 0x13579bdfu;
+constexpr size_t kSamples = 7u;
+constexpr uint32_t kBootMagic = 0xA07B2026u;
+constexpr uint32_t kModuleIdBase = 0xB1000000u;
+
+struct BenchCase {
+    const char *name;
+    const char *stem;
+    NativeBenchFunction native;
+};
+
+const BenchCase kCases[] = {
+    {"arithmetic", "01_arithmetic", espb_native_bench_arithmetic},
+    {"branches", "02_branches", espb_native_bench_branches},
+    {"memory", "03_memory", espb_native_bench_memory},
+    {"calls", "04_calls", espb_native_bench_calls},
+    {"mul_imm", "05_mul_imm", espb_native_bench_mul_imm},
+    {"ssa_leaf", "06_ssa_leaf", native_ssa_leaf},
+    {"register_pressure", "08_register_pressure", espb_native_bench_register_pressure},
+    {"i64_register_pressure", "09_i64_register_pressure", espb_native_bench_i64_register_pressure},
+    {"i64_call_live_through", "10_i64_call_live_through", espb_native_bench_i64_call_live_through},
+    {"fibonacci", "07_fibonacci", espb_native_bench_fibonacci},
+};
+
+RTC_NOINIT_ATTR uint32_t s_boot_magic;
+RTC_NOINIT_ATTR uint32_t s_boot_stage;
+
+struct StandardMetrics {
+    uint64_t load_us = 0;
+    uint64_t compile_us = 0;
+    uint32_t first_call_cycles = 0;
+    uint32_t cycles = 0;
+    size_t code_bytes = 0;
+    uint32_t heap_before = 0;
+    uint32_t heap_after_unload = 0;
+};
+
+struct AotMetrics {
+    uint64_t load_us = 0;
+    uint32_t first_call_cycles = 0;
+    uint32_t cycles = 0;
+    uint32_t code_bytes = 0;
+    uint32_t object_bytes = 0;
+    uint32_t flash_alloc_bytes = 0;
+    uint32_t data_offset = 0;
+};
+
+uint32_t align_up_u32(uint32_t value, uint32_t alignment)
+{
+    return (value + alignment - 1u) & ~(alignment - 1u);
+}
+
+uint32_t median_cycles(uint32_t samples[kSamples])
+{
+    for (size_t i = 1; i < kSamples; ++i) {
+        const uint32_t value = samples[i];
+        size_t j = i;
+        while (j > 0 && samples[j - 1] > value) {
+            samples[j] = samples[j - 1];
+            --j;
+        }
+        samples[j] = value;
+    }
+    return samples[kSamples / 2u];
+}
+
+const EspbEmbeddedModule *find_module(const char *name)
+{
+    for (size_t i = 0; i < espb_bench_module_count; ++i) {
+        if (strcmp(espb_bench_modules[i].name, name) == 0) {
+            return &espb_bench_modules[i];
+        }
+    }
+    return nullptr;
+}
+
+bool find_pair(const BenchCase &test,
+               const EspbEmbeddedModule **out_interp,
+               const EspbEmbeddedModule **out_jit)
+{
+    char interp_name[96];
+    char jit_name[96];
+    snprintf(interp_name, sizeof(interp_name), "bench_interp__%s.espb", test.stem);
+    snprintf(jit_name, sizeof(jit_name), "bench_jit__%s.espb", test.stem);
+    *out_interp = find_module(interp_name);
+    *out_jit = find_module(jit_name);
+    return *out_interp && *out_jit;
+}
+
+bool call_standard(espb_handle_t handle, uint64_t expected, uint32_t *out_cycles)
+{
+    Value args[2] = {};
+    args[0].u32 = kIterations;
+    args[1].u32 = kSeed;
+    Value output = {};
+    const uint32_t start = esp_cpu_get_cycle_count();
+    const EspbResult result = espb_call_function_sync(handle, "app_main", args, 2u, &output);
+    const uint32_t cycles = esp_cpu_get_cycle_count() - start;
+    if (result != ESPB_OK || V_U64(output) != expected) {
+        return false;
+    }
+    if (out_cycles) {
+        *out_cycles = cycles;
+    }
+    return true;
+}
+
+bool measure_native(const BenchCase &test, uint64_t *out_result, uint32_t *out_cycles)
+{
+    const uint64_t expected = test.native(kIterations, kSeed);
+    if (test.native(kIterations, kSeed) != expected) {
+        return false;
+    }
+    uint32_t samples[kSamples] = {};
+    for (size_t i = 0; i < kSamples; ++i) {
+        const uint32_t start = esp_cpu_get_cycle_count();
+        const uint64_t actual = test.native(kIterations, kSeed);
+        samples[i] = esp_cpu_get_cycle_count() - start;
+        if (actual != expected) {
+            return false;
+        }
+    }
+    *out_result = expected;
+    *out_cycles = median_cycles(samples);
+    return true;
+}
+
+bool measure_standard(const EspbEmbeddedModule &module,
+                      bool jit_mode,
+                      uint64_t expected,
+                      StandardMetrics *out)
+{
+    *out = StandardMetrics{};
+    out->heap_before = esp_get_free_heap_size();
+
+    espb_handle_t handle = nullptr;
+    int64_t start_us = esp_timer_get_time();
+    EspbResult status = espb_load_module(module.data, module.size, &handle);
+    out->load_us = (uint64_t)(esp_timer_get_time() - start_us);
+    if (status != ESPB_OK || !handle) {
+        printf("[ESPB_AOT_BENCH] load_failed module=%s status=%d\n", module.name, (int)status);
+        return false;
+    }
+
+    if (jit_mode) {
+        start_us = esp_timer_get_time();
+        status = espb_jit_precompile_selected_functions(handle->instance, nullptr);
+        out->compile_us = (uint64_t)(esp_timer_get_time() - start_us);
+        if (status != ESPB_OK) {
+            printf("[ESPB_AOT_BENCH] jit_compile_failed module=%s status=%d\n", module.name, (int)status);
+            espb_unload_module(handle);
+            return false;
+        }
+    }
+
+    uint32_t hot_count = 0;
+    uint32_t compiled_count = 0;
+    for (uint32_t i = 0; i < handle->module->num_functions; ++i) {
+        EspbFunctionBody *body = &handle->module->function_bodies[i];
+        if (body->header.flags & ESPB_FUNC_FLAG_HOT) {
+            ++hot_count;
+        }
+        if (body->is_jit_compiled && body->jit_code) {
+            ++compiled_count;
+            out->code_bytes += body->jit_code_size;
+        }
+    }
+    if ((jit_mode && (hot_count == 0u || compiled_count != hot_count || out->code_bytes == 0u)) ||
+        (!jit_mode && (hot_count != 0u || compiled_count != 0u))) {
+        printf("[ESPB_AOT_BENCH] mode_mismatch module=%s hot=%u compiled=%u bytes=%u\n",
+               module.name, (unsigned)hot_count, (unsigned)compiled_count, (unsigned)out->code_bytes);
+        espb_unload_module(handle);
+        return false;
+    }
+
+    uint32_t warm_cycles = 0;
+    if (!call_standard(handle, expected, &warm_cycles)) {
+        printf("[ESPB_AOT_BENCH] warmup_mismatch module=%s\n", module.name);
+        espb_unload_module(handle);
+        return false;
+    }
+    out->first_call_cycles = warm_cycles;
+
+    uint32_t samples[kSamples] = {};
+    for (size_t i = 0; i < kSamples; ++i) {
+        if (!call_standard(handle, expected, &samples[i])) {
+            printf("[ESPB_AOT_BENCH] result_mismatch module=%s sample=%u\n",
+                   module.name, (unsigned)i);
+            espb_unload_module(handle);
+            return false;
+        }
+    }
+    out->cycles = median_cycles(samples);
+    espb_unload_module(handle);
+    out->heap_after_unload = esp_get_free_heap_size();
+    return true;
+}
+
+bool make_aot_source(const BenchCase &test,
+                     size_t index,
+                     const EspbEmbeddedModule &jit,
+                     EspbAotModuleSource *source,
+                     EspbAotMemorySourceCtx *ctx)
+{
+    espb_aot_source_init_memory(source, ctx, kModuleIdBase | (uint32_t)index,
+                                1u, jit.data, jit.size, 0u);
+    return source->acquire != nullptr;
+}
+
+bool call_aot(EspbAotRuntimeModule *rt,
+              uint32_t global_func_idx,
+              uint64_t expected,
+              uint32_t *out_cycles)
+{
+    Value args[2] = {};
+    args[0].u32 = kIterations;
+    args[1].u32 = kSeed;
+    Value output = {};
+    const uint32_t start = esp_cpu_get_cycle_count();
+    const EspbResult status = espb_aot_runtime_module_call_index(rt, global_func_idx, args, 2u, &output);
+    const uint32_t cycles = esp_cpu_get_cycle_count() - start;
+    if (status != ESPB_OK || V_U64(output) != expected) {
+        return false;
+    }
+    if (out_cycles) {
+        *out_cycles = cycles;
+    }
+    return true;
+}
+
+bool read_aot_sizes(EspbAotRuntimeModule *rt, size_t index, AotMetrics *out)
+{
+    EspbAotCatalogEntry entry;
+    if (espb_aot_store_find(kModuleIdBase | (uint32_t)index, &entry) != ESPB_OK ||
+        !rt->aot_handle.mapped_base ||
+        rt->aot_handle.mapped_size < sizeof(EspbAotModuleHeader)) {
+        return false;
+    }
+    EspbAotModuleHeader header;
+    memcpy(&header, rt->aot_handle.mapped_base, sizeof(header));
+    if (header.magic != ESPB_AOT_MAGIC_MOD || header.code_size == 0u) {
+        return false;
+    }
+    out->code_bytes = header.code_size;
+    out->object_bytes = entry.total_size;
+    out->flash_alloc_bytes = align_up_u32(entry.total_size, ESPB_AOT_MMU_PAGE_SIZE);
+    out->data_offset = entry.data_offset;
+    return true;
+}
+
+bool compile_aot_suite(uint64_t *out_compile_us,
+                       uint32_t *out_code_bytes,
+                       uint32_t *out_object_bytes,
+                       uint32_t *out_flash_bytes)
+{
+    uint64_t compile_total = 0;
+    uint32_t code_total = 0;
+    uint32_t object_total = 0;
+    uint32_t flash_total = 0;
+    uint32_t passed = 0;
+
+    printf("[ESPB_AOT_BENCH] compile_begin cases=%u iterations=%lu seed=0x%08lx\n",
+           (unsigned)(sizeof(kCases) / sizeof(kCases[0])),
+           (unsigned long)kIterations, (unsigned long)kSeed);
+
+    EspbAotLoadOptions opts = espb_aot_default_load_options();
+    opts.policy = ESPB_AOT_POLICY_AUTO;
+    opts.allow_jit_fallback = false;
+    opts.allow_interp_fallback = false;
+
+    for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i) {
+        const BenchCase &test = kCases[i];
+        const EspbEmbeddedModule *interp = nullptr;
+        const EspbEmbeddedModule *jit = nullptr;
+        if (!find_pair(test, &interp, &jit)) {
+            printf("[ESPB_AOT_BENCH] missing_pair case=%s\n", test.name);
+            return false;
+        }
+        (void)interp;
+
+        EspbAotModuleSource source;
+        EspbAotMemorySourceCtx source_ctx;
+        if (!make_aot_source(test, i, *jit, &source, &source_ctx)) {
+            return false;
+        }
+
+        EspbAotRuntimeModule rt = {};
+        const int64_t t0 = esp_timer_get_time();
+        const EspbResult status = espb_aot_load_or_compile(&source, &opts, &rt);
+        const uint64_t compile_us = (uint64_t)(esp_timer_get_time() - t0);
+        if (status != ESPB_OK || rt.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED) {
+            printf("[ESPB_AOT_BENCH] compile_failed case=%s status=%d mode=%d\n",
+                   test.name, (int)status, (int)rt.exec_mode);
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+
+        const uint64_t expected = test.native(kIterations, kSeed);
+        uint32_t app_main_idx = 0u;
+        if (espb_aot_runtime_module_resolve(&rt, "app_main", &app_main_idx) != ESPB_OK ||
+            !call_aot(&rt, app_main_idx, expected, nullptr)) {
+            printf("[ESPB_AOT_BENCH] compile_verify_failed case=%s\n", test.name);
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+
+        AotMetrics metrics = {};
+        if (!read_aot_sizes(&rt, i, &metrics)) {
+            printf("[ESPB_AOT_BENCH] size_read_failed case=%s\n", test.name);
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+        printf("[ESPB_AOT_BENCH] compiled case=%s compile_us=%llu source_bytes=%u code_bytes=%u object_bytes=%u flash_alloc_bytes=%u data_offset=0x%08lx\n",
+               test.name, (unsigned long long)compile_us,
+               (unsigned)jit->size, (unsigned)metrics.code_bytes,
+               (unsigned)metrics.object_bytes, (unsigned)metrics.flash_alloc_bytes,
+               (unsigned long)metrics.data_offset);
+
+        compile_total += compile_us;
+        code_total += metrics.code_bytes;
+        object_total += metrics.object_bytes;
+        flash_total += metrics.flash_alloc_bytes;
+        ++passed;
+        espb_aot_runtime_module_unload(&rt);
+    }
+
+    *out_compile_us = compile_total;
+    *out_code_bytes = code_total;
+    *out_object_bytes = object_total;
+    *out_flash_bytes = flash_total;
+
+    uint32_t generation = 0;
+    uint16_t catalog = 0;
+    uint32_t count = 0;
+    (void)espb_aot_store_get_info(&generation, &catalog, &count);
+    printf("[ESPB_AOT_BENCH] compile_suite=%s passed=%u expected=%u compile_us_total=%llu code_bytes_total=%u object_bytes_total=%u flash_alloc_bytes_total=%u catalog_count=%u generation=%lu\n",
+           (passed == 10u) ? "PASS" : "FAIL", (unsigned)passed, 10u,
+           (unsigned long long)compile_total, (unsigned)code_total,
+           (unsigned)object_total, (unsigned)flash_total, (unsigned)count,
+           (unsigned long)generation);
+    return passed == 10u && count == 10u;
+}
+
+bool measure_aot(const BenchCase &test,
+                 size_t index,
+                 const EspbEmbeddedModule &jit,
+                 uint64_t expected,
+                 AotMetrics *out)
+{
+    *out = AotMetrics{};
+    EspbAotModuleSource source;
+    EspbAotMemorySourceCtx source_ctx;
+    if (!make_aot_source(test, index, jit, &source, &source_ctx)) {
+        return false;
+    }
+
+    EspbAotLoadOptions opts = espb_aot_default_load_options();
+    opts.policy = ESPB_AOT_POLICY_AUTO;
+    opts.allow_jit_fallback = false;
+    opts.allow_interp_fallback = false;
+
+    EspbAotRuntimeModule rt = {};
+    const int64_t t0 = esp_timer_get_time();
+    const EspbResult status = espb_aot_load_or_compile(&source, &opts, &rt);
+    out->load_us = (uint64_t)(esp_timer_get_time() - t0);
+    if (status != ESPB_OK || rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED) {
+        printf("[ESPB_AOT_BENCH] xip_reuse_failed case=%s status=%d mode=%d\n",
+               test.name, (int)status, (int)rt.exec_mode);
+        espb_aot_runtime_module_unload(&rt);
+        return false;
+    }
+
+    if (!read_aot_sizes(&rt, index, out)) {
+        espb_aot_runtime_module_unload(&rt);
+        return false;
+    }
+
+    uint32_t app_main_idx = 0u;
+    if (espb_aot_runtime_module_resolve(&rt, "app_main", &app_main_idx) != ESPB_OK) {
+        printf("[ESPB_AOT_BENCH] aot_export_resolve_failed case=%s\\n", test.name);
+        espb_aot_runtime_module_unload(&rt);
+        return false;
+    }
+
+    if (!call_aot(&rt, app_main_idx, expected, &out->first_call_cycles)) {
+        printf("[ESPB_AOT_BENCH] aot_warmup_mismatch case=%s\n", test.name);
+        espb_aot_runtime_module_unload(&rt);
+        return false;
+    }
+
+    uint32_t samples[kSamples] = {};
+    for (size_t i = 0; i < kSamples; ++i) {
+        if (!call_aot(&rt, app_main_idx, expected, &samples[i])) {
+            printf("[ESPB_AOT_BENCH] aot_result_mismatch case=%s sample=%u\n",
+                   test.name, (unsigned)i);
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+    }
+    out->cycles = median_cycles(samples);
+    espb_aot_runtime_module_unload(&rt);
+    return true;
+}
+
+bool run_xip_benchmark_suite(void)
+{
+    bool all_passed = true;
+    uint32_t passed = 0;
+    uint64_t xip_load_us_total = 0;
+    uint32_t jit_code_total = 0;
+    uint32_t aot_code_total = 0;
+    uint32_t aot_object_total = 0;
+    uint32_t aot_flash_total = 0;
+    uint32_t source_total = 0;
+
+    printf("[ESPB_AOT_BENCH] suite_begin cases=10 iterations=%u samples=%u seed=0x%08lx\n",
+           (unsigned)kIterations, (unsigned)kSamples, (unsigned long)kSeed);
+
+    for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); ++i) {
+        const BenchCase &test = kCases[i];
+        const EspbEmbeddedModule *interp = nullptr;
+        const EspbEmbeddedModule *jit = nullptr;
+        if (!find_pair(test, &interp, &jit)) {
+            printf("[ESPB_AOT_BENCH] missing_pair case=%s\n", test.name);
+            all_passed = false;
+            continue;
+        }
+
+        uint64_t expected = 0;
+        uint32_t native_cycles = 0;
+        if (!measure_native(test, &expected, &native_cycles)) {
+            printf("[ESPB_AOT_BENCH] native_failed case=%s\n", test.name);
+            all_passed = false;
+            continue;
+        }
+
+        StandardMetrics interp_metrics = {};
+        StandardMetrics jit_metrics = {};
+        AotMetrics aot_metrics = {};
+        const bool interp_ok = measure_standard(*interp, false, expected, &interp_metrics);
+        const bool jit_ok = measure_standard(*jit, true, expected, &jit_metrics);
+        const bool aot_ok = measure_aot(test, i, *jit, expected, &aot_metrics);
+
+        if (!interp_ok || !jit_ok || !aot_ok) {
+            printf("[ESPB_AOT_BENCH] case=%s result=FAIL expected=0x%016llx interp=%d jit=%d aot=%d\n",
+                   test.name, (unsigned long long)expected,
+                   (int)interp_ok, (int)jit_ok, (int)aot_ok);
+            all_passed = false;
+            continue;
+        }
+
+        printf("[ESPB_AOT_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u aot_cycles=%u aot_first_call_cycles=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu aot_xip_load_us=%llu jit_code_bytes=%u aot_code_bytes=%u aot_object_bytes=%u aot_flash_alloc_bytes=%u source_bytes=%u\n",
+               test.name, (unsigned long long)expected,
+               (unsigned)native_cycles, (unsigned)interp_metrics.cycles,
+               (unsigned)jit_metrics.cycles, (unsigned)aot_metrics.cycles,
+               (unsigned)aot_metrics.first_call_cycles,
+               (unsigned long long)interp_metrics.load_us,
+               (unsigned long long)jit_metrics.load_us,
+               (unsigned long long)jit_metrics.compile_us,
+               (unsigned long long)aot_metrics.load_us,
+               (unsigned)jit_metrics.code_bytes, (unsigned)aot_metrics.code_bytes,
+               (unsigned)aot_metrics.object_bytes, (unsigned)aot_metrics.flash_alloc_bytes,
+               (unsigned)jit->size);
+
+        xip_load_us_total += aot_metrics.load_us;
+        jit_code_total += (uint32_t)jit_metrics.code_bytes;
+        aot_code_total += aot_metrics.code_bytes;
+        aot_object_total += aot_metrics.object_bytes;
+        aot_flash_total += aot_metrics.flash_alloc_bytes;
+        source_total += (uint32_t)jit->size;
+        ++passed;
+    }
+
+    printf("[ESPB_AOT_BENCH] suite=%s passed=%u expected=10 xip_load_us_total=%llu source_bytes_total=%u jit_code_bytes_total=%u aot_code_bytes_total=%u aot_object_bytes_total=%u aot_flash_alloc_bytes_total=%u\n",
+           (all_passed && passed == 10u) ? "PASS" : "FAIL",
+           (unsigned)passed, (unsigned long long)xip_load_us_total,
+           (unsigned)source_total, (unsigned)jit_code_total,
+           (unsigned)aot_code_total, (unsigned)aot_object_total,
+           (unsigned)aot_flash_total);
+    return all_passed && passed == 10u;
+}
+
+} // namespace
+
+extern "C" void app_main(void)
+{
+    printf("\n[ESPB_AOT_BENCH] firmware_boot target=%s cpu_mhz=%u cases=10\n",
+#if defined(CONFIG_IDF_TARGET_ESP32)
+           "esp32_xtensa",
+           (unsigned)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+           "esp32c3_riscv",
+           (unsigned)CONFIG_ESP32C3_DEFAULT_CPU_FREQ_MHZ
+#else
+           "unsupported", 0u
+#endif
+    );
+
+    if (espb_aot_got_init() != ESPB_OK) {
+        printf("[ESPB_AOT_BENCH] got_init_failed\n[ESPB_AOT_BENCH] RESULT=FAIL\n");
+        return;
+    }
+
+    if (s_boot_magic != kBootMagic || s_boot_stage != 2u) {
+        const esp_partition_t *part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(ESPB_AOT_PARTITION_SUBTYPE), ESPB_AOT_PARTITION_LABEL);
+        if (!part || esp_partition_erase_range(part, 0u, part->size) != ESP_OK) {
+            printf("[ESPB_AOT_BENCH] test_partition_erase_failed\n[ESPB_AOT_BENCH] RESULT=FAIL\n");
+            return;
+        }
+        if (espb_aot_store_init(ESPB_AOT_PARTITION_LABEL) != ESPB_OK) {
+            printf("[ESPB_AOT_BENCH] store_init_failed_after_erase\n[ESPB_AOT_BENCH] RESULT=FAIL\n");
+            return;
+        }
+
+        uint64_t compile_us = 0;
+        uint32_t code_bytes = 0, object_bytes = 0, flash_bytes = 0;
+        if (!compile_aot_suite(&compile_us, &code_bytes, &object_bytes, &flash_bytes)) {
+            printf("[ESPB_AOT_BENCH] RESULT=FAIL\n");
+            return;
+        }
+
+        s_boot_magic = kBootMagic;
+        s_boot_stage = 2u;
+        printf("[ESPB_AOT_BENCH] compile_complete rebooting=1 compile_us_total=%llu code_bytes_total=%u object_bytes_total=%u flash_alloc_bytes_total=%u\n",
+               (unsigned long long)compile_us, (unsigned)code_bytes,
+               (unsigned)object_bytes, (unsigned)flash_bytes);
+        fflush(stdout);
+        esp_restart();
+        return;
+    }
+
+    if (espb_aot_store_init(ESPB_AOT_PARTITION_LABEL) != ESPB_OK) {
+        printf("[ESPB_AOT_BENCH] store_init_failed_on_reuse\n[ESPB_AOT_BENCH] RESULT=FAIL\n");
+        return;
+    }
+
+    uint32_t generation = 0;
+    uint16_t catalog = 0;
+    uint32_t count = 0;
+    (void)espb_aot_store_get_info(&generation, &catalog, &count);
+    printf("[ESPB_AOT_BENCH] boot_phase=XIP_REUSE catalog_count=%u generation=%lu got_base=0x%08lx\n",
+           (unsigned)count, (unsigned long)generation,
+           (unsigned long)ESPB_AOT_GOT_BASE);
+
+    const bool passed = run_xip_benchmark_suite();
+    const bool heap_ok = heap_caps_check_integrity_all(true);
+    printf("[ESPB_AOT_BENCH] heap_ok=%u\n", (unsigned)heap_ok);
+    printf("[ESPB_AOT_BENCH] RESULT=%s\n", (passed && heap_ok) ? "PASS" : "FAIL");
+}

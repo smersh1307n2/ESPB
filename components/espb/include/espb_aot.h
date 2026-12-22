@@ -431,6 +431,16 @@ EspbResult espb_aot_load_or_compile(const EspbAotModuleSource *source,
                                     const EspbAotLoadOptions *opts,
                                     EspbAotRuntimeModule *out_mod);
 
+/* Resolve an export once when repeatedly calling the same AOT function. */
+EspbResult espb_aot_runtime_module_resolve(const EspbAotRuntimeModule *rt_mod,
+                                           const char *func_name,
+                                           uint32_t *out_global_func_idx);
+EspbResult espb_aot_runtime_module_call_index(EspbAotRuntimeModule *rt_mod,
+                                              uint32_t global_func_idx,
+                                              const Value *args,
+                                              uint32_t num_args,
+                                              Value *results);
+/* Convenience name-based call; resolves the export on each invocation. */
 EspbResult espb_aot_runtime_module_call(EspbAotRuntimeModule *rt_mod,
                                         const char *func_name,
                                         const Value *args,

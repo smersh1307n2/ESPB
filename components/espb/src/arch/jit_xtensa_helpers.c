@@ -448,9 +448,17 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
         
         const uint16_t declared_regs = callee_body->header.num_virtual_regs;
         const uint16_t max_used = (uint16_t)callee_body->header.max_reg_used + 1u;
-        uint16_t needed_regs = declared_regs;
-        if (needed_regs == 0 || needed_regs > 256) needed_regs = 256;
-        if (max_used > needed_regs) needed_regs = max_used;
+        uint16_t needed_regs = callee_body->jit_ssa_frame_regs;
+        if (needed_regs == 0u) {
+            needed_regs = declared_regs;
+        }
+        if (needed_regs == 0u || needed_regs > 256u) {
+            needed_regs = 256u;
+        }
+        /* Keep the legacy/header bound as a safety floor for older JIT bodies. */
+        if (max_used > needed_regs) {
+            needed_regs = max_used;
+        }
 
         // Size the callee frame from declared and actually referenced virtual registers.
         // max_reg_used covers translator temporaries even when num_virtual_regs is smaller.
@@ -462,15 +470,23 @@ void jit_call_espb_function_xtensa(EspbInstance* instance, uint32_t local_func_i
         if (zero_regs < num_args) zero_regs = num_args;
         if (zero_regs == 0) zero_regs = 1;
 
-        // Argument registers are overwritten by the copy below; clear only the unused tail.
-        if (zero_regs > num_args) {
-            memset(callee_regs + num_args, 0,
-                   (size_t)(zero_regs - num_args) * sizeof(Value));
-        }
-
-        // Copy arguments from caller's v_regs to callee_regs
+        // Copy arguments first; the compact SSA frame only needs explicit
+        // zeroing for entry virtual registers marked by jit_call_zero_mask.
+        // Higher SSA frame slots are defined by the compiled function itself.
         for (uint8_t i = 0; i < num_args; i++) {
             callee_regs[i] = v_regs[i];
+        }
+
+        if (callee_body->jit_compact_call_frame) {
+            const uint8_t zero_mask = callee_body->jit_call_zero_mask;
+            for (uint16_t i = num_args; i < zero_regs && i < 8u; ++i) {
+                if (zero_mask & (uint8_t)(1u << i)) {
+                    memset(&callee_regs[i], 0, sizeof(Value));
+                }
+            }
+        } else if (zero_regs > num_args) {
+            memset(callee_regs + num_args, 0,
+                   (size_t)(zero_regs - num_args) * sizeof(Value));
         }
 
         jit_func(instance, callee_regs);

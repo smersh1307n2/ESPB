@@ -1,0 +1,5 @@
+/build/
+/sdkconfig
+/sdkconfig.esp32c3
+/main/bench_*.espb
+/sdkconfig.esp32c3.old
