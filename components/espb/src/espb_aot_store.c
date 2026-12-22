@@ -597,6 +597,18 @@ EspbResult espb_aot_load_module_xip(EspbInstance *instance,
         }
     }
 
+    /* Ensure the JIT dispatcher enters XIP-bound functions even when the source
+     * .espb module had zero HOT flags (jit_hot_function_count == 0). */
+    uint32_t compiled_now = 0u;
+    for (uint32_t i = 0; i < instance->module->num_functions; ++i) {
+        if (instance->module->function_bodies[i].is_jit_compiled) {
+            ++compiled_now;
+        }
+    }
+    if (instance->jit_hot_function_count < compiled_now) {
+        instance->jit_hot_function_count = compiled_now;
+    }
+
     free(descs);
     out_handle->mmap_handle = handle;
     out_handle->mapped_base = xip;
@@ -629,6 +641,13 @@ void espb_aot_unload_module(EspbInstance *instance, EspbAotModuleHandle *handle)
                 body->is_jit_compiled = false;
             }
         }
+        uint32_t remaining = 0u;
+        for (uint32_t i = 0; i < instance->module->num_functions; ++i) {
+            if (instance->module->function_bodies[i].is_jit_compiled) {
+                ++remaining;
+            }
+        }
+        instance->jit_hot_function_count = remaining;
     }
 
     esp_partition_munmap(handle->mmap_handle);

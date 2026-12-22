@@ -225,8 +225,9 @@ static bool run_boot2_xip_exec(const E2eModuleSpec *specs, size_t count) {
         const bool ran_direct_xip = espb_try_call_jit_compiled(inst, entry_idx, args, &result_val, &call_res);
         const int64_t call_us = esp_timer_get_time() - c0;
 
-        printf("[AOT_E2E] BOOT2_EXEC name=%s direct_xip=%d res=%d call_us=%lld\n",
-               s->name, (int)ran_direct_xip, (int)call_res, (long long)call_us);
+        printf("[AOT_E2E] BOOT2_EXEC name=%s direct_xip=%d res=%d ret_i64=%lld call_us=%lld\n",
+               s->name, (int)ran_direct_xip, (int)call_res,
+               (long long)result_val.i64, (long long)call_us);
 
         espb_aot_unload_module(inst, &aot_handle);
         espb_free_instance(inst);
