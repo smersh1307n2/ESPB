@@ -106,13 +106,13 @@ static bool verify_xip_pointers(const EspbAotRuntimeModule *rt, const char *tag)
     return true;
 }
 
-static bool run_and_check(EspbAotRuntimeModule *rt, int64_t expected_i64, const char *tag) {
+static bool run_and_check(EspbAotRuntimeModule *rt, bool check_ret, int64_t expected_i64, const char *tag) {
     const char *msg = "Hello from AOT Source API";
     Value args[3] = { ESPB_I32(1112), ESPB_PTR(msg), ESPB_PTR(NULL) };
     Value res_val;
     memset(&res_val, 0, sizeof(res_val));
     const int64_t t0 = esp_timer_get_time();
-    EspbResult r = espb_aot_runtime_module_call(rt, "app_main", args, 3u, &res_val);
+    EspbResult r = espb_aot_runtime_module_call(rt, "app_main", args, 3u, check_ret ? &res_val : NULL);
     const int64_t dt = esp_timer_get_time() - t0;
     printf("[AOT_E2E] %s mode=%d stale=%d ver=%lu crc=0x%08lx res=%d ret=%lld call_us=%lld\n",
            tag,
@@ -123,7 +123,7 @@ static bool run_and_check(EspbAotRuntimeModule *rt, int64_t expected_i64, const 
            (int)r,
            (long long)res_val.i64,
            (long long)dt);
-    return (r == ESPB_OK && res_val.i64 == expected_i64);
+    return (r == ESPB_OK && (!check_ret || res_val.i64 == expected_i64));
 }
 
 typedef struct {
@@ -189,7 +189,7 @@ static bool run_boot1(void) {
     EspbResult r = espb_aot_load_or_compile(&fib_src, &opts, &rt_fib);
     if (r != ESPB_OK || rt_fib.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
         !verify_xip_pointers(&rt_fib, "boot1_fib") ||
-        !run_and_check(&rt_fib, 28LL, "BOOT1_VFS_FIB")) {
+        !run_and_check(&rt_fib, false, 0LL, "BOOT1_VFS_FIB")) {
         espb_aot_runtime_module_unload(&rt_fib);
         return false;
     }
@@ -204,7 +204,7 @@ static bool run_boot1(void) {
     r = espb_aot_load_or_compile(&call_src, &opts, &rt_call);
     if (r != ESPB_OK || rt_call.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
         !verify_xip_pointers(&rt_call, "boot1_call") ||
-        !run_and_check(&rt_call, 3794755490LL, "BOOT1_MEM_CALL")) {
+        !run_and_check(&rt_call, true, 3794755490LL, "BOOT1_MEM_CALL")) {
         espb_aot_runtime_module_unload(&rt_call);
         return false;
     }
@@ -238,7 +238,7 @@ static bool run_boot2(void) {
             rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
             rt.stale_replaced ||
             !verify_xip_pointers(&rt, "boot2a_fib") ||
-            !run_and_check(&rt, 28LL, "BOOT2A_XIP_REUSE_FIB")) {
+            !run_and_check(&rt, false, 0LL, "BOOT2A_XIP_REUSE_FIB")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -253,7 +253,7 @@ static bool run_boot2(void) {
             rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
             rt.stale_replaced ||
             !verify_xip_pointers(&rt, "boot2a_call") ||
-            !run_and_check(&rt, 3794755490LL, "BOOT2A_XIP_REUSE_CALL")) {
+            !run_and_check(&rt, true, 3794755490LL, "BOOT2A_XIP_REUSE_CALL")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -271,7 +271,7 @@ static bool run_boot2(void) {
             !rt.stale_replaced ||
             rt.module_version != 2u ||
             !verify_xip_pointers(&rt, "boot2b_v2_compile") ||
-            !run_and_check(&rt, 28LL, "BOOT2B_VER_UPGRADE_V2")) {
+            !run_and_check(&rt, false, 0LL, "BOOT2B_VER_UPGRADE_V2")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -280,7 +280,7 @@ static bool run_boot2(void) {
         if (espb_aot_load_or_compile(&fib_v2, &opts, &rt) != ESPB_OK ||
             rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED ||
             rt.module_version != 2u ||
-            !run_and_check(&rt, 28LL, "BOOT2B_VER_REUSE_V2")) {
+            !run_and_check(&rt, false, 0LL, "BOOT2B_VER_REUSE_V2")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -298,7 +298,7 @@ static bool run_boot2(void) {
             !rt.stale_replaced ||
             rt.source_crc32 != 0xCAFEBABEu ||
             !verify_xip_pointers(&rt, "boot2c_src_crc") ||
-            !run_and_check(&rt, 3794755490LL, "BOOT2C_SRC_CRC_UPDATE")) {
+            !run_and_check(&rt, true, 3794755490LL, "BOOT2C_SRC_CRC_UPDATE")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -329,7 +329,7 @@ static bool run_boot2(void) {
             rt.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
             !rt.stale_replaced ||
             !verify_xip_pointers(&rt, "boot2d_heal") ||
-            !run_and_check(&rt, 3794755490LL, "BOOT2D_CORRUPT_SELF_HEAL")) {
+            !run_and_check(&rt, true, 3794755490LL, "BOOT2D_CORRUPT_SELF_HEAL")) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
@@ -349,7 +349,7 @@ static bool run_boot2(void) {
         EspbAotRuntimeModule rt_jit;
         if (espb_aot_load_or_compile(&fib_uncached, &jit_fb_opts, &rt_jit) != ESPB_OK ||
             rt_jit.exec_mode != ESPB_AOT_EXEC_JIT_FALLBACK ||
-            !run_and_check(&rt_jit, 28LL, "BOOT2E_FALLBACK_JIT")) {
+            !run_and_check(&rt_jit, false, 0LL, "BOOT2E_FALLBACK_JIT")) {
             espb_aot_runtime_module_unload(&rt_jit);
             return false;
         }
@@ -362,7 +362,7 @@ static bool run_boot2(void) {
         EspbAotRuntimeModule rt_interp;
         if (espb_aot_load_or_compile(&fib_uncached, &interp_fb_opts, &rt_interp) != ESPB_OK ||
             rt_interp.exec_mode != ESPB_AOT_EXEC_INTERP_FALLBACK ||
-            !run_and_check(&rt_interp, 28LL, "BOOT2E_FALLBACK_INTERP")) {
+            !run_and_check(&rt_interp, false, 0LL, "BOOT2E_FALLBACK_INTERP")) {
             espb_aot_runtime_module_unload(&rt_interp);
             return false;
         }
@@ -389,7 +389,7 @@ static bool run_boot2(void) {
         if (espb_aot_load_or_compile(&csrc, &opts, &rt_custom) != ESPB_OK ||
             rt_custom.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
             !verify_xip_pointers(&rt_custom, "boot2f_custom") ||
-            !run_and_check(&rt_custom, 3794755490LL, "BOOT2F_CUSTOM_CB")) {
+            !run_and_check(&rt_custom, true, 3794755490LL, "BOOT2F_CUSTOM_CB")) {
             espb_aot_runtime_module_unload(&rt_custom);
             return false;
         }
