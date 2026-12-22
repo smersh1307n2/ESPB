@@ -196,42 +196,45 @@ The final column is the AOT cycle count relative to RAM JIT:
 
 | Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
 |---|---:|---:|---:|---:|---:|
-| Arithmetic | 42,029 | 1,371,776 | 47,513 | 47,810 | +0.6% |
-| Branches | 31,614 | 1,365,666 | 64,754 | 65,048 | +0.5% |
-| Memory | 30,588 | 1,373,627 | 46,084 | 46,205 | +0.3% |
-| Calls | 81,952 | 3,681,105 | 148,936 | 139,840 | -6.1% |
-| Multiply immediate | 6,160 | 1,362,903 | 7,402 | 7,699 | +4.0% |
-| SSA leaf | 21 | 1,372,296 | 224 | 520 | +132.1% |
-| Register pressure | 61 | 1,423,916 | 258 | 555 | +115.1% |
-| i64 register pressure | 29 | 1,372,791 | 249 | 546 | +119.3% |
-| i64 call live-through | 579 | 1,405,855 | 1,944 | 2,037 | +4.8% |
-| Fibonacci | 1,099,830 | 16,568,137 | 1,527,268 | 1,525,340 | -0.1% |
+| Arithmetic | 42,029 | 1,371,776 | 47,513 | 47,717 | +0.4% |
+| Branches | 31,614 | 1,365,666 | 64,754 | 64,955 | +0.3% |
+| Memory | 30,588 | 1,373,627 | 46,084 | 46,112 | +0.1% |
+| Calls | 81,952 | 3,681,105 | 148,936 | 139,747 | -6.2% |
+| Multiply immediate | 6,160 | 1,362,903 | 7,402 | 7,606 | +2.8% |
+| SSA leaf | 21 | 1,372,296 | 224 | 427 | +95.0% |
+| Register pressure | 61 | 1,423,916 | 258 | 462 | +82.6% |
+| i64 register pressure | 29 | 1,372,791 | 249 | 453 | +85.7% |
+| i64 call live-through | 579 | 1,405,855 | 1,944 | 1,944 | +0.1% |
+| Fibonacci | 1,099,830 | 16,568,137 | 1,527,268 | 1,525,247 | -0.1% |
 
 #### ESP32 Xtensa — 240 MHz
 
 | Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
 |---|---:|---:|---:|---:|---:|
-| Arithmetic | 55,361 | 2,081,298 | 57,748 | 59,004 | +2.2% |
-| Branches | 47,359 | 2,081,289 | 72,826 | 73,137 | +0.4% |
-| Memory | 37,958 | 2,102,147 | 46,910 | 46,076 | -1.8% |
-| Calls | 102,426 | 4,431,896 | 165,356 | 165,499 | +0.1% |
-| Multiply immediate | 6,168 | 2,060,487 | 7,398 | 7,707 | +4.2% |
-| SSA leaf | 29 | 2,060,489 | 212 | 527 | +148.6% |
-| Register pressure | 87 | 2,102,151 | 265 | 574 | +116.6% |
-| i64 register pressure | 70 | 2,081,315 | 245 | 554 | +126.1% |
-| i64 call live-through | 754 | 2,102,138 | 2,271 | 3,373 | +48.5% |
-| Fibonacci | 1,326,302 | 21,443,966 | 2,416,084 | 2,417,000 | +0.0% |
+| Arithmetic | 55,361 | 2,081,298 | 57,748 | 58,906 | +2.0% |
+| Branches | 47,359 | 2,081,289 | 72,826 | 73,039 | +0.3% |
+| Memory | 37,958 | 2,102,147 | 46,910 | 45,979 | -2.0% |
+| Calls | 102,426 | 4,431,896 | 165,356 | 165,402 | +0.0% |
+| Multiply immediate | 6,168 | 2,060,487 | 7,398 | 7,609 | +2.9% |
+| SSA leaf | 29 | 2,060,489 | 212 | 429 | +102.4% |
+| Register pressure | 87 | 2,102,151 | 265 | 476 | +79.6% |
+| i64 register pressure | 70 | 2,081,315 | 245 | 456 | +86.1% |
+| i64 call live-through | 754 | 2,102,138 | 2,271 | 3,276 | +44.2% |
+| Fibonacci | 1,326,302 | 21,443,966 | 2,416,084 | 2,416,901 | +0.0% |
 
 ### Findings
 
 - For loop-heavy workloads (Arithmetic, Branches, Memory, Calls and
   Fibonacci), AOT XIP is within about 2.2% of RAM JIT on both targets.
-- Tiny SSA leaf and register-pressure calls are 2.1–2.5× slower through the
-  current AOT runtime call path. The current dispatcher counts function
-  imports and searches exports by name on every call; this repeated lookup
-  dominates short functions.
-- Xtensa i64 call live-through is 48.5% slower than JIT, compared with 4.8%
-  on C3. The Xtensa AOT call/GOT helper path needs a focused audit.
+- The benchmark now resolves the \`app_main\` export once and uses the
+  module-local function index for timed calls. This removes repeated export
+  name lookup and import counting from the hot path. Tiny SSA leaf and
+  register-pressure cases improved by roughly 17–19% versus the initial AOT
+  run, but still include fixed AOT runtime-call overhead.
+- Xtensa i64 call live-through remains 44.2% slower than JIT, compared with
+  0.1% on C3. The generated Xtensa AOT caller already uses direct internal
+  calls, so this remaining difference is not the repeated export lookup; the
+  XIP instruction-fetch/call path needs further isolation and profiling.
 - AOT executable code size is close to JIT: +1.3% on Xtensa and -1.2% on C3.
 
 The detailed run log and methodology are recorded in
