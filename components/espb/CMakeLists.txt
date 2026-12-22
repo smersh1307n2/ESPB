@@ -54,13 +54,11 @@ if(CONFIG_ESPB_JIT_ENABLED AND CONFIG_IDF_TARGET_ARCH_XTENSA)
     list(APPEND ESPB_SRCS "src/arch/jit_xtensa_helpers.c")
 endif()
 
-set(ESPB_EXTRA_REQUIRES "")
 if(CONFIG_ESPB_ENABLE_AOT)
     list(APPEND ESPB_SRCS
         "src/espb_aot_got.c"
         "src/espb_aot_store.c"
     )
-    list(APPEND ESPB_EXTRA_REQUIRES "esp_partition")
 endif()
 
 # 2. Регистрируем основной компонент espb
@@ -68,7 +66,7 @@ idf_component_register(SRCS ${ESPB_SRCS}
                       # Публичные заголовочные файлы компонента
                       INCLUDE_DIRS "include" "src"
                       # Приватные зависимости - наш компонент зависит от libffi и esp_timer
-                      REQUIRES "libffi" "esp_timer" "driver" "esp_mm" ${ESPB_EXTRA_REQUIRES}
+                      REQUIRES "libffi" "esp_timer" "driver" "esp_mm" "esp_partition"
 )
 
 # Добавляем директорию symbols как приватную (только для этого компонента)
