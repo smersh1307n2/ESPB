@@ -399,7 +399,7 @@ jobs:
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
-          python3 tools/qemu/run_qemu.py --log-file "aot-jit-bench-${{ matrix.target }}.log" --timeout 240 -- idf.py -C tests/aot_jit_bench qemu
+          python3 tools/qemu/run_qemu.py --log-file "aot-jit-bench-${{ matrix.target }}.log" --timeout 240 --done-marker "[ESPB_AOT_BENCH] RESULT=" -- idf.py -C tests/aot_jit_bench qemu
           tr -d '\r' < "aot-jit-bench-${{ matrix.target }}.log" > aot-bench.tmp && mv aot-bench.tmp "aot-jit-bench-${{ matrix.target }}.log"
           grep -E "\[ESPB_AOT_BENCH\]|\[ESPB_AOT_FETCH\]|Guru Meditation|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" "aot-jit-bench-${{ matrix.target }}.log" || tail -n 120 "aot-jit-bench-${{ matrix.target }}.log"
           if grep -Eq "Guru Meditation Error|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" "aot-jit-bench-${{ matrix.target }}.log"; then
