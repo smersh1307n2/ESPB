@@ -430,7 +430,7 @@ bool measure_aot(const BenchCase &test,
 
     uint32_t app_main_idx = 0u;
     if (espb_aot_runtime_module_resolve(&rt, "app_main", &app_main_idx) != ESPB_OK) {
-        printf("[ESPB_AOT_BENCH] aot_export_resolve_failed case=%s\\n", test.name);
+        printf("[ESPB_AOT_BENCH] aot_export_resolve_failed case=%s\n", test.name);
         espb_aot_runtime_module_unload(&rt);
         return false;
     }

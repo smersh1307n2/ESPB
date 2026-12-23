@@ -381,8 +381,23 @@ void app_main(void) {
             printf("[AOT_STORE_TEST] cross_page off=0x%lx size=0x%lx alloc=%lu map_size=%u crosses=%d ok=%d\n",
                    (unsigned long)off_c, (unsigned long)ec.total_size, (unsigned long)alloc_c,
                    (unsigned)hc.mapped_size, (int)crosses_64k, (int)cross_page_ok);
+            /* 10. Active-page write guard: with cross-page C mapped across both
+             *     64-KiB pages of the 128-KiB partition, writing must refuse with
+             *     ESPB_ERR_INVALID_STATE rather than erasing under a live XIP map. */
+            bool active_guard_ok = false;
+            if (cross_page_ok) {
+                uint8_t guard_buf[512];
+                const size_t guard_sz = build_test_module(guard_buf, sizeof(guard_buf), 88u);
+                const EspbResult wg = espb_aot_store_write_module(
+                    0x1004u, 1u, ESPB_AOT_MOD_FLAG_XIP_READY, guard_buf, guard_sz, NULL);
+                active_guard_ok = (wg == ESPB_ERR_INVALID_STATE &&
+                                   run_stub_and_verify(&fbody_c));
+                printf("[AOT_STORE_TEST] active_page_guard wg=%d ok=%d\n",
+                       (int)wg, (int)active_guard_ok);
+            }
             espb_aot_unload_module(&inst_c, &hc);
             espb_jit_cache_free(&cache_c);
+            cross_page_ok = cross_page_ok && active_guard_ok;
         }
         free(big_buf);
     }

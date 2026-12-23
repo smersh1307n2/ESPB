@@ -6,6 +6,8 @@ on:
       - ESPB_WORK
     paths:
       - "tests/jit_bench/**"
+      - "tests/aot_jit_bench/**"
+      - "components/espb/include/espb_aot.h"
       - "tools/bytecode_groups/build.py"
       - "tools/bytecode_groups/translate_with_llvm_espb.py"
       - "tools/qemu/prepare_dual_corpus.py"
@@ -351,4 +353,77 @@ jobs:
             build/ESPB_Test.map
             build/flasher_args.json
           if-no-files-found: error
+          retention-days: 14
+
+  aot_jit_bench:
+    name: AOT XIP benchmark & firmware / ${{ matrix.target }}
+    needs: translate
+    timeout-minutes: 25
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32c3]
+    container:
+      image: espressif/idf:v5.4.1
+    steps:
+      - name: Checkout ESPB_WORK
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download paired benchmark modules
+        uses: actions/download-artifact@v4
+        with:
+          name: espb-jit-bench-paired
+          path: .work/jit_bench/paired
+
+      - name: Build AOT XIP benchmark firmware (${{ matrix.target }})
+        shell: bash
+        env:
+          ESPB_JIT_BENCH_DIR: ${{ github.workspace }}/.work/jit_bench/paired
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -C tests/aot_jit_bench set-target "${{ matrix.target }}"
+          idf.py -C tests/aot_jit_bench build
+          test -s tests/aot_jit_bench/build/espb_aot_jit_bench.bin
+          echo "ESPB_AOT_BENCH_BIN_BYTES=$(stat -c%s tests/aot_jit_bench/build/espb_aot_jit_bench.bin)"
+
+      - name: Run 2-boot AOT XIP benchmark in QEMU (${{ matrix.target }})
+        shell: bash
+        env:
+          ESPB_JIT_BENCH_DIR: ${{ github.workspace }}/.work/jit_bench/paired
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          python3 tools/qemu/run_qemu.py --log-file "aot-jit-bench-${{ matrix.target }}.log" --timeout 240 -- idf.py -C tests/aot_jit_bench qemu
+          tr -d '\r' < "aot-jit-bench-${{ matrix.target }}.log" > aot-bench.tmp && mv aot-bench.tmp "aot-jit-bench-${{ matrix.target }}.log"
+          grep -E "\[ESPB_AOT_BENCH\]|\[ESPB_AOT_FETCH\]|Guru Meditation|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" "aot-jit-bench-${{ matrix.target }}.log" || tail -n 120 "aot-jit-bench-${{ matrix.target }}.log"
+          if grep -Eq "Guru Meditation Error|panic'ed|LoadProhibited|StoreProhibited|Load access fault|Store access fault|Instruction access fault|IllegalInstruction|assert failed" "aot-jit-bench-${{ matrix.target }}.log"; then
+            echo "Fatal crash detected in AOT JIT bench QEMU log"
+            exit 1
+          fi
+          grep -q "\[ESPB_AOT_BENCH\] flash_packing=PASS" "aot-jit-bench-${{ matrix.target }}.log"
+          grep -q "\[ESPB_AOT_BENCH\] RESULT=PASS" "aot-jit-bench-${{ matrix.target }}.log"
+          if [ "${{ matrix.target }}" = "esp32" ]; then
+            grep -q "\[ESPB_AOT_FETCH\] summary=PASS" "aot-jit-bench-${{ matrix.target }}.log"
+          fi
+
+      - name: Upload AOT XIP benchmark log and flashable firmware (${{ matrix.target }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: espb-aot-jit-bench-${{ matrix.target }}-${{ github.run_id }}
+          path: |
+            aot-jit-bench-${{ matrix.target }}.log
+            tests/aot_jit_bench/build/espb_aot_jit_bench.bin
+            tests/aot_jit_bench/build/espb_aot_jit_bench.elf
+            tests/aot_jit_bench/build/espb_aot_jit_bench.map
+            tests/aot_jit_bench/build/bootloader/bootloader.bin
+            tests/aot_jit_bench/build/partition_table/partition-table.bin
+            tests/aot_jit_bench/build/flasher_args.json
+          if-no-files-found: ignore
           retention-days: 14

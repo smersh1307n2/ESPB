@@ -9,6 +9,7 @@
 #include "espb_jit.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
+#include "esp_cpu.h"
 #include "rom/cache.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -30,10 +31,10 @@ static EspbAotCatalogEntry s_catalog[ESPB_AOT_MAX_MODULES];
  * Active MMU page-span mappings shared by XIP-loaded AOT modules.
  * spi_flash_mmap() returns a non-owning handle (list_num=0) when a requested
  * physical span is enclosed in an existing mapping, so unloading the owner
- * unmaps the page under the other users. We avoid that entirely: overlapping
- * 64-KiB-aligned spans are always nested, and we never call esp_partition_mmap
- * for a span already contained in an active entry. Instead we share that
- * mapping under our own refcount and munmap only when the last user unloads.
+ * unmaps the page under the other users. We reuse any active entry that
+ * fully contains the requested 64-KiB-aligned span under our own refcount,
+ * and munmap only when the last user unloads. Cross-page objects that only
+ * partially overlap an existing span fall through to esp_partition_mmap().
  */
 typedef struct {
     uint32_t map_offset;                /* partition-relative 64-KiB-aligned offset */
@@ -50,8 +51,6 @@ static int acquire_shared_page_map(uint32_t map_offset, size_t map_size, const u
         (map_size % ESPB_AOT_MMU_PAGE_SIZE) != 0u) {
         return -1;
     }
-    const uint32_t req_end = map_offset + (uint32_t)map_size;
-
     /* Prefer the smallest already-mapped span that contains the request. */
     int best = -1;
     for (uint32_t i = 0; i < ESPB_AOT_MAX_ACTIVE_PAGE_MAPS; ++i) {
@@ -59,7 +58,9 @@ static int acquire_shared_page_map(uint32_t map_offset, size_t map_size, const u
         if (m->map_size == 0u) {
             continue;
         }
-        if (m->map_offset <= map_offset && req_end <= (m->map_offset + m->map_size)) {
+        if (m->map_offset <= map_offset &&
+            map_size <= m->map_size &&
+            (size_t)(map_offset - m->map_offset) <= (m->map_size - map_size)) {
             if (best < 0 || m->map_size < s_page_maps[best].map_size) {
                 best = (int)i;
             }
@@ -286,6 +287,34 @@ static bool load_sb_and_cat(uint32_t slot, EspbAotSuperblock *out_sb, EspbAotCat
     return true;
 }
 
+/* Return true if any 64-KiB MMU page covering [off, off + len) is currently mapped. */
+static bool page_has_active_mapping(uint32_t off, uint32_t len) {
+    if (len == 0u) {
+        return false;
+    }
+    const uint32_t page_start = off & ~(ESPB_AOT_MMU_PAGE_SIZE - 1u);
+    const uint32_t page_end_off = off + (len - 1u);
+    if (page_end_off < off) {
+        return true;
+    }
+    const uint32_t last_page = page_end_off & ~(ESPB_AOT_MMU_PAGE_SIZE - 1u);
+    const uint32_t span_len = (last_page - page_start) + ESPB_AOT_MMU_PAGE_SIZE;
+    for (uint32_t i = 0; i < ESPB_AOT_MAX_ACTIVE_PAGE_MAPS; ++i) {
+        const EspbAotActivePageMap *m = &s_page_maps[i];
+        if (m->map_size == 0u) {
+            continue;
+        }
+        const uint32_t m_len = (uint32_t)m->map_size;
+        const bool overlaps = (page_start < m->map_offset)
+            ? ((m->map_offset - page_start) < span_len)
+            : ((page_start - m->map_offset) < m_len);
+        if (overlaps) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool ranges_overlap_u32(uint32_t a0, uint32_t alen, uint32_t b0, uint32_t blen) {
     if (alen == 0u || blen == 0u) {
         return false;
@@ -301,7 +330,12 @@ static bool ranges_overlap_u32(uint32_t a0, uint32_t alen, uint32_t b0, uint32_t
  * Multiple modules can occupy adjacent sectors of the same 64-KiB MMU page
  * and share a refcounted MMU page mapping (see s_page_maps above).
  */
-static bool allocate_pool_slot(uint32_t chunk_size, uint32_t *out_offset) {
+static bool allocate_pool_slot(uint32_t chunk_size,
+                               uint32_t *out_offset,
+                               bool *out_blocked_by_active_map) {
+    if (out_blocked_by_active_map) {
+        *out_blocked_by_active_map = false;
+    }
     if (!s_part || !out_offset || chunk_size == 0u ||
         (chunk_size % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u) {
         return false;
@@ -309,6 +343,7 @@ static bool allocate_pool_slot(uint32_t chunk_size, uint32_t *out_offset) {
     if (s_part->size <= ESPB_AOT_OFF_POOL || chunk_size > s_part->size - ESPB_AOT_OFF_POOL) {
         return false;
     }
+    bool saw_mapped_free = false;
     const uint32_t last_off = s_part->size - chunk_size;
     for (uint32_t off = ESPB_AOT_OFF_POOL; off <= last_off; off += ESPB_AOT_STORE_ALLOC_ALIGN) {
         bool busy = false;
@@ -319,10 +354,19 @@ static bool allocate_pool_slot(uint32_t chunk_size, uint32_t *out_offset) {
                 break;
             }
         }
-        if (!busy) {
-            *out_offset = off;
-            return true;
+        if (busy) {
+            continue;
         }
+        /* Refuse to erase/write sectors sharing a 64-KiB page with a live XIP mapping. */
+        if (page_has_active_mapping(off, chunk_size)) {
+            saw_mapped_free = true;
+            continue;
+        }
+        *out_offset = off;
+        return true;
+    }
+    if (out_blocked_by_active_map) {
+        *out_blocked_by_active_map = saw_mapped_free;
     }
     return false;
 }
@@ -498,7 +542,13 @@ EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
 
     const uint32_t chunk_size = (uint32_t)espb_aot_store_flash_alloc_size(obj_size);
     uint32_t data_offset = 0u;
-    if (!allocate_pool_slot(chunk_size, &data_offset)) {
+    bool blocked_by_map = false;
+    if (!allocate_pool_slot(chunk_size, &data_offset, &blocked_by_map)) {
+        if (blocked_by_map) {
+            ESP_LOGW(TAG, "Refusing write for %lu bytes: free sectors share an active XIP page",
+                     (unsigned long)chunk_size);
+            return ESPB_ERR_INVALID_STATE;
+        }
         ESP_LOGE(TAG, "No free 4 KB-sector extent in espb_aot for %lu bytes", (unsigned long)chunk_size);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
@@ -710,12 +760,11 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         return ESPB_ERR_MEMORY_ALLOC;
     }
 
-    /* Flush instruction cache after (re)binding XIP code on shared pages. */
+    /* Flush instruction cache on the calling core only (cross-core Cache_Flush(1)
+     * without stalling core 1 is unsafe on dual-core ESP32; esp_partition_mmap and
+     * spi_flash erase/write already synchronize both cores, and writes refuse active pages). */
 #if defined(CONFIG_IDF_TARGET_ESP32)
-    Cache_Flush(0);
-#if !CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
-    Cache_Flush(1);
-#endif
+    Cache_Flush(esp_cpu_get_core_id());
     __asm__ volatile("memw" ::: "memory");
 #else
     Cache_Invalidate_ICache_All();
