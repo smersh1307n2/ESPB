@@ -378,3 +378,109 @@ Funds go directly to:
 * Tests, documentation and examples
 
 Thank you for supporting ESPB! 🚀
+
+
+## Latest Physical AOT XIP Validation (23 December 2026)
+
+This section records the follow-up hardware run performed on 23 December. It
+supersedes the 22 December AOT execution-cycle and storage figures above where
+the measurements differ. Both targets completed all ten workloads with
+matching Native/Interpreter/JIT/AOT return values and reported **10/10 PASS**.
+
+### Test conditions and procedure
+
+- ESP32 Xtensa at **240 MHz**; ESP32-C3 RISC-V at **160 MHz**; ESP-IDF v5.4.
+- The same ten-workload corpus was used: Arithmetic, Branches, Memory, Calls,
+  Multiply immediate, SSA leaf, Register pressure, i64 register pressure,
+  i64 call live-through and Fibonacci.
+- Each result is the median of seven timed samples. Cycle counts are reported
+  as measured on the board; compare ratios within each board.
+- AOT was executed directly from mapped Flash XIP objects, without JIT or
+  interpreter fallback.
+- The XIP probe is 448 bytes and compares an IRAM-resident code path with its
+  XIP-resident counterpart. It reports the first cold access separately from
+  warmed, cached accesses.
+
+### Execution cycles
+
+The last column is `(AOT XIP / RAM JIT - 1) × 100%`. A negative value means
+AOT XIP used fewer cycles than RAM JIT.
+
+#### ESP32 Xtensa — 240 MHz
+
+| Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 55,361 | 1,240,701 | 57,748 | 57,756 | +0.01% |
+| Branches | 47,359 | 1,452,566 | 72,826 | 72,834 | +0.01% |
+| Memory | 37,958 | 1,183,102 | 46,910 | 45,942 | -2.06% |
+| Calls | 102,426 | 4,228,952 | 165,356 | 165,365 | +0.01% |
+| Multiply immediate | 6,168 | 174,485 | 7,398 | 7,406 | +0.11% |
+| SSA leaf | 29 | 9,156 | 212 | 220 | +3.77% |
+| Register pressure | 87 | 10,556 | 265 | 273 | +3.02% |
+| i64 register pressure | 70 | 10,197 | 245 | 253 | +3.27% |
+| i64 call live-through | 754 | 30,577 | 2,271 | 2,292 | +0.92% |
+| Fibonacci | 1,326,301 | 19,801,146 | 2,416,074 | 2,415,919 | -0.01% |
+
+#### ESP32-C3 RISC-V — 160 MHz
+
+| Workload | Native | Interpreter | JIT | AOT XIP | AOT vs JIT |
+|---|---:|---:|---:|---:|---:|
+| Arithmetic | 43,051 | 981,639 | 47,509 | 47,506 | -0.01% |
+| Branches | 32,130 | 1,146,763 | 64,750 | 64,747 | 0.00% |
+| Memory | 29,501 | 897,398 | 46,122 | 46,214 | +0.20% |
+| Calls | 80,929 | 3,544,184 | 148,935 | 139,716 | -6.19% |
+| Multiply immediate | 7,185 | 142,556 | 7,398 | 7,395 | -0.04% |
+| SSA leaf | 22 | 4,970 | 220 | 217 | -1.36% |
+| Register pressure | 61 | 6,137 | 254 | 251 | -1.18% |
+| i64 register pressure | 28 | 5,865 | 245 | 242 | -1.22% |
+| i64 call live-through | 571 | 20,205 | 1,943 | 1,913 | -1.54% |
+| Fibonacci | 1,009,219 | 16,621,299 | 1,527,264 | 1,525,213 | -0.13% |
+
+Across the loop-heavy workloads, AOT XIP is effectively at RAM-JIT speed:
+the Xtensa differences are between -2.06% and +0.01%; the ESP32-C3
+differences are between -6.19% and +0.20%. The tiny SSA/register-pressure
+workloads show a larger fixed-cost sensitivity, but remain functionally
+correct and within the measured range shown above.
+
+### AOT object size and XIP loading
+
+| Metric | ESP32 Xtensa | ESP32-C3 RISC-V |
+|---|---:|---:|
+| RAM JIT machine-code bytes (10 workloads) | 4,141 | 5,046 |
+| AOT XIP executable-code bytes | 4,196 | 4,984 |
+| Serialized AOT object bytes | 5,514 | 6,302 |
+| Flash allocation for ten modules | 40,960 bytes | 40,960 bytes |
+| Time to load/map ten XIP objects | 186,916 µs | 163,651 µs |
+
+AOT executable-code size is close to RAM JIT: +1.33% on Xtensa and -1.23%
+on ESP32-C3. The ten-module Flash allocation is 40 KiB in this run.
+
+### Cold versus warm XIP fetch cost
+
+The 448-byte probe compares the same code path in IRAM and XIP. Cold values
+include the first XIP access; warm values are measured after the instruction
+cache has been populated.
+
+| Probe | IRAM cold | XIP cold | Cold XIP overhead | Warm IRAM | Warm XIP |
+|---|---:|---:|---:|---:|---:|
+| L32R × 128 | 6,413 | 13,112 | +6,699 cycles | 6,412 | 6,412 |
+| CALL8 × 9 × 256 | 32,525 | 39,190 | +6,665 cycles | 32,524 | 32,524 |
+| GOT memset × 256 | 15,117 | 17,009 | +1,892 cycles | 15,116 | 15,116 |
+
+Probe addresses: IRAM **0x4008E5FC**, XIP **0x40140000**. Warm execution
+showed no measurable cycle difference in these three probes. The cold
+penalty is a one-time first-fetch effect in this test, not a steady-state
+per-instruction surcharge.
+
+### Conclusions
+
+- Both architectures passed **10/10** AOT XIP workloads with matching
+  results across Native, Interpreter, JIT and AOT.
+- For the principal loop/call/Fibonacci workloads, persistent AOT XIP
+  execution is close to RAM JIT execution on both boards.
+- ESP32-C3 Calls is 6.19% faster in AOT XIP than RAM JIT in this run.
+- The isolated probe shows a cold first-fetch penalty, while warmed XIP
+  execution matched IRAM in the measured loops.
+- These are physical-board measurements, not QEMU timing estimates. Keep
+  board frequency, firmware configuration, corpus and sampling procedure
+  fixed for future comparisons.
