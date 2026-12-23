@@ -67,6 +67,32 @@ static size_t build_test_module(uint8_t *out, size_t cap, uint32_t version_marke
     return total;
 }
 
+
+static bool run_stub_and_verify(EspbFunctionBody *fbody) {
+    if (!fbody->is_jit_compiled || !fbody->jit_code) {
+        return false;
+    }
+    const char src_msg[] = "ESPB_PACKED_XIP_OK";
+    char dst_msg[32] = {0};
+    xip_memcpy_fn_t fn = (xip_memcpy_fn_t)fbody->jit_code;
+    void *ret = fn(dst_msg, src_msg, (uint32_t)sizeof(src_msg));
+    return (ret == dst_msg && strcmp(dst_msg, src_msg) == 0);
+}
+
+static void init_stub_instance(EspbInstance *inst, EspbModule *mod,
+                               EspbFunctionBody *fbody, EspbJitCache *cache) {
+    memset(fbody, 0, sizeof(*fbody));
+    memset(mod, 0, sizeof(*mod));
+    mod->num_functions = 1u;
+    mod->num_imported_funcs = 3u;
+    mod->function_bodies = fbody;
+    memset(cache, 0, sizeof(*cache));
+    espb_jit_cache_init(cache, 4u);
+    memset(inst, 0, sizeof(*inst));
+    inst->module = mod;
+    inst->jit_cache = cache;
+}
+
 void app_main(void) {
     bool ok = true;
 
@@ -135,24 +161,24 @@ void app_main(void) {
            (unsigned long)gen, (unsigned)cat, (unsigned long)cnt, empty_ok);
     ok = ok && empty_ok;
 
-    /* 3. Write module v1 -> expect gen=1, cat=0, pool_off=0x10000. */
+    /* 3. Write module v1 -> expect gen=1, cat=0, pool_off=ESPB_AOT_OFF_POOL (4-KiB aligned). */
     uint8_t mod_buf[512];
     const uint32_t mod_id = 0x1001u;
     const size_t sz1 = build_test_module(mod_buf, sizeof(mod_buf), 1u);
     uint32_t off1 = 0u;
     const EspbResult w1 = espb_aot_store_write_module(mod_id, 1u, ESPB_AOT_MOD_FLAG_XIP_READY, mod_buf, sz1, &off1);
     espb_aot_store_get_info(&gen, &cat, &cnt);
-    const bool v1_ok = (w1 == ESPB_OK && sz1 > 0 && off1 == 0x10000u && gen == 1u && cat == 0u && cnt == 1u);
+    const bool v1_ok = (w1 == ESPB_OK && sz1 > 0 && off1 == ESPB_AOT_OFF_POOL && gen == 1u && cat == 0u && cnt == 1u);
     printf("[AOT_STORE_TEST] write_v1 res=%d sz=%u off=0x%lx gen=%lu cat=%u cnt=%lu ok=%d\n",
            (int)w1, (unsigned)sz1, (unsigned long)off1, (unsigned long)gen, (unsigned)cat, (unsigned long)cnt, v1_ok);
     ok = ok && v1_ok;
 
-    /* 4. Update module to v2 -> expect non-overlapping off2=0x20000, gen=2, cat=1. */
+    /* 4. Update module to v2 -> allocated in a separate 4-KiB extent while v1 is live. */
     const size_t sz2 = build_test_module(mod_buf, sizeof(mod_buf), 2u);
     uint32_t off2 = 0u;
     const EspbResult w2 = espb_aot_store_write_module(mod_id, 2u, ESPB_AOT_MOD_FLAG_XIP_READY, mod_buf, sz2, &off2);
     espb_aot_store_get_info(&gen, &cat, &cnt);
-    const bool v2_ok = (w2 == ESPB_OK && off2 != off1 && off2 == 0x20000u && gen == 2u && cat == 1u && cnt == 1u);
+    const bool v2_ok = (w2 == ESPB_OK && off2 != off1 && off2 == off1 + ESPB_AOT_SECTOR_SIZE && gen == 2u && cat == 1u && cnt == 1u);
     printf("[AOT_STORE_TEST] write_v2 res=%d off=0x%lx gen=%lu cat=%u cnt=%lu ok=%d\n",
            (int)w2, (unsigned long)off2, (unsigned long)gen, (unsigned)cat, (unsigned long)cnt, v2_ok);
     ok = ok && v2_ok;
@@ -163,7 +189,7 @@ void app_main(void) {
     espb_aot_store_get_info(&gen, &cat, &cnt);
     EspbAotCatalogEntry entry;
     const EspbResult f1 = espb_aot_store_find(mod_id, &entry);
-    const bool rb_ok = (f1 == ESPB_OK && gen == 1u && cat == 0u && entry.module_version == 1u && entry.data_offset == 0x10000u);
+    const bool rb_ok = (f1 == ESPB_OK && gen == 1u && cat == 0u && entry.module_version == 1u && entry.data_offset == off1);
     printf("[AOT_STORE_TEST] rollback gen=%lu cat=%u ver=%lu off=0x%lx ok=%d\n",
            (unsigned long)gen, (unsigned)cat, (unsigned long)entry.module_version, (unsigned long)entry.data_offset, rb_ok);
     ok = ok && rb_ok;
@@ -231,6 +257,140 @@ void app_main(void) {
     const bool unload_ok = (!handle.is_mapped && !fbody.is_jit_compiled && fbody.jit_code == NULL && heap_ok);
     printf("[AOT_STORE_TEST] unload_and_cache_owner heap_ok=%d ok=%d\n", heap_ok, unload_ok);
     ok = ok && unload_ok;
+
+    /*
+     * 8. Packed shared-page XIP: two modules in the SAME 64-KiB MMU page at
+     *    non-page-aligned 4-KiB offsets stay independently mapped, executable
+     *    and unloadable. Unloading A must not unmap B (shared page-map refcount).
+     *    Note: flash erase/write requires unloading XIP mappings on the affected
+     *    page first (ESP32 flash cache constraint).
+     */
+    const uint32_t mod_id_b = 0x1002u;
+    const size_t sz_b = build_test_module(mod_buf, sizeof(mod_buf), 9u);
+    uint32_t off_b = 0u;
+    const EspbResult wb = espb_aot_store_write_module(
+        mod_id_b, 1u, ESPB_AOT_MOD_FLAG_XIP_READY, mod_buf, sz_b, &off_b);
+
+    EspbAotCatalogEntry ea, eb;
+    const bool find_both = (espb_aot_store_find(mod_id, &ea) == ESPB_OK &&
+                            espb_aot_store_find(mod_id_b, &eb) == ESPB_OK);
+    const bool same_page = find_both &&
+        ((ea.data_offset / ESPB_AOT_MMU_PAGE_SIZE) == (eb.data_offset / ESPB_AOT_MMU_PAGE_SIZE));
+    const bool non_page_aligned = find_both &&
+        ((ea.data_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u ||
+         (eb.data_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u);
+    const bool sector_packed = find_both &&
+        (eb.data_offset % ESPB_AOT_SECTOR_SIZE) == 0u &&
+        (ea.data_offset % ESPB_AOT_SECTOR_SIZE) == 0u;
+
+    EspbInstance inst_a, inst_b;
+    EspbModule mod_a, mod_b;
+    EspbFunctionBody fbody_a, fbody_b;
+    EspbJitCache cache_a, cache_b;
+    init_stub_instance(&inst_a, &mod_a, &fbody_a, &cache_a);
+    init_stub_instance(&inst_b, &mod_b, &fbody_b, &cache_b);
+    EspbAotModuleHandle ha, hb;
+    const EspbResult la = espb_aot_load_module_xip(&inst_a, mod_id, 2u, &ha);
+    const EspbResult lb = espb_aot_load_module_xip(&inst_b, mod_id_b, 1u, &hb);
+    const bool both_exec = run_stub_and_verify(&fbody_a) && run_stub_and_verify(&fbody_b);
+
+    /* Unload A: B's bindings and its XIP mapping must survive. */
+    espb_aot_unload_module(&inst_a, &ha);
+    espb_jit_cache_free(&cache_a);
+    inst_a.jit_cache = NULL;
+    const bool b_survives_a_unload = (!ha.is_mapped && hb.is_mapped &&
+        fbody_b.is_jit_compiled && run_stub_and_verify(&fbody_b));
+
+    /* Unload B before flash erase/write on its page (ESP32 flash cache rule). */
+    espb_aot_unload_module(&inst_b, &hb);
+    uint8_t mod_buf_v3[512];
+    const size_t sz_a3 = build_test_module(mod_buf_v3, sizeof(mod_buf_v3), 3u);
+    const EspbResult wa3 = espb_aot_store_write_module(
+        mod_id, 3u, ESPB_AOT_MOD_FLAG_XIP_READY, mod_buf_v3, sz_a3, NULL);
+    const EspbResult la3 = espb_aot_load_module_xip(&inst_a, mod_id, 3u, &ha);
+    const EspbResult lb2 = espb_aot_load_module_xip(&inst_b, mod_id_b, 1u, &hb);
+    EspbAotCatalogEntry ea3;
+    const bool find_a3 = (espb_aot_store_find(mod_id, &ea3) == ESPB_OK);
+    const bool replace_non_overlap = find_a3 &&
+        (ea3.data_offset + ESPB_AOT_SECTOR_SIZE <= eb.data_offset ||
+         eb.data_offset + ESPB_AOT_SECTOR_SIZE <= ea3.data_offset) &&
+        (wa3 == ESPB_OK && la3 == ESPB_OK && lb2 == ESPB_OK);
+    const bool both_exec_after_replace = run_stub_and_verify(&fbody_a) &&
+        run_stub_and_verify(&fbody_b);
+    const bool object_span_ok = find_a3 &&
+        ((uintptr_t)fbody_a.jit_code >= (uintptr_t)ha.mapped_base) &&
+        ((uintptr_t)fbody_a.jit_code < ((uintptr_t)ha.mapped_base + ha.mapped_size));
+
+    espb_aot_unload_module(&inst_a, &ha);
+    espb_aot_unload_module(&inst_b, &hb);
+    espb_jit_cache_free(&cache_a);
+    espb_jit_cache_free(&cache_b);
+    inst_a.jit_cache = NULL;
+    inst_b.jit_cache = NULL;
+
+    const bool packed_ok = (wb == ESPB_OK && la == ESPB_OK && lb == ESPB_OK &&
+                            same_page && non_page_aligned && sector_packed &&
+                            both_exec && b_survives_a_unload &&
+                            replace_non_overlap && both_exec_after_replace &&
+                            object_span_ok);
+    printf("[AOT_STORE_TEST] packed_shared_page wb=%d off_b=0x%lx same_page=%d non_page=%d exec=%d survive=%d replace=%d ok=%d\n",
+           (int)wb, (unsigned long)off_b, (int)same_page, (int)non_page_aligned,
+           (int)both_exec, (int)b_survives_a_unload, (int)replace_non_overlap, (int)packed_ok);
+    ok = ok && packed_ok;
+
+    /*
+     * 9. Cross-MMU-page object: 52 KiB (13 sectors) object at a non-64-KiB-aligned
+     *    data_offset spans a 64-KiB boundary and maps 2 MMU pages, executing at
+     *    an interior XIP pointer while its flash allocation stays 52 KiB (not 128 KiB).
+     */
+    const uint32_t big_cap = 0xD000u; /* 52 KiB */
+    uint8_t *big_buf = (uint8_t *)calloc(1u, big_cap);
+    bool cross_page_ok = false;
+    if (big_buf) {
+        const size_t small_sz = build_test_module(big_buf, big_cap, 77u);
+        if (small_sz > 0u && small_sz < big_cap) {
+            EspbAotModuleHeader bh;
+            memcpy(&bh, big_buf, sizeof(bh));
+            bh.mod_crc32 = 0u;
+            memcpy(big_buf, &bh, sizeof(bh));
+            bh.mod_crc32 = espb_aot_calc_module_crc32(big_buf, big_cap);
+            memcpy(big_buf, &bh, sizeof(bh));
+
+            const uint32_t mod_id_c = 0x1003u;
+            uint32_t off_c = 0u;
+            const EspbResult wc = espb_aot_store_write_module(
+                mod_id_c, 1u, ESPB_AOT_MOD_FLAG_XIP_READY, big_buf, big_cap, &off_c);
+            EspbAotCatalogEntry ec;
+            const bool fc = (espb_aot_store_find(mod_id_c, &ec) == ESPB_OK);
+            EspbInstance inst_c;
+            EspbModule mod_c;
+            EspbFunctionBody fbody_c;
+            EspbJitCache cache_c;
+            init_stub_instance(&inst_c, &mod_c, &fbody_c, &cache_c);
+            EspbAotModuleHandle hc;
+            const EspbResult lc = espb_aot_load_module_xip(&inst_c, mod_id_c, 1u, &hc);
+            const bool crosses_64k = fc &&
+                (ec.data_offset / ESPB_AOT_MMU_PAGE_SIZE) !=
+                ((ec.data_offset + ec.total_size - 1u) / ESPB_AOT_MMU_PAGE_SIZE);
+            const uint32_t alloc_c = (uint32_t)espb_aot_store_flash_alloc_size(ec.total_size);
+            cross_page_ok = (wc == ESPB_OK && lc == ESPB_OK && crosses_64k &&
+                             (ec.data_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u &&
+                             alloc_c == big_cap &&
+                             (size_t)hc.mapped_size == ec.total_size &&
+                             run_stub_and_verify(&fbody_c));
+            printf("[AOT_STORE_TEST] cross_page off=0x%lx size=0x%lx alloc=%lu map_size=%u crosses=%d ok=%d\n",
+                   (unsigned long)off_c, (unsigned long)ec.total_size, (unsigned long)alloc_c,
+                   (unsigned)hc.mapped_size, (int)crosses_64k, (int)cross_page_ok);
+            espb_aot_unload_module(&inst_c, &hc);
+            espb_jit_cache_free(&cache_c);
+        }
+        free(big_buf);
+    }
+    ok = ok && cross_page_ok;
+
+    const bool heap_ok_final = heap_caps_check_integrity_all(true);
+    printf("[AOT_STORE_TEST] final_heap_ok=%d\n", (int)heap_ok_final);
+    ok = ok && heap_ok_final;
 
     printf("[AOT_STORE_TEST] RESULT=%s\n", ok ? "PASS" : "FAIL");
 }

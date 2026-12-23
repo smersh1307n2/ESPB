@@ -76,6 +76,7 @@ struct StandardMetrics {
     uint32_t first_call_cycles = 0;
     uint32_t cycles = 0;
     size_t code_bytes = 0;
+    uint32_t compact_count = 0;
     uint32_t heap_before = 0;
     uint32_t heap_after_unload = 0;
 };
@@ -88,12 +89,8 @@ struct AotMetrics {
     uint32_t object_bytes = 0;
     uint32_t flash_alloc_bytes = 0;
     uint32_t data_offset = 0;
+    uint32_t compact_count = 0;
 };
-
-uint32_t align_up_u32(uint32_t value, uint32_t alignment)
-{
-    return (value + alignment - 1u) & ~(alignment - 1u);
-}
 
 uint32_t median_cycles(uint32_t samples[kSamples])
 {
@@ -208,6 +205,9 @@ bool measure_standard(const EspbEmbeddedModule &module,
         if (body->is_jit_compiled && body->jit_code) {
             ++compiled_count;
             out->code_bytes += body->jit_code_size;
+            if (body->jit_compact_call_frame) {
+                ++out->compact_count;
+            }
         }
     }
     if ((jit_mode && (hot_count == 0u || compiled_count != hot_count || out->code_bytes == 0u)) ||
@@ -288,8 +288,16 @@ bool read_aot_sizes(EspbAotRuntimeModule *rt, size_t index, AotMetrics *out)
     }
     out->code_bytes = header.code_size;
     out->object_bytes = entry.total_size;
-    out->flash_alloc_bytes = align_up_u32(entry.total_size, ESPB_AOT_MMU_PAGE_SIZE);
+    out->flash_alloc_bytes = (uint32_t)espb_aot_store_flash_alloc_size(entry.total_size);
     out->data_offset = entry.data_offset;
+    uint32_t compact_now = 0u;
+    for (uint32_t f = 0; f < rt->module->num_functions; ++f) {
+        const EspbFunctionBody &body = rt->module->function_bodies[f];
+        if (body.is_jit_compiled && body.jit_code && body.jit_compact_call_frame) {
+            ++compact_now;
+        }
+    }
+    out->compact_count = compact_now;
     return true;
 }
 
@@ -447,6 +455,150 @@ bool measure_aot(const BenchCase &test,
     return true;
 }
 
+
+#if defined(CONFIG_IDF_TARGET_ESP32)
+extern "C" const uint8_t aot_diag_probe_start[];
+extern "C" const uint8_t aot_diag_probe_end[];
+extern "C" const uint8_t aot_diag_l32r_loop[];
+extern "C" const uint8_t aot_diag_call_loop[];
+extern "C" const uint8_t aot_diag_got_memset_loop[];
+
+using FetchProbeFn = uint32_t (*)(uint32_t);
+
+struct ProbeTiming {
+    uint32_t first_cycles = 0;
+    uint32_t median_cycles = 0;
+    uint32_t value = 0;
+};
+
+bool time_probe(FetchProbeFn fn, uint32_t iterations, ProbeTiming *out)
+{
+    constexpr size_t kProbeSamples = 9u;
+    /* Mask interrupts inside each short probe window: avoids FreeRTOS tick ISR
+       jitter on N=1 samples and ISR window-spill perturbation of hand-written loops.
+       Longest window is ~0.2 ms, far below task/interrupt watchdog limits. */
+    uint32_t ps_save = 0u;
+    __asm__ __volatile__("rsil %0, 15" : "=r"(ps_save) :: "memory");
+    out->value = fn(iterations); /* untimed warm-up */
+    __asm__ __volatile__("wsr %0, ps" :: "r"(ps_save) : "memory");
+    out->first_cycles = 0u;
+    uint32_t samples[kProbeSamples] = {};
+    for (size_t i = 0; i < kProbeSamples; ++i) {
+        uint32_t ps_s = 0u;
+        __asm__ __volatile__("rsil %0, 15" : "=r"(ps_s) :: "memory");
+        const uint32_t start = esp_cpu_get_cycle_count();
+        const uint32_t v = fn(iterations);
+        const uint32_t cyc = esp_cpu_get_cycle_count() - start;
+        __asm__ __volatile__("wsr %0, ps" :: "r"(ps_s) : "memory");
+        if (v != out->value) {
+            return false;
+        }
+        if (i == 0) {
+            out->first_cycles = cyc;
+        }
+        samples[i] = cyc;
+    }
+    /* Insertion sort median. */
+    for (size_t i = 1; i < kProbeSamples; ++i) {
+        const uint32_t v = samples[i];
+        size_t j = i;
+        while (j > 0u && samples[j - 1u] > v) {
+            samples[j] = samples[j - 1u];
+            --j;
+        }
+        samples[j] = v;
+    }
+    out->median_cycles = samples[kProbeSamples / 2u];
+    return true;
+}
+
+bool run_xtensa_fetch_diagnostics()
+{
+    const size_t stub_size = (size_t)(aot_diag_probe_end - aot_diag_probe_start);
+    if (stub_size == 0u || stub_size > 4096u || (stub_size & 3u) != 0u) {
+        printf("[ESPB_AOT_FETCH] invalid_stub_size=%u\n", (unsigned)stub_size);
+        return false;
+    }
+
+    /* IRAM executable copy: same memory class as RAM JIT. */
+    uint8_t *iram_copy = (uint8_t *)heap_caps_malloc(
+        stub_size, MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT);
+    if (!iram_copy) {
+        printf("[ESPB_AOT_FETCH] iram_alloc_failed size=%u\n", (unsigned)stub_size);
+        return false;
+    }
+    memcpy(iram_copy, aot_diag_probe_start, stub_size);
+    __asm__ __volatile__("memw" ::: "memory");
+
+    /* Scratch 64-KiB page at the tail of unused espb_modules partition for this test app. */
+    const esp_partition_t *scratch_part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "espb_modules");
+    const uint32_t scratch_off = scratch_part ? (scratch_part->size - ESPB_AOT_MMU_PAGE_SIZE) : 0u;
+    bool io_ok = (scratch_part && (scratch_off % ESPB_AOT_MMU_PAGE_SIZE) == 0u);
+    if (io_ok) {
+        io_ok = (esp_partition_erase_range(scratch_part, scratch_off, ESPB_AOT_SECTOR_SIZE) == ESP_OK &&
+                 esp_partition_write(scratch_part, scratch_off, aot_diag_probe_start, stub_size) == ESP_OK);
+    }
+    const void *map_ptr = nullptr;
+    esp_partition_mmap_handle_t mmap_handle = 0;
+    if (io_ok) {
+        io_ok = (esp_partition_mmap(scratch_part, scratch_off, ESPB_AOT_MMU_PAGE_SIZE,
+                                   ESP_PARTITION_MMAP_INST, &map_ptr, &mmap_handle) == ESP_OK && map_ptr);
+    }
+    if (!io_ok) {
+        printf("[ESPB_AOT_FETCH] scratch_map_failed ok=%d\n", (int)io_ok);
+        if (iram_copy) heap_caps_free(iram_copy);
+        return false;
+    }
+
+    const size_t off_l32r = (size_t)(aot_diag_l32r_loop - aot_diag_probe_start);
+    const size_t off_call = (size_t)(aot_diag_call_loop - aot_diag_probe_start);
+    const size_t off_got = (size_t)(aot_diag_got_memset_loop - aot_diag_probe_start);
+    const uint8_t *xip_base = (const uint8_t *)map_ptr;
+
+    struct ProbeRow { const char *name; size_t off; uint32_t iters; };
+    const ProbeRow rows[] = {
+        {"l32r_once", off_l32r, 1u},
+        {"l32r_loop128", off_l32r, 128u},
+        {"call9_once", off_call, 1u},
+        {"call9_loop256", off_call, 256u},
+        {"got_memset_once", off_got, 1u},
+        {"got_memset_loop256", off_got, 256u},
+    };
+
+    bool all_ok = true;
+    for (const ProbeRow &r : rows) {
+        FetchProbeFn ram_fn = (FetchProbeFn)(iram_copy + r.off);
+        FetchProbeFn xip_fn = (FetchProbeFn)(xip_base + r.off);
+        ProbeTiming ram = {}, xip = {};
+        const bool rok = time_probe(ram_fn, r.iters, &ram);
+        const bool xok = time_probe(xip_fn, r.iters, &xip);
+        const bool match = (ram.value == xip.value);
+        const int32_t med_diff = (int32_t)xip.median_cycles - (int32_t)ram.median_cycles;
+        const int32_t first_diff = (int32_t)xip.first_cycles - (int32_t)ram.first_cycles;
+        const uint32_t ratio_x100 = ram.median_cycles
+            ? (uint32_t)(((uint64_t)xip.median_cycles * 100u) / ram.median_cycles) : 0u;
+        printf("[ESPB_AOT_FETCH] case=%s iters=%u iram_med=%u xip_med=%u med_diff=%d first_diff=%d xip_over_iram_x100=%u value=0x%08lx ok=%d\n",
+               r.name, (unsigned)r.iters, (unsigned)ram.median_cycles, (unsigned)xip.median_cycles,
+               (int)med_diff, (int)first_diff, (unsigned)ratio_x100, (unsigned long)ram.value,
+               (int)(rok && xok && match));
+        all_ok = all_ok && rok && xok && match;
+    }
+
+    esp_partition_munmap(mmap_handle);
+    heap_caps_free(iram_copy);
+    const bool heap_ok = heap_caps_check_integrity_all(true);
+    printf("[ESPB_AOT_FETCH] summary=%s heap_ok=%d stub_bytes=%u\n",
+           (all_ok && heap_ok) ? "PASS" : "FAIL", (int)heap_ok, (unsigned)stub_size);
+    return all_ok && heap_ok;
+}
+#else
+bool run_xtensa_fetch_diagnostics()
+{
+    return true;
+}
+#endif
+
 bool run_xip_benchmark_suite(void)
 {
     bool all_passed = true;
@@ -494,7 +646,15 @@ bool run_xip_benchmark_suite(void)
             continue;
         }
 
-        printf("[ESPB_AOT_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u aot_cycles=%u aot_first_call_cycles=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu aot_xip_load_us=%llu jit_code_bytes=%u aot_code_bytes=%u aot_object_bytes=%u aot_flash_alloc_bytes=%u source_bytes=%u\n",
+        const bool compact_parity = (jit_metrics.compact_count == aot_metrics.compact_count);
+        if (!compact_parity || aot_metrics.flash_alloc_bytes == 0u ||
+            (aot_metrics.flash_alloc_bytes % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u) {
+            printf("[ESPB_AOT_BENCH] metadata_mismatch case=%s jit_compact=%u aot_compact=%u flash_alloc=%u\n",
+                   test.name, (unsigned)jit_metrics.compact_count,
+                   (unsigned)aot_metrics.compact_count, (unsigned)aot_metrics.flash_alloc_bytes);
+            return false;
+        }
+        printf("[ESPB_AOT_BENCH] case=%s result=PASS value=0x%016llx native_cycles=%u interpreter_cycles=%u jit_cycles=%u aot_cycles=%u aot_first_call_cycles=%u interpreter_load_us=%llu jit_load_us=%llu jit_compile_us=%llu aot_xip_load_us=%llu jit_code_bytes=%u aot_code_bytes=%u aot_object_bytes=%u aot_flash_alloc_bytes=%u source_bytes=%u compact_jit=%u compact_aot=%u\n",
                test.name, (unsigned long long)expected,
                (unsigned)native_cycles, (unsigned)interp_metrics.cycles,
                (unsigned)jit_metrics.cycles, (unsigned)aot_metrics.cycles,
@@ -505,7 +665,8 @@ bool run_xip_benchmark_suite(void)
                (unsigned long long)aot_metrics.load_us,
                (unsigned)jit_metrics.code_bytes, (unsigned)aot_metrics.code_bytes,
                (unsigned)aot_metrics.object_bytes, (unsigned)aot_metrics.flash_alloc_bytes,
-               (unsigned)jit->size);
+               (unsigned)jit->size, (unsigned)jit_metrics.compact_count,
+               (unsigned)aot_metrics.compact_count);
 
         xip_load_us_total += aot_metrics.load_us;
         jit_code_total += (uint32_t)jit_metrics.code_bytes;
@@ -516,6 +677,13 @@ bool run_xip_benchmark_suite(void)
         ++passed;
     }
 
+    const bool flash_packing_ok = (aot_flash_total > 0u &&
+                                   aot_flash_total < ESPB_AOT_MMU_PAGE_SIZE &&
+                                   aot_flash_total >= 10u * ESPB_AOT_STORE_ALLOC_ALIGN);
+    all_passed = all_passed && flash_packing_ok;
+    printf("[ESPB_AOT_BENCH] flash_packing=%s alloc_bytes_total=%u budget_lt=%u\n",
+           flash_packing_ok ? "PASS" : "FAIL", (unsigned)aot_flash_total,
+           (unsigned)ESPB_AOT_MMU_PAGE_SIZE);
     printf("[ESPB_AOT_BENCH] suite=%s passed=%u expected=10 xip_load_us_total=%llu source_bytes_total=%u jit_code_bytes_total=%u aot_code_bytes_total=%u aot_object_bytes_total=%u aot_flash_alloc_bytes_total=%u\n",
            (all_passed && passed == 10u) ? "PASS" : "FAIL",
            (unsigned)passed, (unsigned long long)xip_load_us_total,
@@ -589,7 +757,9 @@ extern "C" void app_main(void)
            (unsigned long)ESPB_AOT_GOT_BASE);
 
     const bool passed = run_xip_benchmark_suite();
+    const bool fetch_ok = run_xtensa_fetch_diagnostics();
     const bool heap_ok = heap_caps_check_integrity_all(true);
+    const bool all_ok = passed && fetch_ok && heap_ok;
     printf("[ESPB_AOT_BENCH] heap_ok=%u\n", (unsigned)heap_ok);
-    printf("[ESPB_AOT_BENCH] RESULT=%s\n", (passed && heap_ok) ? "PASS" : "FAIL");
+    printf("[ESPB_AOT_BENCH] RESULT=%s\n", all_ok ? "PASS" : "FAIL");
 }
