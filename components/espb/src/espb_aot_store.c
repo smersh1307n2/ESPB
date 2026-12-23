@@ -9,6 +9,7 @@
 #include "espb_jit.h"
 #include "esp_log.h"
 #include "esp_rom_crc.h"
+#include "rom/cache.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -20,6 +21,103 @@ static const esp_partition_t *s_part = NULL;
 static EspbAotSuperblock s_sb;
 static uint32_t s_sb_slot = 0; /* 0 = SB_A, 1 = SB_B */
 static EspbAotCatalogEntry s_catalog[ESPB_AOT_MAX_MODULES];
+
+#ifndef ESPB_AOT_MAX_ACTIVE_PAGE_MAPS
+#define ESPB_AOT_MAX_ACTIVE_PAGE_MAPS 32u
+#endif
+
+/*
+ * Active MMU page-span mappings shared by XIP-loaded AOT modules.
+ * spi_flash_mmap() returns a non-owning handle (list_num=0) when a requested
+ * physical span is enclosed in an existing mapping, so unloading the owner
+ * unmaps the page under the other users. We avoid that entirely: overlapping
+ * 64-KiB-aligned spans are always nested, and we never call esp_partition_mmap
+ * for a span already contained in an active entry. Instead we share that
+ * mapping under our own refcount and munmap only when the last user unloads.
+ */
+typedef struct {
+    uint32_t map_offset;                /* partition-relative 64-KiB-aligned offset */
+    size_t map_size;                    /* non-zero when slot is active */
+    const uint8_t *map_base;            /* virtual base corresponding to map_offset */
+    esp_partition_mmap_handle_t handle; /* owning mmap handle */
+    uint32_t ref_count;
+} EspbAotActivePageMap;
+
+static EspbAotActivePageMap s_page_maps[ESPB_AOT_MAX_ACTIVE_PAGE_MAPS];
+
+static int acquire_shared_page_map(uint32_t map_offset, size_t map_size, const uint8_t **out_base) {
+    if (!out_base || map_size == 0u || (map_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u ||
+        (map_size % ESPB_AOT_MMU_PAGE_SIZE) != 0u) {
+        return -1;
+    }
+    const uint32_t req_end = map_offset + (uint32_t)map_size;
+
+    /* Prefer the smallest already-mapped span that contains the request. */
+    int best = -1;
+    for (uint32_t i = 0; i < ESPB_AOT_MAX_ACTIVE_PAGE_MAPS; ++i) {
+        const EspbAotActivePageMap *m = &s_page_maps[i];
+        if (m->map_size == 0u) {
+            continue;
+        }
+        if (m->map_offset <= map_offset && req_end <= (m->map_offset + m->map_size)) {
+            if (best < 0 || m->map_size < s_page_maps[best].map_size) {
+                best = (int)i;
+            }
+        }
+    }
+    if (best >= 0) {
+        EspbAotActivePageMap *m = &s_page_maps[best];
+        ++m->ref_count;
+        /* Virtual address corresponding to the REQUESTED map_offset. */
+        *out_base = m->map_base + (map_offset - m->map_offset);
+        return best;
+    }
+
+    int free_slot = -1;
+    for (uint32_t i = 0; i < ESPB_AOT_MAX_ACTIVE_PAGE_MAPS; ++i) {
+        if (s_page_maps[i].map_size == 0u) {
+            free_slot = (int)i;
+            break;
+        }
+    }
+    if (free_slot < 0) {
+        ESP_LOGE(TAG, "No free shared XIP page-map slots (max=%u)", (unsigned)ESPB_AOT_MAX_ACTIVE_PAGE_MAPS);
+        return -1;
+    }
+
+    const void *map_ptr = NULL;
+    esp_partition_mmap_handle_t handle = 0;
+    const esp_err_t err = esp_partition_mmap(s_part, map_offset, map_size,
+                                             ESP_PARTITION_MMAP_INST, &map_ptr, &handle);
+    if (err != ESP_OK || !map_ptr) {
+        ESP_LOGE(TAG, "esp_partition_mmap(INST) failed: %d", (int)err);
+        return -1;
+    }
+
+    EspbAotActivePageMap *m = &s_page_maps[free_slot];
+    m->map_offset = map_offset;
+    m->map_size = map_size;
+    m->map_base = (const uint8_t *)map_ptr;
+    m->handle = handle;
+    m->ref_count = 1u;
+    *out_base = m->map_base;
+    return free_slot;
+}
+
+static void release_shared_page_map(int32_t slot) {
+    if (slot < 0 || slot >= (int32_t)ESPB_AOT_MAX_ACTIVE_PAGE_MAPS) {
+        return;
+    }
+    EspbAotActivePageMap *m = &s_page_maps[slot];
+    if (m->map_size == 0u || m->ref_count == 0u) {
+        return;
+    }
+    --m->ref_count;
+    if (m->ref_count == 0u) {
+        esp_partition_munmap(m->handle);
+        memset(m, 0, sizeof(*m));
+    }
+}
 
 static inline uint32_t align_up_u32(uint32_t v, uint32_t align) {
     return (v + align - 1u) & ~(align - 1u);
@@ -189,22 +287,33 @@ static bool load_sb_and_cat(uint32_t slot, EspbAotSuperblock *out_sb, EspbAotCat
 }
 
 static bool ranges_overlap_u32(uint32_t a0, uint32_t alen, uint32_t b0, uint32_t blen) {
-    return (a0 < b0 + blen) && (b0 < a0 + alen);
+    if (alen == 0u || blen == 0u) {
+        return false;
+    }
+    /* Overflow-free half-open interval overlap check: [a0,a0+alen) vs [b0,b0+blen). */
+    return (a0 < b0) ? ((b0 - a0) < alen) : ((a0 - b0) < blen);
 }
 
+/*
+ * Allocate an exclusive run of 4-KiB erase sectors from the active catalog.
+ * Only committed catalog entries reserve space, so an interrupted write leaves
+ * an unreferenced extent that the next allocation simply erases and reuses.
+ * Multiple modules can occupy adjacent sectors of the same 64-KiB MMU page
+ * and share a refcounted MMU page mapping (see s_page_maps above).
+ */
 static bool allocate_pool_slot(uint32_t chunk_size, uint32_t *out_offset) {
-    if (!s_part || !out_offset || chunk_size == 0u || (chunk_size & (ESPB_AOT_MMU_PAGE_SIZE - 1u)) != 0u) {
+    if (!s_part || !out_offset || chunk_size == 0u ||
+        (chunk_size % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u) {
         return false;
     }
     if (s_part->size <= ESPB_AOT_OFF_POOL || chunk_size > s_part->size - ESPB_AOT_OFF_POOL) {
         return false;
     }
-    for (uint32_t off = ESPB_AOT_OFF_POOL;
-         off + chunk_size <= s_part->size;
-         off += ESPB_AOT_MMU_PAGE_SIZE) {
+    const uint32_t last_off = s_part->size - chunk_size;
+    for (uint32_t off = ESPB_AOT_OFF_POOL; off <= last_off; off += ESPB_AOT_STORE_ALLOC_ALIGN) {
         bool busy = false;
         for (uint32_t i = 0; i < s_sb.catalog_count; ++i) {
-            uint32_t elen = align_up_u32(s_catalog[i].total_size, ESPB_AOT_MMU_PAGE_SIZE);
+            const uint32_t elen = (uint32_t)espb_aot_store_flash_alloc_size(s_catalog[i].total_size);
             if (ranges_overlap_u32(off, chunk_size, s_catalog[i].data_offset, elen)) {
                 busy = true;
                 break;
@@ -290,7 +399,7 @@ EspbResult espb_aot_store_init(const char *partition_label) {
     }
     if ((s_part->address & (ESPB_AOT_MMU_PAGE_SIZE - 1u)) != 0u ||
         (s_part->size & (ESPB_AOT_MMU_PAGE_SIZE - 1u)) != 0u ||
-        s_part->size < (ESPB_AOT_OFF_POOL + ESPB_AOT_MMU_PAGE_SIZE)) {
+        s_part->size < (ESPB_AOT_OFF_POOL + ESPB_AOT_STORE_ALLOC_ALIGN)) {
         ESP_LOGE(TAG, "AOT partition addr=0x%08lx size=0x%lx is not 64 KB aligned or too small",
                  (unsigned long)s_part->address, (unsigned long)s_part->size);
         s_part = NULL;
@@ -387,22 +496,22 @@ EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
         return ESPB_ERR_VALIDATION_FAILED;
     }
 
-    const uint32_t chunk_size = align_up_u32((uint32_t)obj_size, ESPB_AOT_MMU_PAGE_SIZE);
+    const uint32_t chunk_size = (uint32_t)espb_aot_store_flash_alloc_size(obj_size);
     uint32_t data_offset = 0u;
     if (!allocate_pool_slot(chunk_size, &data_offset)) {
-        ESP_LOGE(TAG, "No free 64 KB-aligned slot in espb_aot for %lu bytes", (unsigned long)chunk_size);
+        ESP_LOGE(TAG, "No free 4 KB-sector extent in espb_aot for %lu bytes", (unsigned long)chunk_size);
         return ESPB_ERR_OUT_OF_MEMORY;
     }
 
     esp_err_t err = esp_partition_erase_range(s_part, data_offset, chunk_size);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "erase module slot 0x%08lx size=0x%lx failed: %d",
+        ESP_LOGE(TAG, "erase module extent 0x%08lx size=0x%lx failed: %d",
                  (unsigned long)data_offset, (unsigned long)chunk_size, (int)err);
         return ESPB_ERR_RUNTIME_ERROR;
     }
     err = esp_partition_write(s_part, data_offset, obj, obj_size);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "write module slot 0x%08lx size=%u failed: %d",
+        ESP_LOGE(TAG, "write module extent 0x%08lx size=%u failed: %d",
                  (unsigned long)data_offset, (unsigned)obj_size, (int)err);
         return ESPB_ERR_RUNTIME_ERROR;
     }
@@ -525,11 +634,12 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         entry.instance_hash != espb_aot_instance_layout_hash()) {
         return ESPB_ERR_UNSUPPORTED_VERSION;
     }
-    if ((entry.data_offset & (ESPB_AOT_MMU_PAGE_SIZE - 1u)) != 0u ||
+    if ((entry.data_offset % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u ||
         entry.data_offset < ESPB_AOT_OFF_POOL ||
         entry.data_offset >= s_part->size ||
         entry.total_size < sizeof(EspbAotModuleHeader) ||
-        entry.total_size > s_part->size - entry.data_offset) {
+        (size_t)espb_aot_store_flash_alloc_size(entry.total_size) >
+            (size_t)(s_part->size - entry.data_offset)) {
         return ESPB_ERR_VALIDATION_FAILED;
     }
 
@@ -578,22 +688,41 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         }
     }
 
-    const size_t map_size = align_up_u32(entry.total_size, ESPB_AOT_MMU_PAGE_SIZE);
-    const void *map_ptr = NULL;
-    esp_partition_mmap_handle_t handle = 0;
-    esp_err_t err = esp_partition_mmap(s_part,
-                                       entry.data_offset,
-                                       map_size,
-                                       ESP_PARTITION_MMAP_INST,
-                                       &map_ptr,
-                                       &handle);
-    if (err != ESP_OK || !map_ptr) {
+    /* Round down to the containing 64-KiB MMU page; object itself is 4-KiB aligned. */
+    const uint32_t map_offset = entry.data_offset & ~(ESPB_AOT_MMU_PAGE_SIZE - 1u);
+    const uint32_t page_delta = entry.data_offset - map_offset;
+    if ((size_t)page_delta + (size_t)entry.total_size > (size_t)UINT32_MAX) {
         free(descs);
-        ESP_LOGE(TAG, "esp_partition_mmap(INST) failed: %d", (int)err);
+        return ESPB_ERR_VALIDATION_FAILED;
+    }
+    const size_t map_size = align_up_u32(page_delta + entry.total_size, ESPB_AOT_MMU_PAGE_SIZE);
+    if (map_offset > s_part->size || map_size > (size_t)(s_part->size - map_offset)) {
+        free(descs);
+        ESP_LOGE(TAG, "XIP map range out of partition: off=0x%lx map_off=0x%lx map_size=0x%lx part=0x%lx",
+                 (unsigned long)entry.data_offset, (unsigned long)map_offset,
+                 (unsigned long)map_size, (unsigned long)s_part->size);
+        return ESPB_ERR_VALIDATION_FAILED;
+    }
+    const uint8_t *map_base = NULL;
+    const int page_slot = acquire_shared_page_map(map_offset, map_size, &map_base);
+    if (page_slot < 0 || !map_base) {
+        free(descs);
         return ESPB_ERR_MEMORY_ALLOC;
     }
 
-    const uint8_t *xip = (const uint8_t *)map_ptr;
+    /* Flush instruction cache after (re)binding XIP code on shared pages. */
+#if defined(CONFIG_IDF_TARGET_ESP32)
+    Cache_Flush(0);
+#if !CONFIG_ESP_SYSTEM_SINGLE_CORE_MODE
+    Cache_Flush(1);
+#endif
+    __asm__ volatile("memw" ::: "memory");
+#else
+    Cache_Invalidate_ICache_All();
+    __asm__ volatile("fence.i" ::: "memory");
+#endif
+
+    const uint8_t *xip = map_base + page_delta;
     const uint8_t *code_base = xip + hdr.code_offset;
     for (uint32_t i = 0; i < hdr.func_count; ++i) {
         const EspbAotFuncDesc *d = &descs[i];
@@ -608,6 +737,7 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         body->jit_num_args = d->jit_num_args;
         body->jit_max_reg_used = d->jit_max_reg_used;
         body->jit_call_zero_mask = d->jit_call_zero_mask;
+        body->jit_compact_call_frame = (d->jit_compact_call_frame != 0u);
         body->jit_i32_high_clear_mask = d->jit_i32_high_clear_mask;
         body->jit_ssa_frame_regs = d->jit_ssa_frame_regs;
         memcpy(body->jit_vreg_phys_lo, d->jit_vreg_phys_lo, sizeof(body->jit_vreg_phys_lo));
@@ -637,9 +767,10 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
     }
 
     free(descs);
-    out_handle->mmap_handle = handle;
+    out_handle->mmap_handle = s_page_maps[page_slot].handle;
+    out_handle->page_map_slot = (int32_t)page_slot;
     out_handle->mapped_base = xip;
-    out_handle->mapped_size = map_size;
+    out_handle->mapped_size = entry.total_size;
     out_handle->module_id = entry.module_id;
     out_handle->module_version = entry.module_version;
     out_handle->source_crc32 = entry.source_crc32;
@@ -685,8 +816,13 @@ void espb_aot_unload_module(EspbInstance *instance, EspbAotModuleHandle *handle)
         instance->jit_hot_function_count = remaining;
     }
 
-    esp_partition_munmap(handle->mmap_handle);
+    if (handle->page_map_slot >= 0) {
+        release_shared_page_map(handle->page_map_slot);
+    } else {
+        esp_partition_munmap(handle->mmap_handle);
+    }
     memset(handle, 0, sizeof(*handle));
+    handle->page_map_slot = -1;
 }
 
 
