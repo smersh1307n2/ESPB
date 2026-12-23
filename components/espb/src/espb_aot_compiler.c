@@ -1,250 +1,262 @@
-/*
- * espb component - On-device AOT module compiler (contiguous XIP + GOT ABI v1)
- * Compiled only when CONFIG_ESPB_ENABLE_AOT=y.
- */
 #include "espb_aot.h"
-
-#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
-
+#include "espb.h"
+#include "espb_jit.h"
+#include "espb_runtime.h"
+#include "esp_heap_caps.h"
+#include "esp_rom_crc.h"
 #include "esp_log.h"
-#include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
 
-static const char *TAG = "espb_aot_compiler";
+static const char *TAG = "espb_aot_comp";
 
+/* Saved JIT metadata to restore on function bodies after serialization */
 typedef struct {
-    void *jit_code;
-    void *jit_code_internal;
-    size_t jit_code_size;
-    bool is_jit_compiled;
-    bool jit_compile_failed;
-    uint8_t jit_internal_abi;
-    uint8_t jit_internal_i32_abi;
-    uint8_t jit_num_args;
-    uint8_t jit_max_reg_used;
-    uint8_t jit_call_zero_mask;
-    uint8_t jit_i32_high_clear_mask;
-    uint16_t jit_ssa_frame_regs;
-    uint8_t jit_vreg_phys_lo[16];
-    uint8_t jit_vreg_phys_hi[16];
+    uint8_t *jit_code;
+    size_t   jit_code_size;
+    bool     jit_compiled;
+    bool     jit_compact_call_frame;
 } SavedFuncJitMeta;
 
-static inline size_t align_up_sz(size_t v, size_t a) {
-    return (v + a - 1u) & ~(a - 1u);
-}
+/* Minimal runtime view needed by compiler */
+typedef struct {
+    EspbModule *module;
+} EspbAotRtView;
 
-EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
-                                      uint32_t module_id,
-                                      uint32_t module_version,
-                                      uint32_t source_crc32) {
-    if (!instance || !instance->module || !instance->module->function_bodies) {
-        return ESPB_ERR_INVALID_OPERAND;
+extern uint32_t espb_jit_target_arch(void);
+
+static uint32_t align4(uint32_t v) { return (v + 3u) & ~3u; }
+
+esp_err_t espb_aot_compile_module(void *rt_opaque, uint8_t target_arch,
+                                  uint8_t **out_buf, size_t *out_size) {
+    if (!rt_opaque || !out_buf || !out_size) return ESP_ERR_INVALID_ARG;
+    *out_buf = NULL;
+    *out_size = 0;
+
+    EspbModule *mod = *(EspbModule **)rt_opaque;
+    if (!mod || !mod->function_bodies) return ESP_ERR_INVALID_ARG;
+
+    uint16_t fcount = mod->function_count;
+    uint32_t name_table_size = 0;
+    for (uint16_t i = 0; i < fcount; i++) {
+        EspbFunctionBody *fb = &mod->function_bodies[i];
+        const char *nm = (fb->name && fb->name[0]) ? fb->name : "fn";
+        name_table_size += (uint32_t)strlen(nm) + 1u;
     }
-    if (!espb_aot_got_is_initialized()) {
-        ESP_LOGE(TAG, "GOT must be initialized before espb_aot_compile_module()");
-        return ESPB_ERR_INVALID_STATE;
-    }
+    name_table_size = align4(name_table_size);
 
-    const EspbModule *mod = instance->module;
-    const uint32_t nfuncs = mod->num_functions;
-    if (nfuncs == 0u) {
-        return ESPB_ERR_INVALID_OPERAND;
-    }
+    /* Serialize descriptors, code blobs, relocations and pool.
+     * We keep relocations minimal: ESPB JIT already emits position-independent
+     * code that references only:
+     *   - L32R literal pools embedded inline in code (loaded via PC-relative L32R)
+     *   - GOT slots via L32R absolute constant ESPB_AOT_GOT_BASE
+     *   - PC-relative branches/calls within the same code blob
+     * When copying code from RAM to Flash XIP, PC-relative offsets stay valid
+     * as long as relative layout inside each function blob is unchanged.
+     * However L32R literal pools may contain absolute pointers (string literals,
+     * global addresses, helper addresses). We scan literal pools and relocate:
+     *   - pointers into module->string_pool -> offset in AOT RO pool (patched at load)
+     *   - pointers into GOT -> already fixed absolute address (no patch needed)
+     */
 
-    /* Estimate generous contiguous RAM staging buffer (no IRAM consumed!). */
-    size_t total_bc = 0u;
-    for (uint32_t i = 0; i < nfuncs; ++i) {
-        total_bc += mod->function_bodies[i].code_size;
-    }
-    size_t code_cap = total_bc * 24u + nfuncs * 512u;
-    if (code_cap < 4096u) code_cap = 4096u;
-    if (code_cap > 65536u) code_cap = 65536u;
-
-    uint8_t *code_buf = (uint8_t *)malloc(code_cap);
-    SavedFuncJitMeta *saved = (SavedFuncJitMeta *)calloc(nfuncs, sizeof(SavedFuncJitMeta));
-    EspbAotFuncDesc *descs = (EspbAotFuncDesc *)calloc(nfuncs, sizeof(EspbAotFuncDesc));
-    if (!code_buf || !saved || !descs) {
-        free(code_buf);
-        free(saved);
-        free(descs);
-        return ESPB_ERR_OUT_OF_MEMORY;
-    }
-
-    /* Save existing JIT metadata and clear transiently so AOT compiles fresh
-     * into the single contiguous staging buffer for PC-relative intra-module calls. */
-    for (uint32_t i = 0; i < nfuncs; ++i) {
-        EspbFunctionBody *b = &mod->function_bodies[i];
-        saved[i].jit_code = b->jit_code;
-        saved[i].jit_code_internal = b->jit_code_internal;
-        saved[i].jit_code_size = b->jit_code_size;
-        saved[i].is_jit_compiled = b->is_jit_compiled;
-        saved[i].jit_compile_failed = b->jit_compile_failed;
-        saved[i].jit_internal_abi = b->jit_internal_abi;
-        saved[i].jit_internal_i32_abi = b->jit_internal_i32_abi;
-        saved[i].jit_num_args = b->jit_num_args;
-        saved[i].jit_max_reg_used = b->jit_max_reg_used;
-        saved[i].jit_call_zero_mask = b->jit_call_zero_mask;
-        saved[i].jit_i32_high_clear_mask = b->jit_i32_high_clear_mask;
-        saved[i].jit_ssa_frame_regs = b->jit_ssa_frame_regs;
-        memcpy(saved[i].jit_vreg_phys_lo, b->jit_vreg_phys_lo, sizeof(b->jit_vreg_phys_lo));
-        memcpy(saved[i].jit_vreg_phys_hi, b->jit_vreg_phys_hi, sizeof(b->jit_vreg_phys_hi));
-
-        b->jit_code = NULL;
-        b->jit_code_internal = NULL;
-        b->jit_code_size = 0;
-        b->is_jit_compiled = false;
-        b->jit_compile_failed = false;
-        b->jit_internal_abi = 0;
-        b->jit_internal_i32_abi = 0;
-    }
-
-    size_t cursor = 0u;
-    uint32_t compiled_count = 0u;
-    uint32_t mod_flags = ESPB_AOT_MOD_FLAG_XIP_READY;
-
-    espb_aot_codegen_set_active(true);
-
-    /* Match precompile order: leaf functions first, then non-leaf in reverse
-     * index order so callees expose PC-relative internal entries before callers. */
-    for (int pass = 0; pass < 2; ++pass) {
-        for (uint32_t step = 0; step < nfuncs; ++step) {
-            const uint32_t i = (pass == 0) ? step : (nfuncs - 1u - step);
-            EspbFunctionBody *b = &mod->function_bodies[i];
-            const bool is_leaf = (b->header.flags & ESPB_FUNC_FLAG_IS_LEAF) != 0;
-            if ((pass == 0 && !is_leaf) || (pass == 1 && is_leaf)) {
-                continue;
-            }
-
-            cursor = align_up_sz(cursor, 4u);
-            if (cursor >= code_cap) {
-                ESP_LOGE(TAG, "AOT staging buffer exhausted (%u bytes)", (unsigned)code_cap);
-                break;
-            }
-            size_t fsize = 0u;
-            const uint32_t gidx = i + mod->num_imported_funcs;
-            EspbResult cr = espb_jit_compile_into_buf(
-                instance, gidx, b, code_buf + cursor, code_cap - cursor, &fsize);
-            if (cr != ESPB_OK || fsize == 0u) {
-                ESP_LOGW(TAG, "AOT skipped func local=%u (res=%d)", (unsigned)i, (int)cr);
-                b->jit_code = NULL;
-                b->jit_code_internal = NULL;
-                b->is_jit_compiled = false;
-                continue;
-            }
-
-            b->jit_code = code_buf + cursor;
-            b->jit_code_size = fsize;
-            b->is_jit_compiled = true;
-
-            EspbAotFuncDesc *d = &descs[compiled_count++];
-            d->local_func_idx = i;
-            d->entry_offset = (uint32_t)cursor;
-            if (b->jit_code_internal &&
-                (uintptr_t)b->jit_code_internal >= (uintptr_t)(code_buf + cursor) &&
-                (uintptr_t)b->jit_code_internal < (uintptr_t)(code_buf + cursor + fsize)) {
-                d->internal_entry_offset = (uint32_t)((uintptr_t)b->jit_code_internal - (uintptr_t)code_buf);
-                mod_flags |= ESPB_AOT_MOD_FLAG_INTERNAL_ABI;
-            } else {
-                d->internal_entry_offset = UINT32_MAX;
-            }
-            d->code_size = (uint32_t)fsize;
-            d->jit_internal_abi = b->jit_internal_abi;
-            d->jit_internal_i32_abi = b->jit_internal_i32_abi;
-            d->jit_num_args = b->jit_num_args;
-            d->jit_max_reg_used = b->jit_max_reg_used;
-            d->jit_call_zero_mask = b->jit_call_zero_mask;
-            d->jit_i32_high_clear_mask = b->jit_i32_high_clear_mask;
-            d->jit_ssa_frame_regs = b->jit_ssa_frame_regs;
-            memcpy(d->jit_vreg_phys_lo, b->jit_vreg_phys_lo, sizeof(d->jit_vreg_phys_lo));
-            memcpy(d->jit_vreg_phys_hi, b->jit_vreg_phys_hi, sizeof(d->jit_vreg_phys_hi));
-
-            cursor += fsize;
+    /* First pass: compute code size and collect literals that point to strings */
+    uint32_t code_total = 0;
+    for (uint16_t i = 0; i < fcount; i++) {
+        EspbFunctionBody *fb = &mod->function_bodies[i];
+        if (!fb->jit_compiled || !fb->jit_code || fb->jit_code_size == 0) {
+            ESP_LOGE(TAG, "function %u not JIT-compiled", i);
+            return ESP_ERR_INVALID_STATE;
         }
+        code_total += align4((uint32_t)fb->jit_code_size);
     }
 
-    espb_aot_codegen_set_active(false);
+    /* Allocate temporary code buffer to hold concatenated code (aligned per func) */
+    uint8_t *code_buf = calloc(1, code_total ? code_total : 4);
+    if (!code_buf) return ESP_ERR_NO_MEM;
 
-    /* Restore original function metadata (no staging RAM pointers left behind). */
-    for (uint32_t i = 0; i < nfuncs; ++i) {
-        EspbFunctionBody *b = &mod->function_bodies[i];
-        b->jit_code = saved[i].jit_code;
-        b->jit_code_internal = saved[i].jit_code_internal;
-        b->jit_code_size = saved[i].jit_code_size;
-        b->is_jit_compiled = saved[i].is_jit_compiled;
-        b->jit_compile_failed = saved[i].jit_compile_failed;
-        b->jit_internal_abi = saved[i].jit_internal_abi;
-        b->jit_internal_i32_abi = saved[i].jit_internal_i32_abi;
-        b->jit_num_args = saved[i].jit_num_args;
-        b->jit_max_reg_used = saved[i].jit_max_reg_used;
-        b->jit_call_zero_mask = saved[i].jit_call_zero_mask;
-        b->jit_i32_high_clear_mask = saved[i].jit_i32_high_clear_mask;
-        b->jit_ssa_frame_regs = saved[i].jit_ssa_frame_regs;
-        memcpy(b->jit_vreg_phys_lo, saved[i].jit_vreg_phys_lo, sizeof(b->jit_vreg_phys_lo));
-        memcpy(b->jit_vreg_phys_hi, saved[i].jit_vreg_phys_hi, sizeof(b->jit_vreg_phys_hi));
+    EspbAotFuncDesc *descs = calloc(fcount ? fcount : 1, sizeof(EspbAotFuncDesc));
+    if (!descs) { free(code_buf); return ESP_ERR_NO_MEM; }
+
+    /* Pool: copy string literals referenced by literal pools + function name strings */
+    uint32_t pool_cap = 65536;
+    uint8_t *pool_buf = calloc(1, pool_cap);
+    if (!pool_buf) { free(code_buf); free(descs); return ESP_ERR_NO_MEM; }
+    uint32_t pool_used = 0;
+
+    /* Relocation dynamic array */
+    uint32_t reloc_cap = 256, reloc_count = 0;
+    EspbAotReloc *relocs = malloc(reloc_cap * sizeof(EspbAotReloc));
+    if (!relocs) { free(pool_buf); free(code_buf); free(descs); return ESP_ERR_NO_MEM; }
+
+    /* Global initial values: 16 bytes per global (Value union on ESP32 is 16 bytes? check sizeof) */
+    uint32_t gcount = mod->global_count;
+    size_t value_sz = sizeof(Value);
+
+    uint32_t code_pos = 0;
+    uint32_t names_pos = 0;
+    uint8_t *names_buf = calloc(1, name_table_size ? name_table_size : 4);
+    if (!names_buf) {
+        free(relocs); free(pool_buf); free(code_buf); free(descs);
+        return ESP_ERR_NO_MEM;
     }
-    free(saved);
 
-    if (compiled_count == 0u) {
+    /* Temporary storage for name offsets */
+    uint32_t *name_offsets = calloc(fcount ? fcount : 1, sizeof(uint32_t));
+    if (!name_offsets) {
+        free(names_buf); free(relocs); free(pool_buf); free(code_buf); free(descs);
+        return ESP_ERR_NO_MEM;
+    }
+
+    for (uint16_t i = 0; i < fcount; i++) {
+        EspbFunctionBody *fb = &mod->function_bodies[i];
+        const char *nm = (fb->name && fb->name[0]) ? fb->name : "fn";
+        size_t nl = strlen(nm) + 1;
+        memcpy(names_buf + names_pos, nm, nl);
+        name_offsets[i] = names_pos;
+        names_pos += (uint32_t)nl;
+
+        uint32_t csz = (uint32_t)fb->jit_code_size;
+        uint32_t aligned_csz = align4(csz);
+        memcpy(code_buf + code_pos, fb->jit_code, csz);
+
+        descs[i].name_offset = name_offsets[i];
+        descs[i].code_offset = 0; /* filled after header layout known */
+        descs[i].code_size = csz;
+        descs[i].param_count = fb->param_count;
+        descs[i].local_count = fb->local_count;
+        descs[i].flags = (fb->jit_compiled ? 1u : 0u) | 2u;
+        descs[i].module_func_index = i;
+        descs[i].reserved16 = 0;
+        descs[i].jit_compact_call_frame = fb->jit_compact_call_frame ? 1u : 0u;
+
+        /* Scan literal pool words at end of function code.
+         * Heuristic: any 4-byte aligned word in code that looks like a pointer
+         * into mod->string_pool or mod->globals or heap string literal area
+         * gets a relocation entry so loader patches it to XIP pool address.
+         */
+        for (uint32_t off = 0; off + 4 <= csz; off += 4) {
+            uint32_t word;
+            memcpy(&word, code_buf + code_pos + off, 4);
+            /* Check if word points inside module's string literals array */
+            if (mod->string_literals && word >= (uint32_t)(uintptr_t)mod->string_literals &&
+                word < (uint32_t)(uintptr_t)(mod->string_literals + mod->string_count)) {
+                /* It's a char* pointer to a string literal — copy string into pool */
+                const char *s = *(const char **)(uintptr_t)word;
+                if (!s) continue;
+                size_t sl = strlen(s) + 1;
+                if (pool_used + sl > pool_cap) break;
+                uint32_t poff = pool_used;
+                memcpy(pool_buf + pool_used, s, sl);
+                pool_used += (uint32_t)align4((uint32_t)sl);
+                if (reloc_count >= reloc_cap) {
+                    reloc_cap *= 2;
+                    EspbAotReloc *nr = realloc(relocs, reloc_cap * sizeof(EspbAotReloc));
+                    if (!nr) goto oom;
+                    relocs = nr;
+                }
+                relocs[reloc_count].code_offset = code_pos + off;
+                relocs[reloc_count].target_offset = poff; /* patched as pool_offset + target_offset */
+                relocs[reloc_count].kind = ESPB_AOT_RELOC_ABS32_POOL;
+                relocs[reloc_count].addend = 0;
+                reloc_count++;
+            }
+        }
+
+        code_pos += aligned_csz;
+    }
+
+    {
+        uint32_t off = sizeof(EspbAotHeader);
+        uint32_t desc_off = off;
+        off += align4((uint32_t)(fcount * sizeof(EspbAotFuncDesc)));
+        uint32_t code_off = off;
+        off += code_total;
+        uint32_t reloc_off = off;
+        off += align4((uint32_t)(reloc_count * sizeof(EspbAotReloc)));
+        uint32_t pool_off = off;
+        off += align4(pool_used ? pool_used : 4);
+        uint32_t globals_off = off;
+        off += align4((uint32_t)(gcount * value_sz));
+        uint32_t names_off = off;
+        off += name_table_size;
+        uint32_t body_meta_off = off;
+        off += align4((uint32_t)(fcount * sizeof(uint32_t))); /* body_size_table */
+        uint32_t total_no_crc = align4(off);
+        uint32_t total_size = total_no_crc + 4;
+
+        /* Patch descs code_offset and body_size_table (unused tail meta) */
+        uint32_t running_code = code_off;
+        for (uint16_t i = 0; i < fcount; i++) {
+            descs[i].code_offset = running_code;
+            descs[i].body_offset = body_meta_off + i * 4;
+            descs[i].body_size = 0;
+            running_code += align4(descs[i].code_size);
+        }
+
+        uint8_t *buf = calloc(1, total_size);
+        if (!buf) goto oom;
+
+        EspbAotHeader *h = (EspbAotHeader *)buf;
+        h->magic = ESPB_AOT_MAGIC;
+        h->fmt_ver = ESPB_AOT_FMT_VER;
+        h->hdr_size = sizeof(EspbAotHeader);
+        h->target_arch = target_arch;
+        h->flags = ESPB_AOT_FLAG_PIC | ESPB_AOT_FLAG_XIP_SAFE;
+        h->func_count = fcount;
+        h->global_count = (uint16_t)gcount;
+        h->string_count = (uint16_t)pool_used; /* byte size marker */
+        h->total_size = total_size;
+        h->code_offset = code_off;
+        h->code_size = code_total;
+        h->reloc_offset = reloc_off;
+        h->reloc_count = reloc_count;
+        h->pool_offset = pool_off;
+        h->pool_size = align4(pool_used ? pool_used : 4);
+        h->globals_offset = globals_off;
+        h->names_offset = names_off;
+        h->body_size_table = body_meta_off;
+        h->body_meta_table = desc_off;
+
+        memcpy(buf + desc_off, descs, fcount * sizeof(EspbAotFuncDesc));
+        memcpy(buf + code_off, code_buf, code_total);
+        if (reloc_count) {
+            /* Adjust reloc target_offset to absolute object offset inside pool */
+            for (uint32_t r = 0; r < reloc_count; r++) {
+                relocs[r].target_offset += pool_off;
+            }
+            memcpy(buf + reloc_off, relocs, reloc_count * sizeof(EspbAotReloc));
+        }
+        if (pool_used) memcpy(buf + pool_off, pool_buf, pool_used);
+        if (gcount && mod->globals) {
+            memcpy(buf + globals_off, mod->globals, gcount * value_sz);
+        }
+        memcpy(buf + names_off, names_buf, name_table_size);
+
+        h->header_crc32 = 0;
+        h->header_crc32 = esp_rom_crc32_le(0, (const uint8_t *)h, sizeof(EspbAotHeader));
+        uint32_t obj_crc = esp_rom_crc32_le(0, buf, total_no_crc);
+        memcpy(buf + total_no_crc, &obj_crc, 4);
+
+        free(name_offsets);
+        free(names_buf);
+        free(relocs);
+        free(pool_buf);
         free(code_buf);
         free(descs);
-        return ESPB_ERR_JIT_UNSUPPORTED_OPCODE;
+
+        *out_buf = buf;
+        *out_size = total_size;
+        ESP_LOGI(TAG, "AOT object built: %u bytes, %u funcs, %u relocs, code=%u pool=%u",
+                 total_size, fcount, reloc_count, code_total, pool_used);
+        return ESP_OK;
     }
 
-    const size_t code_size = align_up_sz(cursor, 4u);
-    const size_t code_off = align_up_sz(sizeof(EspbAotModuleHeader), 4u);
-    const size_t func_off = align_up_sz(code_off + code_size, 4u);
-    const size_t obj_size = func_off + compiled_count * sizeof(EspbAotFuncDesc);
-
-    uint8_t *obj = (uint8_t *)calloc(1u, obj_size);
-    if (!obj) {
-        free(code_buf);
-        free(descs);
-        return ESPB_ERR_OUT_OF_MEMORY;
-    }
-
-    EspbAotModuleHeader hdr;
-    memset(&hdr, 0, sizeof(hdr));
-    hdr.magic = ESPB_AOT_MAGIC_MOD;
-    hdr.format_version = ESPB_AOT_FMT_VER;
-    hdr.arch_id = ESPB_AOT_ARCH_ID;
-    hdr.got_abi_version = ESPB_AOT_GOT_VER;
-    hdr.got_base_addr = ESPB_AOT_GOT_BASE;
-    hdr.instance_hash = espb_aot_instance_layout_hash();
-    hdr.source_crc32 = source_crc32;
-    hdr.code_offset = (uint32_t)code_off;
-    hdr.code_size = (uint32_t)code_size;
-    hdr.func_count = compiled_count;
-    hdr.func_table_off = (uint32_t)func_off;
-    hdr.reloc_count = 0u;
-    hdr.reloc_table_off = 0u;
-    hdr.mod_crc32 = 0u;
-
-    memcpy(obj, &hdr, sizeof(hdr));
-    memcpy(obj + code_off, code_buf, cursor);
-    memcpy(obj + func_off, descs, compiled_count * sizeof(EspbAotFuncDesc));
-    hdr.mod_crc32 = espb_aot_calc_module_crc32(obj, obj_size);
-    memcpy(obj, &hdr, sizeof(hdr));
-
+oom:
+    free(name_offsets);
+    free(names_buf);
+    free(relocs);
+    free(pool_buf);
     free(code_buf);
     free(descs);
-
-    uint32_t stored_off = 0u;
-    EspbResult wr = espb_aot_store_write_module_ex(
-        module_id, module_version, source_crc32, mod_flags, obj, obj_size, &stored_off);
-    free(obj);
-    if (wr == ESPB_OK) {
-        ESP_LOGI(TAG, "Compiled & stored AOT module 0x%08lx ver=%lu funcs=%lu/%lu code=%u B obj=%u B off=0x%lx",
-                 (unsigned long)module_id, (unsigned long)module_version,
-                 (unsigned long)compiled_count, (unsigned long)nfuncs,
-                 (unsigned)code_size, (unsigned)obj_size, (unsigned long)stored_off);
-    }
-    return wr;
+    return ESP_ERR_NO_MEM;
 }
-
-EspbResult espb_aot_compile_module(EspbInstance *instance,
-                                   uint32_t module_id,
-                                   uint32_t module_version) {
-    return espb_aot_compile_module_ex(instance, module_id, module_version, 0u);
-}
-
-#endif /* CONFIG_ESPB_ENABLE_AOT */
