@@ -23,7 +23,9 @@ paired `.interpreter.espb` / `.jit.espb` artifact produced by
 - Boot-2 source-parse / XIP-validation / map time per module and total.
 - First-call cycles and warmed-up median execution cycles.
 - JIT code bytes, AOT executable code bytes, serialized AOT object bytes and
-  64-KiB Flash allocation per module and total.
+  actual 4-KiB-sector Flash allocation per module and total (store format v3 packs
+  multiple modules into shared 64-KiB XIP pages; ten ~0.6-KiB objects occupy ~40 KiB
+  of flash sectors instead of 10 x 64 KiB = 640 KiB).
 - Native / Interpreter / JIT / AOT correctness and heap integrity.
 
 The app embeds the paired source modules in its test firmware. The AOT objects
@@ -33,3 +35,41 @@ test-fixture size and must not be confused with AOT Flash occupancy.
 Build with `ESPB_JIT_BENCH_DIR` pointing to the paired artifact directory.
 Do not flash a production device with this test partition table: the first boot
 intentionally erases the test `espb_aot` partition.
+
+## Packed store format v3 and lifetime rules
+
+- AOT store format version is `3` (`ESPB_AOT_FMT_VER = 3`). Older store superblocks
+  are treated as incompatible and formatted/recompiled on the next write.
+- The pool starts at `ESPB_AOT_OFF_POOL = 0x4000` (right after the four 4-KiB
+  superblock/catalog A/B sectors).
+- Allocation granularity is one 4-KiB erase sector (`ESPB_AOT_STORE_ALLOC_ALIGN`).
+  New objects are written and CRC-verified in free sectors before an A/B catalog
+  commit; interrupted writes leave unreferenced sectors that future allocations
+  erase and reuse. Committed neighbors are never erased.
+- XIP loading rounds the mapping offset down to the containing 64-KiB MMU page and
+  adjusts the object pointer inside the mapping. Concurrent modules sharing pages
+  share an internal refcounted `s_page_maps` mapping; `esp_partition_munmap` is
+  called only when the last user unloads.
+- Always unmap AOT handles with `espb_aot_unload_module()` (never raw
+  `esp_partition_munmap()`). Unload XIP mappings on a page before erasing or writing
+  its flash sectors — ESP32 flash cache does not guarantee coherent XIP execution
+  from pages being rewritten.
+- `EspbAotFuncDesc` now persists `jit_compact_call_frame`, so compact leaf XIP
+  functions take the same fast call path as RAM JIT. The benchmark asserts
+  `compact_jit == compact_aot` per case.
+
+## Xtensa IRAM vs Flash XIP fetch diagnostics
+
+On `esp32` (Xtensa) after the main benchmark, identical self-contained machine code
+is copied to IRAM and to a scratch 64-KiB flash page (last 4 KiB sector of the unused
+`espb_modules` partition in this test app) and mapped with `ESP_PARTITION_MMAP_INST`.
+With interrupts briefly masked per sample, it compares medians for:
+
+- `L32R` literal loads (single pass and 128-iteration loop);
+- a chain of 9 direct `CALL8` calls (single pass and 256-iteration loop);
+- GOT indirect calls to `memset` (single call and 256-iteration loop).
+
+It prints `[ESPB_AOT_FETCH] case=... iram_med=... xip_med=...` and
+`[ESPB_AOT_FETCH] summary=PASS`. This isolates XIP fetch / literal load / GOT call
+behavior from code-generation differences when investigating AOT slowdowns on
+physical Xtensa boards.
