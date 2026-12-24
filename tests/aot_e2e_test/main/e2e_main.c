@@ -120,6 +120,10 @@ extern const uint8_t calls_espb_start[] asm("_binary_test_04_calls_calls_espb_st
 extern const uint8_t calls_espb_end[] asm("_binary_test_04_calls_calls_espb_end");
 extern const uint8_t all_tests_espb_start[] asm("_binary_13_all_tests_jit_espb_start");
 extern const uint8_t all_tests_espb_end[] asm("_binary_13_all_tests_jit_espb_end");
+extern const uint8_t contract_provider_espb_start[] asm("_binary_contract_provider_jit_espb_start");
+extern const uint8_t contract_provider_espb_end[] asm("_binary_contract_provider_jit_espb_end");
+extern const uint8_t contract_consumer_espb_start[] asm("_binary_contract_consumer_jit_espb_start");
+extern const uint8_t contract_consumer_espb_end[] asm("_binary_contract_consumer_jit_espb_end");
 
 #define AOT_E2E_BOOT_MAGIC    0xA07E2E03u
 #define AOT_E2E_MOD_ID_FIB    0x1100F1B0u
@@ -798,6 +802,75 @@ static bool run_boot2(void) {
             (espb_c_emit_i32(0x2002u, 3u, 1, 91, 0, 0) == ESPB_OK) &&
             (cctx.last_cb_val == 91);
         espb_c_unbind(bh);
+
+        /* Two independently uploaded .espb modules interact only through the
+         * bytecode-callable Contract Host API (bind -> call -> subscribe -> emit). */
+        const size_t provider_sz = (size_t)(contract_provider_espb_end - contract_provider_espb_start);
+        const size_t consumer_sz = (size_t)(contract_consumer_espb_end - contract_consumer_espb_start);
+        uint32_t provider_crc = 0u, consumer_crc = 0u;
+        const EspbResult put_provider = espb_mgr_put_module(mgr, 0x2101u, 1u,
+                                                              contract_provider_espb_start, provider_sz, 0u,
+                                                              &provider_crc);
+        const EspbResult put_consumer = espb_mgr_put_module(mgr, 0x2102u, 1u,
+                                                              contract_consumer_espb_start, consumer_sz, 0u,
+                                                              &consumer_crc);
+        EspbMgrManifestEntry e_provider;
+        memset(&e_provider, 0, sizeof(e_provider));
+        e_provider.module_id = 0x2101u;
+        e_provider.module_version = 1u;
+        e_provider.source_crc32 = provider_crc;
+        e_provider.order = 30u;
+        e_provider.role = ESPB_MGR_ROLE_RESIDENT;
+        e_provider.exec_policy = ESPB_MGR_EXEC_JIT;
+        e_provider.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
+        e_provider.flags = ESPB_MGR_FLAG_ENABLED;
+        memcpy(e_provider.entry_name, "app_main", sizeof("app_main"));
+        EspbMgrManifestEntry e_consumer;
+        memset(&e_consumer, 0, sizeof(e_consumer));
+        e_consumer.module_id = 0x2102u;
+        e_consumer.module_version = 1u;
+        e_consumer.source_crc32 = consumer_crc;
+        e_consumer.order = 40u;
+        e_consumer.role = ESPB_MGR_ROLE_RESIDENT;
+        e_consumer.exec_policy = ESPB_MGR_EXEC_JIT;
+        e_consumer.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
+        e_consumer.flags = ESPB_MGR_FLAG_ENABLED;
+        memcpy(e_consumer.entry_name, "app_main", sizeof("app_main"));
+        const EspbResult entry_provider = (put_provider == ESPB_OK && put_consumer == ESPB_OK)
+            ? espb_mgr_upsert_entry(mgr, &e_provider) : ESPB_ERR_INVALID_STATE;
+        const EspbResult entry_consumer = (entry_provider == ESPB_OK)
+            ? espb_mgr_upsert_entry(mgr, &e_consumer) : ESPB_ERR_INVALID_STATE;
+        Value provider_result, consumer_result;
+        memset(&provider_result, 0, sizeof(provider_result));
+        memset(&consumer_result, 0, sizeof(consumer_result));
+        const EspbResult run_provider = (entry_consumer == ESPB_OK)
+            ? espb_mgr_run_module(mgr, 0x2101u, NULL, 0u, &provider_result) : ESPB_ERR_INVALID_STATE;
+        const uint32_t provider_count = espb_mgr_contract_get_count(mgr, 0x2101u);
+        const uint16_t provider_abi = espb_mgr_contract_get_abi_version(mgr, 0x2101u);
+        const bool provider_ok = (run_provider == ESPB_OK) && (provider_result.i32 == 0) &&
+                                 (provider_count == 2u) && (provider_abi == 1u);
+        const EspbResult run_consumer = provider_ok
+            ? espb_mgr_run_module(mgr, 0x2102u, NULL, 0u, &consumer_result) : ESPB_ERR_INVALID_STATE;
+        const uint32_t provider_refs = espb_mgr_contract_get_refcount(mgr, 0x2101u);
+        const bool consumer_ok = (run_consumer == ESPB_OK) && (consumer_result.i32 == 119) &&
+                                 (provider_refs == 0u);
+        const EspbResult stop_consumer = (run_consumer == ESPB_OK)
+            ? espb_mgr_stop_module(mgr, 0x2102u) : ESPB_ERR_INVALID_STATE;
+        const EspbResult stop_provider = (run_provider == ESPB_OK)
+            ? espb_mgr_stop_module(mgr, 0x2101u) : ESPB_ERR_INVALID_STATE;
+        const bool pair_ok = (put_provider == ESPB_OK) && (put_consumer == ESPB_OK) &&
+                             (entry_provider == ESPB_OK) && (entry_consumer == ESPB_OK) &&
+                             provider_ok && consumer_ok &&
+                             (stop_consumer == ESPB_OK) && (stop_provider == ESPB_OK);
+        printf("[AOT_E2E] BYTECODE_CONTRACT_DIAG put=%d/%d entry=%d/%d runp=%d retp=%ld count=%lu abi=%u runc=%d retc=%ld refs=%lu stop=%d/%d\n",
+               (int)put_provider, (int)put_consumer, (int)entry_provider, (int)entry_consumer,
+               (int)run_provider, (long)provider_result.i32, (unsigned long)provider_count,
+               (unsigned)provider_abi, (int)run_consumer, (long)consumer_result.i32,
+               (unsigned long)provider_refs, (int)stop_consumer, (int)stop_provider);
+        printf("[AOT_E2E] BYTECODE_CONTRACT_PAIR provider=%u consumer=%u result=%ld PASS=%d\n",
+               (unsigned)provider_sz, (unsigned)consumer_sz,
+               (long)consumer_result.i32, (int)pair_ok);
+        contract_ok = contract_ok && pair_ok;
 
         EspbContractHandle stale_h = h_add;
         espb_mgr_contract_unsubscribe(mgr, &sub_host);
