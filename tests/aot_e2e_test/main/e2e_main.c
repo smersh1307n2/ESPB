@@ -169,6 +169,33 @@ static const EspbSymbol s_test_named_symbols[] = {
     ESP_ELFSYM_END
 };
 
+typedef struct {
+    int32_t add_calls;
+    int32_t cb_calls;
+    int32_t last_cb_val;
+} TestContractCtx;
+
+static EspbResult test_contract_add(void *ctx, const Value *args, uint32_t num_args, Value *out_result) {
+    TestContractCtx *c = (TestContractCtx *)ctx;
+    if (!c || !args || num_args < 2u || !out_result) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    c->add_calls++;
+    *out_result = ESPB_I32(args[0].i32 + args[1].i32);
+    return ESPB_OK;
+}
+
+static EspbResult test_contract_on_event(void *ctx, const Value *args, uint32_t num_args, Value *out_result) {
+    (void)out_result;
+    TestContractCtx *c = (TestContractCtx *)ctx;
+    if (!c) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    c->cb_calls++;
+    c->last_cb_val = (args && num_args > 0u) ? args[0].i32 : 0;
+    return ESPB_OK;
+}
+
 static bool mount_modules_vfs(void) {
     esp_vfs_spiffs_conf_t conf = {
         .base_path = AOT_E2E_VFS_BASE,
@@ -661,25 +688,82 @@ static bool run_boot2(void) {
         Value res_val;
         memset(&res_val, 0, sizeof(res_val));
         const EspbResult cr = espb_mgr_call_export(mgr, 0x2002u, "app_main", args, 3u, &res_val);
-        /* Release resident 64-KiB linear memory before running 0x2001 on ESP32-C3 SRAM. */
-        (void)espb_mgr_stop_module(mgr, 0x2002u);
-        /* Also actually execute 0x2001 ONESHOT via zero-copy MMAP_DATA INTERP path */
+
+        /* Opt-in contract verification + simultaneous resident 0x2001 & 0x2002 on esp32/esp32c3 */
+        TestContractCtx cctx;
+        memset(&cctx, 0, sizeof(cctx));
+        const bool empty_before = espb_mgr_contract_is_empty(mgr, 0x2002u);
+        const EspbContractDesc ctable[3] = {
+            ESPB_CONTRACT_EXPORT_FN(1u, "entry", "app_main"),
+            ESPB_CONTRACT_NATIVE_FN(2u, "add", test_contract_add, &cctx),
+            ESPB_CONTRACT_CB_SLOT(3u, "on_event"),
+        };
+        bool contract_ok = empty_before &&
+            (espb_mgr_contract_register_table(mgr, 0x2002u, 1u, ctable, 3u) == ESPB_OK) &&
+            (espb_mgr_contract_get_count(mgr, 0x2002u) == 3u) &&
+            (espb_mgr_contract_get_abi_version(mgr, 0x2002u) == 1u);
+
+        e_fib.role = ESPB_MGR_ROLE_RESIDENT;
         strncpy(e_fib.entry_name, "app_main", sizeof(e_fib.entry_name) - 1u);
         const EspbResult ur = espb_mgr_upsert_entry(mgr, &e_fib);
         const EspbResult ir = (ur == ESPB_OK)
             ? espb_mgr_run_module(mgr, 0x2001u, args, 3u, NULL)
             : ur;
+        contract_ok = contract_ok && (ir == ESPB_OK) && espb_mgr_contract_is_empty(mgr, 0x2001u);
+
+        EspbContractHandle h_entry, h_add;
+        EspbContractSubHandle sub_mod, sub_host;
+        Value c_entry_res, c_add_res;
+        memset(&h_entry, 0, sizeof(h_entry));
+        memset(&h_add, 0, sizeof(h_add));
+        memset(&sub_mod, 0, sizeof(sub_mod));
+        memset(&sub_host, 0, sizeof(sub_host));
+        memset(&c_entry_res, 0, sizeof(c_entry_res));
+        memset(&c_add_res, 0, sizeof(c_add_res));
+        Value add_args[2] = { ESPB_I32(19), ESPB_I32(23) };
+        Value ev_arg = ESPB_I32(77);
+
+        contract_ok = contract_ok &&
+            (espb_mgr_contract_bind(mgr, 0x2001u, 0x2002u, 1u, 1u, &h_entry) == ESPB_OK) &&
+            (espb_mgr_contract_bind_by_name(mgr, ESPB_CONTRACT_HOST_ID, 0x2002u, 1u, "add", &h_add) == ESPB_OK) &&
+            (espb_mgr_contract_call(mgr, &h_entry, args, 3u, &c_entry_res) == ESPB_OK) &&
+            (c_entry_res.i64 == 3794755490LL) &&
+            (espb_mgr_contract_call(mgr, &h_add, add_args, 2u, &c_add_res) == ESPB_OK) &&
+            (c_add_res.i32 == 42) && (cctx.add_calls == 1) &&
+            (espb_mgr_contract_subscribe_native(mgr, 0x2001u, 0x2002u, 3u, test_contract_on_event, &cctx, &sub_mod) == ESPB_OK) &&
+            (espb_mgr_contract_subscribe_native(mgr, ESPB_CONTRACT_HOST_ID, 0x2002u, 3u, test_contract_on_event, &cctx, &sub_host) == ESPB_OK) &&
+            (espb_mgr_contract_emit(mgr, 0x2002u, 3u, &ev_arg, 1u) == ESPB_OK) &&
+            (cctx.cb_calls == 2) && (cctx.last_cb_val == 77) &&
+            (espb_mgr_stop_module(mgr, 0x2002u) == ESPB_ERR_INVALID_STATE) &&
+            (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 4u);
+
+        contract_ok = contract_ok &&
+            (espb_mgr_stop_module(mgr, 0x2001u) == ESPB_OK) &&
+            (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 2u) &&
+            (espb_mgr_contract_emit(mgr, 0x2002u, 3u, &ev_arg, 1u) == ESPB_OK) &&
+            (cctx.cb_calls == 3);
+
+        EspbContractHandle stale_h = h_add;
+        espb_mgr_contract_unsubscribe(mgr, &sub_host);
+        espb_mgr_contract_unbind(mgr, &h_add);
+        contract_ok = contract_ok &&
+            (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 0u) &&
+            (espb_mgr_stop_module(mgr, 0x2002u) == ESPB_OK) &&
+            (espb_mgr_contract_call(mgr, &stale_h, add_args, 2u, &c_add_res) == ESPB_ERR_INVALID_STATE);
+
         (void)espb_mgr_stop_all(mgr);
         const uint32_t active_after = espb_mgr_get_active_count(mgr);
         espb_mgr_deinit(mgr);
         free(mgr);
 
-        if (cr != ESPB_OK || res_val.i64 != 3794755490LL || ir != ESPB_OK || active_after != 0u) {
-            printf("[AOT_E2E] BOOT2G exec failed cr=%d ret=%lld ir=%d active=%lu\n",
-                   (int)cr, (long long)res_val.i64, (int)ir, (unsigned long)active_after);
+        if (cr != ESPB_OK || res_val.i64 != 3794755490LL || ir != ESPB_OK ||
+            !contract_ok || active_after != 0u) {
+            printf("[AOT_E2E] BOOT2G exec failed cr=%d ret=%lld ir=%d contract=%d active=%lu\n",
+                   (int)cr, (long long)res_val.i64, (int)ir, (int)contract_ok,
+                   (unsigned long)active_after);
             return false;
         }
-        printf("[AOT_E2E] BOOT2G_UNIFIED_MANAGER seq=%lu call_ret=%lld fib_interp_res=%d active_after=%lu\n",
+        printf("[AOT_E2E] BOOT2G_UNIFIED_MANAGER seq=%lu call_ret=%lld fib_interp_res=%d contract=1 active_after=%lu\n",
                (unsigned long)seq_count, (long long)res_val.i64, (int)ir, (unsigned long)active_after);
     }
 

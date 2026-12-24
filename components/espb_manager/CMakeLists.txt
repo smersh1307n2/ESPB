@@ -1,6 +1,6 @@
 set(ESPB_MGR_SRCS "")
 if(CONFIG_ESPB_ENABLE_BLOB_STORE OR CONFIG_ESPB_ENABLE_AOT)
-    list(APPEND ESPB_MGR_SRCS "src/espb_manager.c")
+    list(APPEND ESPB_MGR_SRCS "src/espb_manager.c" "src/espb_contract.c")
 endif()
 
 idf_component_register(

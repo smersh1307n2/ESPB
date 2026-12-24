@@ -236,9 +236,46 @@ static EspbResult call_slot_export_locked(EspbMgrActiveSlot *slot,
 #endif
 }
 
+uint32_t espb_contract_internal_refcount(const EspbContract *c);
+void espb_contract_internal_free(EspbContract *c);
+void espb_contract_internal_cleanup_consumer_locked(EspbManager *mgr, EspbMgrActiveSlot *consumer_slot);
+
+void espb_mgr_internal_lock(EspbManager *mgr) {
+    mgr_lock(mgr);
+}
+
+void espb_mgr_internal_unlock(EspbManager *mgr) {
+    mgr_unlock(mgr);
+}
+
+EspbMgrActiveSlot *espb_mgr_internal_find_slot(EspbManager *mgr, uint32_t module_id, uint8_t *out_idx) {
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use && mgr->slots[i].module_id == module_id) {
+            if (out_idx) {
+                *out_idx = (uint8_t)i;
+            }
+            return &mgr->slots[i];
+        }
+    }
+    return NULL;
+}
+
+EspbResult espb_mgr_internal_call_export_locked(EspbMgrActiveSlot *slot,
+                                                const char *func_name,
+                                                const Value *args,
+                                                uint32_t num_args,
+                                                Value *out_result) {
+    return call_slot_export_locked(slot, func_name, args, num_args, out_result);
+}
+
 static void release_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
     if (!slot || !slot->in_use) {
         return;
+    }
+    espb_contract_internal_cleanup_consumer_locked(mgr, slot);
+    if (slot->contract) {
+        espb_contract_internal_free(slot->contract);
+        slot->contract = NULL;
     }
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
     if (slot->kind == ESPB_MGR_SLOT_AOT) {
@@ -418,8 +455,25 @@ void espb_mgr_deinit(EspbManager *mgr) {
         mgr_lock(mgr);
     }
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use && mgr->slots[i].deinit_name[0] != '\0') {
+            const EspbResult dr = call_slot_export_locked(
+                &mgr->slots[i], mgr->slots[i].deinit_name, NULL, 0u, NULL);
+            if (dr != ESPB_OK && dr != ESPB_ERR_INVALID_FUNC_INDEX) {
+                ESP_LOGW(TAG, "deinit '%s' for 0x%08lx returned %d",
+                         mgr->slots[i].deinit_name,
+                         (unsigned long)mgr->slots[i].module_id, (int)dr);
+            }
+            mgr->slots[i].deinit_name[0] = '\0';
+        }
+    }
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
         if (mgr->slots[i].in_use) {
-            (void)stop_slot_locked(mgr, &mgr->slots[i]);
+            espb_contract_internal_cleanup_consumer_locked(mgr, &mgr->slots[i]);
+        }
+    }
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            release_slot_locked(mgr, &mgr->slots[i]);
         }
     }
     espb_blob_store_deinit(&mgr->src_store);
@@ -977,7 +1031,14 @@ EspbResult espb_mgr_stop_module(EspbManager *mgr, uint32_t module_id) {
     }
     mgr_lock(mgr);
     EspbMgrActiveSlot *slot = find_active_slot(mgr, module_id);
-    const EspbResult res = slot ? stop_slot_locked(mgr, slot) : ESPB_ERR_SECTION_NOT_FOUND;
+    EspbResult res = ESPB_ERR_SECTION_NOT_FOUND;
+    if (slot) {
+        if (espb_contract_internal_refcount(slot->contract) > 0u) {
+            res = ESPB_ERR_INVALID_STATE;
+        } else {
+            res = stop_slot_locked(mgr, slot);
+        }
+    }
     mgr_unlock(mgr);
     return res;
 }
@@ -988,8 +1049,25 @@ EspbResult espb_mgr_stop_all(EspbManager *mgr) {
     }
     mgr_lock(mgr);
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use && mgr->slots[i].deinit_name[0] != '\0') {
+            const EspbResult dr = call_slot_export_locked(
+                &mgr->slots[i], mgr->slots[i].deinit_name, NULL, 0u, NULL);
+            if (dr != ESPB_OK && dr != ESPB_ERR_INVALID_FUNC_INDEX) {
+                ESP_LOGW(TAG, "deinit '%s' for 0x%08lx returned %d",
+                         mgr->slots[i].deinit_name,
+                         (unsigned long)mgr->slots[i].module_id, (int)dr);
+            }
+            mgr->slots[i].deinit_name[0] = '\0';
+        }
+    }
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
         if (mgr->slots[i].in_use) {
-            (void)stop_slot_locked(mgr, &mgr->slots[i]);
+            espb_contract_internal_cleanup_consumer_locked(mgr, &mgr->slots[i]);
+        }
+    }
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            release_slot_locked(mgr, &mgr->slots[i]);
         }
     }
     mgr_unlock(mgr);

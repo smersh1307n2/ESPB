@@ -21,6 +21,7 @@
 
 #include "espb_blob_store.h"
 #include "espb_interpreter.h"
+#include "espb_contract.h"
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
 #include "espb_aot.h"
 #endif
@@ -129,6 +130,10 @@ typedef struct {
     uint8_t source_mode;
     char deinit_name[ESPB_MGR_NAME_LEN];
 
+    /* Opt-in contract & outbound bindings (NULL = empty, 0 bytes overhead). */
+    EspbContract *contract;
+    void *contract_bindings;
+
     /* Standard (INTERP / JIT / BOTH) state */
     EspbModule *module;
     EspbInstance *instance;
@@ -144,7 +149,7 @@ typedef struct {
 #endif
 } EspbMgrActiveSlot;
 
-typedef struct {
+struct EspbManager {
     EspbBlobStore src_store;
     EspbMgrManifest manifest;
     EspbMgrActiveSlot slots[ESPB_MGR_MAX_ACTIVE_SLOTS];
@@ -152,9 +157,11 @@ typedef struct {
     QueueHandle_t cmd_queue;
     TaskHandle_t worker_task;
     volatile bool worker_stop;
+    uint32_t contract_gen_seq;
+    uint32_t contract_sub_seq;
     bool aot_ready;
     bool initialized;
-} EspbManager;
+};
 
 EspbMgrConfig espb_mgr_default_config(void);
 EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg);
