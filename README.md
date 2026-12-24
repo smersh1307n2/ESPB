@@ -619,3 +619,7 @@ The sweep is assembled from small instruction templates in DROM and written to t
 - These are physical-board measurements, not QEMU timing estimates. Keep
   board frequency, firmware configuration, corpus and sampling procedure
   fixed for future comparisons.
+
+## Module Manager & Contracts
+
+For opt-in module contracts (exported functions, native C callbacks, and event slots in `espb_manager`), see [components/espb_manager/CONTRACTS.md](components/espb_manager/CONTRACTS.md).

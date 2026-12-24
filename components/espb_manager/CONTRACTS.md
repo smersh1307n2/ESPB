@@ -1,0 +1,173 @@
+# Контракты модулей (`espb_contract`)
+
+Механизм **opt-in контрактов** в `espb_manager` позволяет резидентным модулям и прошивке взаимодействовать друг с другом по `module_id` без изменения бинарного формата `.espb`, без сдвига ABI `EspbInstance` и без привязки основной прошивки к конкретным функциям модулей.
+
+Заголовок: `components/espb_manager/include/espb_contract.h` (автоматически подключается через `espb_manager.h`).
+Включается при `CONFIG_ESPB_ENABLE_BLOB_STORE=y` или `CONFIG_ESPB_ENABLE_AOT=y`.
+
+---
+
+## Основная идея
+
+1. **Пусто по умолчанию:** в каждом `EspbMgrActiveSlot` хранится указатель `EspbContract *contract`, инициализированный в `NULL`. Если модуль ничего не публикует наружу, память под контракт не выделяется (**0 байт** накладных расходов).
+2. **Ленивая регистрация (opt-in):** таблица создаётся только при первом добавлении метода или callback-слота.
+3. **Быстрый вызов за `O(1)`:** потребитель один раз делает `bind` по `module_id` и `method_id` (или по строковому имени) и получает хэндл `EspbContractHandle` с `slot_index`, `entry_index` и `generation`. Повторные вызовы идут напрямую по индексам без поиска по строкам.
+4. **Единая работа во всех режимах:** записи типа `ESPB_CONTRACT_KIND_EXPORT_FN` одинаково работают для модулей в режимах `INTERP`, `JIT`, `BOTH` и `AOT`.
+5. **Безопасный жизненный цикл:**
+   - `refcount` не даёт выгрузить модуль-провайдер через `espb_mgr_stop_module()`, пока на него есть активные привязки или подписки (`ESPB_ERR_INVALID_STATE`).
+   - При остановке модуля-потребителя его исходящие привязки и подписки на callback-слоты снимаются автоматически, а `refcount` провайдеров уменьшается.
+   - Счётчик `generation` защищает от использования устаревших хэндлов после остановки/перезагрузки модуля (`ESPB_ERR_INVALID_STATE`).
+
+---
+
+## Типы записей контракта
+
+| Тип | Макрос для таблицы | Назначение |
+| --- | --- | --- |
+| `ESPB_CONTRACT_KIND_EXPORT_FN` | `ESPB_CONTRACT_EXPORT_FN(id, name, export_name)` | Экспортированная функция `.espb`-модуля (`INTERP`/`JIT`/`BOTH`/`AOT`). |
+| `ESPB_CONTRACT_KIND_NATIVE_FN` | `ESPB_CONTRACT_NATIVE_FN(id, name, fn, ctx)` | Нативная C-функция с произвольным контекстом `ctx`. |
+| `ESPB_CONTRACT_KIND_CALLBACK_SLOT` | `ESPB_CONTRACT_CB_SLOT(id, name)` | Слот событий, на который могут подписываться прошивка и другие резидентные модули. |
+
+---
+
+## Быстрый пример
+
+### 1. Провайдер (резидентный модуль `0x2002`)
+
+```c
+#define MOD_SENSOR   0x2002u
+#define MOD_CLIENT   0x2001u
+
+enum {
+    M_ENTRY    = 1,
+    M_ADD      = 2,
+    CB_ON_DATA = 3,
+};
+
+typedef struct {
+    int32_t last_value;
+} SensorCtx;
+
+static EspbResult sensor_add(void *ctx,
+                             const Value *args,
+                             uint32_t num_args,
+                             Value *out_result) {
+    (void)ctx;
+    if (!args || num_args < 2u || !out_result) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    *out_result = ESPB_I32(args[0].i32 + args[1].i32);
+    return ESPB_OK;
+}
+
+// Декларативная регистрация таблицы контракта (abi_version = 1)
+static SensorCtx s_ctx;
+const EspbContractDesc table[] = {
+    ESPB_CONTRACT_EXPORT_FN(M_ENTRY, "entry", "app_main"),
+    ESPB_CONTRACT_NATIVE_FN(M_ADD, "add", sensor_add, &s_ctx),
+    ESPB_CONTRACT_CB_SLOT(CB_ON_DATA, "on_data"),
+};
+
+EspbResult res = espb_mgr_contract_register_table(mgr, MOD_SENSOR, 1u, table, 3u);
+```
+
+Если нужен только один метод, таблицу собирать не обязательно:
+
+```c
+espb_mgr_contract_set_version(mgr, MOD_SENSOR, 1u);
+espb_mgr_contract_export_fn(mgr, MOD_SENSOR, M_ENTRY, "entry", "app_main");
+espb_mgr_contract_export_native(mgr, MOD_SENSOR, M_ADD, "add", sensor_add, &s_ctx);
+espb_mgr_contract_add_cb_slot(mgr, MOD_SENSOR, CB_ON_DATA, "on_data");
+```
+
+### 2. Потребитель (прошивка или модуль `0x2001`)
+
+Привязка выполняется один раз (по `method_id` или по имени), при этом указывается `owner_id`:
+- `ESPB_CONTRACT_HOST_ID` (`0`) — если хэндлом владеет прошивка;
+- `module_id` — если хэндлом владеет другой резидентный модуль (тогда при его остановке привязка освободится автоматически).
+
+```c
+EspbContractHandle h_entry, h_add;
+espb_mgr_contract_bind(mgr, MOD_CLIENT, MOD_SENSOR, 1u, M_ENTRY, &h_entry);
+espb_mgr_contract_bind_by_name(mgr, ESPB_CONTRACT_HOST_ID, MOD_SENSOR, 1u, "add", &h_add);
+
+Value add_args[2] = { ESPB_I32(19), ESPB_I32(23) };
+Value out = {0};
+if (espb_mgr_contract_call(mgr, &h_add, add_args, 2u, &out) == ESPB_OK) {
+    // out.i32 == 42
+}
+
+// Для хэндла, принадлежащего прошивке, освобождаем вручную:
+espb_mgr_contract_unbind(mgr, &h_add);
+```
+
+### 3. Подписка на callback-слоты и публикация событий
+
+```c
+static EspbResult on_sensor_event(void *ctx,
+                                  const Value *args,
+                                  uint32_t num_args,
+                                  Value *out_result) {
+    (void)out_result;
+    SensorCtx *c = (SensorCtx *)ctx;
+    if (args && num_args > 0u) {
+        c->last_value = args[0].i32;
+    }
+    return ESPB_OK;
+}
+
+EspbContractSubHandle sub_host, sub_mod;
+
+// Подписка нативной функции (владелец — прошивка)
+espb_mgr_contract_subscribe_native(mgr, ESPB_CONTRACT_HOST_ID,
+                                   MOD_SENSOR, CB_ON_DATA,
+                                   on_sensor_event, &s_ctx, &sub_host);
+
+// Подписка экспортированной функции другого резидентного модуля (владелец — MOD_CLIENT)
+espb_mgr_contract_subscribe_export(mgr, MOD_CLIENT,
+                                   MOD_SENSOR, CB_ON_DATA,
+                                   "on_sensor_data", &sub_mod);
+
+// Публикация события: вызываются все активные подписчики
+Value ev = ESPB_I32(77);
+espb_mgr_contract_emit(mgr, MOD_SENSOR, CB_ON_DATA, &ev, 1u);
+
+// Отписка вручную (для MOD_CLIENT произойдёт автоматически при остановке модуля)
+espb_mgr_contract_unsubscribe(mgr, &sub_host);
+```
+
+### 4. Проверка пустого контракта и выгрузка
+
+```c
+bool empty = espb_mgr_contract_is_empty(mgr, module_id);
+uint32_t count = espb_mgr_contract_get_count(mgr, module_id);
+uint32_t refs = espb_mgr_contract_get_refcount(mgr, module_id);
+uint16_t abi = espb_mgr_contract_get_abi_version(mgr, module_id);
+
+// Пока refs > 0, espb_mgr_stop_module() вернёт ESPB_ERR_INVALID_STATE
+EspbResult sr = espb_mgr_stop_module(mgr, MOD_SENSOR);
+```
+
+При `espb_mgr_stop_all()` и `espb_mgr_deinit()` менеджер выполняет выгрузку в три фазы:
+1. Вызывает `deinit_name` у активных модулей (пока их исходящие привязки ещё живы).
+2. Очищает все исходящие привязки и подписки.
+3. Освобождает контракты и выгружает слоты.
+
+---
+
+## Справочник API
+
+- **Проверка и метаданные:** `espb_mgr_contract_is_empty`, `espb_mgr_contract_get_count`, `espb_mgr_contract_get_refcount`, `espb_mgr_contract_get_abi_version`, `espb_mgr_contract_set_version`
+- **Регистрация / очистка:** `espb_mgr_contract_export_fn`, `espb_mgr_contract_export_native`, `espb_mgr_contract_add_cb_slot`, `espb_mgr_contract_register_table`, `espb_mgr_contract_clear`
+- **Вызовы:** `espb_mgr_contract_bind`, `espb_mgr_contract_bind_by_name`, `espb_mgr_contract_unbind`, `espb_mgr_contract_call`
+- **События (callbacks):** `espb_mgr_contract_subscribe_native`, `espb_mgr_contract_subscribe_export`, `espb_mgr_contract_unsubscribe`, `espb_mgr_contract_emit`
+
+---
+
+## Важные правила
+
+- **Владение памятью:** динамическая куча (`espb_heap_*`) привязана к конкретному `EspbInstance`. Не выделяйте буфер в модуле A с освобождением в модуле B — передавайте буфер вызывающей стороны или добавляйте функцию освобождения в сам контракт провайдера.
+- **Версионирование ABI:** `bind` проверяет `contract->abi_version >= min_abi_version`. Новые методы добавляйте с новыми `method_id`, не переиспользуя старые номера.
+- **Повторное использование при `emit`:** внутри `espb_mgr_contract_emit()` список подписчиков копируется в снимок, поэтому callback может безопасно вызывать `subscribe`/`unsubscribe`.
+- **Потокобезопасность:** все операции сериализуются рекурсивным мьютексом `EspbManager`.
+- **Пример в E2E-тесте:** см. блок `BOOT2G_UNIFIED_MANAGER` в `tests/aot_e2e_test/main/e2e_main.c`.
