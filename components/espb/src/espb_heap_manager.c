@@ -1,4 +1,4 @@
-﻿/*
+/*
  * espb component
  * Copyright (C) 2025 Smersh
  *
@@ -17,148 +17,193 @@
  */
 #include "espb_heap_manager.h"
 #include "esp_log.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
-static const char *TAG = "espb_heap";
-
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-static uint32_t s_aligned_alloc_seq;
+#ifndef CONFIG_ESPB_HEAP_LIMIT_BYTES
+#define CONFIG_ESPB_HEAP_LIMIT_BYTES 0
 #endif
+
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+static const char *TAG = "espb_heap";
+#endif
+
+/*
+ * Intrusive doubly-linked block header for per-instance dynamic allocations.
+ * Decouples dynamic heap (malloc/calloc/realloc/alloca) from static linear
+ * memory_data so modules only pay for the static bytes they actually declare,
+ * while guaranteeing O(1) alloc/free/realloc and automatic leak-free cleanup
+ * in espb_heap_deinit().
+ *
+ * `back_offset` MUST remain the final 32-bit field so ((uint32_t *)user_ptr)[-1]
+ * always yields the exact byte distance from the raw malloc() base to user_ptr
+ * for both standard and over-aligned allocations.
+ */
+struct EspbHeapBlock {
+    struct EspbHeapBlock *prev;
+    struct EspbHeapBlock *next;
+    size_t size;
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    uint32_t _pad;
+#endif
+    uint32_t back_offset;
+};
+
+#if UINTPTR_MAX > 0xFFFFFFFFu
+_Static_assert(sizeof(EspbHeapBlock) == 32u, "Unexpected 64-bit EspbHeapBlock size");
+#else
+_Static_assert(sizeof(EspbHeapBlock) == 16u, "Unexpected 32-bit EspbHeapBlock size");
+#endif
+_Static_assert(offsetof(EspbHeapBlock, back_offset) == sizeof(EspbHeapBlock) - sizeof(uint32_t),
+               "back_offset must be the last field in EspbHeapBlock");
+
+static inline bool espb_heap_quota_allows(const EspbHeapContext *ctx, size_t add_bytes) {
+    if (__builtin_expect(ctx->limit_bytes == 0u, 1)) {
+        return true;
+    }
+    return add_bytes <= ctx->limit_bytes &&
+           ctx->used_bytes <= ctx->limit_bytes - add_bytes;
+}
+
+static inline void espb_heap_link(EspbHeapContext *ctx, EspbHeapBlock *block) {
+    block->prev = NULL;
+    block->next = ctx->head;
+    if (ctx->head) {
+        ctx->head->prev = block;
+    }
+    ctx->head = block;
+}
+
+static inline void espb_heap_unlink(EspbHeapContext *ctx, EspbHeapBlock *block) {
+    if (block->prev) {
+        block->prev->next = block->next;
+    } else {
+        ctx->head = block->next;
+    }
+    if (block->next) {
+        block->next->prev = block->prev;
+    }
+    block->prev = NULL;
+    block->next = NULL;
+}
+
+static inline EspbHeapBlock *espb_heap_block_from_ptr(const void *ptr, uint32_t *out_offset) {
+    uint32_t offset = ((const uint32_t *)ptr)[-1];
+    if (out_offset) {
+        *out_offset = offset;
+    }
+    return (EspbHeapBlock *)((uint8_t *)ptr - offset);
+}
 
 EspbResult espb_heap_init(EspbInstance *instance, uint32_t heap_start_offset) {
-    uint32_t aligned_offset = (heap_start_offset + 7) & ~7;
-    
-    if (aligned_offset >= instance->memory_size_bytes) {
-#ifdef CONFIG_ESPB_DEBUG_CHECKS
-         ESP_LOGW(TAG, "No space available for heap after static data.");
-#endif
-         instance->heap_ctx.heap_handle = NULL;
-         instance->heap_ctx.initialized = true;
-         return ESPB_OK;
+    (void)heap_start_offset;
+    if (!instance) {
+        return ESPB_ERR_INVALID_OPERAND;
     }
-
-    uint8_t *heap_base = instance->memory_data + aligned_offset;
-    size_t heap_size = instance->memory_size_bytes - aligned_offset;
-
-    instance->heap_ctx.heap_handle = multi_heap_register(heap_base, heap_size);
-    if (!instance->heap_ctx.heap_handle) {
-#ifdef CONFIG_ESPB_DEBUG_CHECKS
-        ESP_LOGE(TAG, "multi_heap_register failed for region at %p, size %zu", (void*)heap_base, heap_size);
-#endif
-        return ESPB_ERR_RUNTIME_ERROR;
-    }
-
+    instance->heap_ctx.head = NULL;
+    instance->heap_ctx.used_bytes = 0;
+    instance->heap_ctx.limit_bytes = (size_t)CONFIG_ESPB_HEAP_LIMIT_BYTES;
     instance->heap_ctx.initialized = true;
     return ESPB_OK;
 }
 
 void* espb_heap_malloc(EspbInstance *instance, size_t size) {
-    if (__builtin_expect(size == 0, 0)) {
+    if (__builtin_expect(!instance || !instance->heap_ctx.initialized || size == 0, 0)) {
         return NULL;
     }
-    
-    void *ptr = multi_heap_malloc(instance->heap_ctx.heap_handle, size);
-    
-    if (__builtin_expect(ptr == NULL, 0)) {
+    if (__builtin_expect(size > SIZE_MAX - sizeof(EspbHeapBlock), 0)) {
+        return NULL;
+    }
+    if (__builtin_expect(!espb_heap_quota_allows(&instance->heap_ctx, size), 0)) {
 #ifdef CONFIG_ESPB_DEBUG_CHECKS
-        ESP_LOGW(TAG, "Malloc failed: size=%zu. Heap may be full.", size);
+        ESP_LOGW(TAG, "Heap quota exceeded: size=%zu used=%zu limit=%zu",
+                 size, instance->heap_ctx.used_bytes, instance->heap_ctx.limit_bytes);
 #endif
         return NULL;
     }
-    
-    uintptr_t abs_ptr = (uintptr_t)ptr;
-    uintptr_t memory_base = (uintptr_t)instance->memory_data;
-    
-    if (__builtin_expect(abs_ptr < memory_base || abs_ptr >= memory_base + instance->memory_size_bytes, 0)) {
+
+    EspbHeapBlock *block = (EspbHeapBlock *)malloc(sizeof(EspbHeapBlock) + size);
+    if (__builtin_expect(block == NULL, 0)) {
 #ifdef CONFIG_ESPB_DEBUG_CHECKS
-        ESP_LOGE(TAG, "Heap malloc returned pointer outside linear memory! ptr=%p", ptr);
+        ESP_LOGW(TAG, "Malloc failed: size=%zu", size);
 #endif
-        multi_heap_free(instance->heap_ctx.heap_handle, ptr);
         return NULL;
     }
-    
-    return ptr;
+
+    block->size = size;
+    block->back_offset = (uint32_t)sizeof(EspbHeapBlock);
+    espb_heap_link(&instance->heap_ctx, block);
+    instance->heap_ctx.used_bytes += size;
+
+    return (uint8_t *)block + sizeof(EspbHeapBlock);
 }
 
 void* espb_heap_malloc_aligned(EspbInstance *instance, size_t size, size_t alignment) {
-    if (__builtin_expect(size == 0 || (alignment & (alignment - 1)) != 0, 0)) {
-        return NULL;
-    }
-    
-    if (alignment <= 4) {
-        return espb_heap_malloc(instance, size);
-    }
-    
-    size_t total_size = size + alignment - 1 + sizeof(void*);
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-    const uint32_t alloc_seq = ++s_aligned_alloc_seq;
-    if (!multi_heap_check(instance->heap_ctx.heap_handle, false)) {
-        ESP_LOGE(TAG, "C3 aligned alloc #%u: heap corrupt BEFORE malloc; heap=%p size=%u align=%u total=%u",
-                 (unsigned)alloc_seq, instance->heap_ctx.heap_handle,
-                 (unsigned)size, (unsigned)alignment, (unsigned)total_size);
-        return NULL;
-    }
-#endif
-    void *raw_ptr = multi_heap_malloc(instance->heap_ctx.heap_handle, total_size);
-    
-    if (__builtin_expect(raw_ptr == NULL, 0)) {
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-        ESP_LOGE(TAG, "C3 aligned alloc #%u failed: heap=%p size=%u align=%u total=%u",
-                 (unsigned)alloc_seq, instance->heap_ctx.heap_handle,
-                 (unsigned)size, (unsigned)alignment, (unsigned)total_size);
-#endif
-        return NULL;
-    }
-    
-    uintptr_t raw_addr = (uintptr_t)raw_ptr;
-    uintptr_t aligned_addr = (raw_addr + sizeof(void*) + alignment - 1) & ~(alignment - 1);
-    
-    void **orig_storage = (void**)(aligned_addr - sizeof(void*));
-    *orig_storage = raw_ptr;
-    
-    void *aligned_ptr = (void*)aligned_addr;
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-    if (!multi_heap_check(instance->heap_ctx.heap_handle, false)) {
-        ESP_LOGE(TAG, "C3 aligned alloc #%u: heap corrupt AFTER malloc/header; raw=%p aligned=%p size=%u align=%u total=%u",
-                 (unsigned)alloc_seq, raw_ptr, aligned_ptr,
-                 (unsigned)size, (unsigned)alignment, (unsigned)total_size);
-        return NULL;
-    }
-#endif
-    
-    uintptr_t memory_base = (uintptr_t)instance->memory_data;
-    if (__builtin_expect(aligned_addr < memory_base || aligned_addr >= memory_base + instance->memory_size_bytes, 0)) {
-        multi_heap_free(instance->heap_ctx.heap_handle, raw_ptr);
+    if (__builtin_expect(!instance || !instance->heap_ctx.initialized ||
+                         size == 0 || alignment == 0 ||
+                         (alignment & (alignment - 1u)) != 0u, 0)) {
         return NULL;
     }
 
-    return aligned_ptr;
+    /* Standard malloc() already guarantees >= 8-byte alignment on ESP32/C3
+       and >= 16-byte on 64-bit hosts, and sizeof(EspbHeapBlock) preserves it. */
+    if (alignment <= 8u) {
+        return espb_heap_malloc(instance, size);
+    }
+
+    if (__builtin_expect(alignment > (size_t)UINT32_MAX - sizeof(EspbHeapBlock) ||
+                         size > SIZE_MAX - sizeof(EspbHeapBlock) - (alignment - 1u), 0)) {
+        return NULL;
+    }
+    if (__builtin_expect(!espb_heap_quota_allows(&instance->heap_ctx, size), 0)) {
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+        ESP_LOGW(TAG, "Aligned heap quota exceeded: size=%zu used=%zu limit=%zu",
+                 size, instance->heap_ctx.used_bytes, instance->heap_ctx.limit_bytes);
+#endif
+        return NULL;
+    }
+
+    size_t total_size = sizeof(EspbHeapBlock) + (alignment - 1u) + size;
+    uint8_t *raw = (uint8_t *)malloc(total_size);
+    if (__builtin_expect(raw == NULL, 0)) {
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+        ESP_LOGW(TAG, "Aligned malloc failed: size=%zu align=%zu", size, alignment);
+#endif
+        return NULL;
+    }
+
+    uintptr_t raw_addr = (uintptr_t)raw;
+    uintptr_t user_addr = (raw_addr + sizeof(EspbHeapBlock) + (alignment - 1u)) & ~(alignment - 1u);
+    uint32_t offset = (uint32_t)(user_addr - raw_addr);
+
+    EspbHeapBlock *block = (EspbHeapBlock *)raw;
+    block->size = size;
+    block->back_offset = offset;
+    ((uint32_t *)user_addr)[-1] = offset;
+
+    espb_heap_link(&instance->heap_ctx, block);
+    instance->heap_ctx.used_bytes += size;
+
+    return (void *)user_addr;
 }
 
 void espb_heap_free(EspbInstance *instance, void* ptr) {
-    if (__builtin_expect(ptr == NULL, 0)) {
+    if (__builtin_expect(!instance || ptr == NULL, 0)) {
         return;
     }
-    
-    uintptr_t ptr_addr = (uintptr_t)ptr;
-    uintptr_t memory_base = (uintptr_t)instance->memory_data;
-    uintptr_t heap_start = memory_base + instance->static_data_end_offset;
-    
-    if ((ptr_addr & 7) == 0 && ptr_addr >= heap_start) {
-        void **orig_storage = (void**)(ptr_addr - sizeof(void*));
-        uintptr_t orig_addr = (uintptr_t)(*orig_storage);
-        
-        if (orig_addr >= heap_start && orig_addr < memory_base + instance->memory_size_bytes && 
-            orig_addr < ptr_addr) {
-            multi_heap_free(instance->heap_ctx.heap_handle, *orig_storage);
-            return;
-        }
-    }
-    
-    multi_heap_free(instance->heap_ctx.heap_handle, ptr);
+
+    EspbHeapBlock *block = espb_heap_block_from_ptr(ptr, NULL);
+    espb_heap_unlink(&instance->heap_ctx, block);
+    instance->heap_ctx.used_bytes -= block->size;
+    free(block);
 }
 
 void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
+    if (__builtin_expect(!instance || !instance->heap_ctx.initialized, 0)) {
+        return NULL;
+    }
     if (ptr == NULL) {
         return espb_heap_malloc(instance, new_size);
     }
@@ -166,13 +211,72 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
         espb_heap_free(instance, ptr);
         return NULL;
     }
+    if (__builtin_expect(new_size > SIZE_MAX - sizeof(EspbHeapBlock), 0)) {
+        return NULL;
+    }
 
-    void *new_ptr = multi_heap_realloc(instance->heap_ctx.heap_handle, ptr, new_size);
-    return new_ptr;
+    uint32_t offset = 0;
+    EspbHeapBlock *old_block = espb_heap_block_from_ptr(ptr, &offset);
+    size_t old_size = old_block->size;
+
+    if (new_size > old_size &&
+        __builtin_expect(!espb_heap_quota_allows(&instance->heap_ctx, new_size - old_size), 0)) {
+        return NULL;
+    }
+
+    /* Rare over-aligned allocation: copy to a standard block so alignment padding is dropped safely. */
+    if (__builtin_expect(offset != (uint32_t)sizeof(EspbHeapBlock), 0)) {
+        void *new_ptr = espb_heap_malloc(instance, new_size);
+        if (!new_ptr) {
+            return NULL;
+        }
+        size_t copy_size = (new_size < old_size) ? new_size : old_size;
+        memcpy(new_ptr, ptr, copy_size);
+        espb_heap_free(instance, ptr);
+        return new_ptr;
+    }
+
+    EspbHeapBlock *old_prev = old_block->prev;
+    EspbHeapBlock *old_next = old_block->next;
+
+    EspbHeapBlock *new_block = (EspbHeapBlock *)realloc(old_block, sizeof(EspbHeapBlock) + new_size);
+    if (__builtin_expect(new_block == NULL, 0)) {
+        return NULL;
+    }
+
+    if (new_block != old_block) {
+        if (old_prev) {
+            old_prev->next = new_block;
+        } else {
+            instance->heap_ctx.head = new_block;
+        }
+        if (old_next) {
+            old_next->prev = new_block;
+        }
+    }
+
+    if (new_size >= old_size) {
+        instance->heap_ctx.used_bytes += (new_size - old_size);
+    } else {
+        instance->heap_ctx.used_bytes -= (old_size - new_size);
+    }
+    new_block->size = new_size;
+    new_block->back_offset = (uint32_t)sizeof(EspbHeapBlock);
+
+    return (uint8_t *)new_block + sizeof(EspbHeapBlock);
 }
 
 void espb_heap_deinit(EspbInstance *instance) {
-    if (instance && instance->heap_ctx.initialized) {
-        instance->heap_ctx.initialized = false;
+    if (!instance) {
+        return;
     }
+    EspbHeapBlock *curr = instance->heap_ctx.head;
+    while (curr) {
+        EspbHeapBlock *next = curr->next;
+        free(curr);
+        curr = next;
+    }
+    instance->heap_ctx.head = NULL;
+    instance->heap_ctx.used_bytes = 0;
+    instance->heap_ctx.initialized = false;
 }

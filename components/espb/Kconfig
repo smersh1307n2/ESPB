@@ -80,16 +80,28 @@ menu "ESPB Configuration"
             If disabled, the corresponding slots in the table will be generated as NULL.
 
     config ESPB_LINEAR_MEMORY_SIZE
-        int "Linear memory size (bytes)"
+        int "Fallback linear memory size (bytes)"
         depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
         default 65536
         range 1024 4194304
         help
-            The size of the linear memory used by ESPB execution engines.
-            This memory provides the WebAssembly linear memory space.
-            Default is 64KB, which is sufficient for simple applications.
-            For more complex applications, you may need to increase this value.
-            Minimum allowed value is 1KB, maximum is 4MB.
+            Fallback size for linear memory when a module imports host memory
+            ('env.memory') or when static data segment offsets depend on globals
+            that cannot be computed before allocation.
+            Normal modules allocate static memory_data strictly to their required
+            static data size, while dynamic allocations use the per-instance heap.
+
+    config ESPB_HEAP_LIMIT_BYTES
+        int "Per-module dynamic heap limit (bytes, 0 = unlimited)"
+        depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
+        default 0
+        range 0 4194304
+        help
+            Optional upper limit for dynamic allocations made by a single ESPB
+            module instance (malloc/calloc/realloc/alloca).
+            When set to 0 (default), allocations grow dynamically up to the
+            available system heap and are freed automatically when the instance
+            is destroyed.
 
     # --- Interpreter Settings ---
     menu "Interpreter Settings"

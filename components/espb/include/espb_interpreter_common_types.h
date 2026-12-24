@@ -144,8 +144,12 @@ extern const uint8_t value_size_map[];
 // Forward declarations and basic types needed early
 #include "multi_heap.h"
 
+typedef struct EspbHeapBlock EspbHeapBlock;
+
 typedef struct EspbHeapContext {
-    multi_heap_handle_t heap_handle;
+    EspbHeapBlock *head;
+    size_t used_bytes;
+    size_t limit_bytes;
     bool initialized;
 } EspbHeapContext;
 

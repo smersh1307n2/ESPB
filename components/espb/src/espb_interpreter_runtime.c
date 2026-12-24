@@ -1,4 +1,4 @@
-﻿/*
+ï»¿/*
  * espb component
  * Copyright (C) 2025 Smersh
  *
@@ -91,6 +91,128 @@ static const char *TAG __attribute__((unused)) = "espb_runtime";
 // Пример объявления:
 // espb_lookup_host_symbol is declared in espb_host_symbols.h
 
+
+static size_t espb_global_type_size_bytes(EspbValueType type) {
+    switch (type) {
+        case ESPB_TYPE_I8: case ESPB_TYPE_U8: case ESPB_TYPE_BOOL: return 1u;
+        case ESPB_TYPE_I16: case ESPB_TYPE_U16: return 2u;
+        case ESPB_TYPE_I32: case ESPB_TYPE_U32: case ESPB_TYPE_F32: case ESPB_TYPE_PTR: return 4u;
+        case ESPB_TYPE_I64: case ESPB_TYPE_U64: case ESPB_TYPE_F64: return 8u;
+        case ESPB_TYPE_V128: return 16u;
+        default: return 0u;
+    }
+}
+
+static EspbResult compute_required_static_memory_size(const EspbModule *module,
+                                                      uint32_t *out_size,
+                                                      bool *out_needs_fallback) {
+    uint64_t required = 0;
+    bool needs_fallback = false;
+    bool first_passive_seen = false;
+    uint64_t max_passive_size = 0;
+
+    for (uint32_t i = 0; i < module->num_data_segments; ++i) {
+        const EspbDataSegment *seg = &module->data_segments[i];
+        if (seg->segment_type == 0) {
+            if (seg->memory_index != 0) {
+                fprintf(stderr, "Error: Data segment %lu targets unsupported memory index %lu.\n",
+                        (unsigned long)i, (unsigned long)seg->memory_index);
+                return ESPB_ERR_INSTANTIATION_FAILED;
+            }
+            if (!seg->offset_expr || seg->offset_expr_len == 0) {
+                needs_fallback = true;
+                continue;
+            }
+            const uint8_t *p = seg->offset_expr;
+            const uint8_t *end = seg->offset_expr + seg->offset_expr_len;
+            uint8_t op = 0;
+            int32_t off_i32 = 0;
+            if (!read_u8(&p, end, &op) || op != 0x01u || !read_i32(&p, end, &off_i32) || off_i32 < 0) {
+                /* Offset depends on a global or unknown init expr; use fallback buffer. */
+                needs_fallback = true;
+                continue;
+            }
+            if (p != end) {
+                uint8_t tail = 0;
+                if (!(read_u8(&p, end, &tail) && tail == 0x0Fu && p == end)) {
+                    needs_fallback = true;
+                    continue;
+                }
+            }
+            uint64_t seg_end = (uint64_t)(uint32_t)off_i32 + (uint64_t)seg->data_size;
+            if (seg_end > required) {
+                required = seg_end;
+            }
+        } else if (seg->segment_type == 1) {
+            if (!first_passive_seen) {
+                first_passive_seen = true;
+                if ((uint64_t)seg->data_size > required) {
+                    required = (uint64_t)seg->data_size;
+                }
+            }
+            if ((uint64_t)seg->data_size > max_passive_size) {
+                max_passive_size = (uint64_t)seg->data_size;
+            }
+        }
+    }
+
+    if (max_passive_size > required) {
+        required = max_passive_size;
+    }
+
+    for (uint32_t i = 0; i < module->num_globals; ++i) {
+        const EspbGlobalDesc *g = &module->globals[i];
+        if (g->init_kind == ESPB_INIT_KIND_DATA_OFFSET) {
+            size_t tsz = espb_global_type_size_bytes(g->type);
+            if (tsz == 0u) tsz = 4u;
+            uint64_t g_end = (uint64_t)g->initializer.data_section_offset + (uint64_t)tsz;
+            if (g_end > required) {
+                required = g_end;
+            }
+        }
+    }
+
+    if (module->func_ptr_map && module->num_func_ptr_map_entries > 0) {
+        for (uint32_t i = 0; i < module->num_func_ptr_map_entries; ++i) {
+            uint64_t f_end = (uint64_t)module->func_ptr_map[i].data_offset + 1u;
+            if (f_end > required) {
+                required = f_end;
+            }
+        }
+    }
+    if (module->func_ptr_map_by_index && module->func_ptr_map_by_index_size > 0) {
+        for (uint32_t i = 0; i < module->func_ptr_map_by_index_size; ++i) {
+            uint32_t off = module->func_ptr_map_by_index[i];
+            if (off != UINT32_MAX) {
+                uint64_t f_end = (uint64_t)off + 1u;
+                if (f_end > required) {
+                    required = f_end;
+                }
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < module->num_relocations; ++i) {
+        const EspbRelocationEntry *reloc = &module->relocations[i];
+        if (reloc->target_section_id == 7u) {
+            uint64_t r_end = (uint64_t)reloc->offset + 4u;
+            if (r_end > required) {
+                required = r_end;
+            }
+        }
+    }
+
+    if (required > 0) {
+        required = (required + 7ULL) & ~7ULL;
+    }
+    if (required > UINT32_MAX) {
+        return ESPB_ERR_MEMORY_ALLOC;
+    }
+
+    *out_size = (uint32_t)required;
+    *out_needs_fallback = needs_fallback;
+    return ESPB_OK;
+}
 
 static EspbResult allocate_linear_memory(EspbInstance *instance) {
     // ESP_LOGI(TAG, "Allocating linear memory..."); 
@@ -196,96 +318,56 @@ static EspbResult allocate_linear_memory(EspbInstance *instance) {
              return ESPB_ERR_MEMORY_ALLOC;
         }
         
-        // Используем значение из конфигурации, если оно больше запрошенного размера
-        uint32_t configured_size = CONFIG_ESPB_LINEAR_MEMORY_SIZE;
-        // Всегда используем значение из конфигурации
-        ESPB_RLOG("Runtime: Using configured linear memory size (%" PRIu32 " bytes) instead of declared size (%" PRIu64 " bytes).\n",
-               configured_size, initial_bytes);
-        instance->memory_size_bytes = configured_size;
+        uint32_t required_static = 0;
+        bool needs_fallback = false;
+        EspbResult sz_res = compute_required_static_memory_size(module, &required_static, &needs_fallback);
+        if (sz_res != ESPB_OK) {
+            return sz_res;
+        }
+        uint32_t alloc_size = needs_fallback ? (uint32_t)CONFIG_ESPB_LINEAR_MEMORY_SIZE : required_static;
+        instance->memory_size_bytes = alloc_size;
 
         if (has_max) {
             uint64_t max_bytes = (uint64_t)max_pages * 65536ULL;
             instance->memory_max_size_bytes = (max_bytes > UINT32_MAX) ? UINT32_MAX : (uint32_t)max_bytes;
         } else {
-            instance->memory_max_size_bytes = UINT32_MAX; 
+            instance->memory_max_size_bytes = UINT32_MAX;
         }
-        
-        if (instance->memory_size_bytes > 0) {
-             instance->memory_data = (uint8_t *)SAFE_CALLOC(instance->memory_size_bytes, 1);
-             if (!instance->memory_data) {
-                 fprintf(stderr, "Error: Failed to allocate %" PRIu32 " bytes for declared linear memory.\\n", instance->memory_size_bytes);
-                 return ESPB_ERR_MEMORY_ALLOC;
-             }
-             ESPB_RLOG("Runtime: Allocated %" PRIu32 " bytes for declared linear memory (max: %" PRIu32 " bytes).\n",
-                    instance->memory_size_bytes, instance->memory_max_size_bytes);
+
+        if (alloc_size > 0) {
+            instance->memory_data = (uint8_t *)SAFE_CALLOC(alloc_size, 1);
+            if (!instance->memory_data) {
+                fprintf(stderr, "Error: Failed to allocate %" PRIu32 " bytes for static linear memory.\n", alloc_size);
+                return ESPB_ERR_MEMORY_ALLOC;
+            }
+            ESPB_RLOG("Runtime: Allocated %" PRIu32 " bytes for static linear memory (declared=%" PRIu64 ", fallback=%d).\n",
+                      alloc_size, initial_bytes, needs_fallback ? 1 : 0);
         } else {
-             ESPB_RLOG("Runtime: Declared linear memory initial size is 0 pages.\n");
-             instance->memory_data = NULL; // memory_size_bytes is already 0
+            instance->memory_data = NULL;
+            ESPB_RLOG("Runtime: Module has no static linear data; allocated 0 bytes for memory_data.\n");
         }
     } else {
         ESPB_RLOG("Runtime: No memory defined (neither imported 'env.memory' nor declared in module).\n");
-        // Если есть пассивные сегменты данных, автоматически выделяем память для них
-        instance->memory_data = NULL; // временно NULL
-        if (module->num_data_segments > 0) {
-            // Ищем максимальный размер пассивного сегмента
-            uint32_t max_passive_size = 0;
-            for (uint32_t di = 0; di < module->num_data_segments; ++di) {
-                const EspbDataSegment *dseg = &module->data_segments[di];
-                if (dseg->segment_type == 1 && dseg->data_size > max_passive_size) {
-                    max_passive_size = dseg->data_size;
-                }
+        uint32_t required_static = 0;
+        bool needs_fallback = false;
+        EspbResult sz_res = compute_required_static_memory_size(module, &required_static, &needs_fallback);
+        if (sz_res != ESPB_OK) {
+            return sz_res;
+        }
+        uint32_t alloc_size = needs_fallback ? (uint32_t)CONFIG_ESPB_LINEAR_MEMORY_SIZE : required_static;
+        instance->memory_size_bytes = alloc_size;
+        instance->memory_max_size_bytes = alloc_size;
+        if (alloc_size > 0) {
+            instance->memory_data = (uint8_t *)SAFE_CALLOC(alloc_size, 1);
+            if (!instance->memory_data) {
+                fprintf(stderr, "Error: Auto-allocation of %" PRIu32 " bytes for static linear memory failed.\n", alloc_size);
+                return ESPB_ERR_MEMORY_ALLOC;
             }
-            if (max_passive_size > 0) {
-                // Выделяем минимум одну страницу (1024 байта), покрывающую все пассивные данные
-                const uint32_t page_size = 65536;
-                uint32_t pages = (max_passive_size + page_size - 1) / page_size;
-                if (pages == 0) pages = 1;
-                
-                // Используем значение из конфигурации, если оно больше расчетного размера
-                uint32_t alloc_size = pages * page_size;
-                uint32_t configured_size = CONFIG_ESPB_LINEAR_MEMORY_SIZE;
-                // Всегда используем значение из конфигурации
-                ESPB_RLOG("Runtime: Using configured linear memory size (%" PRIu32 " bytes) instead of calculated size (%" PRIu32 " bytes).\n",
-                       configured_size, alloc_size);
-                alloc_size = configured_size;
-                
-                instance->memory_size_bytes = alloc_size;
-                instance->memory_max_size_bytes = alloc_size;
-                instance->memory_data = (uint8_t*)calloc(alloc_size, 1);
-                if (!instance->memory_data) {
-                    fprintf(stderr, "Error: Auto-allocation of %" PRIu32 " bytes for passive data failed.\n", alloc_size);
-                    return ESPB_ERR_MEMORY_ALLOC;
-                }
-                ESPB_RLOG("Runtime: Auto-allocated %" PRIu32 " bytes (%" PRIu32 " pages) for passive data segments.\n", alloc_size, pages);
-            } else {
-                // Если нет пассивных сегментов данных, но нужна память, выделяем минимальный размер из конфигурации
-                uint32_t configured_size = CONFIG_ESPB_LINEAR_MEMORY_SIZE;
-                if (configured_size > 0) {
-                    instance->memory_size_bytes = configured_size;
-                    instance->memory_max_size_bytes = configured_size;
-                    instance->memory_data = (uint8_t*)calloc(configured_size, 1);
-                    if (!instance->memory_data) {
-                        fprintf(stderr, "Error: Auto-allocation of %" PRIu32 " bytes for linear memory failed.\n", configured_size);
-                        return ESPB_ERR_MEMORY_ALLOC;
-                    }
-                    ESPB_RLOG("Runtime: Auto-allocated %" PRIu32 " bytes for linear memory from configuration.\n", configured_size);
-                }
-            }
+            ESPB_RLOG("Runtime: Auto-allocated %" PRIu32 " bytes for static linear memory (fallback=%d).\n",
+                      alloc_size, needs_fallback ? 1 : 0);
         } else {
-            // Если нет сегментов данных, но нужна память, выделяем минимальный размер из конфигурации
-            uint32_t configured_size = CONFIG_ESPB_LINEAR_MEMORY_SIZE;
-            if (configured_size > 0) {
-                instance->memory_size_bytes = configured_size;
-                instance->memory_max_size_bytes = configured_size;
-                instance->memory_data = (uint8_t*)calloc(configured_size, 1);
-                if (!instance->memory_data) {
-                    fprintf(stderr, "Error: Auto-allocation of %" PRIu32 " bytes for linear memory failed.\n", configured_size);
-                    return ESPB_ERR_MEMORY_ALLOC;
-                }
-                ESPB_RLOG("Runtime: Auto-allocated %" PRIu32 " bytes for linear memory from configuration.\n", configured_size);
-            } else {
-                instance->memory_data = NULL;
-            }
+            instance->memory_data = NULL;
+            ESPB_RLOG("Runtime: No static data required; allocated 0 bytes for memory_data.\n");
         }
     }
     

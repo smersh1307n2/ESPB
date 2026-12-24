@@ -40,6 +40,47 @@
 #include "espb_callback_system.h" // Добавлена система callback'ов
 #include "espb_runtime_oc_debug.h"
 
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+#define ESPB_RESOLVE_MEM_ADDR(out_addr, ra_reg, off_i16, access_size)           \
+    do {                                                                        \
+        uintptr_t _ra_addr = (uintptr_t)V_PTR(locals[(ra_reg)]);                \
+        uintptr_t _base_addr = (uintptr_t)instance->memory_data;                \
+        uint32_t _mem_size = instance->memory_size_bytes;                       \
+        if (_base_addr != 0 && _ra_addr >= _base_addr &&                        \
+            _ra_addr < _base_addr + _mem_size) {                                \
+            uint32_t _ra_off = (uint32_t)(_ra_addr - _base_addr);               \
+            int64_t _tgt = (int64_t)_ra_off + (int16_t)(off_i16);               \
+            if (_tgt < 0 || (uint64_t)_tgt + (access_size) > _mem_size) {       \
+                ESP_LOGE(TAG, "MEM OOB base=0x%x off=%d size=%u mem=%u",        \
+                         (unsigned)_ra_off, (int)(off_i16),                     \
+                         (unsigned)(access_size), (unsigned)_mem_size);         \
+                return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;                    \
+            }                                                                   \
+            (out_addr) = _base_addr + (uintptr_t)_tgt;                          \
+        } else {                                                                \
+            if (_ra_addr == 0) {                                                \
+                ESP_LOGE(TAG, "MEM NULL deref off=%d", (int)(off_i16));         \
+                return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;                    \
+            }                                                                   \
+            (out_addr) = _ra_addr + (uintptr_t)(intptr_t)(int16_t)(off_i16);    \
+        }                                                                       \
+    } while (0)
+#else
+#define ESPB_RESOLVE_MEM_ADDR(out_addr, ra_reg, off_i16, access_size)           \
+    ((out_addr) = (uintptr_t)V_PTR(locals[(ra_reg)]) + (uintptr_t)(intptr_t)(int16_t)(off_i16))
+#endif
+
+static inline bool espb_check_mem_range_if_linear(const EspbInstance *instance,
+                                                  uintptr_t abs_addr,
+                                                  uint32_t size) {
+    uintptr_t mem_base = (uintptr_t)instance->memory_data;
+    uint32_t mem_size = instance->memory_size_bytes;
+    if (mem_base != 0 && abs_addr >= mem_base && abs_addr < mem_base + mem_size) {
+        return (uint64_t)(abs_addr - mem_base) + size <= mem_size;
+    }
+    return (size == 0) || (abs_addr != 0);
+}
+
 //#define CONFIG_IDF_TARGET_ARCH_RISCV
 
 // If OC debug is disabled, compile-out ALL ESP_LOGD in this translation unit.
@@ -1973,20 +2014,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
             return ESPB_ERR_OUT_OF_MEMORY;
                     }
 
-                    // Дополнительная проверка безопасности
-                    uintptr_t ptr_addr = (uintptr_t)allocated_ptr;
-                    uintptr_t mem_base = (uintptr_t)instance->memory_data;
-                    uintptr_t mem_end = mem_base + instance->memory_size_bytes;
-                    
-                    if (ptr_addr < mem_base || ptr_addr >= mem_end) {
-                        ESP_LOGE(TAG, "ALLOCA ptr %p outside memory bounds [%p,%p)",
-                                allocated_ptr, (void*)mem_base, (void*)mem_end);
-                        // Освобождаем и возвращаем ошибку
-                        espb_heap_free(instance, allocated_ptr);
-                        ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
-            return ESPB_ERR_OUT_OF_MEMORY;
-                    }
-
+                    // ALLOCA allocates from the per-instance dynamic heap (outside memory_data).
                     // Отслеживаем выделение
                     frame->alloca_ptrs[frame->alloca_count++] = allocated_ptr;
 
@@ -2210,25 +2238,12 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                     uint8_t rd = READ_U8();
                     int32_t imm = READ_I32();
                     
-                    // Вычисляем целевой адрес
-                    uintptr_t target_addr = (uintptr_t)instance->memory_data + imm;
-                    uintptr_t mem_base = (uintptr_t)instance->memory_data;
-                    uintptr_t mem_end = mem_base + instance->memory_size_bytes;
-                    uintptr_t heap_start = mem_base + instance->static_data_end_offset;
-                    
-                    // Проверяем границы
-                    if (target_addr < mem_base || target_addr >= mem_end) {
-                        ESP_LOGE(TAG, "LDC.PTR.IMM - pointer outside memory bounds");
+                    if (!instance->memory_data || imm < 0 || (uint32_t)imm >= instance->memory_size_bytes) {
+                        ESP_LOGE(TAG, "LDC.PTR.IMM - pointer outside static memory bounds (imm=%" PRId32 ", size=%" PRIu32 ")",
+                                 imm, instance->memory_size_bytes);
                         return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
                     }
-                    
-                    // Предупреждение если указывает в heap область
-                    if (target_addr >= heap_start) {
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "LDC.PTR.IMM WARNING: pointer %p may conflict with heap area", (void*)target_addr);
-#endif
-                    }
-                    
+                    uintptr_t target_addr = (uintptr_t)instance->memory_data + (uint32_t)imm;
                     SET_TYPE(locals[rd], ESPB_TYPE_PTR);
                     V_PTR(locals[rd]) = (void*)target_addr;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
@@ -2873,165 +2888,65 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int8_t));
                     int8_t val_i8 = (int8_t)V_I32(locals[rs]);
-                    
-                    if (ra_addr >= base_addr && ra_addr < base_addr + mem_size) {
-                        // Standard case: Ra points into ESPB memory.
-                        uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                        int64_t tgt = (int64_t)ra_off + offset;
-                        if (tgt < 0 || (uint64_t)tgt + sizeof(int8_t) > mem_size) {
-                            ESP_LOGE(TAG, "STORE.I8 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_off, (unsigned int)offset);
-                            return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target = (uint32_t)tgt;
-                        *((int8_t*)(base + target)) = val_i8;
+                    *((int8_t *)target_addr) = val_i8;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I8 R%hhu(%hhd) -> mem[%" PRIu32 "]", rs, val_i8, target);
+                    ESP_LOGD(TAG, "STORE.I8 R%hhu(%hhd) -> [%p]", rs, val_i8, (void *)target_addr);
 #endif
-                    } else {
-                        // Ra holds an absolute native address (e.g., from ALLOCA heap allocation).
-                        uintptr_t target_addr = ra_addr + offset;
-                        *((int8_t*)target_addr) = val_i8;
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I8 R%hhu(%hhd) -> abs[%p]", rs, val_i8, (void*)target_addr);
-#endif
-                    }
                     DISPATCH();
                 }
                 op_0x71: { // STORE.U8 Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    uint8_t val8 = (uint8_t)(V_I32(locals[rs]) & 0xFF);
-                    
-                    if (ra_addr >= base_addr && ra_addr < base_addr + mem_size) {
-                        // Standard case: Ra points into ESPB memory.
-                        uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                        int64_t tgt = (int64_t)ra_off + offset;
-                        if (tgt < 0 || (uint64_t)tgt + sizeof(uint8_t) > mem_size) {
-                            ESP_LOGE(TAG, "STORE.U8 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_off, (unsigned int)offset);
-                            return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target = (uint32_t)tgt;
-                        *((uint8_t *)(base + target)) = val8;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(uint8_t));
+                    uint8_t val8 = (uint8_t)V_I32(locals[rs]);
+                    *((uint8_t *)target_addr) = val8;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.U8 R%u(%u) -> mem[%u]", (unsigned)rs, (unsigned)val8, (unsigned)target);
+                    ESP_LOGD(TAG, "STORE.U8 R%u(%u) -> [%p]", (unsigned)rs, (unsigned)val8, (void *)target_addr);
 #endif
-                    } else {
-                        // Ra holds an absolute native address (e.g., from ALLOCA heap allocation).
-                        uintptr_t target_addr = ra_addr + offset;
-                        *((uint8_t*)target_addr) = val8;
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.U8 R%u(%u) -> abs[%p]", (unsigned)rs, (unsigned)val8, (void*)target_addr);
-#endif
-                    }
                     DISPATCH();
                 }
                 op_0x72: { // STORE.I16 Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int16_t));
                     int16_t val_i16 = (int16_t)V_I32(locals[rs]);
-                    
-                    if (ra_addr >= base_addr && ra_addr < base_addr + mem_size) {
-                        // Standard case: Ra points into ESPB memory.
-                        uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                        int64_t tgt = (int64_t)ra_off + offset;
-                        if (tgt < 0 || (uint64_t)tgt + sizeof(int16_t) > mem_size) {
-                            ESP_LOGE(TAG, "STORE.I16 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_off, (unsigned int)offset);
-                            return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target = (uint32_t)tgt;
-                        memcpy(base + target, &val_i16, sizeof(int16_t));
+                    memcpy((void *)target_addr, &val_i16, sizeof(int16_t));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I16 R%hhu(%hd) -> mem[%" PRIu32 "]", rs, val_i16, target);
+                    ESP_LOGD(TAG, "STORE.I16 R%hhu(%hd) -> [%p]", rs, val_i16, (void *)target_addr);
 #endif
-                    } else {
-                        // Ra holds an absolute native address (e.g., from ALLOCA heap allocation).
-                        uintptr_t target_addr = ra_addr + offset;
-                        memcpy((void*)target_addr, &val_i16, sizeof(int16_t));
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I16 R%hhu(%hd) -> abs[%p]", rs, val_i16, (void*)target_addr);
-#endif
-                    }
                     DISPATCH();
                 }
                 op_0x73: { // STORE.U16 Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base16 = instance->memory_data;
-                    uint32_t mem_size16 = instance->memory_size_bytes;
-                    uintptr_t ra_addr16 = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr16 = (uintptr_t)base16;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(uint16_t));
                     uint16_t val16 = (uint16_t)V_I32(locals[rs]);
-                    
-                    if (ra_addr16 >= base_addr16 && ra_addr16 < base_addr16 + mem_size16) {
-                        // Standard case: Ra points into ESPB memory.
-                        uint32_t ra_off16 = (uint32_t)(ra_addr16 - base_addr16);
-                        int64_t tgt16 = (int64_t)ra_off16 + offset;
-                        if (tgt16 < 0 || (uint64_t)tgt16 + sizeof(uint16_t) > mem_size16) {
-                            ESP_LOGE(TAG, "STORE.U16 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_off16, (unsigned int)offset);
-                            return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target16 = (uint32_t)tgt16;
-                        memcpy(base16 + target16, &val16, sizeof(uint16_t));
+                    memcpy((void *)target_addr, &val16, sizeof(uint16_t));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.U16 R%u(%u) -> mem[%u]", (unsigned)rs, (unsigned)val16, (unsigned)target16);
+                    ESP_LOGD(TAG, "STORE.U16 R%u(%u) -> [%p]", (unsigned)rs, (unsigned)val16, (void *)target_addr);
 #endif
-                    } else {
-                        // Ra holds an absolute native address (e.g., from ALLOCA heap allocation).
-                        uintptr_t target_addr = ra_addr16 + offset;
-                        memcpy((void*)target_addr, &val16, sizeof(uint16_t));
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.U16 R%u(%u) -> abs[%p]", (unsigned)rs, (unsigned)val16, (void*)target_addr);
-#endif
-                    }
                     DISPATCH();
                 }
                 op_0x74: { // STORE.I32 Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int32_t));
                     int32_t val32 = V_I32(locals[rs]);
-                    
-                    if (ra_addr >= base_addr && ra_addr < base_addr + mem_size) {
-                        // Standard case: Ra points into ESPB memory.
-                        uint32_t ra_offset = (uint32_t)(ra_addr - base_addr);
-                        int64_t target_signed = (int64_t)ra_offset + offset;
-                        if (target_signed < 0 || (uint64_t)target_signed + sizeof(uint32_t) > mem_size) {
-                            ESP_LOGE(TAG, "STORE.I32 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_offset, (unsigned int)offset);
-                            return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target = (uint32_t)target_signed;
-                        memcpy(base + target, &val32, sizeof(int32_t));
+                    memcpy((void *)target_addr, &val32, sizeof(int32_t));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I32 R%u(%ld) -> mem[%" PRIu32 "]", rs, (long)val32, target);
+                    ESP_LOGD(TAG, "STORE.I32 R%u(%ld) -> [%p]", rs, (long)val32, (void *)target_addr);
 #endif
-                    } else {
-                        // Ra holds an absolute native address (e.g., from ALLOCA heap allocation).
-                        uintptr_t target_addr = ra_addr + offset;
-                        memcpy((void*)target_addr, &val32, sizeof(int32_t));
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                        ESP_LOGD(TAG, "STORE.I32 R%u(%ld) -> abs[%p]", rs, (long)val32, (void*)target_addr);
-#endif
-                    }
                     DISPATCH();
                 }
                 // op_0x75 has been removed and is now unhandled
@@ -3039,124 +2954,65 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) {
-                       ESP_LOGE(TAG, "STORE.PTR ra_addr<base_addr: ra_addr=%p base_addr=%p", (void*)ra_addr, (void*)base_addr);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                    }
-                    uint32_t ra_offset = (uint32_t)(ra_addr - base_addr);
-                    int64_t target_signed = (int64_t)ra_offset + offset;
-                    if (target_signed < 0 || (uint64_t)target_signed + sizeof(void*) > mem_size) {
-                       ESP_LOGE(TAG, "STORE.PTR OOB: ra_offset=%" PRIu32 " offset=%" PRId16 " sizeof(void*)=%zu mem_size=%" PRIu32, ra_offset, offset, sizeof(void*), mem_size);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                    }
-                    uint32_t target = (uint32_t)target_signed;
-                    // Use memcpy to handle potentially unaligned access safely
-                    void* ptr_val = V_PTR(locals[rs]);
-                    memcpy(base + target, &ptr_val, sizeof(void*));
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(void *));
+                    void *ptr_val = V_PTR(locals[rs]);
+                    memcpy((void *)target_addr, &ptr_val, sizeof(void *));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "STORE.PTR R%u(%p) -> mem[%u]", (unsigned)rs, ptr_val, (unsigned)target);
+                    ESP_LOGD(TAG, "STORE.PTR R%u(%p) -> [%p]", (unsigned)rs, ptr_val, (void *)target_addr);
 #endif
                     DISPATCH();
                 }
-
-                // Добавляем поддержку 8-битного булевого типа
                 op_0x7B: { // STORE.BOOL Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs_bool = READ_U8();
                     uint8_t ra_bool = READ_U8();
                     int16_t offset_bool = READ_I16();
-                    uint8_t *base_bool = instance->memory_data;
-                    uint32_t mem_size_bool = instance->memory_size_bytes;
-                    uintptr_t ra_addr_bool = (uintptr_t)V_PTR(locals[ra_bool]);
-                    uintptr_t base_addr_bool = (uintptr_t)base_bool;
-                    if (ra_addr_bool < base_addr_bool) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_offset_bool = (uint32_t)(ra_addr_bool - base_addr_bool);
-                    int64_t target_signed_bool = (int64_t)ra_offset_bool + offset_bool;
-                    if (target_signed_bool < 0 || (uint64_t)target_signed_bool + sizeof(uint8_t) > mem_size_bool) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target_bool = (uint32_t)target_signed_bool;
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra_bool, offset_bool, sizeof(uint8_t));
                     uint8_t bool_val = (V_I32(locals[rs_bool]) != 0) ? 1 : 0;
-                    *((uint8_t *)(base_bool + target_bool)) = bool_val;
+                    *((uint8_t *)target_addr) = bool_val;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "STORE.BOOL [R%u + %d] <- R%u(%u)", ra_bool, offset_bool, rs_bool, (unsigned)bool_val);
+                    ESP_LOGD(TAG, "STORE.BOOL [R%u + %d] <- R%u(%u)", ra_bool, offset_bool, rs_bool, (unsigned)bool_val);
 #endif
                     DISPATCH();
                 }
-
                 op_0x76: { // STORE.I64 Rs(u8), Ra(u8), offset(i16)
                     uint8_t rs = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) {
-                        ESP_LOGE(TAG, "STORE.I64 OOB func=%u pc=%ld ra=R%u ptr=%p base=%p mem=%" PRIu32 " off=%d",
-                                 local_func_idx, (long)((pc - 5) - instructions_ptr), ra,
-                                 (void*)ra_addr, (void*)base_addr, mem_size, (int)offset);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_offset = (uint32_t)(ra_addr - base_addr);
-                    int64_t target_signed = (int64_t)ra_offset + offset;
-                    if (target_signed < 0 || (uint64_t)target_signed + sizeof(int64_t) > mem_size) {
-                        ESP_LOGE(TAG, "STORE.I64 OOB func=%u pc=%ld ra=R%u ptr=%p base=%p mem=%" PRIu32 " off=%d target=%" PRId64,
-                                 local_func_idx, (long)((pc - 5) - instructions_ptr), ra,
-                                 (void*)ra_addr, (void*)base_addr, mem_size, (int)offset, target_signed);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target = (uint32_t)target_signed;
-                    
-                    // ДИАГНОСТИКА: Выводим информацию о выравнивании
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "STORE.I64 ALIGNMENT CHECK: Ra=R%u, ptr=%p, offset=%d, target_addr=0x%x, alignment_check=%u",
-                             ra, V_PTR(locals[ra]), offset, target, target % sizeof(int64_t));
-#endif
-                    
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    if (target % sizeof(int64_t) != 0) {
-                        ESP_LOGD(TAG, "STORE.I64 UNALIGNED ACCESS: Ra=R%u contains ptr=%p, offset=%d, final_addr=0x%x (mod 8 = %u) - using unaligned write",
-                                ra, V_PTR(locals[ra]), offset, target, target % 8);
-                        // Используем unaligned доступ вместо ошибки
-                    }
-#endif
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int64_t));
                     int64_t val64 = V_I64(locals[rs]);
-                    *((int64_t *)(base + target)) = val64;
+                    memcpy((void *)target_addr, &val64, sizeof(int64_t));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "STORE.I64 R%u(%" PRId64 ") -> mem[%" PRIu32 "]", rs, val64, target);
+                    ESP_LOGD(TAG, "STORE.I64 R%u(%" PRId64 ") -> [%p]", rs, val64, (void *)target_addr);
 #endif
                     DISPATCH();
                 }
                 // op_0x77 (STORE.U64) is now handled by op_0x76 (STORE.I64)
-                op_0x78: { // STORE.F32 Rd(u8), Ra(u8), offset(i16)
-                    uint8_t rs=READ_U8(), ra=READ_U8();
+                op_0x78: { // STORE.F32 Rs(u8), Ra(u8), offset(i16)
+                    uint8_t rs = READ_U8();
+                    uint8_t ra = READ_U8();
                     int16_t off = READ_I16();
-                    uint8_t *base=instance->memory_data; uint32_t sz=instance->memory_size_bytes;
-                    uintptr_t addr=(uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t b=(uintptr_t)base;
-                    if(addr<b||(addr-b+off+sizeof(float)>sz)){ // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;}
-                    uint32_t tgt=(uint32_t)(addr-b+off);
-                    *(float*)(base+tgt) = V_F32(locals[rs]);
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, off, sizeof(float));
+                    float val_f32 = V_F32(locals[rs]);
+                    memcpy((void *)target_addr, &val_f32, sizeof(float));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG,"STORE.F32 R%u(%f)->mem[%u]", rs, V_F32(locals[rs]), tgt);
+                    ESP_LOGD(TAG, "STORE.F32 R%u(%f) -> [%p]", rs, val_f32, (void *)target_addr);
 #endif
                     DISPATCH();
                 }
-                op_0x79: { // STORE.F64 Rd(u8), Ra(u8), offset(i16)
-                    uint8_t rs=READ_U8(), ra=READ_U8();
+                op_0x79: { // STORE.F64 Rs(u8), Ra(u8), offset(i16)
+                    uint8_t rs = READ_U8();
+                    uint8_t ra = READ_U8();
                     int16_t off = READ_I16();
-                    uint8_t *base=instance->memory_data; uint32_t sz=instance->memory_size_bytes;
-                    uintptr_t addr=(uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t b=(uintptr_t)base;
-                    if(addr<b||(addr-b+off+sizeof(double)>sz)){ // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;}
-                    uint32_t tgt=(uint32_t)(addr-b+off);
-                    *(double*)(base+tgt) = V_F64(locals[rs]);
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, off, sizeof(double));
+                    double val_f64 = V_F64(locals[rs]);
+                    memcpy((void *)target_addr, &val_f64, sizeof(double));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG,"STORE.F64 R%u(%f)->mem[%u]", rs, V_F64(locals[rs]), tgt);
+                    ESP_LOGD(TAG, "STORE.F64 R%u(%f) -> [%p]", rs, val_f64, (void *)target_addr);
 #endif
                     DISPATCH();
                 }
@@ -3164,68 +3020,40 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) {
-                        ESP_LOGE(TAG, "LOAD.I64 OOB func=%u pc=%ld ra=R%u ptr=%p base=%p mem=%" PRIu32 " off=%d",
-                                 local_func_idx, (long)((pc - 5) - instructions_ptr), ra,
-                                 (void*)ra_addr, (void*)base_addr, mem_size, (int)offset);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                    }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt64 = (int64_t)ra_off + offset;
-                    if (tgt64 < 0 || (uint64_t)tgt64 + sizeof(int64_t) > mem_size) {
-                        ESP_LOGE(TAG, "LOAD.I64 OOB func=%u pc=%ld ra=R%u ptr=%p base=%p mem=%" PRIu32 " off=%d target=%" PRId64,
-                                 local_func_idx, (long)((pc - 5) - instructions_ptr), ra,
-                                 (void*)ra_addr, (void*)base_addr, mem_size, (int)offset, tgt64);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                    }
-                    uint32_t target = (uint32_t)tgt64;
-                    
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    if (target % sizeof(int64_t) != 0) {
-                        ESP_LOGD(TAG, "LOAD.I64 UNALIGNED ACCESS: Ra=R%u contains ptr=%p, offset=%d, final_addr=0x%x (mod 8 = %u) - using unaligned read",
-                                ra, V_PTR(locals[ra]), offset, target, target % 8);
-                    }
-#endif
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int64_t));
                     int64_t loadv;
-                    memcpy(&loadv, base + target, sizeof(int64_t));
+                    memcpy(&loadv, (const void *)target_addr, sizeof(int64_t));
                     SET_TYPE(locals[rd], ESPB_TYPE_I64);
                     V_I64(locals[rd]) = loadv;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "LOAD.I64 R%u <- mem[%" PRIu32 "] = %" PRId64, rd, target, loadv);
+                    ESP_LOGD(TAG, "LOAD.I64 R%u <- [%p] = %" PRId64, rd, (void *)target_addr, loadv);
 #endif
                     DISPATCH();
                 }
                 op_0x86: { // LOAD.F32 Rd(u8), Ra(u8), offset(i16)
-                    uint8_t rd=READ_U8(), ra=READ_U8();
+                    uint8_t rd = READ_U8();
+                    uint8_t ra = READ_U8();
                     int16_t off = READ_I16();
-                    uint8_t *base=instance->memory_data; uint32_t sz=instance->memory_size_bytes;
-                    uintptr_t addr=(uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t b=(uintptr_t)base;
-                    if(addr<b||(addr-b+off+sizeof(float)>sz)){ return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;}
-                    uint32_t tgt=(uint32_t)(addr-b+off);
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, off, sizeof(float));
                     SET_TYPE(locals[rd], ESPB_TYPE_F32);
-                    memcpy(&V_F32(locals[rd]), base + tgt, sizeof(float));
+                    memcpy(&V_F32(locals[rd]), (const void *)target_addr, sizeof(float));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG,"LOAD.F32 R%u<-mem[%u]=%f", rd, tgt, V_F32(locals[rd]));
+                    ESP_LOGD(TAG, "LOAD.F32 R%u <- [%p] = %f", rd, (void *)target_addr, V_F32(locals[rd]));
 #endif
                     DISPATCH();
                 }
                 op_0x87: { // LOAD.F64 Rd(u8), Ra(u8), offset(i16)
-                    uint8_t rd=READ_U8(), ra=READ_U8();
+                    uint8_t rd = READ_U8();
+                    uint8_t ra = READ_U8();
                     int16_t off = READ_I16();
-                    uint8_t *base=instance->memory_data; uint32_t sz=instance->memory_size_bytes;
-                    uintptr_t addr=(uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t b=(uintptr_t)base;
-                    if(addr<b||(addr-b+off+sizeof(double)>sz)){ return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;}
-                    uint32_t tgt=(uint32_t)(addr-b+off);
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, off, sizeof(double));
                     SET_TYPE(locals[rd], ESPB_TYPE_F64);
-                    memcpy(&V_F64(locals[rd]), base + tgt, sizeof(double));
+                    memcpy(&V_F64(locals[rd]), (const void *)target_addr, sizeof(double));
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG,"LOAD.F64 R%u<-mem[%u]=%f", rd, tgt, V_F64(locals[rd]));
+                    ESP_LOGD(TAG, "LOAD.F64 R%u <- [%p] = %f", rd, (void *)target_addr, V_F64(locals[rd]));
 #endif
                     DISPATCH();
                 }
@@ -3233,46 +3061,29 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) { return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt_ptr = (int64_t)ra_off + offset;
-                    if (tgt_ptr < 0 || (uint64_t)tgt_ptr + sizeof(void*) > mem_size) { return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target_ptr = (uint32_t)tgt_ptr;
-                    // Use memcpy to handle potentially unaligned access safely (no alignment check needed)
-                    void* loaded_ptr;
-                    memcpy(&loaded_ptr, base + target_ptr, sizeof(void*));
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(void *));
+                    void *loaded_ptr;
+                    memcpy(&loaded_ptr, (const void *)target_addr, sizeof(void *));
                     SET_TYPE(locals[rd], ESPB_TYPE_PTR);
                     V_PTR(locals[rd]) = loaded_ptr;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "LOAD.PTR R%u <- mem[%" PRIu32 "] = %p", rd, target_ptr, loaded_ptr);
+                    ESP_LOGD(TAG, "LOAD.PTR R%u <- [%p] = %p", rd, (void *)target_addr, loaded_ptr);
 #endif
                     DISPATCH();
                 }
-                
                 op_0x89: { // LOAD.BOOL Rd(u8), Ra(u8), offset(i16) - loads and normalizes to 0 or 1
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) { return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt = (int64_t)ra_off + offset;
-                    if (tgt < 0 || (uint64_t)tgt + sizeof(uint8_t) > mem_size) { return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target = (uint32_t)tgt;
-                    uint8_t raw_val = *(base + target);
-                    // Normalize: any non-zero value becomes 1
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(uint8_t));
+                    uint8_t raw_val = *((const uint8_t *)target_addr);
                     int32_t bool_val = (raw_val != 0) ? 1 : 0;
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32); // BOOL is stored as I32
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
                     V_I32(locals[rd]) = bool_val;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "LOAD.BOOL R%u <- mem[%" PRIu32 "] = %d (raw: %u)", rd, target, bool_val, raw_val);
+                    ESP_LOGD(TAG, "LOAD.BOOL R%u <- [%p] = %d (raw: %u)", rd, (void *)target_addr, bool_val, raw_val);
 #endif
                     DISPATCH();
                 }
@@ -3364,22 +3175,13 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt = (int64_t)ra_off + offset;
-                    if (tgt < 0 || (uint64_t)tgt + sizeof(int8_t) > mem_size) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target = (uint32_t)tgt;
-                    int8_t val_i8 = *((int8_t*)(base + target));
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32); // Promote to I32
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int8_t));
+                    int8_t val_i8 = *((const int8_t *)target_addr);
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
                     V_I32(locals[rd]) = val_i8;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "LOAD.I8S R%u <- mem[%" PRIu32 "] = %" PRId8, (unsigned)rd, target, val_i8);
+                    ESP_LOGD(TAG, "LOAD.I8S R%u <- [%p] = %" PRId8, (unsigned)rd, (void *)target_addr, val_i8);
 #endif
                     DISPATCH();
                 }
@@ -3387,22 +3189,13 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt = (int64_t)ra_off + offset;
-                    if (tgt < 0 || (uint64_t)tgt + sizeof(uint8_t) > mem_size) { // REFACTOR: // REFACTOR_REMOVED: // REMOVED_free_locals removed to prevent double free
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target = (uint32_t)tgt;
-                    uint8_t val_u8 = *((uint8_t*)(base + target));
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32); // Promote to I32
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(uint8_t));
+                    uint8_t val_u8 = *((const uint8_t *)target_addr);
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
                     V_I32(locals[rd]) = val_u8;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "LOAD.I8U R%u <- mem[%" PRIu32 "] = %" PRIu8, rd, target, val_u8);
+                    ESP_LOGD(TAG, "LOAD.I8U R%u <- [%p] = %" PRIu8, rd, (void *)target_addr, val_u8);
 #endif
                     DISPATCH();
                 }
@@ -3410,24 +3203,14 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t ra_addr = (uintptr_t)V_PTR(locals[ra]);
-                    uintptr_t base_addr = (uintptr_t)base;
-                    if (ra_addr < base_addr) {
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                    int64_t tgt = (int64_t)ra_off + offset;
-                    if (tgt < 0 || (uint64_t)tgt + sizeof(int16_t) > mem_size) {
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t target = (uint32_t)tgt;
-                    // Use memcpy to handle potentially unaligned access safely (packed structs)
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int16_t));
                     int16_t val_i16;
-                    memcpy(&val_i16, base + target, sizeof(int16_t));
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32); // Promote to I32
+                    memcpy(&val_i16, (const void *)target_addr, sizeof(int16_t));
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
                     V_I32(locals[rd]) = val_i16;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                    ESP_LOGD(TAG, "LOAD.I16S R%u <- mem[%" PRIu32 "] = %" PRId16, rd, target, val_i16);
+                    ESP_LOGD(TAG, "LOAD.I16S R%u <- [%p] = %" PRId16, rd, (void *)target_addr, val_i16);
 #endif
                     DISPATCH();
                 }
@@ -3525,23 +3308,14 @@ op_0x3E: { // NOT.I64 (unary)
                     uint8_t rd = READ_U8();
                     uint8_t ra = READ_U8();
                     int16_t off2 = READ_I16();
-                    uint8_t *b2 = instance->memory_data;
-                    uint32_t ms2 = instance->memory_size_bytes;
-                    uintptr_t addr2 = (uintptr_t)V_PTR(locals[ra]);
-                    if (addr2 < (uintptr_t)b2) {
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t off_base = (uint32_t)(addr2 - (uintptr_t)b2);
-                    int64_t t2 = (int64_t)off_base + off2;
-                    if (t2 < 0 || (uint64_t)t2 + sizeof(uint16_t) > ms2) {
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS; }
-                    uint32_t tgt2 = (uint32_t)t2;
-                    // Use memcpy to handle potentially unaligned access safely (packed structs)
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, off2, sizeof(uint16_t));
                     uint16_t lval;
-                    memcpy(&lval, b2 + tgt2, sizeof(uint16_t));
-                    SET_TYPE(locals[rd], ESPB_TYPE_I32); // Promote to I32
+                    memcpy(&lval, (const void *)target_addr, sizeof(uint16_t));
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
                     V_I32(locals[rd]) = lval;
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "LOAD.U16 R%u <- mem[%" PRIu32 "] = %" PRIu16, rd, tgt2, lval);
+                    ESP_LOGD(TAG, "LOAD.U16 R%u <- [%p] = %" PRIu16, rd, (void *)target_addr, lval);
 #endif
                     DISPATCH();
                 }
@@ -4573,31 +4347,12 @@ op_0xD6: // SELECT.PTR
                     }
                     */
 
-                    // Original LOAD.I32 logic for dereferencing pointers
-                    uint8_t *base = instance->memory_data;
-                    uint32_t mem_size = instance->memory_size_bytes;
-                    uintptr_t base_addr = (uintptr_t)base;
-
-                    if (ra_addr >= base_addr && ra_addr < base_addr + mem_size) {
-                        uint32_t ra_off = (uint32_t)(ra_addr - base_addr);
-                        int64_t tgt = (int64_t)ra_off + offset;
-                        if (tgt < 0 || (uint64_t)tgt + sizeof(int32_t) > mem_size) {
-                            ESP_LOGE(TAG, "LOAD.I32 - Address out of bounds: base=0x%x offset=0x%x", (unsigned int)ra_off, (unsigned int)offset);
-                        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
-                        }
-                        uint32_t target = (uint32_t)tgt;
-                        // Use memcpy for safe unaligned access
-                        memcpy(&V_I32(locals[rd]), base + target, sizeof(int32_t));
-                        SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    } else {
-                        // Ra holds an absolute native address (that's not in our hacked range).
-                        uintptr_t target_addr = ra_addr + offset;
-                        // This is unsafe, but we assume the bytecode knows what it's doing.
-                        memcpy(&V_I32(locals[rd]), (void*)target_addr, sizeof(int32_t));
-                        SET_TYPE(locals[rd], ESPB_TYPE_I32);
-                    }
+                    uintptr_t target_addr;
+                    ESPB_RESOLVE_MEM_ADDR(target_addr, ra, offset, sizeof(int32_t));
+                    memcpy(&V_I32(locals[rd]), (const void *)target_addr, sizeof(int32_t));
+                    SET_TYPE(locals[rd], ESPB_TYPE_I32);
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-                   ESP_LOGD(TAG, "LOAD.I32 R%u <- mem[R%u(0x%x)+%d] = %" PRId32, rd, ra, (unsigned int)ra_addr, V_I32(locals[rd]));
+                    ESP_LOGD(TAG, "LOAD.I32 R%u <- [%p] = %" PRId32, rd, (void *)target_addr, V_I32(locals[rd]));
 #endif
                     DISPATCH();
                 }
@@ -4908,8 +4663,12 @@ op_0xD6: // SELECT.PTR
             if ((uint64_t)dest_addr + size > instance->memory_size_bytes || (uint64_t)src_offset + size > segment->data_size) {
                 return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
             }
-            
-            memcpy(instance->memory_data + dest_addr, segment->data + src_offset, size);
+            if (size > 0) {
+                if (!instance->memory_data) {
+                    return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
+                }
+                memcpy(instance->memory_data + dest_addr, segment->data + src_offset, size);
+            }
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
             ESP_LOGD(TAG, "MEMORY.INIT: Copied %u bytes from data segment %u (offset %u) to memory addr %u", size, data_seg_idx, src_offset, dest_addr);
@@ -4942,53 +4701,18 @@ op_0xD6: // SELECT.PTR
 #endif
 #endif
 
-            // ИСПРАВЛЕНИЕ: Преобразуем абсолютные адреса в относительные смещения
             uintptr_t dest_abs = (uintptr_t)V_PTR(locals[rd_dest]);
             uintptr_t src_abs = (uintptr_t)V_PTR(locals[rs_src]);
             uint32_t size = V_I32(locals[rn_size]);
-            
-            uintptr_t mem_base = (uintptr_t)instance->memory_data;
-            uint32_t dest_addr = (uint32_t)(dest_abs - mem_base);
-            uint32_t src_addr = (uint32_t)(src_abs - mem_base);
-            
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-            ESP_LOGD(TAG, "dest_addr=0x%x, src_addr=0x%x, size=%u", dest_addr, src_addr, size);
-            ESP_LOGD(TAG, "memory_size_bytes=%u", instance->memory_size_bytes);
 
-            ESP_LOGD(TAG, "MEMORY.COPY BOUNDS CHECK:");
-            ESP_LOGD(TAG, "dest_addr=%u, src_addr=%u, size=%u", dest_addr, src_addr, size);
-            ESP_LOGD(TAG, "memory_size_bytes=%u", instance->memory_size_bytes);
-            ESP_LOGD(TAG, "dest_end=%llu, src_end=%llu", (uint64_t)dest_addr + size, (uint64_t)src_addr + size);
-#endif
-#endif
-            
-            if ((uint64_t)dest_addr + size > instance->memory_size_bytes || (uint64_t)src_addr + size > instance->memory_size_bytes) {
+            if (!espb_check_mem_range_if_linear(instance, dest_abs, size) ||
+                !espb_check_mem_range_if_linear(instance, src_abs, size)) {
                 ESP_LOGE(TAG, "MEMORY.COPY: OUT OF BOUNDS!");
                 return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
             }
-
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-            ESP_LOGD(TAG, "Performing memmove: from %p to %p, size %u", (void*)src_abs, (void*)dest_abs, size);
-#endif
-#endif
-            
-            ESP_LOGD(TAG, "MEMORY.COPY: Before copy state:");
-            print_memory("SRC MEM", (const uint8_t*)src_abs, size);
-            print_memory("DST MEM", (const uint8_t*)dest_abs, size);
-            
-            memmove((void*)dest_abs, (void*)src_abs, size);
-            
-            ESP_LOGD(TAG, "MEMORY.COPY: After copy state:");
-            print_memory("SRC MEM (after)", (const uint8_t*)src_abs, size);
-            print_memory("DST MEM (after)", (const uint8_t*)dest_abs, size);
-
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-            ESP_LOGD(TAG, "MEMORY.COPY: Successfully copied %u bytes from offset %u to offset %u", size, src_addr, dest_addr);
-#endif
-#endif
+            if (size > 0) {
+                memmove((void *)dest_abs, (const void *)src_abs, size);
+            }
             DISPATCH();
         }
         case 0x03: { // MEMORY.FILL Rd(u8), Rval(u8), Rn(u8)
@@ -4996,29 +4720,17 @@ op_0xD6: // SELECT.PTR
             uint8_t r_val = READ_U8();
             uint8_t rn_size = READ_U8();
 
-            // ИСПРАВЛЕНИЕ: Преобразуем абсолютный адрес в относительное смещение
             uintptr_t dest_abs = (uintptr_t)V_PTR(locals[rd_dest]);
             uint8_t val = (uint8_t)V_I32(locals[r_val]);
             uint32_t size = V_I32(locals[rn_size]);
-            
-            uintptr_t mem_base = (uintptr_t)instance->memory_data;
-            uint32_t dest_addr = (uint32_t)(dest_abs - mem_base);
-            
-            ESP_LOGD(TAG, "=== MEMORY.FILL DEBUG ===");
-            ESP_LOGD(TAG, "dest_addr=%u, val=%u, size=%u", dest_addr, val, size);
-            ESP_LOGD(TAG, "memory_size_bytes=%u", instance->memory_size_bytes);
 
-            if ((uint64_t)dest_addr + size > instance->memory_size_bytes) {
+            if (!espb_check_mem_range_if_linear(instance, dest_abs, size)) {
                 ESP_LOGE(TAG, "MEMORY.FILL: OUT OF BOUNDS!");
                 return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
             }
-
-            memset(instance->memory_data + dest_addr, val, size);
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-#if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-            ESP_LOGD(TAG, "MEMORY.FILL: Filled %u bytes at addr %u with value %u", size, dest_addr, val);
-#endif
-#endif
+            if (size > 0) {
+                memset((void *)dest_abs, val, size);
+            }
             DISPATCH();
         }
         

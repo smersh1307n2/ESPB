@@ -171,6 +171,12 @@ EspbResult jit_helper_memory_init(EspbInstance *instance, uint32_t data_seg_idx,
         (uint64_t)src_offset + size > segment->data_size) {
         return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
     }
+    if (size == 0) {
+        return ESPB_OK;
+    }
+    if (!instance->memory_data) {
+        return ESPB_ERR_MEMORY_ACCESS_OUT_OF_BOUNDS;
+    }
 
     memcpy(instance->memory_data + dest_addr, segment->data + src_offset, size);
     return ESPB_OK;
