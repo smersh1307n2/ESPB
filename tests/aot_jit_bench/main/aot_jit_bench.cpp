@@ -459,6 +459,12 @@ bool measure_aot(const BenchCase &test,
 #if defined(CONFIG_IDF_TARGET_ESP32)
 extern "C" const uint8_t aot_diag_probe_start[];
 extern "C" const uint8_t aot_diag_probe_end[];
+extern "C" const uint8_t aot_diag_sweep_prefix_start[];
+extern "C" const uint8_t aot_diag_sweep_prefix_end[];
+extern "C" const uint8_t aot_diag_sweep_nop_start[];
+extern "C" const uint8_t aot_diag_sweep_nop_end[];
+extern "C" const uint8_t aot_diag_sweep_suffix_start[];
+extern "C" const uint8_t aot_diag_sweep_suffix_end[];
 extern "C" const uint8_t aot_diag_l32r_loop[];
 extern "C" const uint8_t aot_diag_call_loop[];
 extern "C" const uint8_t aot_diag_got_memset_loop[];
@@ -471,34 +477,43 @@ struct ProbeTiming {
     uint32_t value = 0;
 };
 
-bool time_probe(FetchProbeFn fn, uint32_t iterations, ProbeTiming *out)
+bool time_probe(FetchProbeFn fn, FetchProbeFn evict_fn, uint32_t iterations,
+                ProbeTiming *out, uint32_t *out_evict_cycles)
 {
     constexpr size_t kProbeSamples = 9u;
-    /* Mask interrupts inside each short probe window: avoids FreeRTOS tick ISR
-       jitter on N=1 samples and ISR window-spill perturbation of hand-written loops.
-       Longest window is ~0.2 ms, far below task/interrupt watchdog limits. */
+    /* Evict the probe from I-cache with a 48-KiB XIP sweep, then time the
+       first call and nine warm calls in one interrupt-free window. */
     uint32_t ps_save = 0u;
     __asm__ __volatile__("rsil %0, 15" : "=r"(ps_save) :: "memory");
-    out->value = fn(iterations); /* untimed warm-up */
-    __asm__ __volatile__("wsr %0, ps" :: "r"(ps_save) : "memory");
-    out->first_cycles = 0u;
+
+    uint32_t start = esp_cpu_get_cycle_count();
+    const uint32_t evict_value = evict_fn(1u);
+    const uint32_t evict_cycles = esp_cpu_get_cycle_count() - start;
+    if (out_evict_cycles) *out_evict_cycles = evict_cycles;
+    if (evict_value != 1u) {
+        __asm__ __volatile__("wsr %0, ps" :: "r"(ps_save) : "memory");
+        __asm__ __volatile__("rsync" ::: "memory");
+        return false;
+    }
+
+    start = esp_cpu_get_cycle_count();
+    out->value = fn(iterations);
+    out->first_cycles = esp_cpu_get_cycle_count() - start;
+
     uint32_t samples[kProbeSamples] = {};
     for (size_t i = 0; i < kProbeSamples; ++i) {
-        uint32_t ps_s = 0u;
-        __asm__ __volatile__("rsil %0, 15" : "=r"(ps_s) :: "memory");
-        const uint32_t start = esp_cpu_get_cycle_count();
+        start = esp_cpu_get_cycle_count();
         const uint32_t v = fn(iterations);
-        const uint32_t cyc = esp_cpu_get_cycle_count() - start;
-        __asm__ __volatile__("wsr %0, ps" :: "r"(ps_s) : "memory");
+        samples[i] = esp_cpu_get_cycle_count() - start;
         if (v != out->value) {
+            __asm__ __volatile__("wsr %0, ps" :: "r"(ps_save) : "memory");
+            __asm__ __volatile__("rsync" ::: "memory");
             return false;
         }
-        if (i == 0) {
-            out->first_cycles = cyc;
-        }
-        samples[i] = cyc;
     }
-    /* Insertion sort median. */
+    __asm__ __volatile__("wsr %0, ps" :: "r"(ps_save) : "memory");
+    __asm__ __volatile__("rsync" ::: "memory");
+
     for (size_t i = 1; i < kProbeSamples; ++i) {
         const uint32_t v = samples[i];
         size_t j = i;
@@ -514,12 +529,27 @@ bool time_probe(FetchProbeFn fn, uint32_t iterations, ProbeTiming *out)
 
 bool run_xtensa_fetch_diagnostics()
 {
+    constexpr size_t kSweepSize = 48u * 1024u;
+    constexpr size_t kSweepChunkBytes = 4096u;
     const size_t stub_size = (size_t)(aot_diag_probe_end - aot_diag_probe_start);
-    if (stub_size == 0u || stub_size > 4096u || (stub_size & 3u) != 0u) {
-        printf("[ESPB_AOT_FETCH] invalid_stub_size=%u\n", (unsigned)stub_size);
+    const size_t prefix_size = (size_t)(aot_diag_sweep_prefix_end - aot_diag_sweep_prefix_start);
+    const size_t nop_size = (size_t)(aot_diag_sweep_nop_end - aot_diag_sweep_nop_start);
+    const size_t suffix_size = (size_t)(aot_diag_sweep_suffix_end - aot_diag_sweep_suffix_start);
+    const size_t sweep_off = (stub_size + 3u) & ~(size_t)3u;
+    const size_t sweep_size = kSweepSize;
+    const size_t image_size = sweep_off + sweep_size;
+    if (stub_size == 0u || stub_size > 4096u || (stub_size & 3u) != 0u ||
+        prefix_size == 0u || nop_size != 2u || suffix_size == 0u ||
+        (prefix_size & 1u) != 0u || (suffix_size & 1u) != 0u ||
+        sweep_size < prefix_size + suffix_size ||
+        ((sweep_size - prefix_size - suffix_size) % nop_size) != 0u ||
+        (sweep_size % kSweepChunkBytes) != 0u ||
+        image_size > ESPB_AOT_MMU_PAGE_SIZE) {
+        printf("[ESPB_AOT_FETCH] invalid_image stub=%u image=%u prefix=%u nop=%u suffix=%u\n",
+               (unsigned)stub_size, (unsigned)image_size, (unsigned)prefix_size,
+               (unsigned)nop_size, (unsigned)suffix_size);
         return false;
     }
-
     /* IRAM executable copy: same memory class as RAM JIT. */
     uint8_t *iram_copy = (uint8_t *)heap_caps_malloc(
         stub_size, MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL | MALLOC_CAP_32BIT);
@@ -535,10 +565,40 @@ bool run_xtensa_fetch_diagnostics()
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "espb_modules");
     const uint32_t scratch_off = scratch_part ? (scratch_part->size - ESPB_AOT_MMU_PAGE_SIZE) : 0u;
     bool io_ok = (scratch_part && (scratch_off % ESPB_AOT_MMU_PAGE_SIZE) == 0u);
+    uint8_t *sweep_chunk = (uint8_t *)heap_caps_malloc(kSweepChunkBytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    if (!sweep_chunk) io_ok = false;
     if (io_ok) {
-        io_ok = (esp_partition_erase_range(scratch_part, scratch_off, ESPB_AOT_SECTOR_SIZE) == ESP_OK &&
+        /* The complete final 64-KiB MMU page is reserved for this diagnostic image. */
+        io_ok = (esp_partition_erase_range(scratch_part, scratch_off, ESPB_AOT_MMU_PAGE_SIZE) == ESP_OK &&
                  esp_partition_write(scratch_part, scratch_off, aot_diag_probe_start, stub_size) == ESP_OK);
     }
+    const uint8_t *sweep_prefix = aot_diag_sweep_prefix_start;
+    const uint8_t *sweep_nop = aot_diag_sweep_nop_start;
+    const uint8_t *sweep_suffix = aot_diag_sweep_suffix_start;
+    for (size_t written = 0u; io_ok && written < sweep_size; written += kSweepChunkBytes) {
+        for (size_t i = 0u; i < kSweepChunkBytes; i += 2u) {
+            const size_t pos = written + i;
+            const uint8_t *src;
+            size_t src_off;
+            if (pos < prefix_size) {
+                src = sweep_prefix;
+                src_off = pos;
+            } else if (pos < sweep_size - suffix_size) {
+                src = sweep_nop;
+                src_off = (pos - prefix_size) % nop_size;
+            } else {
+                src = sweep_suffix;
+                src_off = pos - (sweep_size - suffix_size);
+            }
+            sweep_chunk[i] = src[src_off];
+            sweep_chunk[i + 1u] = src[src_off + 1u];
+        }
+        if (esp_partition_write(scratch_part, scratch_off + sweep_off + written,
+                                sweep_chunk, kSweepChunkBytes) != ESP_OK) {
+            io_ok = false;
+        }
+    }
+    if (sweep_chunk) heap_caps_free(sweep_chunk);
     const void *map_ptr = nullptr;
     esp_partition_mmap_handle_t mmap_handle = 0;
     if (io_ok) {
@@ -555,15 +615,19 @@ bool run_xtensa_fetch_diagnostics()
     const size_t off_call = (size_t)(aot_diag_call_loop - aot_diag_probe_start);
     const size_t off_got = (size_t)(aot_diag_got_memset_loop - aot_diag_probe_start);
     const uint8_t *xip_base = (const uint8_t *)map_ptr;
+    FetchProbeFn sweep_fn = (FetchProbeFn)(xip_base + sweep_off);
+    printf("[ESPB_AOT_FETCH] regions iram_copy=%p xip_base=%p stub_bytes=%u image_bytes=%u sweep_off=%u\n",
+           (void *)iram_copy, (void *)xip_base, (unsigned)stub_size,
+           (unsigned)image_size, (unsigned)sweep_off);
 
     struct ProbeRow { const char *name; size_t off; uint32_t iters; };
     const ProbeRow rows[] = {
-        {"l32r_once", off_l32r, 1u},
         {"l32r_loop128", off_l32r, 128u},
-        {"call9_once", off_call, 1u},
+        {"l32r_once", off_l32r, 1u},
         {"call9_loop256", off_call, 256u},
-        {"got_memset_once", off_got, 1u},
+        {"call9_once", off_call, 1u},
         {"got_memset_loop256", off_got, 256u},
+        {"got_memset_once", off_got, 1u},
     };
 
     bool all_ok = true;
@@ -571,15 +635,19 @@ bool run_xtensa_fetch_diagnostics()
         FetchProbeFn ram_fn = (FetchProbeFn)(iram_copy + r.off);
         FetchProbeFn xip_fn = (FetchProbeFn)(xip_base + r.off);
         ProbeTiming ram = {}, xip = {};
-        const bool rok = time_probe(ram_fn, r.iters, &ram);
-        const bool xok = time_probe(xip_fn, r.iters, &xip);
+        uint32_t ram_evict_cycles = 0u;
+        uint32_t xip_evict_cycles = 0u;
+        const bool rok = time_probe(ram_fn, sweep_fn, r.iters, &ram, &ram_evict_cycles);
+        const bool xok = time_probe(xip_fn, sweep_fn, r.iters, &xip, &xip_evict_cycles);
         const bool match = (ram.value == xip.value);
         const int32_t med_diff = (int32_t)xip.median_cycles - (int32_t)ram.median_cycles;
         const int32_t first_diff = (int32_t)xip.first_cycles - (int32_t)ram.first_cycles;
         const uint32_t ratio_x100 = ram.median_cycles
             ? (uint32_t)(((uint64_t)xip.median_cycles * 100u) / ram.median_cycles) : 0u;
-        printf("[ESPB_AOT_FETCH] case=%s iters=%u iram_med=%u xip_med=%u med_diff=%d first_diff=%d xip_over_iram_x100=%u value=0x%08lx ok=%d\n",
-               r.name, (unsigned)r.iters, (unsigned)ram.median_cycles, (unsigned)xip.median_cycles,
+        printf("[ESPB_AOT_FETCH] case=%s iters=%u sweep_iram=%u sweep_xip=%u iram_evict_first=%u xip_evict_first=%u iram_warm_med=%u xip_warm_med=%u warm_diff=%d evict_first_diff=%d xip_over_iram_warm_x100=%u value=0x%08lx ok=%d\n",
+               r.name, (unsigned)r.iters, (unsigned)ram_evict_cycles, (unsigned)xip_evict_cycles,
+               (unsigned)ram.first_cycles, (unsigned)xip.first_cycles,
+               (unsigned)ram.median_cycles, (unsigned)xip.median_cycles,
                (int)med_diff, (int)first_diff, (unsigned)ratio_x100, (unsigned long)ram.value,
                (int)(rok && xok && match));
         all_ok = all_ok && rok && xok && match;
@@ -588,8 +656,9 @@ bool run_xtensa_fetch_diagnostics()
     esp_partition_munmap(mmap_handle);
     heap_caps_free(iram_copy);
     const bool heap_ok = heap_caps_check_integrity_all(true);
-    printf("[ESPB_AOT_FETCH] summary=%s heap_ok=%d stub_bytes=%u\n",
-           (all_ok && heap_ok) ? "PASS" : "FAIL", (int)heap_ok, (unsigned)stub_size);
+    printf("[ESPB_AOT_FETCH] summary=%s heap_ok=%d stub_bytes=%u image_bytes=%u icache_sweep_bytes=%u\n",
+           (all_ok && heap_ok) ? "PASS" : "FAIL", (int)heap_ok, (unsigned)stub_size,
+           (unsigned)image_size, (unsigned)(image_size - sweep_off));
     return all_ok && heap_ok;
 }
 #else

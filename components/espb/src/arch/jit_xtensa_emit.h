@@ -1314,7 +1314,7 @@ static inline void xtensa_sync_code(void* code, size_t size) {
     /* ESP32 JIT allocations are in directly executable IRAM (not cache-backed).
        esp_cache_msync rejects 0x4008xxxx and only emits noisy errors here.
        A memory barrier is sufficient before the CPU branches into the code. */
-    if (esp_ptr_in_iram(code)) {
+    if (esp_ptr_in_iram(code) || esp_ptr_in_dram(code)) {
         __asm__ __volatile__("memw" ::: "memory");
         return;
     }

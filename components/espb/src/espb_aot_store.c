@@ -22,6 +22,9 @@ static const esp_partition_t *s_part = NULL;
 static EspbAotSuperblock s_sb;
 static uint32_t s_sb_slot = 0; /* 0 = SB_A, 1 = SB_B */
 static EspbAotCatalogEntry s_catalog[ESPB_AOT_MAX_MODULES];
+/* Keep the previous valid A/B generation protected until its metadata slot is replaced. */
+static EspbAotCatalogEntry s_backup_catalog[ESPB_AOT_MAX_MODULES];
+static uint32_t s_backup_catalog_count = 0u;
 
 #ifndef ESPB_AOT_MAX_ACTIVE_PAGE_MAPS
 #define ESPB_AOT_MAX_ACTIVE_PAGE_MAPS 32u
@@ -324,50 +327,104 @@ static bool ranges_overlap_u32(uint32_t a0, uint32_t alen, uint32_t b0, uint32_t
 }
 
 /*
- * Allocate an exclusive run of 4-KiB erase sectors from the active catalog.
- * Only committed catalog entries reserve space, so an interrupted write leaves
- * an unreferenced extent that the next allocation simply erases and reuses.
- * Multiple modules can occupy adjacent sectors of the same 64-KiB MMU page
- * and share a refcounted MMU page mapping (see s_page_maps above).
+ * Allocate append-only space in the pool.
+ *
+ * Objects are 16-byte aligned and may share erase sectors. Existing bytes are
+ * never overwritten: first-fit searches for an erased byte range. If no erased
+ * range is available, a wholly unreferenced sector run may be erased and reused.
+ * This makes sector sharing safe without requiring read/modify/erase of a sector
+ * that still contains a committed module. Replaced objects remain stale until
+ * their containing sectors become wholly unreferenced and can be reclaimed.
  */
-static bool allocate_pool_slot(uint32_t chunk_size,
-                               uint32_t *out_offset,
-                               bool *out_blocked_by_active_map) {
-    if (out_blocked_by_active_map) {
-        *out_blocked_by_active_map = false;
-    }
-    if (!s_part || !out_offset || chunk_size == 0u ||
-        (chunk_size % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u) {
-        return false;
-    }
-    if (s_part->size <= ESPB_AOT_OFF_POOL || chunk_size > s_part->size - ESPB_AOT_OFF_POOL) {
-        return false;
-    }
-    bool saw_mapped_free = false;
-    const uint32_t last_off = s_part->size - chunk_size;
-    for (uint32_t off = ESPB_AOT_OFF_POOL; off <= last_off; off += ESPB_AOT_STORE_ALLOC_ALIGN) {
-        bool busy = false;
-        for (uint32_t i = 0; i < s_sb.catalog_count; ++i) {
-            const uint32_t elen = (uint32_t)espb_aot_store_flash_alloc_size(s_catalog[i].total_size);
-            if (ranges_overlap_u32(off, chunk_size, s_catalog[i].data_offset, elen)) {
-                busy = true;
-                break;
+#define ESPB_AOT_OBJECT_ALIGN 16u
+
+static bool flash_range_is_erased(uint32_t off, uint32_t len) {
+    uint8_t buf[128];
+    while (len != 0u) {
+        const uint32_t chunk = (len > sizeof(buf)) ? (uint32_t)sizeof(buf) : len;
+        if (esp_partition_read(s_part, off, buf, chunk) != ESP_OK) {
+            return false;
+        }
+        for (uint32_t i = 0; i < chunk; ++i) {
+            if (buf[i] != 0xFFu) {
+                return false;
             }
         }
-        if (busy) {
+        off += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+
+static bool range_overlaps_catalog(uint32_t off, uint32_t len) {
+    for (uint32_t i = 0; i < s_sb.catalog_count; ++i) {
+        if (ranges_overlap_u32(off, len, s_catalog[i].data_offset, s_catalog[i].total_size)) return true;
+    }
+    /* A still-valid previous superblock may be used for recovery after a torn commit. */
+    for (uint32_t i = 0; i < s_backup_catalog_count; ++i) {
+        if (ranges_overlap_u32(off, len, s_backup_catalog[i].data_offset, s_backup_catalog[i].total_size)) return true;
+    }
+    return false;
+}
+
+static bool allocate_pool_slot(uint32_t obj_size,
+                               uint32_t chunk_size,
+                               uint32_t *out_offset,
+                               bool *out_needs_erase,
+                               bool *out_blocked_by_active_map) {
+    if (out_blocked_by_active_map) *out_blocked_by_active_map = false;
+    if (!s_part || !out_offset || !out_needs_erase || obj_size == 0u ||
+        chunk_size == 0u || (chunk_size % ESPB_AOT_SECTOR_SIZE) != 0u ||
+        s_part->size <= ESPB_AOT_OFF_POOL ||
+        obj_size > s_part->size - ESPB_AOT_OFF_POOL) {
+        return false;
+    }
+
+    bool saw_mapped_free = false;
+    const uint32_t last_obj_off = s_part->size - obj_size;
+    for (uint32_t off = align_up_u32(ESPB_AOT_OFF_POOL, ESPB_AOT_OBJECT_ALIGN);
+         off <= last_obj_off; off += ESPB_AOT_OBJECT_ALIGN) {
+        bool overlap = false;
+        uint32_t skip_to = off + ESPB_AOT_OBJECT_ALIGN;
+        for (uint32_t i = 0; i < s_sb.catalog_count; ++i) {
+            const EspbAotCatalogEntry *e = &s_catalog[i];
+            if (ranges_overlap_u32(off, obj_size, e->data_offset, e->total_size)) {
+                overlap = true;
+                const uint32_t e_end = e->data_offset + e->total_size;
+                if (e_end > skip_to) skip_to = align_up_u32(e_end, ESPB_AOT_OBJECT_ALIGN);
+            }
+        }
+        if (overlap) {
+            off = skip_to - ESPB_AOT_OBJECT_ALIGN;
             continue;
         }
-        /* Refuse to erase/write sectors sharing a 64-KiB page with a live XIP mapping. */
-        if (page_has_active_mapping(off, chunk_size)) {
+        if (page_has_active_mapping(off, obj_size)) {
             saw_mapped_free = true;
             continue;
         }
-        *out_offset = off;
-        return true;
+        if (flash_range_is_erased(off, obj_size)) {
+            *out_offset = off;
+            *out_needs_erase = false;
+            return true;
+        }
     }
-    if (out_blocked_by_active_map) {
-        *out_blocked_by_active_map = saw_mapped_free;
+
+    /* Reclaim dirty sectors only when no committed object touches the run. */
+    if (chunk_size <= s_part->size - ESPB_AOT_OFF_POOL) {
+        const uint32_t last_sector_off = s_part->size - chunk_size;
+        for (uint32_t off = ESPB_AOT_OFF_POOL; off <= last_sector_off;
+             off += ESPB_AOT_SECTOR_SIZE) {
+            if (range_overlaps_catalog(off, chunk_size)) continue;
+            if (page_has_active_mapping(off, chunk_size)) {
+                saw_mapped_free = true;
+                continue;
+            }
+            *out_offset = off;
+            *out_needs_erase = true;
+            return true;
+        }
     }
+    if (out_blocked_by_active_map) *out_blocked_by_active_map = saw_mapped_free;
     return false;
 }
 
@@ -427,6 +484,9 @@ static EspbResult commit_catalog(const EspbAotCatalogEntry *new_cat, uint32_t ne
         return ESPB_ERR_RUNTIME_ERROR;
     }
 
+    /* The former active generation remains the valid rollback copy after commit. */
+    memcpy(s_backup_catalog, s_catalog, sizeof(s_backup_catalog));
+    s_backup_catalog_count = s_sb.catalog_count;
     s_sb = verify_sb;
     s_sb_slot = next_sb_slot;
     memcpy(s_catalog, verify_cat, sizeof(s_catalog));
@@ -463,16 +523,26 @@ EspbResult espb_aot_store_init(const char *partition_label) {
 
     memset(&s_sb, 0, sizeof(s_sb));
     memset(s_catalog, 0, sizeof(s_catalog));
+    memset(s_backup_catalog, 0, sizeof(s_backup_catalog));
+    s_backup_catalog_count = 0u;
     s_sb_slot = 0u;
 
     if (ok_a && (!ok_b || sb_a.generation >= sb_b.generation)) {
         s_sb = sb_a;
         s_sb_slot = 0u;
         memcpy(s_catalog, cat_a, sizeof(s_catalog));
+        if (ok_b) {
+            memcpy(s_backup_catalog, cat_b, sizeof(s_backup_catalog));
+            s_backup_catalog_count = sb_b.catalog_count;
+        }
     } else if (ok_b) {
         s_sb = sb_b;
         s_sb_slot = 1u;
         memcpy(s_catalog, cat_b, sizeof(s_catalog));
+        if (ok_a) {
+            memcpy(s_backup_catalog, cat_a, sizeof(s_backup_catalog));
+            s_backup_catalog_count = sb_a.catalog_count;
+        }
     } else {
         ESP_LOGI(TAG, "AOT store '%s' is unformatted/empty; starting at generation 0", label);
     }
@@ -542,8 +612,10 @@ EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
 
     const uint32_t chunk_size = (uint32_t)espb_aot_store_flash_alloc_size(obj_size);
     uint32_t data_offset = 0u;
+    bool needs_erase = false;
     bool blocked_by_map = false;
-    if (!allocate_pool_slot(chunk_size, &data_offset, &blocked_by_map)) {
+    if (!allocate_pool_slot((uint32_t)obj_size, chunk_size, &data_offset,
+                            &needs_erase, &blocked_by_map)) {
         if (blocked_by_map) {
             ESP_LOGW(TAG, "Refusing write for %lu bytes: free sectors share an active XIP page",
                      (unsigned long)chunk_size);
@@ -553,11 +625,14 @@ EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
         return ESPB_ERR_OUT_OF_MEMORY;
     }
 
-    esp_err_t err = esp_partition_erase_range(s_part, data_offset, chunk_size);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "erase module extent 0x%08lx size=0x%lx failed: %d",
-                 (unsigned long)data_offset, (unsigned long)chunk_size, (int)err);
-        return ESPB_ERR_RUNTIME_ERROR;
+    esp_err_t err = ESP_OK;
+    if (needs_erase) {
+        err = esp_partition_erase_range(s_part, data_offset, chunk_size);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "erase module extent 0x%08lx size=0x%lx failed: %d",
+                     (unsigned long)data_offset, (unsigned long)chunk_size, (int)err);
+            return ESPB_ERR_RUNTIME_ERROR;
+        }
     }
     err = esp_partition_write(s_part, data_offset, obj, obj_size);
     if (err != ESP_OK) {
@@ -684,12 +759,11 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         entry.instance_hash != espb_aot_instance_layout_hash()) {
         return ESPB_ERR_UNSUPPORTED_VERSION;
     }
-    if ((entry.data_offset % ESPB_AOT_STORE_ALLOC_ALIGN) != 0u ||
+    if ((entry.data_offset % 16u) != 0u ||
         entry.data_offset < ESPB_AOT_OFF_POOL ||
         entry.data_offset >= s_part->size ||
         entry.total_size < sizeof(EspbAotModuleHeader) ||
-        (size_t)espb_aot_store_flash_alloc_size(entry.total_size) >
-            (size_t)(s_part->size - entry.data_offset)) {
+        (size_t)entry.total_size > (size_t)(s_part->size - entry.data_offset)) {
         return ESPB_ERR_VALIDATION_FAILED;
     }
 
@@ -738,7 +812,7 @@ EspbResult espb_aot_load_module_xip_ex(EspbInstance *instance,
         }
     }
 
-    /* Round down to the containing 64-KiB MMU page; object itself is 4-KiB aligned. */
+    /* Round down to the containing 64-KiB MMU page; objects are 16-byte aligned. */
     const uint32_t map_offset = entry.data_offset & ~(ESPB_AOT_MMU_PAGE_SIZE - 1u);
     const uint32_t page_delta = entry.data_offset - map_offset;
     if ((size_t)page_delta + (size_t)entry.total_size > (size_t)UINT32_MAX) {

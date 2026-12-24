@@ -181,11 +181,7 @@ The firmware `.bin` includes the benchmark harness and embedded source modules;
 it is not the size of the persisted AOT payload. AOT object and executable
 machine-code sizes are shown separately.
 
-The current store allocates one 64-KiB XIP slot per module: 640 KiB of slot
-space for only 5.5–6.3 KiB of serialized objects. This is the main storage
-inefficiency in the current ten-module test. Packing multiple objects into
-shared XIP pages is a follow-up design target; it must preserve independent
-module replacement and crash-safe catalog updates.
+The 22 December benchmark above used one 64-KiB XIP slot per module (640 KiB total). The later sector-exclusive allocator reduced this to 40,960 bytes (10 × 4-KiB sectors). The 24 December packed-store validation below removes per-object sector rounding while retaining crash-safe updates.
 
 ### Execution cycles
 
@@ -224,6 +220,8 @@ The final column is the AOT cycle count relative to RAM JIT:
 
 ### Findings
 
+- `xtensa_sync_code()` now skips `esp_cache_msync()` for internal DRAM AOT staging buffers as well as IRAM. The physical rerun produced **zero** `esp_cache_msync(103): invalid addr or null pointer` warnings; AOT and RAM-JIT execution cycles remained at the previous baseline.
+
 - For loop-heavy workloads (Arithmetic, Branches, Memory, Calls and
   Fibonacci), AOT XIP is within about 2.2% of RAM JIT on both targets.
 - The benchmark now resolves the `app_main` export once and uses the
@@ -236,6 +234,144 @@ The final column is the AOT cycle count relative to RAM JIT:
   calls, so this remaining difference is not the repeated export lookup; the
   XIP instruction-fetch/call path needs further isolation and profiling.
 - AOT executable code size is close to JIT: +1.3% on Xtensa and -1.2% on C3.
+
+## AOT store packing validation (24 December 2026)
+
+The store now places objects at 16-byte boundaries, allowing multiple modules to share a 4-KiB erase sector and a 64-KiB XIP MMU page. It writes only into erased byte ranges. Sector reclamation is allowed only when neither the active nor the previous valid A/B catalog references an object in the erase range. Writes intersecting active XIP mappings are rejected.
+
+The dedicated `tests/aot_store_test` passed on both physical targets. It covers first write, same-sector update, A/B rollback after corrupting the newer superblock, CRC and layout-hash rejection, XIP execution, shared-page mapping ownership, cross-page mapping and the active-page write guard.
+
+The ten-workload `tests/aot_jit_bench` also passed on both targets after packing. All ten AOT XIP results matched the expected values; heap integrity passed. After each run, the dedicated `espb_aot` partition was read back and both catalogs showed generation 10 with ten entries. The catalog offsets confirm spans `0x4000-0x55DE` on Xtensa and `0x4000-0x58DE` on C3.
+
+| Metric | ESP32 Xtensa (240 MHz) | ESP32-C3 RISC-V (160 MHz) |
+|---|---:|---:|
+| Serialized AOT object bytes | 5,514 | 6,302 |
+| Packed Flash span | 5,598 bytes | 6,366 bytes |
+| Previous 4-KiB sector-exclusive footprint | 40,960 bytes | 40,960 bytes |
+| Flash reduction | 86.3% | 84.5% |
+| Store test | PASS | PASS |
+| AOT XIP suite | PASS 10/10 | PASS 10/10 |
+
+The benchmark field `flash_alloc_bytes_total` still sums each object rounded to a 4-KiB reclaim span (40,960 bytes); it is not the packed physical occupancy. The packed span above is calculated from the 16-byte-aligned object offsets and actual object sizes.
+
+## Latest packed AOT XIP execution comparison (24 December 2026)
+
+This is the latest paired execution-cycle capture after the 16-byte packed-store
+change. It compares persistent AOT code executed from Flash XIP against the
+ordinary RAM JIT path, using the same ten-workload corpus. These are warm
+steady-state measurements from physical boards; they are not compile or load
+times. The AOT and JIT results are from the same benchmark run on each board.
+
+The final column is `(AOT XIP / RAM JIT - 1) × 100%`: negative means AOT XIP
+used fewer cycles; positive means ordinary RAM JIT was faster. Values are
+rounded to two decimal places.
+
+### ESP32 Xtensa — 240 MHz
+
+| Workload | RAM JIT cycles | AOT XIP cycles | AOT vs JIT |
+|---|---:|---:|---:|
+| Arithmetic | 57,748 | 57,756 | +0.01% |
+| Branches | 72,826 | 72,834 | +0.01% |
+| Memory | 46,910 | 45,942 | -2.06% |
+| Calls | 165,356 | 165,365 | +0.01% |
+| Multiply immediate | 7,398 | 7,406 | +0.11% |
+| SSA leaf | 212 | 220 | +3.77% |
+| Register pressure | 265 | 273 | +3.02% |
+| i64 register pressure | 245 | 253 | +3.27% |
+| i64 call live-through | 2,271 | 2,292 | +0.92% |
+| Fibonacci | 2,416,089 | 2,415,920 | -0.01% |
+
+### ESP32-C3 RISC-V — 160 MHz
+
+| Workload | RAM JIT cycles | AOT XIP cycles | AOT vs JIT |
+|---|---:|---:|---:|
+| Arithmetic | 47,509 | 47,506 | -0.01% |
+| Branches | 64,750 | 64,747 | -0.00% |
+| Memory | 45,720 | 45,883 | +0.36% |
+| Calls | 148,935 | 139,716 | -6.19% |
+| Multiply immediate | 7,398 | 7,395 | -0.04% |
+| SSA leaf | 220 | 217 | -1.36% |
+| Register pressure | 254 | 251 | -1.18% |
+| i64 register pressure | 245 | 242 | -1.22% |
+| i64 call live-through | 1,943 | 1,913 | -1.54% |
+| Fibonacci | 1,527,265 | 1,525,214 | -0.13% |
+
+### Interpretation
+
+- **Xtensa:** AOT XIP is effectively level with RAM JIT for the larger
+  workloads (within about 2.1%). The small leaf/register-pressure tests are
+  3.0–3.8% slower in this capture, consistent with a small fixed call/dispatch
+  cost rather than a broad XIP execution penalty.
+- **ESP32-C3:** AOT XIP is level with or slightly faster than RAM JIT in nine
+  workloads; Calls is 6.19% faster. Memory is 0.36% slower.
+- The two targets show no broad steady-state performance regression from
+  executing the persisted machine code out of Flash XIP. Small differences
+  should be treated as measurement-level deltas, not architectural speedups.
+- These results compare **AOT XIP with ordinary RAM JIT**, not AOT with the
+  interpreter. The interpreter-vs-JIT baseline remains in the
+  [Physical JIT microbenchmarks](#physical-jit-microbenchmarks) tables above.
+  The earlier 22/23 December AOT tables retain their Native and Interpreter
+  columns for the corresponding earlier runs; do not combine cycle columns
+  from different captures as if they were measured simultaneously.
+
+### Packed Flash footprint after the same run
+
+| Metric | ESP32 Xtensa | ESP32-C3 RISC-V |
+|---|---:|---:|
+| Serialized AOT object bytes (10 modules) | 5,514 | 6,302 |
+| Actual packed Flash span, including alignment gaps | 5,598 bytes | 6,366 bytes |
+| Previous 4-KiB-per-object allocation | 40,960 bytes | 40,960 bytes |
+| Reduction versus sector-exclusive allocation | 86.3% | 84.5% |
+| AOT XIP benchmark | PASS 10/10 | PASS 10/10 |
+| Heap integrity | PASS | PASS |
+
+The packed spans were verified by reading back the physical `espb_aot`
+partition and parsing the committed catalog entries (generation 10, ten
+objects). The benchmark's `flash_alloc_bytes_total` field still reports the
+sum of sector-rounded reclaim spans; it is **not** the packed physical
+occupancy. The packed Flash figures above use actual object offsets and sizes.
+
+### Full functional E2E: `13_all_tests` (24 December 2026)
+
+The full functional group was added to the on-device AOT E2E sequence. It is
+executed after compiling the module on the first boot and again after reboot
+from the persisted XIP image. Both boards reported `all_tests=PASS` on both
+passes.
+
+| Metric | ESP32 Xtensa (240 MHz) | ESP32-C3 RISC-V (160 MHz) |
+|---|---:|---:|
+| Module source bytes | 30,026 | 30,026 |
+| Functions emitted to AOT XIP | 51 / 51 | 51 / 51 |
+| Generated machine-code bytes | 40,760 | 42,616 |
+| Serialized AOT object bytes | 43,719 | 45,575 |
+| First boot: compile + XIP execution | PASS | PASS |
+| Second boot: XIP reuse + execution | PASS | PASS |
+| Full `13_all_tests` result | PASS | PASS |
+
+**RISC-V AOT fix (24 December 2026):** the previous `-57` was caused by
+missing GOT entries for 18 RISC-V atomic helper functions. Ordinary JIT
+emits direct absolute helper calls, while AOT requires every helper address
+to be present in the fixed GOT. The missing entries made `emit_call_helper()`
+set `ctx.error`, which surfaced as `ESPB_ERR_JIT_UNSUPPORTED_OPCODE`.
+Slots 108-125 are assigned to all 18 RISC-V atomic helpers: 16 load/store/RMW helpers plus `jit_atomic_cmpxchg_4` and `jit_atomic_cmpxchg_8`.
+`ESPB_AOT_GOT_USED_SLOTS` is 126, and the GOT ABI version is 2.
+Version-1 objects are rejected and rebuilt so stale modules cannot execute
+against the old table. On ESP32-C3 the module now compiles 51/51
+functions to AOT XIP; no function fallback is needed. The first-boot compile
+and second-boot XIP reuse both execute the full functional group successfully,
+including I32 and I64 atomic operations. Compared with the previous 50/51 run,
+the newly emitted function adds 1,612 bytes of machine code and 1,669 bytes to
+the serialized object.
+
+The test-only sdkconfig enables `CONFIG_LIBFFI_USE_IRAM_POOL=y` so callback
+closures are allocated in executable memory, and raises
+`CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` to 4096 bytes for the timer callback
+test. These are local E2E test settings; no global ESP-IDF defaults were
+changed.
+
+The full-suite duration is approximately 43.2 seconds per execution on both boards. The measured first-boot / post-reboot XIP execution times were 43.230 / 43.234 seconds on Xtensa and 43.188055 / 43.199027 seconds on ESP32-C3. It includes deliberate FreeRTOS delays and timer/task checks, so it is a functional validation duration, **not** a performance comparison.
+The paired RAM-JIT versus AOT-XIP cycle comparisons remain the ten-workload tables
+above; no JIT-versus-AOT speedup is inferred from `13_all_tests`.
 
 ## Architecture
 
@@ -457,21 +593,20 @@ on ESP32-C3. The ten-module Flash allocation is 40 KiB in this run.
 
 ### Cold versus warm XIP fetch cost
 
-The 448-byte probe compares the same code path in IRAM and XIP. Cold values
-include the first XIP access; warm values are measured after the instruction
-cache has been populated.
+The revised diagnostic forces a real I-cache eviction before every measurement. A 48-KiB sequential XIP NOP sweep (larger than the ESP32 32-KiB instruction cache) is generated at runtime and executed from the reserved scratch page. Its duration is reported separately from the measured probe call. Each row reports the first call after eviction and the median of nine warm calls.
 
-| Probe | IRAM cold | XIP cold | Cold XIP overhead | Warm IRAM | Warm XIP |
-|---|---:|---:|---:|---:|---:|
-| L32R × 128 | 6,413 | 13,112 | +6,699 cycles | 6,412 | 6,412 |
-| CALL8 × 9 × 256 | 32,525 | 39,190 | +6,665 cycles | 32,524 | 32,524 |
-| GOT memset × 256 | 15,117 | 17,009 | +1,892 cycles | 15,116 | 15,116 |
+| Probe | Iterations | IRAM after eviction | XIP after eviction | Cold XIP overhead | IRAM warm median | XIP warm median |
+|---|---:|---:|---:|---:|---:|---:|
+| L32R loop | 128 | 7,360 | 14,056 | +6,696 | 6,412 | 6,412 |
+| L32R once | 1 | 1,009 | 7,720 | +6,711 | 62 | 62 |
+| CALL8 × 9 loop | 256 | 33,472 | 41,110 | +7,638 | 32,524 | 32,524 |
+| CALL8 × 9 once | 1 | 1,087 | 8,725 | +7,638 | 139 | 139 |
+| GOT memset loop | 256 | 16,063 | 19,885 | +3,822 | 15,116 | 15,116 |
+| GOT memset once | 1 | 1,018 | 4,852 | +3,834 | 71 | 71 |
 
-Probe addresses: IRAM **0x4008E5FC**, XIP **0x40140000**. Warm execution
-showed no measurable cycle difference in these three probes. The cold
-penalty is a one-time first-fetch effect in this test, not a steady-state
-per-instruction surcharge.
+The 48-KiB eviction sweep takes about **1,486,666 cycles** (approximately 6.19 ms at 240 MHz). Probe addresses: IRAM **0x4008E5FC**, XIP **0x40140000**. All six warm medians match IRAM exactly; the measured penalty is confined to the first instruction fetch after eviction, not steady-state execution. The diagnostic reports `summary=PASS`, `heap_ok=1`, `stub_bytes=448`, `image_bytes=49600`.
 
+The sweep is assembled from small instruction templates in DROM and written to the reserved scratch page in 4-KiB chunks. It does not add a 48-KiB executable section to the firmware `.text`, avoiding code-layout changes that can perturb unrelated XIP measurements.
 ### Conclusions
 
 - Both architectures passed **10/10** AOT XIP workloads with matching

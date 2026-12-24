@@ -68,9 +68,9 @@ aot_diag_l32r_loop:
 aot_diag_call_loop:
     /* uint32_t fn(uint32_t iterations): 9 local CALL8s per iteration. */
     entry   a1, 32
-    s32i    a2, a1, 16
+    mov     a3, a2
     movi    a4, 0
-    beqz    a2, .Lc_done
+    beqz    a3, .Lc_done
 .Lc_loop:
     movi    a10, 1
     call8   aot_diag_leaf0
@@ -99,10 +99,8 @@ aot_diag_call_loop:
     movi    a10, 9
     call8   aot_diag_leaf8
     add     a4, a4, a10
-    /* Preserve loop counter across nested windows via stack slot. */
-    l32i    a5, a1, 16
-    addi    a3, a5, -1
-    s32i    a3, a1, 16
+    /* a3 is caller-window state; leaf functions only touch their a2/a3. */
+    addi    a3, a3, -1
     bnez    a3, .Lc_loop
 .Lc_done:
     mov     a2, a4
@@ -189,4 +187,24 @@ aot_diag_got_memset_loop:
     .balign 4
     .global aot_diag_probe_end
 aot_diag_probe_end:
+
+    /* Tiny instruction templates must be in DROM: C++ copies them as data. */
+    .section .rodata.aot_diag_icache_templates, "a"
+    .balign 4
+    .global aot_diag_sweep_prefix_start
+aot_diag_sweep_prefix_start:
+    entry   a1, 16
+    movi    a2, 1
+    .global aot_diag_sweep_prefix_end
+aot_diag_sweep_prefix_end:
+    .global aot_diag_sweep_nop_start
+aot_diag_sweep_nop_start:
+    nop.n
+    .global aot_diag_sweep_nop_end
+aot_diag_sweep_nop_end:
+    .global aot_diag_sweep_suffix_start
+aot_diag_sweep_suffix_start:
+    retw.n
+    .global aot_diag_sweep_suffix_end
+aot_diag_sweep_suffix_end:
     .end no-transform

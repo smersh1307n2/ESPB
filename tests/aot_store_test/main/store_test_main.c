@@ -140,14 +140,17 @@ void app_main(void) {
            (void *)got, expected_slots, missing_slots, (long)slot_memcpy, got_ok);
     ok = ok && got_ok;
 
-    /* 2. Format clean partition state (erase SB A/B + Cat A/B) and init store. */
+    /* 2. Format the dedicated test partition, including stale pool bytes, and init store. */
     const esp_partition_t *part = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESPB_AOT_PARTITION_SUBTYPE, ESPB_AOT_PARTITION_LABEL);
     if (!part) {
         printf("[AOT_STORE_TEST] FAIL: partition not found\n");
         return;
     }
-    esp_partition_erase_range(part, 0, 0x4000u);
+    if (esp_partition_erase_range(part, 0, part->size) != ESP_OK) {
+        printf("[AOT_STORE_TEST] FAIL: partition erase\n");
+        return;
+    }
 
     if (espb_aot_store_init(ESPB_AOT_PARTITION_LABEL) != ESPB_OK) {
         printf("[AOT_STORE_TEST] FAIL: store_init empty\n");
@@ -173,12 +176,13 @@ void app_main(void) {
            (int)w1, (unsigned)sz1, (unsigned long)off1, (unsigned long)gen, (unsigned)cat, (unsigned long)cnt, v1_ok);
     ok = ok && v1_ok;
 
-    /* 4. Update module to v2 -> allocated in a separate 4-KiB extent while v1 is live. */
+    /* 4. Update module to v2 -> append after v1 without erasing its shared sector. */
     const size_t sz2 = build_test_module(mod_buf, sizeof(mod_buf), 2u);
     uint32_t off2 = 0u;
     const EspbResult w2 = espb_aot_store_write_module(mod_id, 2u, ESPB_AOT_MOD_FLAG_XIP_READY, mod_buf, sz2, &off2);
     espb_aot_store_get_info(&gen, &cat, &cnt);
-    const bool v2_ok = (w2 == ESPB_OK && off2 != off1 && off2 == off1 + ESPB_AOT_SECTOR_SIZE && gen == 2u && cat == 1u && cnt == 1u);
+    const uint32_t expected_off2 = (uint32_t)((off1 + sz1 + 15u) & ~15u);
+    const bool v2_ok = (w2 == ESPB_OK && off2 == expected_off2 && gen == 2u && cat == 1u && cnt == 1u);
     printf("[AOT_STORE_TEST] write_v2 res=%d off=0x%lx gen=%lu cat=%u cnt=%lu ok=%d\n",
            (int)w2, (unsigned long)off2, (unsigned long)gen, (unsigned)cat, (unsigned long)cnt, v2_ok);
     ok = ok && v2_ok;
@@ -280,8 +284,9 @@ void app_main(void) {
         ((ea.data_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u ||
          (eb.data_offset % ESPB_AOT_MMU_PAGE_SIZE) != 0u);
     const bool sector_packed = find_both &&
-        (eb.data_offset % ESPB_AOT_SECTOR_SIZE) == 0u &&
-        (ea.data_offset % ESPB_AOT_SECTOR_SIZE) == 0u;
+        (eb.data_offset / ESPB_AOT_SECTOR_SIZE) ==
+        (ea.data_offset / ESPB_AOT_SECTOR_SIZE) &&
+        (eb.data_offset % ESPB_AOT_SECTOR_SIZE) != 0u;
 
     EspbInstance inst_a, inst_b;
     EspbModule mod_a, mod_b;
@@ -312,8 +317,8 @@ void app_main(void) {
     EspbAotCatalogEntry ea3;
     const bool find_a3 = (espb_aot_store_find(mod_id, &ea3) == ESPB_OK);
     const bool replace_non_overlap = find_a3 &&
-        (ea3.data_offset + ESPB_AOT_SECTOR_SIZE <= eb.data_offset ||
-         eb.data_offset + ESPB_AOT_SECTOR_SIZE <= ea3.data_offset) &&
+        (ea3.data_offset + ea3.total_size <= eb.data_offset ||
+         eb.data_offset + eb.total_size <= ea3.data_offset) &&
         (wa3 == ESPB_OK && la3 == ESPB_OK && lb2 == ESPB_OK);
     const bool both_exec_after_replace = run_stub_and_verify(&fbody_a) &&
         run_stub_and_verify(&fbody_b);
@@ -333,7 +338,7 @@ void app_main(void) {
                             both_exec && b_survives_a_unload &&
                             replace_non_overlap && both_exec_after_replace &&
                             object_span_ok);
-    printf("[AOT_STORE_TEST] packed_shared_page wb=%d off_b=0x%lx same_page=%d non_page=%d exec=%d survive=%d replace=%d ok=%d\n",
+    printf("[AOT_STORE_TEST] packed_shared_sector wb=%d off_b=0x%lx same_page=%d non_page=%d exec=%d survive=%d replace=%d ok=%d\n",
            (int)wb, (unsigned long)off_b, (int)same_page, (int)non_page_aligned,
            (int)both_exec, (int)b_survives_a_unload, (int)replace_non_overlap, (int)packed_ok);
     ok = ok && packed_ok;

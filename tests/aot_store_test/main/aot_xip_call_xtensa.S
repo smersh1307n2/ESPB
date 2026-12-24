@@ -1,6 +1,7 @@
 #include "espb_aot.h"
 
-    .section .text.aot_xip_stub, "ax"
+    /* Keep the byte template in DROM: Xtensa IROM is execute-only for data loads. */
+    .section .rodata.aot_xip_stub, "a"
     .begin no-transform
     .balign 4
     .global aot_xip_stub_start

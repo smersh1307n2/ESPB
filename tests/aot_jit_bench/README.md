@@ -60,16 +60,25 @@ intentionally erases the test `espb_aot` partition.
 
 ## Xtensa IRAM vs Flash XIP fetch diagnostics
 
-On `esp32` (Xtensa) after the main benchmark, identical self-contained machine code
-is copied to IRAM and to a scratch 64-KiB flash page (last 4 KiB sector of the unused
-`espb_modules` partition in this test app) and mapped with `ESP_PARTITION_MMAP_INST`.
-With interrupts briefly masked per sample, it compares medians for:
+On `esp32` (Xtensa), after the AOT benchmark suite, the test copies the 448-byte
+probe stub to IRAM and writes it to a scratch 64-KiB XIP page in the final,
+reserved page of the unused `espb_modules` test partition. The diagnostic erases
+and owns that complete 64-KiB page; do not run this test against production data
+stored in `espb_modules`.
+
+A 48-KiB sequential NOP stream is generated at runtime from small instruction
+templates placed in DROM, then written to Flash in 4-KiB chunks. This keeps the
+large sweep out of the firmware `.text` and avoids shifting application code
+addresses. The stream is executed before each measurement to evict the ESP32
+32-KiB instruction cache. Sweep time, first call after eviction, and the median
+of nine warm calls are reported separately.
+
+The six probe cases cover:
 
 - `L32R` literal loads (single pass and 128-iteration loop);
 - a chain of 9 direct `CALL8` calls (single pass and 256-iteration loop);
 - GOT indirect calls to `memset` (single call and 256-iteration loop).
 
-It prints `[ESPB_AOT_FETCH] case=... iram_med=... xip_med=...` and
-`[ESPB_AOT_FETCH] summary=PASS`. This isolates XIP fetch / literal load / GOT call
-behavior from code-generation differences when investigating AOT slowdowns on
-physical Xtensa boards.
+Output fields include `sweep_iram`, `sweep_xip`, `iram_evict_first`,
+`xip_evict_first`, `iram_warm_med` and `xip_warm_med`. A successful run ends
+with `[ESPB_AOT_FETCH] summary=PASS heap_ok=1`.

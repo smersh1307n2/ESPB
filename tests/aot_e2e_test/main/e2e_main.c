@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,10 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/timers.h"
+
 #include "espb_aot.h"
 #include "espb_api.h"
 #include "espb_callback_system.h"
@@ -34,14 +39,90 @@
 
 extern void iram_pool_init_wrapper(void);
 
+/* FreeRTOS timer start/stop/delete are macros, so expose callable adapters
+ * under the import names used by the paired 13_all_tests module. */
+static BaseType_t aot_import_xTimerStart(TimerHandle_t timer, TickType_t wait_ticks) {
+    return xTimerStart(timer, wait_ticks);
+}
+static BaseType_t aot_import_xTimerStop(TimerHandle_t timer, TickType_t wait_ticks) {
+    return xTimerStop(timer, wait_ticks);
+}
+static BaseType_t aot_import_xTimerDelete(TimerHandle_t timer, TickType_t wait_ticks) {
+    return xTimerDelete(timer, wait_ticks);
+}
+
+static void aot_import_host_invoke_cb(void (*cb)(void *), void *user_data) {
+    if (cb) cb(user_data);
+}
+static void aot_import_host_invoke_cb2(void (*cb)(int, void *), int value, void *user_data) {
+    if (cb) cb(value, user_data);
+}
+
+/* The wasm test module imports GCC atomic helper names. Use one port critical
+ * section so the test has the same sequentially-consistent behavior on both
+ * Xtensa and RISC-V, including 64-bit operations. */
+static portMUX_TYPE s_aot_atomic_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t aot_import_atomic_fetch_add_4(volatile void *ptr, uint32_t value, int order) {
+    (void)order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    uint32_t old = *(volatile uint32_t *)ptr;
+    *(volatile uint32_t *)ptr = old + value;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+    return old;
+}
+static uint32_t aot_import_atomic_exchange_4(volatile void *ptr, uint32_t value, int order) {
+    (void)order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    uint32_t old = *(volatile uint32_t *)ptr;
+    *(volatile uint32_t *)ptr = value;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+    return old;
+}
+static bool aot_import_atomic_compare_exchange_4(volatile void *ptr, void *expected,
+                                                  uint32_t desired, bool weak,
+                                                  int success_order, int failure_order) {
+    (void)weak; (void)success_order; (void)failure_order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    uint32_t old = *(volatile uint32_t *)ptr;
+    bool ok = old == *(uint32_t *)expected;
+    if (ok) *(volatile uint32_t *)ptr = desired;
+    else *(uint32_t *)expected = old;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+    return ok;
+}
+static uint64_t aot_import_atomic_fetch_sub_8(volatile void *ptr, uint64_t value, int order) {
+    (void)order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    uint64_t old = *(volatile uint64_t *)ptr;
+    *(volatile uint64_t *)ptr = old - value;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+    return old;
+}
+static void aot_import_atomic_store_8(volatile void *ptr, uint64_t value, int order) {
+    (void)order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    *(volatile uint64_t *)ptr = value;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+}
+static uint64_t aot_import_atomic_load_8(volatile void *ptr, int order) {
+    (void)order;
+    portENTER_CRITICAL(&s_aot_atomic_mux);
+    uint64_t value = *(volatile uint64_t *)ptr;
+    portEXIT_CRITICAL(&s_aot_atomic_mux);
+    return value;
+}
+
 extern const uint8_t fib_espb_start[] asm("_binary_11_fibonacci_jit_espb_start");
 extern const uint8_t fib_espb_end[] asm("_binary_11_fibonacci_jit_espb_end");
 extern const uint8_t calls_espb_start[] asm("_binary_test_04_calls_calls_espb_start");
 extern const uint8_t calls_espb_end[] asm("_binary_test_04_calls_calls_espb_end");
+extern const uint8_t all_tests_espb_start[] asm("_binary_13_all_tests_jit_espb_start");
+extern const uint8_t all_tests_espb_end[] asm("_binary_13_all_tests_jit_espb_end");
 
-#define AOT_E2E_BOOT_MAGIC    0xA07E2E02u
+#define AOT_E2E_BOOT_MAGIC    0xA07E2E03u
 #define AOT_E2E_MOD_ID_FIB    0x1100F1B0u
 #define AOT_E2E_MOD_ID_CALL   0x0400CA11u
+#define AOT_E2E_MOD_ID_ALL    0x1300A117u
 #define AOT_E2E_MOD_ID_CUSTOM 0x0400C057u
 #define AOT_E2E_MOD_ID_UNCACH 0x99000001u
 #define AOT_E2E_VFS_BASE      "/modules"
@@ -54,6 +135,36 @@ static const EspbSymbol s_test_named_symbols[] = {
     {"printf", (const void *)&printf},
     {"puts", (const void *)&puts},
     {"putchar", (const void *)&putchar},
+    {"strcmp", (const void *)&strcmp},
+    {"strcpy", (const void *)&strcpy},
+    {"memcmp", (const void *)&memcmp},
+    {"memcpy", (const void *)&memcpy},
+    {"memset", (const void *)&memset},
+    {"malloc", (const void *)&malloc},
+    {"free", (const void *)&free},
+    {"sqrtf", (const void *)&sqrtf},
+    {"sqrt", (const void *)&sqrt},
+    {"fabsf", (const void *)&fabsf},
+    {"fabs", (const void *)&fabs},
+    {"host_invoke_cb", (const void *)&aot_import_host_invoke_cb},
+    {"host_invoke_cb2", (const void *)&aot_import_host_invoke_cb2},
+    {"vTaskDelay", (const void *)&vTaskDelay},
+    {"vTaskDelete", (const void *)&vTaskDelete},
+    {"xTaskCreate", (const void *)&xTaskCreate},
+    {"xTaskCreatePinnedToCore", (const void *)&xTaskCreatePinnedToCore},
+    {"xTaskGetTickCount", (const void *)&xTaskGetTickCount},
+    {"xTimerGenericCommand", (const void *)&xTimerGenericCommand},
+    {"xTimerCreate", (const void *)&xTimerCreate},
+    {"xTimerStart", (const void *)&aot_import_xTimerStart},
+    {"xTimerStop", (const void *)&aot_import_xTimerStop},
+    {"xTimerDelete", (const void *)&aot_import_xTimerDelete},
+    {"pvTimerGetTimerID", (const void *)&pvTimerGetTimerID},
+    {"__atomic_fetch_add_4", (const void *)&aot_import_atomic_fetch_add_4},
+    {"__atomic_exchange_4", (const void *)&aot_import_atomic_exchange_4},
+    {"__atomic_compare_exchange_4", (const void *)&aot_import_atomic_compare_exchange_4},
+    {"__atomic_fetch_sub_8", (const void *)&aot_import_atomic_fetch_sub_8},
+    {"__atomic_store_8", (const void *)&aot_import_atomic_store_8},
+    {"__atomic_load_8", (const void *)&aot_import_atomic_load_8},
     ESP_ELFSYM_END
 };
 
@@ -173,6 +284,7 @@ static void custom_release(void *ctx, const uint8_t *data, size_t size) {
 static bool run_boot1(void) {
     const size_t fib_sz = (size_t)(fib_espb_end - fib_espb_start);
     const size_t calls_sz = (size_t)(calls_espb_end - calls_espb_start);
+    const size_t all_tests_sz = (size_t)(all_tests_espb_end - all_tests_espb_start);
 
     if (!write_file_bytes(AOT_E2E_FIB_VFS_PATH, fib_espb_start, fib_sz)) {
         return false;
@@ -210,12 +322,30 @@ static bool run_boot1(void) {
     }
     espb_aot_runtime_module_unload(&rt_call);
 
+    /* 3. Full 13_all_tests corpus: compile the paired HOT module to persistent AOT XIP. */
+    EspbAotModuleSource all_tests_src;
+    EspbAotMemorySourceCtx all_tests_ctx;
+    espb_aot_source_init_memory(&all_tests_src, &all_tests_ctx, AOT_E2E_MOD_ID_ALL, 1u,
+                                all_tests_espb_start, all_tests_sz, 0u);
+    EspbAotRuntimeModule rt_all_tests;
+    r = espb_aot_load_or_compile(&all_tests_src, &opts, &rt_all_tests);
+    if (r != ESPB_OK || rt_all_tests.exec_mode != ESPB_AOT_EXEC_XIP_COMPILED ||
+        !verify_xip_pointers(&rt_all_tests, "boot1_all_tests") ||
+        !run_and_check(&rt_all_tests, false, 0LL, "BOOT1_AOT_13_ALL_TESTS")) {
+        printf("[AOT_E2E] 13_all_tests compile/execute failed result=%d mode=%d size=%lu\n",
+               (int)r, (int)rt_all_tests.exec_mode, (unsigned long)all_tests_sz);
+        espb_aot_runtime_module_unload(&rt_all_tests);
+        return false;
+    }
+    printf("[AOT_E2E] 13_all_tests AOT_XIP_COMPILED source_bytes=%lu\n", (unsigned long)all_tests_sz);
+    espb_aot_runtime_module_unload(&rt_all_tests);
+
     if (!heap_caps_check_integrity_all(true)) {
         printf("[AOT_E2E] BOOT1 heap corrupted\n");
         return false;
     }
 
-    printf("[AOT_E2E] BOOT1_COMPILED count=2 rebooting\n");
+    printf("[AOT_E2E] BOOT1_COMPILED count=3 (includes 13_all_tests) rebooting\n");
     fflush(stdout);
     s_boot_magic = AOT_E2E_BOOT_MAGIC;
     s_boot_stage = 2u;
@@ -226,6 +356,7 @@ static bool run_boot1(void) {
 static bool run_boot2(void) {
     const size_t fib_sz = (size_t)(fib_espb_end - fib_espb_start);
     const size_t calls_sz = (size_t)(calls_espb_end - calls_espb_start);
+    const size_t all_tests_sz = (size_t)(all_tests_espb_end - all_tests_espb_start);
     EspbAotLoadOptions opts = espb_aot_default_load_options();
 
     /* 2A. Reuse XIP after reboot (VFS source + Memory source) */
@@ -257,6 +388,25 @@ static bool run_boot2(void) {
             espb_aot_runtime_module_unload(&rt);
             return false;
         }
+        espb_aot_runtime_module_unload(&rt);
+    }
+
+    /* 2A2. Reuse the complete 13_all_tests AOT module after reboot. */
+    {
+        EspbAotModuleSource all_tests_src;
+        EspbAotMemorySourceCtx all_tests_ctx;
+        espb_aot_source_init_memory(&all_tests_src, &all_tests_ctx, AOT_E2E_MOD_ID_ALL, 1u,
+                                    all_tests_espb_start, all_tests_sz, 0u);
+        EspbAotRuntimeModule rt;
+        if (espb_aot_load_or_compile(&all_tests_src, &opts, &rt) != ESPB_OK ||
+            rt.exec_mode != ESPB_AOT_EXEC_XIP_REUSED || rt.stale_replaced ||
+            !verify_xip_pointers(&rt, "boot2a_all_tests") ||
+            !run_and_check(&rt, false, 0LL, "BOOT2A_XIP_REUSE_13_ALL_TESTS")) {
+            printf("[AOT_E2E] 13_all_tests XIP reuse failed\n");
+            espb_aot_runtime_module_unload(&rt);
+            return false;
+        }
+        printf("[AOT_E2E] 13_all_tests AOT_XIP_REUSED source_bytes=%lu\n", (unsigned long)all_tests_sz);
         espb_aot_runtime_module_unload(&rt);
     }
 
@@ -412,6 +562,22 @@ void app_main(void) {
         printf("[AOT_E2E] RESULT=FAIL\n");
         return;
     }
+    /* Keep the dedicated test store only across the explicit boot1 -> boot2 reboot. */
+    const bool is_boot2 = (s_boot_magic == AOT_E2E_BOOT_MAGIC && s_boot_stage == 2u);
+    if (!is_boot2) {
+        const esp_partition_t *aot_part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, ESPB_AOT_PARTITION_LABEL);
+        if (!aot_part || esp_partition_erase_range(aot_part, 0u, aot_part->size) != ESP_OK) {
+            printf("[AOT_E2E] fresh-store erase failed\n");
+            printf("[AOT_E2E] RESULT=FAIL\\n");
+            return;
+        }
+        s_boot_magic = 0u;
+        s_boot_stage = 0u;
+        printf("[AOT_E2E] fresh AOT test store erased (%lu bytes)\n",
+               (unsigned long)aot_part->size);
+    }
+
     if (espb_aot_store_init(ESPB_AOT_PARTITION_LABEL) != ESPB_OK) {
         printf("[AOT_E2E] store_init_failed\n");
         printf("[AOT_E2E] RESULT=FAIL\n");
@@ -427,7 +593,6 @@ void app_main(void) {
     init_cpp_symbols();
     espb_register_symbol_table(0, s_test_named_symbols);
 
-    const bool is_boot2 = (s_boot_magic == AOT_E2E_BOOT_MAGIC && s_boot_stage == 2u);
     if (!is_boot2) {
         if (!run_boot1()) {
             printf("[AOT_E2E] RESULT=FAIL\n");

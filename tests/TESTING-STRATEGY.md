@@ -139,7 +139,7 @@ A failure at an earlier gate blocks interpretation of later gates. In particular
 ## 9. Current engineering constraints
 
 - Work on `ESPB_WORK`; preserve `main` and all other branches.
-- Do not alter ESP-IDF/sdkconfig, CPU frequencies, compiler/linker flags, or IRAM/DRAM placement to influence results.
+- Do not alter global ESP-IDF/sdkconfig defaults, CPU frequencies, compiler/linker flags, or IRAM/DRAM placement to influence performance results. Test-only sdkconfig overrides are allowed only for documented functional requirements and must be applied consistently to both targets.
 - Do not modify existing runtime modules to accommodate a test unless a reproducible root cause establishes a runtime defect.
 - Add tests in small isolated groups and keep artifacts provenance-bound.
 - Keep translator API use separate and manual/quota-aware; bitcode generation, LLVM IR inspection and host checks should not spend translator quota.
@@ -152,3 +152,50 @@ A failure at an earlier gate blocks interpretation of later gates. In particular
 5. When QEMU runtime code changes, the normal push path starts target tests. Corpus-only changes do not automatically launch QEMU against a possibly stale translator artifact.
 
 The translator workflow is manual/quota-aware by design. Do not repeatedly launch it to validate CMake or bitcode generation: use the separate bitcode workflow, host tests and LLVM IR inspection for those layers.
+
+
+## 11. On-device AOT E2E validation
+
+AOT-on-device has a separate physical-board acceptance path; it is not covered
+by the paired Interpreter/JIT QEMU workflow above. The AOT E2E sequence now
+includes the complete `13_all_tests` module in addition to the focused
+Fibonacci and Calls modules:
+
+1. First boot compiles the module on the device, stores the serialized object
+   in `ESPB_AOT`, and executes it through Flash XIP.
+2. The board reboots without erasing the AOT partition.
+3. Second boot reuses the stored XIP module and executes the same functional
+   group again.
+4. Both executions must emit the stable `all_tests=PASS` marker. The test
+   also checks callback/FFI and FreeRTOS timer/task behavior.
+
+Physical-board results (24 December 2026):
+
+| Target | AOT XIP functions | Machine-code bytes | Serialized object bytes | First boot | XIP reuse | Functional group |
+|---|---:|---:|---:|---|---|---|
+| ESP32 Xtensa, 240 MHz | 51/51 | 40,760 | 43,719 | PASS | PASS | PASS |
+| ESP32-C3 RISC-V, 160 MHz | 51/51 | 42,616 | 45,575 | PASS | PASS | PASS |
+
+The previous ESP32-C3 `-57` was not an unsupported bytecode operation:
+the RISC-V atomic helper addresses were absent from the AOT GOT. The JIT path
+uses direct absolute calls and therefore did not expose the missing GOT
+entries. All 18 RISC-V atomic helper slots (108–125) are populated: 16 load/store/RMW
+helpers plus `jit_atomic_cmpxchg_4` and `jit_atomic_cmpxchg_8`.
+`ESPB_AOT_GOT_USED_SLOTS=126`, and the GOT ABI version is 2. Version-1 AOT
+objects are rejected and rebuilt instead of running with stale GOT contents.
+The updated physical run compiles all 51
+functions to XIP and passes `13_all_tests` both immediately after compilation
+and after reboot with XIP reuse; the atomic tests execute in both runs. The newly emitted function adds 1,612 machine-code bytes and
+1,669 serialized-object bytes compared with the previous 50/51 result.
+
+The test-only configurations enable `CONFIG_LIBFFI_USE_IRAM_POOL=y` for
+executable callback closures and set
+`CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096` for the timer callback test.
+These are isolated E2E test settings, not global ESP-IDF defaults. They must
+remain documented and equivalent across targets.
+
+The full group takes approximately 43 seconds because it includes deliberate
+FreeRTOS delays. This is a functional/lifecycle check, **not** a performance
+benchmark. Do not compare this duration against JIT or Interpreter timings.
+Use the paired ten-workload physical-board tables for RAM-JIT versus AOT-XIP
+performance comparisons.

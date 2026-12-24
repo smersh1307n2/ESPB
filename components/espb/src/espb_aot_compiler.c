@@ -1,5 +1,5 @@
 /*
- * espb component - On-device AOT module compiler (contiguous XIP + GOT ABI v1)
+ * espb component - On-device AOT module compiler (contiguous XIP + GOT ABI v2)
  * Compiled only when CONFIG_ESPB_ENABLE_AOT=y.
  */
 #include "espb_aot.h"
@@ -7,6 +7,7 @@
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,10 +58,14 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
     for (uint32_t i = 0; i < nfuncs; ++i) {
         total_bc += mod->function_bodies[i].code_size;
     }
-    size_t code_cap = total_bc * 24u + nfuncs * 512u;
+    size_t code_cap = total_bc * 4u + nfuncs * 64u;
     if (code_cap < 4096u) code_cap = 4096u;
     if (code_cap > 65536u) code_cap = 65536u;
 
+    ESP_LOGI(TAG, "AOT staging: funcs=%lu bytecode=%lu cap=%lu free=%lu largest=%lu",
+             (unsigned long)nfuncs, (unsigned long)total_bc, (unsigned long)code_cap,
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     uint8_t *code_buf = (uint8_t *)malloc(code_cap);
     SavedFuncJitMeta *saved = (SavedFuncJitMeta *)calloc(nfuncs, sizeof(SavedFuncJitMeta));
     EspbAotFuncDesc *descs = (EspbAotFuncDesc *)calloc(nfuncs, sizeof(EspbAotFuncDesc));
@@ -104,6 +109,7 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
 
     size_t cursor = 0u;
     uint32_t compiled_count = 0u;
+    bool staging_exhausted = false;
     uint32_t mod_flags = ESPB_AOT_MOD_FLAG_XIP_READY;
 
     espb_aot_codegen_set_active(true);
@@ -122,6 +128,7 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
             cursor = align_up_sz(cursor, 4u);
             if (cursor >= code_cap) {
                 ESP_LOGE(TAG, "AOT staging buffer exhausted (%u bytes)", (unsigned)code_cap);
+                staging_exhausted = true;
                 break;
             }
             size_t fsize = 0u;
@@ -189,6 +196,12 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
         memcpy(b->jit_vreg_phys_hi, saved[i].jit_vreg_phys_hi, sizeof(b->jit_vreg_phys_hi));
     }
     free(saved);
+
+    if (staging_exhausted) {
+        free(code_buf);
+        free(descs);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
 
     if (compiled_count == 0u) {
         free(code_buf);
