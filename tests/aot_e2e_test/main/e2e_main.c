@@ -661,6 +661,8 @@ static bool run_boot2(void) {
         Value res_val;
         memset(&res_val, 0, sizeof(res_val));
         const EspbResult cr = espb_mgr_call_export(mgr, 0x2002u, "app_main", args, 3u, &res_val);
+        /* Release resident 64-KiB linear memory before running 0x2001 on ESP32-C3 SRAM. */
+        (void)espb_mgr_stop_module(mgr, 0x2002u);
         /* Also actually execute 0x2001 ONESHOT via zero-copy MMAP_DATA INTERP path */
         strncpy(e_fib.entry_name, "app_main", sizeof(e_fib.entry_name) - 1u);
         const EspbResult ur = espb_mgr_upsert_entry(mgr, &e_fib);
