@@ -36,6 +36,7 @@
 #include "espb_api.h"
 #include "espb_callback_system.h"
 #include "espb_host_symbols.h"
+#include "espb_manager.h"
 
 extern void iram_pool_init_wrapper(void);
 
@@ -549,6 +550,127 @@ static bool run_boot2(void) {
                    (unsigned long)cctx.acquire_calls, (unsigned long)cctx.release_calls);
             return false;
         }
+    }
+
+    /* 2G. Unified espb_src + espb_manager test:
+     *     streaming chunked upload, A/B manifest persistence across re-init,
+     *     ONESHOT + RESIDENT execution, zero-copy MMAP_DATA INTERP path,
+     *     AOT XIP path, and resident call_export(). */
+    {
+        const esp_partition_t *src_part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESPB_SRC_PARTITION_SUBTYPE, ESPB_SRC_PARTITION_LABEL);
+        if (!src_part || esp_partition_erase_range(src_part, 0u, src_part->size) != ESP_OK) {
+            printf("[AOT_E2E] BOOT2G espb_src erase failed\n");
+            return false;
+        }
+        EspbManager *mgr = (EspbManager *)calloc(1u, sizeof(EspbManager));
+        if (!mgr) {
+            return false;
+        }
+        EspbMgrConfig mcfg = espb_mgr_default_config();
+        mcfg.enable_aot_store = true;
+        mcfg.auto_create_task = false;
+        if (espb_mgr_init(mgr, &mcfg) != ESPB_OK) {
+            printf("[AOT_E2E] BOOT2G mgr_init failed\n");
+            free(mgr);
+            return false;
+        }
+        /* Chunked upload of 11_fibonacci.jit.espb (0x2001) */
+        EspbMgrUpload up;
+        uint32_t fib_crc = 0u, call_crc = 0u;
+        bool up_ok = (espb_mgr_upload_begin(mgr, &up, 0x2001u, 1u, fib_sz, 0u) == ESPB_OK);
+        for (size_t off = 0u; up_ok && off < fib_sz; off += 256u) {
+            const size_t n = ((fib_sz - off) > 256u) ? 256u : (fib_sz - off);
+            up_ok = (espb_mgr_upload_chunk(mgr, &up, fib_espb_start + off, n) == ESPB_OK);
+        }
+        up_ok = up_ok && (espb_mgr_upload_commit(mgr, &up, 0u, &fib_crc) == ESPB_OK);
+        /* Chunked upload of test_04_calls_calls.espb (0x2002) */
+        up_ok = up_ok && (espb_mgr_upload_begin(mgr, &up, 0x2002u, 1u, calls_sz, 0u) == ESPB_OK);
+        for (size_t off = 0u; up_ok && off < calls_sz; off += 192u) {
+            const size_t n = ((calls_sz - off) > 192u) ? 192u : (calls_sz - off);
+            up_ok = (espb_mgr_upload_chunk(mgr, &up, calls_espb_start + off, n) == ESPB_OK);
+        }
+        up_ok = up_ok && (espb_mgr_upload_commit(mgr, &up, 0u, &call_crc) == ESPB_OK);
+        if (!up_ok) {
+            printf("[AOT_E2E] BOOT2G streaming upload failed\n");
+            espb_mgr_deinit(mgr);
+            free(mgr);
+            return false;
+        }
+        /* Persist manifest: 0x2001 ONESHOT (INTERP zero-copy), 0x2002 RESIDENT (AOT auto) */
+        EspbMgrManifestEntry e_fib;
+        memset(&e_fib, 0, sizeof(e_fib));
+        e_fib.module_id = 0x2001u;
+        e_fib.module_version = 1u;
+        e_fib.source_crc32 = fib_crc;
+        e_fib.order = 10u;
+        e_fib.role = ESPB_MGR_ROLE_ONESHOT;
+        e_fib.exec_policy = ESPB_MGR_EXEC_INTERP;
+        e_fib.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
+        e_fib.flags = (uint8_t)(ESPB_MGR_FLAG_ENABLED | ESPB_MGR_FLAG_AUTO_START);
+
+        EspbMgrManifestEntry e_call;
+        memset(&e_call, 0, sizeof(e_call));
+        e_call.module_id = 0x2002u;
+        e_call.module_version = 1u;
+        e_call.source_crc32 = call_crc;
+        e_call.order = 20u;
+        e_call.role = ESPB_MGR_ROLE_RESIDENT;
+        e_call.exec_policy = ESPB_MGR_EXEC_AUTO;
+        e_call.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
+        e_call.flags = (uint8_t)(ESPB_MGR_FLAG_ENABLED | ESPB_MGR_FLAG_AUTO_START);
+
+        if (espb_mgr_upsert_entry(mgr, &e_fib) != ESPB_OK ||
+            espb_mgr_upsert_entry(mgr, &e_call) != ESPB_OK) {
+            printf("[AOT_E2E] BOOT2G manifest save failed\n");
+            espb_mgr_deinit(mgr);
+            free(mgr);
+            return false;
+        }
+
+        /* Re-init manager to prove manifest persists in espb_src across restart. */
+        espb_mgr_deinit(mgr);
+        if (espb_mgr_init(mgr, &mcfg) != ESPB_OK) {
+            printf("[AOT_E2E] BOOT2G mgr re-init failed\n");
+            free(mgr);
+            return false;
+        }
+        EspbMgrManifest reloaded;
+        uint32_t seq_count = 0u;
+        if (espb_mgr_get_manifest(mgr, &reloaded) != ESPB_OK || reloaded.count != 2u ||
+            espb_mgr_run_sequence(mgr, &seq_count) != ESPB_OK || seq_count != 2u ||
+            espb_mgr_get_active_count(mgr) != 1u) {
+            printf("[AOT_E2E] BOOT2G sequence failed count=%u seq=%lu active=%lu\n",
+                   (unsigned)reloaded.count, (unsigned long)seq_count,
+                   (unsigned long)espb_mgr_get_active_count(mgr));
+            espb_mgr_deinit(mgr);
+            free(mgr);
+            return false;
+        }
+
+        const char *msg = "Hello from AOT Source API";
+        Value args[3] = { ESPB_I32(1112), ESPB_PTR(msg), ESPB_PTR(NULL) };
+        Value res_val;
+        memset(&res_val, 0, sizeof(res_val));
+        const EspbResult cr = espb_mgr_call_export(mgr, 0x2002u, "app_main", args, 3u, &res_val);
+        /* Also actually execute 0x2001 ONESHOT via zero-copy MMAP_DATA INTERP path */
+        strncpy(e_fib.entry_name, "app_main", sizeof(e_fib.entry_name) - 1u);
+        const EspbResult ur = espb_mgr_upsert_entry(mgr, &e_fib);
+        const EspbResult ir = (ur == ESPB_OK)
+            ? espb_mgr_run_module(mgr, 0x2001u, args, 3u, NULL)
+            : ur;
+        (void)espb_mgr_stop_all(mgr);
+        const uint32_t active_after = espb_mgr_get_active_count(mgr);
+        espb_mgr_deinit(mgr);
+        free(mgr);
+
+        if (cr != ESPB_OK || res_val.i64 != 3794755490LL || ir != ESPB_OK || active_after != 0u) {
+            printf("[AOT_E2E] BOOT2G exec failed cr=%d ret=%lld ir=%d active=%lu\n",
+                   (int)cr, (long long)res_val.i64, (int)ir, (unsigned long)active_after);
+            return false;
+        }
+        printf("[AOT_E2E] BOOT2G_UNIFIED_MANAGER seq=%lu call_ret=%lld fib_interp_res=%d active_after=%lu\n",
+               (unsigned long)seq_count, (long long)res_val.i64, (int)ir, (unsigned long)active_after);
     }
 
     const bool heap_ok = heap_caps_check_integrity_all(true);

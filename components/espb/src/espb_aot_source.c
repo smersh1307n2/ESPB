@@ -242,6 +242,89 @@ void espb_aot_source_init_partition(EspbAotModuleSource *out_source,
     out_source->release = heap_release;
 }
 
+/* ---------- Zero-Copy EspbBlobStore Source (espb_src MMAP_DATA) ---------- */
+
+static EspbResult blob_store_probe(void *ctx, EspbAotSourceMeta *out_meta) {
+    const EspbAotBlobStoreSourceCtx *c = (const EspbAotBlobStoreSourceCtx *)ctx;
+    if (!c || !c->store || !out_meta) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    EspbBlobCatalogEntry entry;
+    const EspbResult res = espb_blob_store_find(c->store, c->module_id, &entry);
+    if (res != ESPB_OK) {
+        return res;
+    }
+    if (c->module_version != 0u && entry.version != c->module_version) {
+        return ESPB_ERR_UNSUPPORTED_VERSION;
+    }
+    out_meta->module_id = entry.id;
+    out_meta->module_version = (c->module_version != 0u) ? c->module_version : entry.version;
+    out_meta->source_crc32 = entry.mod_crc32;
+    out_meta->source_size = entry.total_size;
+    return ESPB_OK;
+}
+
+static EspbResult blob_store_acquire(void *ctx,
+                                     const uint8_t **out_data,
+                                     size_t *out_size,
+                                     EspbAotSourceMeta *out_meta) {
+    EspbAotBlobStoreSourceCtx *c = (EspbAotBlobStoreSourceCtx *)ctx;
+    if (!c || !c->store || !out_data || !out_size) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    EspbBlobCatalogEntry entry;
+    EspbResult res = espb_blob_store_find(c->store, c->module_id, &entry);
+    if (res != ESPB_OK) {
+        return res;
+    }
+    if (c->module_version != 0u && entry.version != c->module_version) {
+        return ESPB_ERR_UNSUPPORTED_VERSION;
+    }
+    res = espb_blob_store_map_entry(c->store, &entry, &c->map);
+    if (res != ESPB_OK || !c->map.is_mapped || !c->map.mapped_base) {
+        return (res != ESPB_OK) ? res : ESPB_ERR_MEMORY_ALLOC;
+    }
+    *out_data = c->map.mapped_base;
+    *out_size = c->map.mapped_size;
+    if (out_meta) {
+        out_meta->module_id = entry.id;
+        out_meta->module_version = (c->module_version != 0u) ? c->module_version : entry.version;
+        out_meta->source_crc32 = entry.mod_crc32;
+        out_meta->source_size = entry.total_size;
+    }
+    return ESPB_OK;
+}
+
+static void blob_store_release(void *ctx, const uint8_t *data, size_t size) {
+    (void)data;
+    (void)size;
+    EspbAotBlobStoreSourceCtx *c = (EspbAotBlobStoreSourceCtx *)ctx;
+    if (!c || !c->store || !c->map.is_mapped) {
+        return;
+    }
+    espb_blob_store_unmap(c->store, &c->map);
+}
+
+void espb_aot_source_init_blob_store(EspbAotModuleSource *out_source,
+                                     EspbAotBlobStoreSourceCtx *ctx,
+                                     EspbBlobStore *store,
+                                     uint32_t module_id,
+                                     uint32_t module_version) {
+    if (!out_source || !ctx) {
+        return;
+    }
+    memset(out_source, 0, sizeof(*out_source));
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->store = store;
+    ctx->module_id = module_id;
+    ctx->module_version = module_version;
+    ctx->map.page_map_slot = -1;
+    out_source->ctx = ctx;
+    out_source->probe = blob_store_probe;
+    out_source->acquire = blob_store_acquire;
+    out_source->release = blob_store_release;
+}
+
 /* ---------- Unified Lifecycle Loader ---------- */
 
 EspbAotLoadOptions espb_aot_default_load_options(void) {

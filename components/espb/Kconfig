@@ -40,6 +40,17 @@ menu "ESPB Configuration"
         bool
         default y if ESPB_EXECUTION_MODE_JIT || ESPB_EXECUTION_MODE_BOTH
 
+    config ESPB_ENABLE_BLOB_STORE
+        bool "Enable persistent A/B Flash blob store (espb_src)"
+        depends on ESPB_INTERPRETER_ENABLED || ESPB_JIT_ENABLED
+        default y if ESPB_ENABLE_AOT
+        default n
+        help
+            Enable the unified power-fail-safe A/B Flash blob store (espb_src,
+            subtype 0x41, magic "ESRC", MMAP_DATA zero-copy) and ESPB manager
+            component across Interpreter, JIT, Both, and AOT modes.
+            Keep disabled for zero overhead when unused.
+
     config ESPB_ENABLE_AOT
         bool "Enable AOT on device (Flash XIP + fixed RAM GOT)"
         depends on ESPB_JIT_ENABLED

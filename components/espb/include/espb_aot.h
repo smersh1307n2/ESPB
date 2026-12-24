@@ -9,6 +9,7 @@
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
 
 #ifndef __ASSEMBLER__
+#include "espb_blob_store.h"
 #include "espb_interpreter_common_types.h"
 #include "esp_partition.h"
 #include <stdbool.h>
@@ -433,6 +434,20 @@ void espb_aot_source_init_partition(EspbAotModuleSource *out_source,
                                     const esp_partition_t *partition,
                                     size_t offset,
                                     size_t size);
+
+/* Zero-copy MMAP_DATA adapter backed by an EspbBlobStore (typically espb_src). */
+typedef struct {
+    EspbBlobStore *store;
+    uint32_t module_id;
+    uint32_t module_version; /* 0 = use stored entry.version */
+    EspbBlobMapHandle map;
+} EspbAotBlobStoreSourceCtx;
+
+void espb_aot_source_init_blob_store(EspbAotModuleSource *out_source,
+                                     EspbAotBlobStoreSourceCtx *ctx,
+                                     EspbBlobStore *store,
+                                     uint32_t module_id,
+                                     uint32_t module_version);
 
 typedef enum {
     ESPB_AOT_EXEC_NONE = 0,

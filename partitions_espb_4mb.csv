@@ -1,0 +1,10 @@
+# Unified ESPB 4 MB Flash partition layout (all modes: INTERP / JIT / BOTH / AOT)
+# - espb_src (0x41, magic "ESRC", MMAP_DATA): verified .espb source blobs + A/B manifest
+# - espb_aot (0x40, magic "EAOT", MMAP_INST): derived AOT XIP machine-code cache (optional)
+# Name,        Type, SubType,  Offset,   Size,     Flags
+nvs,           data, nvs,      0x9000,   0x6000,
+phy_init,      data, phy,      0xf000,   0x1000,
+factory,       app,  factory,  0x10000,  0x180000,
+espb_modules,  data, littlefs, 0x190000, 0x100000,
+espb_aot,      data, 0x40,     0x290000, 0x20000,
+espb_src,      data, 0x41,     0x2B0000, 0x20000,

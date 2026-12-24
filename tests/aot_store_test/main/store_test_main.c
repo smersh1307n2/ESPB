@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "espb_aot.h"
+#include "espb_blob_store.h"
 #include "espb_jit.h"
 #include "esp_heap_caps.h"
 #include "esp_memory_utils.h"
@@ -407,6 +408,91 @@ void app_main(void) {
         free(big_buf);
     }
     ok = ok && cross_page_ok;
+
+    /* 11. Unified espb_src (EspbBlobStore, MMAP_DATA) tests:
+     *     streaming chunks, abort safety, CRC rejection, 16-byte packing,
+     *     zero-copy DROM readback, and active-page guard. */
+    bool src_store_ok = false;
+    {
+        const esp_partition_t *src_part = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESPB_SRC_PARTITION_SUBTYPE, ESPB_SRC_PARTITION_LABEL);
+        if (src_part && esp_partition_erase_range(src_part, 0u, src_part->size) == ESP_OK) {
+            EspbBlobStore *src = (EspbBlobStore *)calloc(1u, sizeof(EspbBlobStore));
+            uint8_t *b1 = (uint8_t *)malloc(700u);
+            uint8_t *b2 = (uint8_t *)malloc(300u);
+            if (src && b1 && b2) {
+                for (size_t i = 0; i < 700u; ++i) b1[i] = (uint8_t)((i * 37u + 13u) & 0xFFu);
+                for (size_t i = 0; i < 300u; ++i) b2[i] = (uint8_t)((i * 19u + 71u) & 0xFFu);
+                const uint32_t crc1 = espb_blob_calc_bytes_crc32(b1, 700u);
+                const uint32_t crc2 = espb_blob_calc_bytes_crc32(b2, 300u);
+
+                const EspbBlobStoreConfig scfg = {
+                    .partition_label = ESPB_SRC_PARTITION_LABEL,
+                    .partition_subtype = ESPB_SRC_PARTITION_SUBTYPE,
+                    .magic_sb = ESPB_SRC_MAGIC_SB,
+                    .format_version = ESPB_SRC_FMT_VER,
+                    .mmap_type = ESP_PARTITION_MMAP_DATA,
+                };
+                EspbResult sr = espb_blob_store_init(src, &scfg);
+                /* Chunked streaming write of 0x5001 v1 */
+                EspbBlobWriter w;
+                uint32_t off1 = 0u, off2 = 0u;
+                bool stream_ok = (sr == ESPB_OK) &&
+                    (espb_blob_store_write_begin(src, &w, 0x5001u, 1u, 0u, 0u, 0u, 0u, 700u) == ESPB_OK) &&
+                    (espb_blob_store_write_chunk(&w, b1, 173u) == ESPB_OK) &&
+                    (espb_blob_store_write_chunk(&w, b1 + 173u, 250u) == ESPB_OK) &&
+                    (espb_blob_store_write_chunk(&w, b1 + 423u, 277u) == ESPB_OK) &&
+                    (espb_blob_store_write_commit(&w, crc1, &off1) == ESPB_OK);
+
+                /* Aborted write must leave v1 untouched */
+                bool abort_ok = (espb_blob_store_write_begin(src, &w, 0x5001u, 2u, 0u, 0u, 0u, 0u, 300u) == ESPB_OK) &&
+                    (espb_blob_store_write_chunk(&w, b2, 128u) == ESPB_OK);
+                espb_blob_store_write_abort(&w);
+                EspbBlobCatalogEntry e1;
+                abort_ok = abort_ok &&
+                    (espb_blob_store_find(src, 0x5001u, &e1) == ESPB_OK) &&
+                    (e1.version == 1u) && (e1.mod_crc32 == crc1);
+
+                /* Bad CRC commit must be rejected and leave v1 untouched */
+                bool crc_rej_ok = (espb_blob_store_write_begin(src, &w, 0x5001u, 3u, 0u, 0u, 0u, 0u, 300u) == ESPB_OK) &&
+                    (espb_blob_store_write_chunk(&w, b2, 300u) == ESPB_OK) &&
+                    (espb_blob_store_write_commit(&w, 0xDEADBEEFu, NULL) == ESPB_ERR_VALIDATION_FAILED) &&
+                    (espb_blob_store_find(src, 0x5001u, &e1) == ESPB_OK) &&
+                    (e1.version == 1u);
+
+                /* Second blob packed 16-byte aligned on the same 64-KiB page */
+                bool pack_ok = (espb_blob_store_write_blob(
+                    src, 0x5002u, 1u, 0u, 0u, 0u, 0u, b2, 300u, crc2, &off2) == ESPB_OK) &&
+                    ((off2 % ESPB_BLOB_OBJECT_ALIGN) == 0u) &&
+                    ((off1 / ESPB_BLOB_MMU_PAGE_SIZE) == (off2 / ESPB_BLOB_MMU_PAGE_SIZE));
+
+                /* Zero-copy MMAP_DATA readback + active-page guard */
+                EspbBlobMapHandle mh1, mh2;
+                bool map_ok = (espb_blob_store_map(src, 0x5001u, &mh1) == ESPB_OK) &&
+                    (espb_blob_store_map(src, 0x5002u, &mh2) == ESPB_OK) &&
+                    mh1.is_mapped && mh2.is_mapped &&
+                    (mh1.mapped_size == 700u) && (mh2.mapped_size == 300u) &&
+                    (memcmp(mh1.mapped_base, b1, 700u) == 0) &&
+                    (memcmp(mh2.mapped_base, b2, 300u) == 0);
+                const EspbResult wg = espb_blob_store_write_blob(
+                    src, 0x5003u, 1u, 0u, 0u, 0u, 0u, b2, 100u, 0u, NULL);
+                const bool guard_ok = (wg == ESPB_ERR_INVALID_STATE);
+                espb_blob_store_unmap(src, &mh1);
+                espb_blob_store_unmap(src, &mh2);
+                espb_blob_store_deinit(src);
+
+                src_store_ok = stream_ok && abort_ok && crc_rej_ok && pack_ok && map_ok && guard_ok;
+                printf("[AOT_STORE_TEST] src_blob_store stream=%d abort=%d crc_rej=%d pack=%d map=%d guard=%d off1=0x%lx off2=0x%lx ok=%d\n",
+                       (int)stream_ok, (int)abort_ok, (int)crc_rej_ok, (int)pack_ok,
+                       (int)map_ok, (int)guard_ok, (unsigned long)off1, (unsigned long)off2,
+                       (int)src_store_ok);
+            }
+            free(b2);
+            free(b1);
+            free(src);
+        }
+    }
+    ok = ok && src_store_ok;
 
     const bool heap_ok_final = heap_caps_check_integrity_all(true);
     printf("[AOT_STORE_TEST] final_heap_ok=%d\n", (int)heap_ok_final);

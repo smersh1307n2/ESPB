@@ -1,0 +1,1041 @@
+/*
+ * espb_manager component - Unified module facade implementation.
+ * Compiled only when CONFIG_ESPB_ENABLE_BLOB_STORE=y or CONFIG_ESPB_ENABLE_AOT=y.
+ */
+#include "espb_manager.h"
+
+#if (defined(CONFIG_ESPB_ENABLE_BLOB_STORE) && CONFIG_ESPB_ENABLE_BLOB_STORE) || \
+    (defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT)
+
+#include "espb_interpreter_parser.h"
+#include "espb_interpreter_runtime.h"
+#include "espb_jit_dispatcher.h"
+#if defined(CONFIG_ESPB_JIT_ENABLED) && CONFIG_ESPB_JIT_ENABLED
+#include "espb_jit_precompile.h"
+#endif
+
+#include "esp_log.h"
+#include "esp_rom_crc.h"
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *TAG = "espb_manager";
+
+typedef enum {
+    MGR_CMD_RUN_SEQUENCE = 1,
+    MGR_CMD_RUN_MODULE   = 2,
+    MGR_CMD_STOP_ALL     = 3,
+} EspbMgrCmdType;
+
+typedef struct {
+    EspbMgrCmdType type;
+    uint32_t module_id;
+} EspbMgrCmd;
+
+static void mgr_lock(EspbManager *mgr) {
+    if (mgr && mgr->lock) {
+        xSemaphoreTakeRecursive(mgr->lock, portMAX_DELAY);
+    }
+}
+
+static void mgr_unlock(EspbManager *mgr) {
+    if (mgr && mgr->lock) {
+        xSemaphoreGiveRecursive(mgr->lock);
+    }
+}
+
+static uint32_t calc_manifest_crc(const EspbMgrManifest *m) {
+    return esp_rom_crc32_le(0, (const uint8_t *)m, offsetof(EspbMgrManifest, manifest_crc32));
+}
+
+static void init_empty_manifest(EspbMgrManifest *m) {
+    memset(m, 0, sizeof(*m));
+    m->magic = ESPB_MGR_MANIFEST_MAGIC;
+    m->version = ESPB_MGR_MANIFEST_VERSION;
+    m->count = 0u;
+    m->manifest_crc32 = calc_manifest_crc(m);
+}
+
+static bool validate_manifest(const EspbMgrManifest *m) {
+    if (!m) {
+        return false;
+    }
+    if (m->magic != ESPB_MGR_MANIFEST_MAGIC ||
+        m->version != ESPB_MGR_MANIFEST_VERSION ||
+        m->count > ESPB_MGR_MAX_MANIFEST_ENTRIES) {
+        return false;
+    }
+    return (m->manifest_crc32 == calc_manifest_crc(m));
+}
+
+static EspbResult load_manifest_locked(EspbManager *mgr) {
+    EspbBlobCatalogEntry entry;
+    EspbResult res = espb_blob_store_find(&mgr->src_store, ESPB_MGR_MANIFEST_BLOB_ID, &entry);
+    if (res == ESPB_ERR_SECTION_NOT_FOUND) {
+        init_empty_manifest(&mgr->manifest);
+        return ESPB_OK;
+    }
+    if (res != ESPB_OK) {
+        init_empty_manifest(&mgr->manifest);
+        return res;
+    }
+    if (entry.total_size != sizeof(EspbMgrManifest)) {
+        ESP_LOGW(TAG, "Manifest size mismatch (%lu != %u); resetting in RAM",
+                 (unsigned long)entry.total_size, (unsigned)sizeof(EspbMgrManifest));
+        init_empty_manifest(&mgr->manifest);
+        return ESPB_OK;
+    }
+    EspbMgrManifest *tmp = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+    if (!tmp) {
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    res = espb_blob_store_read(&mgr->src_store, entry.data_offset, tmp, sizeof(*tmp));
+    if (res == ESPB_OK && validate_manifest(tmp)) {
+        mgr->manifest = *tmp;
+        free(tmp);
+        return ESPB_OK;
+    }
+    free(tmp);
+    ESP_LOGW(TAG, "Stored manifest CRC/magic invalid; starting with empty manifest");
+    init_empty_manifest(&mgr->manifest);
+    return ESPB_OK;
+}
+
+static EspbResult save_manifest_locked(EspbManager *mgr, const EspbMgrManifest *m) {
+    if (!m || m->count > ESPB_MGR_MAX_MANIFEST_ENTRIES) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    EspbMgrManifest *copy = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+    if (!copy) {
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    *copy = *m;
+    copy->magic = ESPB_MGR_MANIFEST_MAGIC;
+    copy->version = ESPB_MGR_MANIFEST_VERSION;
+    copy->manifest_crc32 = calc_manifest_crc(copy);
+
+    const EspbResult res = espb_blob_store_write_blob(
+        &mgr->src_store,
+        ESPB_MGR_MANIFEST_BLOB_ID,
+        copy->version,
+        0u,
+        0u,
+        0u,
+        0u,
+        copy,
+        sizeof(*copy),
+        0u,
+        NULL);
+    if (res == ESPB_OK) {
+        mgr->manifest = *copy;
+    }
+    free(copy);
+    return res;
+}
+
+static int32_t find_manifest_idx(const EspbMgrManifest *m, uint32_t module_id) {
+    for (uint16_t i = 0; i < m->count; ++i) {
+        if (m->entries[i].module_id == module_id) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static EspbMgrActiveSlot *find_active_slot(EspbManager *mgr, uint32_t module_id) {
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use && mgr->slots[i].module_id == module_id) {
+            return &mgr->slots[i];
+        }
+    }
+    return NULL;
+}
+
+static EspbMgrActiveSlot *alloc_active_slot(EspbManager *mgr) {
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (!mgr->slots[i].in_use) {
+            memset(&mgr->slots[i], 0, sizeof(mgr->slots[i]));
+            mgr->slots[i].src_map.page_map_slot = -1;
+            return &mgr->slots[i];
+        }
+    }
+    return NULL;
+}
+
+static EspbResult resolve_export_idx(const EspbModule *mod,
+                                     const char *func_name,
+                                     uint32_t *out_global_idx) {
+    if (!mod || !func_name || !func_name[0] || !out_global_idx) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    for (uint32_t i = 0; i < mod->num_exports; ++i) {
+        const EspbExportDesc *exp = &mod->exports[i];
+        if (exp->kind == ESPB_IMPORT_KIND_FUNC &&
+            exp->name && strcmp(exp->name, func_name) == 0) {
+            if (exp->index >= mod->num_functions) {
+                return ESPB_ERR_INVALID_FUNC_INDEX;
+            }
+            *out_global_idx = exp->index + mod->num_imported_funcs;
+            return ESPB_OK;
+        }
+    }
+    return ESPB_ERR_INVALID_FUNC_INDEX;
+}
+
+static EspbResult call_slot_export_locked(EspbMgrActiveSlot *slot,
+                                          const char *func_name,
+                                          const Value *args,
+                                          uint32_t num_args,
+                                          Value *results) {
+    if (!slot || !slot->in_use || !func_name || !func_name[0]) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (slot->kind == ESPB_MGR_SLOT_AOT) {
+        return espb_aot_runtime_module_call(&slot->aot_rt, func_name, args, num_args, results);
+    }
+#endif
+    (void)num_args;
+    if (!slot->instance || !slot->module) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    uint32_t global_idx = 0u;
+    EspbResult res = resolve_export_idx(slot->module, func_name, &global_idx);
+    if (res != ESPB_OK) {
+        return res;
+    }
+
+#if defined(CONFIG_ESPB_INTERPRETER_ENABLED) && CONFIG_ESPB_INTERPRETER_ENABLED
+    if (slot->exec_policy == ESPB_MGR_EXEC_INTERP) {
+        ExecutionContext *exec_ctx = init_execution_context();
+        if (!exec_ctx) {
+            return ESPB_ERR_MEMORY_ALLOC;
+        }
+        res = espb_call_function(slot->instance, exec_ctx, global_idx, args, results);
+        free_execution_context(exec_ctx);
+        return res;
+    }
+#endif
+
+    EspbResult jit_res = ESPB_OK;
+    if (espb_try_call_jit_compiled(slot->instance, global_idx, args, results, &jit_res)) {
+        return jit_res;
+    }
+
+#if defined(CONFIG_ESPB_INTERPRETER_ENABLED) && CONFIG_ESPB_INTERPRETER_ENABLED
+    ExecutionContext *exec_ctx = init_execution_context();
+    if (!exec_ctx) {
+        return ESPB_ERR_MEMORY_ALLOC;
+    }
+    res = espb_execute_function(slot->instance, exec_ctx, global_idx, args, results);
+    free_execution_context(exec_ctx);
+    return res;
+#else
+    return espb_execute_function_jit_only(slot->instance, NULL, global_idx, args, results);
+#endif
+}
+
+static void release_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
+    if (!slot || !slot->in_use) {
+        return;
+    }
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (slot->kind == ESPB_MGR_SLOT_AOT) {
+        espb_aot_runtime_module_unload(&slot->aot_rt);
+    }
+#endif
+    if (slot->instance) {
+        espb_free_instance(slot->instance);
+        slot->instance = NULL;
+    }
+    if (slot->module) {
+        espb_free_module(slot->module);
+        slot->module = NULL;
+    }
+    if (slot->src_map.is_mapped) {
+        espb_blob_store_unmap(&mgr->src_store, &slot->src_map);
+    }
+    if (slot->ram_copy) {
+        free(slot->ram_copy);
+        slot->ram_copy = NULL;
+        slot->ram_copy_size = 0u;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->src_map.page_map_slot = -1;
+}
+
+static EspbResult stop_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
+    if (!slot || !slot->in_use) {
+        return ESPB_ERR_SECTION_NOT_FOUND;
+    }
+    if (slot->deinit_name[0] != '\0') {
+        const EspbResult dr = call_slot_export_locked(slot, slot->deinit_name, NULL, 0u, NULL);
+        if (dr != ESPB_OK && dr != ESPB_ERR_INVALID_FUNC_INDEX) {
+            ESP_LOGW(TAG, "deinit '%s' for 0x%08lx returned %d",
+                     slot->deinit_name, (unsigned long)slot->module_id, (int)dr);
+        }
+    }
+    release_slot_locked(mgr, slot);
+    return ESPB_OK;
+}
+
+static void mgr_worker_task(void *arg) {
+    EspbManager *mgr = (EspbManager *)arg;
+    EspbMgrCmd cmd;
+    while (!mgr->worker_stop) {
+        if (xQueueReceive(mgr->cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+            continue;
+        }
+        switch (cmd.type) {
+            case MGR_CMD_RUN_SEQUENCE: {
+                uint32_t executed = 0u;
+                (void)espb_mgr_run_sequence(mgr, &executed);
+                break;
+            }
+            case MGR_CMD_RUN_MODULE:
+                (void)espb_mgr_run_module(mgr, cmd.module_id, NULL, 0u, NULL);
+                break;
+            case MGR_CMD_STOP_ALL:
+                (void)espb_mgr_stop_all(mgr);
+                break;
+            default:
+                break;
+        }
+    }
+    vTaskDelete(NULL);
+}
+
+EspbMgrConfig espb_mgr_default_config(void) {
+    EspbMgrConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.src_partition_label = ESPB_SRC_PARTITION_LABEL;
+    cfg.aot_partition_label = NULL;
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    cfg.enable_aot_store = true;
+#else
+    cfg.enable_aot_store = false;
+#endif
+    cfg.auto_create_task = false;
+    cfg.task_stack_bytes = 8192u;
+    cfg.task_priority = tskIDLE_PRIORITY + 2;
+    cfg.queue_depth = 8u;
+    return cfg;
+}
+
+EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg) {
+    if (!mgr) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (mgr->initialized) {
+        espb_mgr_deinit(mgr);
+    }
+    memset(mgr, 0, sizeof(*mgr));
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        mgr->slots[i].src_map.page_map_slot = -1;
+    }
+
+    const EspbMgrConfig c = cfg ? *cfg : espb_mgr_default_config();
+    mgr->lock = xSemaphoreCreateRecursiveMutex();
+    if (!mgr->lock) {
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+
+    const EspbBlobStoreConfig src_cfg = {
+        .partition_label = (c.src_partition_label && c.src_partition_label[0])
+            ? c.src_partition_label : ESPB_SRC_PARTITION_LABEL,
+        .partition_subtype = ESPB_SRC_PARTITION_SUBTYPE,
+        .magic_sb = ESPB_SRC_MAGIC_SB,
+        .format_version = ESPB_SRC_FMT_VER,
+        .mmap_type = ESP_PARTITION_MMAP_DATA,
+    };
+    EspbResult res = espb_blob_store_init(&mgr->src_store, &src_cfg);
+    if (res != ESPB_OK) {
+        vSemaphoreDelete(mgr->lock);
+        mgr->lock = NULL;
+        return res;
+    }
+
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (c.enable_aot_store) {
+        if (espb_aot_store_get_info(NULL, NULL, NULL) == ESPB_OK) {
+            mgr->aot_ready = espb_aot_got_is_initialized();
+        } else if (espb_aot_got_is_initialized() &&
+                   espb_aot_store_init(c.aot_partition_label) == ESPB_OK) {
+            mgr->aot_ready = true;
+        } else {
+            ESP_LOGW(TAG, "AOT store/GOT unavailable; running in standard zero-copy mode");
+            mgr->aot_ready = false;
+        }
+    }
+#endif
+
+    res = load_manifest_locked(mgr);
+    if (res != ESPB_OK) {
+        espb_blob_store_deinit(&mgr->src_store);
+        vSemaphoreDelete(mgr->lock);
+        mgr->lock = NULL;
+        return res;
+    }
+
+    if (c.auto_create_task) {
+        const uint32_t depth = (c.queue_depth > 0u) ? c.queue_depth : 8u;
+        const uint32_t stack = (c.task_stack_bytes > 0u) ? c.task_stack_bytes : 8192u;
+        const UBaseType_t prio = (c.task_priority > 0u) ? c.task_priority : (tskIDLE_PRIORITY + 2);
+        mgr->cmd_queue = xQueueCreate(depth, sizeof(EspbMgrCmd));
+        if (!mgr->cmd_queue ||
+            xTaskCreate(mgr_worker_task, "espb_mgr", stack, mgr, prio, &mgr->worker_task) != pdPASS) {
+            if (mgr->cmd_queue) {
+                vQueueDelete(mgr->cmd_queue);
+                mgr->cmd_queue = NULL;
+            }
+            espb_blob_store_deinit(&mgr->src_store);
+            vSemaphoreDelete(mgr->lock);
+            mgr->lock = NULL;
+            return ESPB_ERR_OUT_OF_MEMORY;
+        }
+    }
+
+    mgr->initialized = true;
+    return ESPB_OK;
+}
+
+void espb_mgr_deinit(EspbManager *mgr) {
+    if (!mgr) {
+        return;
+    }
+    if (mgr->worker_task) {
+        mgr->worker_stop = true;
+        /* Allow worker loop to exit cleanly. */
+        vTaskDelay(pdMS_TO_TICKS(150));
+        mgr->worker_task = NULL;
+    }
+    if (mgr->cmd_queue) {
+        vQueueDelete(mgr->cmd_queue);
+        mgr->cmd_queue = NULL;
+    }
+    if (mgr->lock) {
+        mgr_lock(mgr);
+    }
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            (void)stop_slot_locked(mgr, &mgr->slots[i]);
+        }
+    }
+    espb_blob_store_deinit(&mgr->src_store);
+    if (mgr->lock) {
+        mgr_unlock(mgr);
+        vSemaphoreDelete(mgr->lock);
+        mgr->lock = NULL;
+    }
+    memset(mgr, 0, sizeof(*mgr));
+}
+
+EspbResult espb_mgr_upload_begin(EspbManager *mgr,
+                                 EspbMgrUpload *upload,
+                                 uint32_t module_id,
+                                 uint32_t module_version,
+                                 size_t total_size,
+                                 uint32_t flags) {
+    if (!mgr || !mgr->initialized || !upload) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    if (module_id == ESPB_MGR_MANIFEST_BLOB_ID || total_size < 4u) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    memset(upload, 0, sizeof(*upload));
+    mgr_lock(mgr);
+    const EspbResult res = espb_blob_store_write_begin(
+        &mgr->src_store, &upload->writer,
+        module_id, module_version, 0u, 0u, 0u, flags, total_size);
+    mgr_unlock(mgr);
+    if (res == ESPB_OK) {
+        upload->active = true;
+    }
+    return res;
+}
+
+EspbResult espb_mgr_upload_chunk(EspbManager *mgr,
+                                 EspbMgrUpload *upload,
+                                 const void *data,
+                                 size_t len) {
+    if (!mgr || !mgr->initialized || !upload || !upload->active) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    if (len == 0u) {
+        return ESPB_OK;
+    }
+    if (!data) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    const uint8_t *bytes = (const uint8_t *)data;
+    if (upload->header_prefix_len < 4u) {
+        size_t need = 4u - upload->header_prefix_len;
+        if (need > len) {
+            need = len;
+        }
+        memcpy(upload->header_prefix + upload->header_prefix_len, bytes, need);
+        upload->header_prefix_len += need;
+        if (upload->header_prefix_len == 4u) {
+            uint32_t magic = 0u;
+            memcpy(&magic, upload->header_prefix, 4u);
+            upload->is_valid_espb_magic = (magic == ESPB_MAGIC_NUMBER);
+        }
+    }
+    mgr_lock(mgr);
+    const EspbResult res = espb_blob_store_write_chunk(&upload->writer, data, len);
+    mgr_unlock(mgr);
+    if (res != ESPB_OK) {
+        upload->active = false;
+    }
+    return res;
+}
+
+EspbResult espb_mgr_upload_commit(EspbManager *mgr,
+                                  EspbMgrUpload *upload,
+                                  uint32_t expected_crc32,
+                                  uint32_t *out_crc32) {
+    if (!mgr || !mgr->initialized || !upload || !upload->active) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    upload->active = false;
+    if (upload->header_prefix_len < 4u || !upload->is_valid_espb_magic) {
+        espb_blob_store_write_abort(&upload->writer);
+        ESP_LOGE(TAG, "Rejecting upload for 0x%08lx: invalid ESPB magic",
+                 (unsigned long)upload->writer.id);
+        return ESPB_ERR_INVALID_MAGIC;
+    }
+
+    const uint32_t mod_id = upload->writer.id;
+    const uint32_t mod_ver = upload->writer.version;
+    const uint32_t crc = upload->writer.crc;
+
+    mgr_lock(mgr);
+    EspbResult res = espb_blob_store_write_commit(&upload->writer, expected_crc32, NULL);
+    if (res == ESPB_OK) {
+        const int32_t idx = find_manifest_idx(&mgr->manifest, mod_id);
+        if (idx >= 0) {
+            EspbMgrManifest *next = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+            if (next) {
+                *next = mgr->manifest;
+                next->entries[idx].module_version = mod_ver;
+                next->entries[idx].source_crc32 = crc;
+                next->entries[idx].boot_attempts = 0u;
+                next->entries[idx].flags &= (uint8_t)~ESPB_MGR_FLAG_QUARANTINE;
+                (void)save_manifest_locked(mgr, next);
+                free(next);
+            }
+        }
+        if (out_crc32) {
+            *out_crc32 = crc;
+        }
+    }
+    mgr_unlock(mgr);
+    return res;
+}
+
+void espb_mgr_upload_abort(EspbManager *mgr, EspbMgrUpload *upload) {
+    if (!upload) {
+        return;
+    }
+    if (mgr && mgr->initialized && upload->active) {
+        mgr_lock(mgr);
+        espb_blob_store_write_abort(&upload->writer);
+        mgr_unlock(mgr);
+    }
+    memset(upload, 0, sizeof(*upload));
+}
+
+EspbResult espb_mgr_put_module(EspbManager *mgr,
+                               uint32_t module_id,
+                               uint32_t module_version,
+                               const void *data,
+                               size_t size,
+                               uint32_t expected_crc32,
+                               uint32_t *out_crc32) {
+    EspbMgrUpload up;
+    EspbResult res = espb_mgr_upload_begin(mgr, &up, module_id, module_version, size, 0u);
+    if (res != ESPB_OK) {
+        return res;
+    }
+    res = espb_mgr_upload_chunk(mgr, &up, data, size);
+    if (res != ESPB_OK) {
+        espb_mgr_upload_abort(mgr, &up);
+        return res;
+    }
+    return espb_mgr_upload_commit(mgr, &up, expected_crc32, out_crc32);
+}
+
+EspbResult espb_mgr_get_manifest(EspbManager *mgr, EspbMgrManifest *out_manifest) {
+    if (!mgr || !mgr->initialized || !out_manifest) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    mgr_lock(mgr);
+    *out_manifest = mgr->manifest;
+    mgr_unlock(mgr);
+    return ESPB_OK;
+}
+
+EspbResult espb_mgr_set_manifest(EspbManager *mgr, const EspbMgrManifest *manifest) {
+    if (!mgr || !mgr->initialized || !manifest) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    mgr_lock(mgr);
+    const EspbResult res = save_manifest_locked(mgr, manifest);
+    mgr_unlock(mgr);
+    return res;
+}
+
+EspbResult espb_mgr_upsert_entry(EspbManager *mgr, const EspbMgrManifestEntry *entry) {
+    if (!mgr || !mgr->initialized || !entry || entry->module_id == ESPB_MGR_MANIFEST_BLOB_ID) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    mgr_lock(mgr);
+    EspbMgrManifest *next = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+    if (!next) {
+        mgr_unlock(mgr);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    *next = mgr->manifest;
+    int32_t idx = find_manifest_idx(next, entry->module_id);
+    if (idx < 0) {
+        if (next->count >= ESPB_MGR_MAX_MANIFEST_ENTRIES) {
+            free(next);
+            mgr_unlock(mgr);
+            return ESPB_ERR_OUT_OF_MEMORY;
+        }
+        idx = (int32_t)next->count++;
+    }
+    next->entries[idx] = *entry;
+    if (next->entries[idx].source_crc32 == 0u) {
+        EspbBlobCatalogEntry blob;
+        if (espb_blob_store_find(&mgr->src_store, entry->module_id, &blob) == ESPB_OK) {
+            next->entries[idx].source_crc32 = blob.mod_crc32;
+            if (next->entries[idx].module_version == 0u) {
+                next->entries[idx].module_version = blob.version;
+            }
+        }
+    }
+    const EspbResult res = save_manifest_locked(mgr, next);
+    free(next);
+    mgr_unlock(mgr);
+    return res;
+}
+
+EspbResult espb_mgr_remove_module(EspbManager *mgr, uint32_t module_id, bool remove_aot_cache) {
+    if (!mgr || !mgr->initialized) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    EspbMgrActiveSlot *active = find_active_slot(mgr, module_id);
+    if (active) {
+        (void)stop_slot_locked(mgr, active);
+    }
+
+    EspbResult res = espb_blob_store_remove(&mgr->src_store, module_id);
+    const int32_t idx = find_manifest_idx(&mgr->manifest, module_id);
+    if (idx >= 0) {
+        EspbMgrManifest *next = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+        if (next) {
+            *next = mgr->manifest;
+            uint16_t out = 0u;
+            for (uint16_t i = 0; i < next->count; ++i) {
+                if ((int32_t)i == idx) {
+                    continue;
+                }
+                next->entries[out++] = next->entries[i];
+            }
+            next->count = out;
+            (void)save_manifest_locked(mgr, next);
+            free(next);
+        }
+    }
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (remove_aot_cache && mgr->aot_ready) {
+        (void)espb_aot_store_remove_module(module_id);
+    }
+#else
+    (void)remove_aot_cache;
+#endif
+    mgr_unlock(mgr);
+    return res;
+}
+
+static EspbResult load_slot_locked(EspbManager *mgr,
+                                   const EspbMgrManifestEntry *me,
+                                   EspbMgrActiveSlot **out_slot) {
+    EspbMgrActiveSlot *existing = find_active_slot(mgr, me->module_id);
+    if (existing) {
+        *out_slot = existing;
+        return ESPB_OK;
+    }
+
+    EspbMgrActiveSlot *slot = alloc_active_slot(mgr);
+    if (!slot) {
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    slot->module_id = me->module_id;
+    slot->module_version = me->module_version;
+    slot->source_crc32 = me->source_crc32;
+    slot->role = me->role;
+    slot->exec_policy = me->exec_policy;
+    slot->source_mode = me->source_mode;
+    memcpy(slot->deinit_name, me->deinit_name, sizeof(slot->deinit_name));
+    slot->deinit_name[sizeof(slot->deinit_name) - 1u] = '\0';
+
+    EspbBlobCatalogEntry blob_entry;
+    EspbResult res = espb_blob_store_find(&mgr->src_store, me->module_id, &blob_entry);
+    if (res != ESPB_OK) {
+        memset(slot, 0, sizeof(*slot));
+        slot->src_map.page_map_slot = -1;
+        return res;
+    }
+    slot->source_crc32 = blob_entry.mod_crc32;
+    if (slot->module_version == 0u) {
+        slot->module_version = blob_entry.version;
+    }
+
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    const bool want_aot = mgr->aot_ready &&
+        (me->exec_policy == ESPB_MGR_EXEC_AUTO ||
+         me->exec_policy == ESPB_MGR_EXEC_AOT_XIP_ONLY ||
+         me->exec_policy == ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE);
+    if (want_aot) {
+        EspbAotModuleSource src;
+        if (me->source_mode == ESPB_MGR_SRC_RAM_COPY) {
+            slot->ram_copy = (uint8_t *)malloc(blob_entry.total_size);
+            if (!slot->ram_copy) {
+                memset(slot, 0, sizeof(*slot));
+                slot->src_map.page_map_slot = -1;
+                return ESPB_ERR_OUT_OF_MEMORY;
+            }
+            res = espb_blob_store_read(&mgr->src_store, blob_entry.data_offset,
+                                       slot->ram_copy, blob_entry.total_size);
+            if (res != ESPB_OK) {
+                free(slot->ram_copy);
+                memset(slot, 0, sizeof(*slot));
+                slot->src_map.page_map_slot = -1;
+                return res;
+            }
+            slot->ram_copy_size = blob_entry.total_size;
+            espb_aot_source_init_memory(&src, &slot->aot_mem_ctx,
+                                        me->module_id, slot->module_version,
+                                        slot->ram_copy, slot->ram_copy_size,
+                                        blob_entry.mod_crc32);
+        } else {
+            espb_aot_source_init_blob_store(&src, &slot->aot_blob_ctx,
+                                            &mgr->src_store,
+                                            me->module_id, slot->module_version);
+        }
+        EspbAotLoadOptions opts = espb_aot_default_load_options();
+        if (me->exec_policy == ESPB_MGR_EXEC_AOT_XIP_ONLY) {
+            opts.policy = ESPB_AOT_POLICY_XIP_ONLY;
+        } else if (me->exec_policy == ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE) {
+            opts.policy = ESPB_AOT_POLICY_FORCE_RECOMPILE;
+        } else {
+            opts.policy = ESPB_AOT_POLICY_AUTO;
+        }
+        res = espb_aot_load_or_compile(&src, &opts, &slot->aot_rt);
+        if (res != ESPB_OK) {
+            if (slot->ram_copy) {
+                free(slot->ram_copy);
+            }
+            memset(slot, 0, sizeof(*slot));
+            slot->src_map.page_map_slot = -1;
+            return res;
+        }
+        slot->kind = ESPB_MGR_SLOT_AOT;
+        slot->in_use = true;
+        *out_slot = slot;
+        return ESPB_OK;
+    }
+#endif
+
+    /* Standard zero-copy MMAP_DATA (or explicit RAM_COPY) execution path. */
+    const uint8_t *src_data = NULL;
+    size_t src_size = 0u;
+    if (me->source_mode == ESPB_MGR_SRC_RAM_COPY) {
+        slot->ram_copy = (uint8_t *)malloc(blob_entry.total_size);
+        if (!slot->ram_copy) {
+            memset(slot, 0, sizeof(*slot));
+            slot->src_map.page_map_slot = -1;
+            return ESPB_ERR_OUT_OF_MEMORY;
+        }
+        res = espb_blob_store_read(&mgr->src_store, blob_entry.data_offset,
+                                   slot->ram_copy, blob_entry.total_size);
+        if (res != ESPB_OK) {
+            free(slot->ram_copy);
+            memset(slot, 0, sizeof(*slot));
+            slot->src_map.page_map_slot = -1;
+            return res;
+        }
+        slot->ram_copy_size = blob_entry.total_size;
+        src_data = slot->ram_copy;
+        src_size = slot->ram_copy_size;
+    } else {
+        res = espb_blob_store_map_entry(&mgr->src_store, &blob_entry, &slot->src_map);
+        if (res != ESPB_OK || !slot->src_map.is_mapped || !slot->src_map.mapped_base) {
+            memset(slot, 0, sizeof(*slot));
+            slot->src_map.page_map_slot = -1;
+            return (res != ESPB_OK) ? res : ESPB_ERR_MEMORY_ALLOC;
+        }
+        src_data = slot->src_map.mapped_base;
+        src_size = slot->src_map.mapped_size;
+    }
+
+    res = espb_parse_module(&slot->module, src_data, src_size);
+    if (res != ESPB_OK || !slot->module) {
+        slot->in_use = true;
+        release_slot_locked(mgr, slot);
+        return (res != ESPB_OK) ? res : ESPB_ERR_PARSE_ERROR;
+    }
+
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (me->exec_policy == ESPB_MGR_EXEC_INTERP) {
+        espb_aot_set_jit_precompile_suppressed(true);
+    }
+#endif
+    res = espb_instantiate(&slot->instance, slot->module);
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (me->exec_policy == ESPB_MGR_EXEC_INTERP) {
+        espb_aot_set_jit_precompile_suppressed(false);
+    }
+#endif
+    if (res != ESPB_OK || !slot->instance) {
+        slot->in_use = true;
+        release_slot_locked(mgr, slot);
+        return (res != ESPB_OK) ? res : ESPB_ERR_RUNTIME_ERROR;
+    }
+
+#if defined(CONFIG_ESPB_JIT_ENABLED) && CONFIG_ESPB_JIT_ENABLED
+    if (me->exec_policy == ESPB_MGR_EXEC_JIT && slot->instance->jit_hot_function_count == 0u) {
+        (void)espb_jit_precompile_selected_functions(slot->instance, NULL);
+    }
+#endif
+
+    slot->kind = ESPB_MGR_SLOT_STANDARD;
+    slot->in_use = true;
+    *out_slot = slot;
+    return ESPB_OK;
+}
+
+static EspbResult run_module_locked(EspbManager *mgr,
+                                    uint32_t module_id,
+                                    const Value *args,
+                                    uint32_t num_args,
+                                    Value *out_result,
+                                    uint32_t depth) {
+    if (depth > ESPB_MGR_MAX_ACTIVE_SLOTS) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    const int32_t idx = find_manifest_idx(&mgr->manifest, module_id);
+    if (idx < 0) {
+        return ESPB_ERR_SECTION_NOT_FOUND;
+    }
+    EspbMgrManifestEntry me = mgr->manifest.entries[idx];
+    if ((me.flags & ESPB_MGR_FLAG_QUARANTINE) != 0u) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+
+    /* Boot-loop quarantine guard: increment before entering module code. */
+    const bool track_attempts = (me.max_boot_attempts > 0u);
+    if (track_attempts) {
+        if (me.boot_attempts >= me.max_boot_attempts) {
+            me.flags |= ESPB_MGR_FLAG_QUARANTINE;
+            (void)espb_mgr_upsert_entry(mgr, &me);
+            return ESPB_ERR_INVALID_STATE;
+        }
+        me.boot_attempts++;
+        (void)espb_mgr_upsert_entry(mgr, &me);
+    }
+
+    /* Ensure declared dependencies are started first. */
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_DEPS; ++i) {
+        const uint32_t dep_id = me.depends_on[i];
+        if (dep_id == 0u || dep_id == module_id) {
+            continue;
+        }
+        if (!find_active_slot(mgr, dep_id)) {
+            const EspbResult dr = run_module_locked(mgr, dep_id, NULL, 0u, NULL, depth + 1u);
+            if (dr != ESPB_OK) {
+                return dr;
+            }
+        }
+    }
+
+    const bool already_loaded = (find_active_slot(mgr, module_id) != NULL);
+    EspbMgrActiveSlot *slot = NULL;
+    EspbResult res = load_slot_locked(mgr, &me, &slot);
+    if (res != ESPB_OK) {
+        return res;
+    }
+
+    if (me.entry_name[0] != '\0' && !(already_loaded && me.role == ESPB_MGR_ROLE_RESIDENT)) {
+        res = call_slot_export_locked(slot, me.entry_name, args, num_args, out_result);
+    }
+
+    if (me.role == ESPB_MGR_ROLE_ONESHOT) {
+        release_slot_locked(mgr, slot);
+    } else if (res != ESPB_OK && !already_loaded) {
+        release_slot_locked(mgr, slot);
+    }
+
+    if (track_attempts && res == ESPB_OK) {
+        me.boot_attempts = 0u;
+        (void)espb_mgr_upsert_entry(mgr, &me);
+    }
+    return res;
+}
+
+EspbResult espb_mgr_run_module(EspbManager *mgr,
+                               uint32_t module_id,
+                               const Value *args,
+                               uint32_t num_args,
+                               Value *out_result) {
+    if (!mgr || !mgr->initialized) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    const EspbResult res = run_module_locked(mgr, module_id, args, num_args, out_result, 0u);
+    mgr_unlock(mgr);
+    return res;
+}
+
+static int compare_manifest_order(const void *a, const void *b) {
+    const EspbMgrManifestEntry *ea = *(const EspbMgrManifestEntry *const *)a;
+    const EspbMgrManifestEntry *eb = *(const EspbMgrManifestEntry *const *)b;
+    if (ea->order != eb->order) {
+        return (ea->order < eb->order) ? -1 : 1;
+    }
+    if (ea->module_id != eb->module_id) {
+        return (ea->module_id < eb->module_id) ? -1 : 1;
+    }
+    return 0;
+}
+
+EspbResult espb_mgr_run_sequence(EspbManager *mgr, uint32_t *out_executed_count) {
+    if (!mgr || !mgr->initialized) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    const EspbMgrManifestEntry *list[ESPB_MGR_MAX_MANIFEST_ENTRIES];
+    uint32_t n = 0u;
+    for (uint16_t i = 0; i < mgr->manifest.count; ++i) {
+        const EspbMgrManifestEntry *e = &mgr->manifest.entries[i];
+        if ((e->flags & ESPB_MGR_FLAG_ENABLED) != 0u &&
+            (e->flags & ESPB_MGR_FLAG_AUTO_START) != 0u &&
+            (e->flags & ESPB_MGR_FLAG_QUARANTINE) == 0u) {
+            list[n++] = e;
+        }
+    }
+    if (n > 1u) {
+        qsort(list, n, sizeof(list[0]), compare_manifest_order);
+    }
+
+    uint32_t executed = 0u;
+    EspbResult first_err = ESPB_OK;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t mod_id = list[i]->module_id;
+        const EspbResult r = run_module_locked(mgr, mod_id, NULL, 0u, NULL, 0u);
+        if (r == ESPB_OK) {
+            executed++;
+        } else if (first_err == ESPB_OK) {
+            first_err = r;
+            ESP_LOGW(TAG, "Sequence module 0x%08lx failed: %d", (unsigned long)mod_id, (int)r);
+        }
+    }
+    if (out_executed_count) {
+        *out_executed_count = executed;
+    }
+    mgr_unlock(mgr);
+    return first_err;
+}
+
+EspbResult espb_mgr_call_export(EspbManager *mgr,
+                                uint32_t module_id,
+                                const char *func_name,
+                                const Value *args,
+                                uint32_t num_args,
+                                Value *results) {
+    if (!mgr || !mgr->initialized || !func_name || !func_name[0]) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    mgr_lock(mgr);
+    EspbMgrActiveSlot *slot = find_active_slot(mgr, module_id);
+    if (!slot) {
+        mgr_unlock(mgr);
+        return ESPB_ERR_SECTION_NOT_FOUND;
+    }
+    const EspbResult res = call_slot_export_locked(slot, func_name, args, num_args, results);
+    mgr_unlock(mgr);
+    return res;
+}
+
+EspbResult espb_mgr_stop_module(EspbManager *mgr, uint32_t module_id) {
+    if (!mgr || !mgr->initialized) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    EspbMgrActiveSlot *slot = find_active_slot(mgr, module_id);
+    const EspbResult res = slot ? stop_slot_locked(mgr, slot) : ESPB_ERR_SECTION_NOT_FOUND;
+    mgr_unlock(mgr);
+    return res;
+}
+
+EspbResult espb_mgr_stop_all(EspbManager *mgr) {
+    if (!mgr || !mgr->initialized) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            (void)stop_slot_locked(mgr, &mgr->slots[i]);
+        }
+    }
+    mgr_unlock(mgr);
+    return ESPB_OK;
+}
+
+uint32_t espb_mgr_get_active_count(EspbManager *mgr) {
+    if (!mgr || !mgr->initialized) {
+        return 0u;
+    }
+    mgr_lock(mgr);
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            count++;
+        }
+    }
+    mgr_unlock(mgr);
+    return count;
+}
+
+EspbResult espb_mgr_enqueue_run_sequence(EspbManager *mgr, TickType_t wait_ticks) {
+    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    const EspbMgrCmd cmd = { .type = MGR_CMD_RUN_SEQUENCE, .module_id = 0u };
+    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
+        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+}
+
+EspbResult espb_mgr_enqueue_run_module(EspbManager *mgr, uint32_t module_id, TickType_t wait_ticks) {
+    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    const EspbMgrCmd cmd = { .type = MGR_CMD_RUN_MODULE, .module_id = module_id };
+    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
+        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+}
+
+EspbResult espb_mgr_enqueue_stop_all(EspbManager *mgr, TickType_t wait_ticks) {
+    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    const EspbMgrCmd cmd = { .type = MGR_CMD_STOP_ALL, .module_id = 0u };
+    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
+        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+}
+
+#endif /* CONFIG_ESPB_ENABLE_BLOB_STORE || CONFIG_ESPB_ENABLE_AOT */

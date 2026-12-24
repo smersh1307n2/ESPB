@@ -11,6 +11,10 @@ on:
       - 'components/espb/CMakeLists.txt'
       - 'components/espb/include/espb_aot.h'
       - 'components/espb/src/espb_aot_*.c'
+      - 'components/espb/include/espb_blob_store.h'
+      - 'components/espb/src/espb_blob_store.c'
+      - 'components/espb_manager/**'
+      - 'partitions_espb_4mb.csv'
       - 'components/espb/src/espb_interpreter_runtime.c'
       - 'components/espb/src/arch/jit_xtensa_emit.h'
       - 'components/espb/src/arch/jit_xtensa_ssa.c'
@@ -179,5 +183,6 @@ jobs:
           grep -q "\[AOT_E2E\] BOOT2E_FALLBACK_JIT" aot-e2e.log
           grep -q "\[AOT_E2E\] BOOT2E_FALLBACK_INTERP" aot-e2e.log
           grep -q "\[AOT_E2E\] BOOT2F_CUSTOM_CB" aot-e2e.log
+          grep -q "\[AOT_E2E\] BOOT2G_UNIFIED_MANAGER" aot-e2e.log
           grep -q "\[ESPB_GROUP\] fibonacci=PASS" aot-e2e.log
           grep -q "\[AOT_E2E\] RESULT=PASS" aot-e2e.log

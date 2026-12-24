@@ -54,6 +54,10 @@ if(CONFIG_ESPB_JIT_ENABLED AND CONFIG_IDF_TARGET_ARCH_XTENSA)
     list(APPEND ESPB_SRCS "src/arch/jit_xtensa_helpers.c")
 endif()
 
+if(CONFIG_ESPB_ENABLE_BLOB_STORE OR CONFIG_ESPB_ENABLE_AOT)
+    list(APPEND ESPB_SRCS "src/espb_blob_store.c")
+endif()
+
 if(CONFIG_ESPB_ENABLE_AOT)
     list(APPEND ESPB_SRCS
         "src/espb_aot_got.c"
