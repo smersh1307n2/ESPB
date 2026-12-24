@@ -96,7 +96,7 @@ static void init_stub_instance(EspbInstance *inst, EspbModule *mod,
 void app_main(void) {
     bool ok = true;
 
-    /* 1. Initialize real GOT ABI v1 and verify all active arch slots. */
+    /* 1. Initialize real GOT ABI v2 and verify all active arch slots. */
     if (espb_aot_got_init() != ESPB_OK) {
         printf("[AOT_STORE_TEST] FAIL: got_init\n");
         return;
@@ -124,7 +124,7 @@ void app_main(void) {
 #if defined(CONFIG_IDF_TARGET_ARCH_XTENSA)
         if (i >= 57u && i <= 87u) expect_filled = true;
 #elif defined(CONFIG_IDF_TARGET_ARCH_RISCV)
-        if (i >= 88u && i <= 107u) expect_filled = true;
+        if (i >= 88u && i <= 125u) expect_filled = true;
 #endif
         if (expect_filled) {
             expected_slots++;
