@@ -474,9 +474,21 @@ void app_main(void) {
                     (mh1.mapped_size == 700u) && (mh2.mapped_size == 300u) &&
                     (memcmp(mh1.mapped_base, b1, 700u) == 0) &&
                     (memcmp(mh2.mapped_base, b2, 300u) == 0);
+                /* With only page 0 mapped (128-KiB partition), write must skip page 0
+                 * and safely land on unmapped page 1 (>= 0x10000). */
+                uint32_t off3 = 0u;
+                EspbBlobMapHandle mh3;
+                const EspbResult w3 = espb_blob_store_write_blob(
+                    src, 0x5003u, 1u, 0u, 0u, 0u, 0u, b2, 100u, 0u, &off3);
+                const bool page_skip_ok = (w3 == ESPB_OK) && (off3 >= ESPB_BLOB_MMU_PAGE_SIZE);
+                const bool map3_ok = page_skip_ok && (espb_blob_store_map(src, 0x5003u, &mh3) == ESPB_OK);
+                /* Now BOTH 64-KiB pages are mapped; writing must refuse with INVALID_STATE. */
                 const EspbResult wg = espb_blob_store_write_blob(
-                    src, 0x5003u, 1u, 0u, 0u, 0u, 0u, b2, 100u, 0u, NULL);
-                const bool guard_ok = (wg == ESPB_ERR_INVALID_STATE);
+                    src, 0x5004u, 1u, 0u, 0u, 0u, 0u, b2, 100u, 0u, NULL);
+                const bool guard_ok = page_skip_ok && map3_ok && (wg == ESPB_ERR_INVALID_STATE);
+                if (map3_ok) {
+                    espb_blob_store_unmap(src, &mh3);
+                }
                 espb_blob_store_unmap(src, &mh1);
                 espb_blob_store_unmap(src, &mh2);
                 espb_blob_store_deinit(src);

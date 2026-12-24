@@ -635,13 +635,21 @@ static bool run_boot2(void) {
             free(mgr);
             return false;
         }
-        EspbMgrManifest reloaded;
+        EspbMgrManifest *reloaded = (EspbMgrManifest *)malloc(sizeof(EspbMgrManifest));
+        if (!reloaded) {
+            espb_mgr_deinit(mgr);
+            free(mgr);
+            return false;
+        }
         uint32_t seq_count = 0u;
-        if (espb_mgr_get_manifest(mgr, &reloaded) != ESPB_OK || reloaded.count != 2u ||
+        const EspbResult gm_res = espb_mgr_get_manifest(mgr, reloaded);
+        const uint16_t reloaded_count = reloaded->count;
+        free(reloaded);
+        if (gm_res != ESPB_OK || reloaded_count != 2u ||
             espb_mgr_run_sequence(mgr, &seq_count) != ESPB_OK || seq_count != 2u ||
             espb_mgr_get_active_count(mgr) != 1u) {
             printf("[AOT_E2E] BOOT2G sequence failed count=%u seq=%lu active=%lu\n",
-                   (unsigned)reloaded.count, (unsigned long)seq_count,
+                   (unsigned)reloaded_count, (unsigned long)seq_count,
                    (unsigned long)espb_mgr_get_active_count(mgr));
             espb_mgr_deinit(mgr);
             free(mgr);
