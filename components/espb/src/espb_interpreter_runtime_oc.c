@@ -4309,11 +4309,7 @@ op_0xD6: // SELECT.PTR
                     uint8_t ra = READ_U8();
                     int16_t offset = READ_I16();
                     
-                    uintptr_t ra_addr;
-                    // Since we removed type info, we assume it's a pointer,
-                    // but the old logic had a hack to handle integers. We'll try to keep it.
-                    // A better approach would be to ensure PTR type is always used for addresses.
-                    ra_addr = (uintptr_t)V_PTR(locals[ra]);
+
                     
                     // HACK: Workaround for buggy bytecode using LOAD.I32 to move an immediate or native pointer.
                     // This entire block is commented out as ra_type is no longer available.

@@ -1,4 +1,4 @@
-ï»¿/*
+/*
  * espb component
  * Copyright (C) 2025 Smersh
  *
