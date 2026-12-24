@@ -3,6 +3,7 @@
  * Compiled only when CONFIG_ESPB_ENABLE_BLOB_STORE=y or CONFIG_ESPB_ENABLE_AOT=y.
  */
 #include "espb_manager.h"
+#include "espb_contract_host.h"
 
 #if (defined(CONFIG_ESPB_ENABLE_BLOB_STORE) && CONFIG_ESPB_ENABLE_BLOB_STORE) || \
     (defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT)
@@ -482,6 +483,7 @@ void espb_mgr_deinit(EspbManager *mgr) {
         vSemaphoreDelete(mgr->lock);
         mgr->lock = NULL;
     }
+    espb_contract_host_unbind_if_matches(mgr);
     memset(mgr, 0, sizeof(*mgr));
 }
 

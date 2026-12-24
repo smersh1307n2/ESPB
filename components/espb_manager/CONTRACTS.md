@@ -171,3 +171,49 @@ EspbResult sr = espb_mgr_stop_module(mgr, MOD_SENSOR);
 - **Повторное использование при `emit`:** внутри `espb_mgr_contract_emit()` список подписчиков копируется в снимок, поэтому callback может безопасно вызывать `subscribe`/`unsubscribe`.
 - **Потокобезопасность:** все операции сериализуются рекурсивным мьютексом `EspbManager`.
 - **Пример в E2E-тесте:** см. блок `BOOT2G_UNIFIED_MANAGER` в `tests/aot_e2e_test/main/e2e_main.c`.
+
+---
+
+## Вызов контрактов прямо из байткода `.espb` (`espb_contract_host`)
+
+Заголовок: `components/espb_manager/include/espb_contract_host.h`.
+
+Чтобы сами `.espb`-модули могли регистрировать контракты, вызывать методы других резидентных модулей и подписываться на события без участия кода прошивки, зарегистрируйте готовую таблицу хост-символов один раз при старте:
+
+```c
+#include "espb_contract_host.h"
+
+espb_contract_host_bind_manager(&mgr);
+espb_contract_host_register_symbols(ESPB_CONTRACT_HOST_MODULE_NUM); // module_num = 2
+```
+
+Доступные функции (чистый скалярный/указательный ABI для `INTERP`, `JIT`, `BOTH` и `AOT`):
+
+| Функция | Назначение |
+| --- | --- |
+| `espb_c_set_version(module_id, abi_version)` | Задать `abi_version` контракта |
+| `espb_c_export_fn(module_id, method_id, name, export_name)` | Открыть экспортированную функцию модуля |
+| `espb_c_add_cb_slot(module_id, method_id, name)` | Объявить слот событий/колбэков |
+| `espb_c_is_empty(module_id)` / `espb_c_refcount(module_id)` | Проверить пустоту контракта / число ссылок |
+| `espb_c_bind(owner_id, provider_id, min_abi, method_id)` | Привязка по ID → индекс хэндла (`>= 0`) или ошибка |
+| `espb_c_bind_name(owner_id, provider_id, min_abi, name)` | Привязка по имени → индекс хэндла (`>= 0`) или ошибка |
+| `espb_c_unbind(handle_id)` | Освободить хэндл |
+| `espb_c_call_i32(h, argc, a0, a1, a2, &out)` | Вызвать метод с `int32_t`-результатом |
+| `espb_c_call_i64(h, argc, a0, a1, a2, &out)` | Вызвать метод с `int64_t`-результатом |
+| `espb_c_call_ptr(h, argc, a0, a1, a2, &out)` | Вызвать метод с указательными аргументами |
+| `espb_c_subscribe(sub_mod_id, provider_id, slot_id, export_name)` | Подписать экспорт модуля на слот событий → `sub_id` |
+| `espb_c_unsubscribe(sub_id)` | Отписаться от слота событий |
+| `espb_c_emit_i32(provider_id, slot_id, argc, a0, a1, a2)` | Опубликовать событие всем подписчикам |
+
+Пример изнутри модуля-клиента (`MOD_CLIENT`), который импортирует символы из `module_num = 2`:
+
+```c
+int32_t h = espb_c_bind(MOD_CLIENT, MOD_SENSOR, 1, M_ADD);
+int32_t sum = 0;
+if (h >= 0 && espb_c_call_i32(h, 2, 19, 23, 0, &sum) == 0) {
+    // sum == 42
+}
+int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_data");
+```
+
+При `espb_mgr_deinit(&mgr)` привязка менеджера и пулы хэндлов сбрасываются автоматически.

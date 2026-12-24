@@ -37,6 +37,7 @@
 #include "espb_callback_system.h"
 #include "espb_host_symbols.h"
 #include "espb_manager.h"
+#include "espb_contract_host.h"
 
 extern void iram_pool_init_wrapper(void);
 
@@ -689,6 +690,13 @@ static bool run_boot2(void) {
         memset(&res_val, 0, sizeof(res_val));
         const EspbResult cr = espb_mgr_call_export(mgr, 0x2002u, "app_main", args, 3u, &res_val);
 
+        /* Host-bridge registration for bytecode-callable espb_c_* symbols */
+        espb_contract_host_bind_manager(mgr);
+        espb_contract_host_register_symbols(ESPB_CONTRACT_HOST_MODULE_NUM);
+        const bool sym_ok = (espb_lookup_host_symbol(ESPB_CONTRACT_HOST_MODULE_NUM, "espb_c_bind") == (const void *)&espb_c_bind) &&
+                            (espb_lookup_host_symbol(ESPB_CONTRACT_HOST_MODULE_NUM, "espb_c_call_i32") == (const void *)&espb_c_call_i32) &&
+                            (espb_lookup_host_symbol(ESPB_CONTRACT_HOST_MODULE_NUM, "espb_c_emit_i32") == (const void *)&espb_c_emit_i32);
+
         /* Opt-in contract verification + simultaneous resident 0x2001 & 0x2002 on esp32/esp32c3 */
         TestContractCtx cctx;
         memset(&cctx, 0, sizeof(cctx));
@@ -709,7 +717,7 @@ static bool run_boot2(void) {
         const EspbResult ir = (ur == ESPB_OK)
             ? espb_mgr_run_module(mgr, 0x2001u, args, 3u, NULL)
             : ur;
-        contract_ok = contract_ok && (ir == ESPB_OK) && espb_mgr_contract_is_empty(mgr, 0x2001u);
+        contract_ok = contract_ok && sym_ok && (ir == ESPB_OK) && espb_mgr_contract_is_empty(mgr, 0x2001u);
 
         EspbContractHandle h_entry, h_add;
         EspbContractSubHandle sub_mod, sub_host;
@@ -742,6 +750,15 @@ static bool run_boot2(void) {
             (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 2u) &&
             (espb_mgr_contract_emit(mgr, 0x2002u, 3u, &ev_arg, 1u) == ESPB_OK) &&
             (cctx.cb_calls == 3);
+
+        /* Verify bytecode-callable espb_c_* bridge end-to-end */
+        int32_t bh = espb_c_bind(ESPB_CONTRACT_HOST_ID, 0x2002u, 1u, 2u);
+        int32_t b_out = 0;
+        contract_ok = contract_ok && (bh >= 0) &&
+            (espb_c_call_i32(bh, 2, 30, 12, 0, &b_out) == ESPB_OK) && (b_out == 42) &&
+            (espb_c_emit_i32(0x2002u, 3u, 1, 91, 0, 0) == ESPB_OK) &&
+            (cctx.last_cb_val == 91);
+        espb_c_unbind(bh);
 
         EspbContractHandle stale_h = h_add;
         espb_mgr_contract_unsubscribe(mgr, &sub_host);
