@@ -821,7 +821,7 @@ static bool run_boot2(void) {
         e_provider.source_crc32 = provider_crc;
         e_provider.order = 30u;
         e_provider.role = ESPB_MGR_ROLE_RESIDENT;
-        e_provider.exec_policy = ESPB_MGR_EXEC_JIT;
+        e_provider.exec_policy = ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE;
         e_provider.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
         e_provider.flags = ESPB_MGR_FLAG_ENABLED;
         memcpy(e_provider.entry_name, "app_main", sizeof("app_main"));
@@ -832,7 +832,7 @@ static bool run_boot2(void) {
         e_consumer.source_crc32 = consumer_crc;
         e_consumer.order = 40u;
         e_consumer.role = ESPB_MGR_ROLE_RESIDENT;
-        e_consumer.exec_policy = ESPB_MGR_EXEC_JIT;
+        e_consumer.exec_policy = ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE;
         e_consumer.source_mode = ESPB_MGR_SRC_MMAP_ZERO_COPY;
         e_consumer.flags = ESPB_MGR_FLAG_ENABLED;
         memcpy(e_consumer.entry_name, "app_main", sizeof("app_main"));
@@ -867,9 +867,9 @@ static bool run_boot2(void) {
                (int)run_provider, (long)provider_result.i32, (unsigned long)provider_count,
                (unsigned)provider_abi, (int)run_consumer, (long)consumer_result.i32,
                (unsigned long)provider_refs, (int)stop_consumer, (int)stop_provider);
-        printf("[AOT_E2E] BYTECODE_CONTRACT_PAIR provider=%u consumer=%u result=%ld PASS=%d\n",
+        printf("[AOT_E2E] BYTECODE_CONTRACT_PAIR provider=%u consumer=%u result=%ld mode=%s PASS=%d\n",
                (unsigned)provider_sz, (unsigned)consumer_sz,
-               (long)consumer_result.i32, (int)pair_ok);
+               (long)consumer_result.i32, pair_ok ? "AOT_XIP" : "NOT_AOT_XIP", (int)pair_ok);
         contract_ok = contract_ok && pair_ok;
 
         EspbContractHandle stale_h = h_add;

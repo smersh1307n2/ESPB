@@ -623,3 +623,30 @@ The sweep is assembled from small instruction templates in DROM and written to t
 ## Module Manager & Contracts
 
 For opt-in module contracts (exported functions, native C callbacks, and event slots in `espb_manager`), see [components/espb_manager/CONTRACTS.md](components/espb_manager/CONTRACTS.md).
+
+## AOT multi-module Contract Host API XIP validation (24 December 2026)
+
+The two-module Contract Host API test now runs with both modules compiled to AOT and executed from Flash XIP. It uses the existing `tests/aot_e2e_test` project and the existing `.espb` fixtures; no separate demo application is involved.
+
+### C3 placement constraint and partition layout
+
+The XIP mapper uses 64-KiB MMU pages while the AOT store allocates objects at 16-byte boundaries and reclaims 4-KiB erase sectors. Writes into any page covered by an active XIP mapping remain rejected. The previous 128-KiB AOT partition could have both of its MMU pages covered by the `13_all_tests` object and later A/B versions, leaving no independent page for another module while the first module remained active.
+
+The fix preserves the active-mapping write guard and increases the 4-MB AOT partition from `0x20000` (128 KiB) to `0x40000` (256 KiB). `espb_src` moves from `0x2B0000` to `0x2D0000` and remains `0x20000` bytes. The corresponding layouts were updated in `partitions_espb_4mb.csv`, `tests/aot_e2e_test/partitions_aot_4mb.csv`, `tests/aot_jit_bench/partitions_aot_4mb.csv` and `tests/aot_store_test/partitions_aot_4mb.csv`. The larger `tests/aot_probe` partition was already sufficient.
+
+Explicit manager policies `ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE` and `ESPB_MGR_EXEC_AOT_XIP_ONLY` now disable JIT and interpreter fallback. A successful run under either policy therefore cannot silently pass by executing non-AOT code.
+
+### Contract pair and results
+
+The provider registers ABI version 1, exports `add`, and exposes an event slot. The consumer binds to the provider, calls `add(19, 23)`, subscribes to the event and emits `77`. The expected combined result is `119`; both modules must stop with zero remaining references.
+
+| Platform | AOT/XIP pair | Result | References after stop | Heap | E2E |
+|---|---:|---:|---:|---:|---:|
+| ESP32 Xtensa QEMU | PASS | 119 | 0 | OK | PASS |
+| ESP32-C3 RISC-V QEMU | PASS | 119 | 0 | OK | PASS |
+| ESP32 Xtensa, 240 MHz | PASS | 119 | 0 | OK | PASS |
+| ESP32-C3 RISC-V, 160 MHz | PASS | 119 | 0 | OK | PASS |
+
+On C3, the provider AOT object was stored at `0x20000` and the consumer at `0x30000`, on separate 64-KiB pages. The consumer compiled and executed while the provider's XIP mapping remained active. This directly exercises the placement case that failed with the 128-KiB partition.
+
+All four runs also passed the existing `13_all_tests` AOT flow: boot 1 compiled and stored the module; after reboot, boot 2 reused it through Flash XIP. Each run ended with `BYTECODE_CONTRACT_PAIR ... mode=AOT_XIP PASS=1`, `refs=0`, `heap_ok=1` and `RESULT=PASS`.

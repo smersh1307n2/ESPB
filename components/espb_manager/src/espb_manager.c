@@ -791,6 +791,12 @@ static EspbResult load_slot_locked(EspbManager *mgr,
         } else {
             opts.policy = ESPB_AOT_POLICY_AUTO;
         }
+        /* Explicit AOT policies must never silently pass by running JIT/interpreter. */
+        if (me->exec_policy == ESPB_MGR_EXEC_AOT_XIP_ONLY ||
+            me->exec_policy == ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE) {
+            opts.allow_jit_fallback = false;
+            opts.allow_interp_fallback = false;
+        }
         res = espb_aot_load_or_compile(&src, &opts, &slot->aot_rt);
         if (res != ESPB_OK) {
             if (slot->ram_copy) {
