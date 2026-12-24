@@ -4,7 +4,7 @@ menu "libffi Configuration"
     
     config LIBFFI_USE_IRAM_POOL
         bool "Use IRAM memory pool for closures"
-        default y if IDF_TARGET_RISCV || IDF_TARGET_XTENSA
+        default y if IDF_TARGET_ARCH_RISCV || IDF_TARGET_ARCH_XTENSA
         default n
         help
             Enable this to allocate memory for libffi closures from a dedicated

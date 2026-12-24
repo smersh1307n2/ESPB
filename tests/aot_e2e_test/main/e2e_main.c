@@ -569,7 +569,7 @@ void app_main(void) {
             ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, ESPB_AOT_PARTITION_LABEL);
         if (!aot_part || esp_partition_erase_range(aot_part, 0u, aot_part->size) != ESP_OK) {
             printf("[AOT_E2E] fresh-store erase failed\n");
-            printf("[AOT_E2E] RESULT=FAIL\\n");
+            printf("[AOT_E2E] RESULT=FAIL\n");
             return;
         }
         s_boot_magic = 0u;
