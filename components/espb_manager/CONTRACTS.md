@@ -217,3 +217,108 @@ int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_da
 ```
 
 При `espb_mgr_deinit(&mgr)` привязка менеджера и пулы хэндлов сбрасываются автоматически.
+
+---
+
+## Работа через `ESP32_PRJ_TO_LLVM` и `projects/llvm_espb`
+
+Для сборки `.espb`-модулей из C-кода используется автономный заголовок без зависимостей от ESP-IDF и `espb_manager.h`:
+
+- **`components/espb_manager/include/espb_contract_api.h`** — содержит только `#include <stdint.h>`, макрос `ESPB_CONTRACT_EXPORT` (`__attribute__((used, noinline))`) и `extern`-прототипы всех 14 функций `espb_c_*`.
+
+Файл `espb_contract_host.c` в `ESP32_PRJ_TO_LLVM` **не** добавляется — его реализация уже находится в основной прошивке.
+
+### Как резолвятся символы `espb_c_*` в связке `llvm_espb` ↔ `espb`
+
+1. `LLVMTranslator_1.cs` собирает каждую внешнюю `declare`-функцию без тела с `ModuleNum = 0`, `ImportFlags = 0` и строковым именем `EntityName`.
+2. `ApplyFastImportMapping()` (`TranslatorIntegration.cs`) при наличии флагов пытается заменить имя на индекс:
+   - Приоритет №1: `--custom-fast custom_fast.sym` (`IMPORT_FLAG_INDEXED | IMPORT_FLAG_FAST_CUSTOM`, `0x30`).
+   - Приоритет №2: `--idf-fast idf_fast.sym` (`IMPORT_FLAG_INDEXED | IMPORT_FLAG_FAST_IDF`, `0x50`).
+   - Приоритет №3 (fallback): если символа нет в `.sym`-файлах, он остаётся **именованным** с `module_num = 0`.
+3. `resolve_imports()` (`espb_interpreter_runtime.c`) выполняется **один раз при загрузке модуля** (в горячих циклах строкового поиска нет):
+   - Для именованных импортов вызывается `espb_lookup_host_symbol(0, name)`.
+   - `espb_host_symbols.c` сначала ищет в таблице `0`; если не найдено, автоматически проходит по `m = 1..255` (таблицы `0xFE`/`0xFF` имеют `symbols == NULL` и безопасно пропускаются) и находит `ESPB_CONTRACT_HOST_MODULE_NUM = 2`.
+4. **Лимит таблиц:** `MAX_SYMBOL_TABLES = 10` (типовая занятость: `0xFF`, `0xFE`, `0`, `2` — 4 из 10 слотов).
+
+### Пошаговый порядок действий (этап 1)
+
+1. Скопируйте `components/espb_manager/include/espb_contract_api.h` в `main/` (или `include/`) проекта `ESP32_PRJ_TO_LLVM`.
+2. Напишите код модуля, подключив `#include "espb_contract_api.h"`:
+
+   **Пример провайдера (`MOD_SENSOR = 0x2001`):**
+   ```c
+   #include "espb_contract_api.h"
+
+   #define MOD_SENSOR 0x2001u
+   #define ABI_V1     1u
+   #define M_ADD      1u
+   #define CB_DATA    2u
+
+   ESPB_CONTRACT_EXPORT
+   int32_t sensor_add(int32_t a, int32_t b) {
+       int32_t res = a + b;
+       espb_c_emit_i32(MOD_SENSOR, CB_DATA, 1, res, 0, 0);
+       return res;
+   }
+
+   int32_t app_main(int32_t argc, void *argv, void *envp) {
+       (void)argc; (void)argv; (void)envp;
+       espb_c_set_version(MOD_SENSOR, ABI_V1);
+       espb_c_export_fn(MOD_SENSOR, M_ADD, "add", "sensor_add");
+       espb_c_add_cb_slot(MOD_SENSOR, CB_DATA, "on_data");
+       return 0;
+   }
+   ```
+
+   **Пример клиента (`MOD_CLIENT = 0x2002`):**
+   ```c
+   #include "espb_contract_api.h"
+
+   #define MOD_SENSOR 0x2001u
+   #define MOD_CLIENT 0x2002u
+   #define ABI_V1     1u
+   #define M_ADD      1u
+   #define CB_DATA    2u
+
+   ESPB_CONTRACT_EXPORT
+   void on_sensor_data(int32_t value) {
+       (void)value;
+   }
+
+   int32_t app_main(int32_t argc, void *argv, void *envp) {
+       (void)argc; (void)argv; (void)envp;
+       int32_t h = espb_c_bind(MOD_CLIENT, MOD_SENSOR, ABI_V1, M_ADD);
+       int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_DATA, "on_sensor_data");
+       int32_t sum = 0;
+       if (h >= 0 && espb_c_call_i32(h, 2, 19, 23, 0, &sum) == ESPB_CONTRACT_OK) {
+           /* sum == 42 */
+       }
+       espb_c_unsubscribe(sub);
+       espb_c_unbind(h);
+       return sum;
+   }
+   ```
+
+3. Соберите `.bc` обычной командой в `ESP32_PRJ_TO_LLVM`:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\get-ir-cmake.ps1 -SourceDirs "main" -EmitLL
+   ```
+4. Транслируйте `llvm_output/linked_module.bc` в `.espb` через `LLVM_ESPB` (можно с существующими `--custom-fast` / `--idf-fast` — функции `espb_c_*` автоматически останутся именованными и найдутся в таблице `2`):
+   ```bash
+   dotnet llvm_espb/bin/Debug/net9.0/LLVM_ESPB.dll -v \
+     --custom-fast main/symbols/custom_fast.sym \
+     --idf-fast components/espb/symbols/idf_fast.sym \
+     llvm_output/linked_module.bc main/module.espb
+   ```
+5. В основной прошивке зарегистрируйте мост **до** загрузки модулей:
+   ```c
+   espb_contract_host_bind_manager(&mgr);
+   espb_contract_host_register_symbols(ESPB_CONTRACT_HOST_MODULE_NUM);
+   ```
+
+### Ограничения и правила безопасности
+
+- **Не меняйте порядок строк в `custom_fast.sym` / `idf_fast.sym`:** индексы в `FastSymbols.cs` позиционные (`ESPB_SYM` и `ESPB_SYM_OPT` нумеруются подряд). На первом этапе оставляйте `espb_c_*` в именованной таблице `module_num = 2`; если позже понадобится индексный доступ, добавляйте записи **только в конец** `custom_fast.sym` с одновременной пересборкой прошивки и `.espb`.
+- **Конфликт имён с таблицей `0`:** при `module_num = 0` таблица `0` проверяется раньше `module_num = 2` — не заводите функции с префиксом `espb_c_*` в таблице `0`.
+- **Видимость экспортов:** `CollectExports()` (`LLVMTranslator.cs`) включает в секцию экспортов только функции с `LLVMExternalLinkage` (не-`static`). Используйте `ESPB_CONTRACT_EXPORT`, чтобы Clang не удалил и не заинлайнил функции, вызываемые только через контракт.
+- **Указатели и маршалинг:** при передаче `&out_i32` и строк в `espb_c_call_i32` / `espb_c_call_ptr` / `espb_c_export_fn` после трансляции стоит проверить отчёт `PrintDetailedImportsReport` в `llvm_espb` на корректность `ImmetaSection`.
