@@ -138,7 +138,11 @@ const void* espb_lookup_host_symbol(uint8_t module_num, const char *entity_name)
     // 1) Search exact module_num table first
     for (int i = 0; i < g_num_symbol_tables; i++) {
         if (g_symbol_tables[i].module_num == module_num) {
-            return espb_lookup_symbol_in_table(g_symbol_tables[i].symbols, entity_name);
+            const void *addr = espb_lookup_symbol_in_table(g_symbol_tables[i].symbols, entity_name);
+            if (addr || module_num != 0) {
+                return addr;
+            }
+            break;
         }
     }
 
