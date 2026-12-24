@@ -2,6 +2,7 @@
  * espb_contract - Opt-in module contract & service registry implementation.
  */
 #include "espb_manager.h"
+#include "espb_contract_host.h"
 
 #if (defined(CONFIG_ESPB_ENABLE_BLOB_STORE) && CONFIG_ESPB_ENABLE_BLOB_STORE) || \
     (defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT)
@@ -314,6 +315,7 @@ void espb_contract_internal_cleanup_consumer_locked(EspbManager *mgr, EspbMgrAct
             e->sub_count = w;
         }
     }
+    espb_contract_host_cleanup_owner(mgr, consumer_id);
 }
 
 bool espb_mgr_contract_is_empty(EspbManager *mgr, uint32_t module_id) {

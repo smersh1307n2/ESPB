@@ -745,15 +745,54 @@ static bool run_boot2(void) {
             (espb_mgr_stop_module(mgr, 0x2002u) == ESPB_ERR_INVALID_STATE) &&
             (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 4u);
 
+        /* Verify host-bridge pool slot auto-cleanup when consumer module stops without unbind */
+        int32_t bh_mod = espb_c_bind(0x2001u, 0x2002u, 1u, 2u);
+        int32_t b_out = 0;
+        contract_ok = contract_ok && (bh_mod >= 0) &&
+            (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 5u);
+
         contract_ok = contract_ok &&
             (espb_mgr_stop_module(mgr, 0x2001u) == ESPB_OK) &&
             (espb_mgr_contract_get_refcount(mgr, 0x2002u) == 2u) &&
+            (espb_c_call_i32(bh_mod, 2, 1, 2, 0, &b_out) == ESPB_ERR_INVALID_STATE) &&
             (espb_mgr_contract_emit(mgr, 0x2002u, 3u, &ev_arg, 1u) == ESPB_OK) &&
             (cctx.cb_calls == 3);
 
-        /* Verify bytecode-callable espb_c_* bridge end-to-end */
+        /* Verify real .espb bytecode importing espb_c_is_empty via module_num=0 fallback -> table 2 */
+        static const uint8_t s_contract_fallback_espb[157] = {
+            0x45, 0x53, 0x50, 0x42, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01, 0x01, 0x00, 0x00, 0x4E, 0x00,
+            0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00, 0x56, 0x00,
+            0x00, 0x00, 0x1A, 0x00, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00, 0x70, 0x00,
+            0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x05, 0x07, 0x00, 0x00, 0x76, 0x00,
+            0x00, 0x00, 0x13, 0x00, 0x00, 0x00, 0x06, 0x0A, 0x00, 0x00, 0x89, 0x00,
+            0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05,
+            0x01, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F,
+            0x00, 0x65, 0x73, 0x70, 0x62, 0x5F, 0x63, 0x5F, 0x69, 0x73, 0x5F, 0x65,
+            0x6D, 0x70, 0x74, 0x79, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x08, 0x00, 0x61, 0x70, 0x70, 0x5F, 0x6D, 0x61, 0x69, 0x6E,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00,
+            0x0F,
+        };
+        espb_handle_t fb_h = NULL;
+        Value fb_arg_nonempty = ESPB_I32(0x2002u);
+        Value fb_arg_empty = ESPB_I32(0x2001u);
+        Value fb_res_nonempty, fb_res_empty;
+        memset(&fb_res_nonempty, 0, sizeof(fb_res_nonempty));
+        memset(&fb_res_empty, 0, sizeof(fb_res_empty));
+        bool fb_ok = (espb_load_module(s_contract_fallback_espb, sizeof(s_contract_fallback_espb), &fb_h) == ESPB_OK) &&
+            (espb_call_function_sync(fb_h, "app_main", &fb_arg_nonempty, 1u, &fb_res_nonempty) == ESPB_OK) &&
+            (fb_res_nonempty.i32 == 0) &&
+            (espb_call_function_sync(fb_h, "app_main", &fb_arg_empty, 1u, &fb_res_empty) == ESPB_OK) &&
+            (fb_res_empty.i32 == 1);
+        if (fb_h) {
+            espb_unload_module(fb_h);
+        }
+        contract_ok = contract_ok && fb_ok;
+
+        /* Verify host-owned espb_c_* bridge end-to-end */
         int32_t bh = espb_c_bind(ESPB_CONTRACT_HOST_ID, 0x2002u, 1u, 2u);
-        int32_t b_out = 0;
         contract_ok = contract_ok && (bh >= 0) &&
             (espb_c_call_i32(bh, 2, 30, 12, 0, &b_out) == ESPB_OK) && (b_out == 42) &&
             (espb_c_emit_i32(0x2002u, 3u, 1, 91, 0, 0) == ESPB_OK) &&

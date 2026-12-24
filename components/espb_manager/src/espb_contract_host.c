@@ -10,11 +10,13 @@
 
 typedef struct {
     bool in_use;
+    uint32_t owner_id;
     EspbContractHandle handle;
 } HostHandleSlot;
 
 typedef struct {
     bool in_use;
+    uint32_t subscriber_id;
     EspbContractSubHandle sub;
 } HostSubSlot;
 
@@ -41,14 +43,31 @@ void espb_contract_host_unbind_if_matches(EspbManager *mgr) {
     }
 }
 
+void espb_contract_host_cleanup_owner(EspbManager *mgr, uint32_t owner_id) {
+    if (!mgr || s_host_mgr != mgr || owner_id == ESPB_CONTRACT_HOST_ID) {
+        return;
+    }
+    for (int32_t i = 0; i < (int32_t)ESPB_CONTRACT_HOST_MAX_HANDLES; ++i) {
+        if (s_handles[i].in_use && s_handles[i].owner_id == owner_id) {
+            memset(&s_handles[i], 0, sizeof(s_handles[i]));
+        }
+    }
+    for (int32_t i = 0; i < (int32_t)ESPB_CONTRACT_HOST_MAX_SUBS; ++i) {
+        if (s_subs[i].in_use && s_subs[i].subscriber_id == owner_id) {
+            memset(&s_subs[i], 0, sizeof(s_subs[i]));
+        }
+    }
+}
+
 EspbManager *espb_contract_host_get_manager(void) {
     return s_host_mgr;
 }
 
-static int32_t alloc_handle_slot(const EspbContractHandle *h) {
+static int32_t alloc_handle_slot(uint32_t owner_id, const EspbContractHandle *h) {
     for (int32_t i = 0; i < (int32_t)ESPB_CONTRACT_HOST_MAX_HANDLES; ++i) {
         if (!s_handles[i].in_use) {
             s_handles[i].in_use = true;
+            s_handles[i].owner_id = owner_id;
             s_handles[i].handle = *h;
             return i;
         }
@@ -56,10 +75,11 @@ static int32_t alloc_handle_slot(const EspbContractHandle *h) {
     return (int32_t)ESPB_ERR_OUT_OF_MEMORY;
 }
 
-static int32_t alloc_sub_slot(const EspbContractSubHandle *s) {
+static int32_t alloc_sub_slot(uint32_t subscriber_id, const EspbContractSubHandle *s) {
     for (int32_t i = 0; i < (int32_t)ESPB_CONTRACT_HOST_MAX_SUBS; ++i) {
         if (!s_subs[i].in_use) {
             s_subs[i].in_use = true;
+            s_subs[i].subscriber_id = subscriber_id;
             s_subs[i].sub = *s;
             return i;
         }
@@ -112,7 +132,7 @@ int32_t espb_c_bind(uint32_t owner_id, uint32_t provider_id, uint32_t min_abi, u
     if (res != ESPB_OK) {
         return (int32_t)res;
     }
-    int32_t slot = alloc_handle_slot(&h);
+    int32_t slot = alloc_handle_slot(owner_id, &h);
     if (slot < 0) {
         espb_mgr_contract_unbind(s_host_mgr, &h);
     }
@@ -129,7 +149,7 @@ int32_t espb_c_bind_name(uint32_t owner_id, uint32_t provider_id, uint32_t min_a
     if (res != ESPB_OK) {
         return (int32_t)res;
     }
-    int32_t slot = alloc_handle_slot(&h);
+    int32_t slot = alloc_handle_slot(owner_id, &h);
     if (slot < 0) {
         espb_mgr_contract_unbind(s_host_mgr, &h);
     }
@@ -214,7 +234,7 @@ int32_t espb_c_subscribe(uint32_t subscriber_id, uint32_t provider_id, uint32_t 
     if (res != ESPB_OK) {
         return (int32_t)res;
     }
-    int32_t slot = alloc_sub_slot(&s);
+    int32_t slot = alloc_sub_slot(subscriber_id, &s);
     if (slot < 0) {
         espb_mgr_contract_unsubscribe(s_host_mgr, &s);
     }

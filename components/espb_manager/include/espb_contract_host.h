@@ -6,7 +6,7 @@
  *   espb_contract_host_bind_manager(&mgr);
  *   espb_contract_host_register_symbols(ESPB_CONTRACT_HOST_MODULE_NUM);
  *
- * Usage (inside .espb module, importing from module_num = 2):
+ * Usage (inside .espb module, importing from module_num = 2 or fallback from 0):
  *   espb_c_set_version(MY_MOD_ID, 1);
  *   espb_c_export_fn(MY_MOD_ID, 1, "run", "app_main");
  *   int32_t h = espb_c_bind(MY_MOD_ID, OTHER_MOD_ID, 1, 1);
@@ -21,7 +21,6 @@
 
 #include "espb_contract.h"
 #include "espb_host_symbols.h"
-
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -35,6 +34,7 @@ extern "C" {
 /* Bind/unbind the EspbManager instance served by the espb_c_* host functions. */
 void espb_contract_host_bind_manager(EspbManager *mgr);
 void espb_contract_host_unbind_if_matches(EspbManager *mgr);
+void espb_contract_host_cleanup_owner(EspbManager *mgr, uint32_t owner_id);
 EspbManager *espb_contract_host_get_manager(void);
 
 /* Symbol table registration for espb_register_symbol_table(). */
