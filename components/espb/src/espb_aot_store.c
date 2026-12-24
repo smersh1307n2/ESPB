@@ -584,6 +584,89 @@ EspbResult espb_aot_store_find(uint32_t module_id, EspbAotCatalogEntry *out_entr
     return ESPB_ERR_SECTION_NOT_FOUND;
 }
 
+static uint32_t crc32_zeros(uint32_t crc, size_t len) {
+    static const uint8_t kZeros[32] = {0};
+    while (len > 0u) {
+        const size_t n = (len > sizeof(kZeros)) ? sizeof(kZeros) : len;
+        crc = esp_rom_crc32_le(crc, kZeros, n);
+        len -= n;
+    }
+    return crc;
+}
+
+static esp_err_t flash_write_zeros(uint32_t offset, size_t len) {
+    static const uint8_t kZeros[32] = {0};
+    while (len > 0u) {
+        const size_t n = (len > sizeof(kZeros)) ? sizeof(kZeros) : len;
+        esp_err_t err = esp_partition_write(s_part, offset, kZeros, n);
+        if (err != ESP_OK) {
+            return err;
+        }
+        offset += (uint32_t)n;
+        len -= n;
+    }
+    return ESP_OK;
+}
+
+static EspbResult verify_and_commit_module_slot(uint32_t module_id,
+                                                uint32_t module_version,
+                                                uint32_t source_crc32,
+                                                uint32_t flags,
+                                                const EspbAotModuleHeader *hdr,
+                                                uint32_t data_offset,
+                                                size_t obj_size,
+                                                uint32_t *out_data_offset) {
+    uint32_t flash_crc = 0u;
+    if (!calc_flash_module_crc32(data_offset, obj_size, &flash_crc) || flash_crc != hdr->mod_crc32) {
+        ESP_LOGE(TAG, "Flash readback CRC mismatch: expected=0x%08lx got=0x%08lx",
+                 (unsigned long)hdr->mod_crc32, (unsigned long)flash_crc);
+        return ESPB_ERR_RUNTIME_ERROR;
+    }
+
+    EspbAotCatalogEntry *next_cat = (EspbAotCatalogEntry *)malloc(sizeof(s_catalog));
+    if (!next_cat) {
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    memcpy(next_cat, s_catalog, sizeof(s_catalog));
+    uint32_t next_count = s_sb.catalog_count;
+    int32_t replace_idx = -1;
+    for (uint32_t i = 0; i < next_count; ++i) {
+        if (next_cat[i].module_id == module_id) {
+            replace_idx = (int32_t)i;
+            break;
+        }
+    }
+    if (replace_idx < 0) {
+        if (next_count >= ESPB_AOT_MAX_MODULES) {
+            free(next_cat);
+            return ESPB_ERR_OUT_OF_MEMORY;
+        }
+        replace_idx = (int32_t)next_count;
+        next_count++;
+    }
+
+    EspbAotCatalogEntry *e = &next_cat[replace_idx];
+    e->module_id = module_id;
+    e->module_version = module_version;
+    e->source_crc32 = (source_crc32 != 0u) ? source_crc32 : hdr->source_crc32;
+    e->data_offset = data_offset;
+    e->total_size = (uint32_t)obj_size;
+    e->abi_version = ESPB_AOT_GOT_VER;
+    e->instance_hash = espb_aot_instance_layout_hash();
+    e->flags = flags;
+    e->mod_crc32 = hdr->mod_crc32;
+
+    EspbResult res = commit_catalog(next_cat, next_count);
+    free(next_cat);
+    if (res != ESPB_OK) {
+        return res;
+    }
+    if (out_data_offset) {
+        *out_data_offset = data_offset;
+    }
+    return ESPB_OK;
+}
+
 EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
                                           uint32_t module_version,
                                           uint32_t source_crc32,
@@ -641,55 +724,106 @@ EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
         return ESPB_ERR_RUNTIME_ERROR;
     }
 
-    uint32_t flash_crc = 0u;
-    if (!calc_flash_module_crc32(data_offset, obj_size, &flash_crc) || flash_crc != hdr.mod_crc32) {
-        ESP_LOGE(TAG, "Flash readback CRC mismatch: expected=0x%08lx got=0x%08lx",
-                 (unsigned long)hdr.mod_crc32, (unsigned long)flash_crc);
+    return verify_and_commit_module_slot(
+        module_id, module_version, source_crc32, flags, &hdr, data_offset, obj_size, out_data_offset);
+}
+
+EspbResult espb_aot_store_write_module_parts(uint32_t module_id,
+                                             uint32_t module_version,
+                                             uint32_t source_crc32,
+                                             uint32_t flags,
+                                             const EspbAotModuleHeader *hdr,
+                                             const uint8_t *code_buf,
+                                             size_t code_bytes,
+                                             const EspbAotFuncDesc *descs,
+                                             uint32_t *out_data_offset) {
+    if (!s_part) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    if (!hdr || (code_bytes > 0u && !code_buf) || (hdr->func_count > 0u && !descs)) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    const size_t func_bytes = (size_t)hdr->func_count * sizeof(EspbAotFuncDesc);
+    if (hdr->func_count > 0u && func_bytes / sizeof(EspbAotFuncDesc) != hdr->func_count) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (hdr->func_table_off > SIZE_MAX - func_bytes) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    const size_t obj_size = (size_t)hdr->func_table_off + func_bytes;
+    if (obj_size < sizeof(EspbAotModuleHeader) || obj_size > s_part->size) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (!validate_module_header(hdr, obj_size)) {
+        return ESPB_ERR_VALIDATION_FAILED;
+    }
+    if (code_bytes > hdr->code_size ||
+        hdr->code_offset > hdr->func_table_off ||
+        hdr->code_size > hdr->func_table_off - hdr->code_offset) {
+        return ESPB_ERR_VALIDATION_FAILED;
+    }
+
+    EspbAotModuleHeader local_hdr = *hdr;
+    EspbAotModuleHeader crc_hdr = *hdr;
+    crc_hdr.mod_crc32 = 0u;
+    uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)&crc_hdr, sizeof(crc_hdr));
+    crc = crc32_zeros(crc, (size_t)local_hdr.code_offset - sizeof(crc_hdr));
+    if (code_bytes > 0u) {
+        crc = esp_rom_crc32_le(crc, code_buf, code_bytes);
+    }
+    crc = crc32_zeros(crc, (size_t)local_hdr.func_table_off - ((size_t)local_hdr.code_offset + code_bytes));
+    if (func_bytes > 0u) {
+        crc = esp_rom_crc32_le(crc, (const uint8_t *)descs, func_bytes);
+    }
+    local_hdr.mod_crc32 = crc;
+
+    const uint32_t chunk_size = (uint32_t)espb_aot_store_flash_alloc_size(obj_size);
+    uint32_t data_offset = 0u;
+    bool needs_erase = false;
+    bool blocked_by_map = false;
+    if (!allocate_pool_slot((uint32_t)obj_size, chunk_size, &data_offset,
+                            &needs_erase, &blocked_by_map)) {
+        if (blocked_by_map) {
+            ESP_LOGW(TAG, "Refusing write for %lu bytes: free sectors share an active XIP page",
+                     (unsigned long)chunk_size);
+            return ESPB_ERR_INVALID_STATE;
+        }
+        ESP_LOGE(TAG, "No free 4 KB-sector extent in espb_aot for %lu bytes", (unsigned long)chunk_size);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+
+    esp_err_t err = ESP_OK;
+    if (needs_erase) {
+        err = esp_partition_erase_range(s_part, data_offset, chunk_size);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "erase module extent 0x%08lx size=0x%lx failed: %d",
+                     (unsigned long)data_offset, (unsigned long)chunk_size, (int)err);
+            return ESPB_ERR_RUNTIME_ERROR;
+        }
+    }
+    err = esp_partition_write(s_part, data_offset, &local_hdr, sizeof(local_hdr));
+    if (err == ESP_OK) {
+        err = flash_write_zeros(data_offset + (uint32_t)sizeof(local_hdr),
+                                (size_t)local_hdr.code_offset - sizeof(local_hdr));
+    }
+    if (err == ESP_OK && code_bytes > 0u) {
+        err = esp_partition_write(s_part, data_offset + local_hdr.code_offset, code_buf, code_bytes);
+    }
+    if (err == ESP_OK) {
+        err = flash_write_zeros(data_offset + local_hdr.code_offset + (uint32_t)code_bytes,
+                                (size_t)local_hdr.func_table_off - ((size_t)local_hdr.code_offset + code_bytes));
+    }
+    if (err == ESP_OK && func_bytes > 0u) {
+        err = esp_partition_write(s_part, data_offset + local_hdr.func_table_off, descs, func_bytes);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "write module parts 0x%08lx size=%u failed: %d",
+                 (unsigned long)data_offset, (unsigned)obj_size, (int)err);
         return ESPB_ERR_RUNTIME_ERROR;
     }
 
-    EspbAotCatalogEntry *next_cat = (EspbAotCatalogEntry *)malloc(sizeof(s_catalog));
-    if (!next_cat) {
-        return ESPB_ERR_OUT_OF_MEMORY;
-    }
-    memcpy(next_cat, s_catalog, sizeof(s_catalog));
-    uint32_t next_count = s_sb.catalog_count;
-    int32_t replace_idx = -1;
-    for (uint32_t i = 0; i < next_count; ++i) {
-        if (next_cat[i].module_id == module_id) {
-            replace_idx = (int32_t)i;
-            break;
-        }
-    }
-    if (replace_idx < 0) {
-        if (next_count >= ESPB_AOT_MAX_MODULES) {
-            free(next_cat);
-            return ESPB_ERR_OUT_OF_MEMORY;
-        }
-        replace_idx = (int32_t)next_count;
-        next_count++;
-    }
-
-    EspbAotCatalogEntry *e = &next_cat[replace_idx];
-    e->module_id = module_id;
-    e->module_version = module_version;
-    e->source_crc32 = (source_crc32 != 0u) ? source_crc32 : hdr.source_crc32;
-    e->data_offset = data_offset;
-    e->total_size = (uint32_t)obj_size;
-    e->abi_version = ESPB_AOT_GOT_VER;
-    e->instance_hash = espb_aot_instance_layout_hash();
-    e->flags = flags;
-    e->mod_crc32 = hdr.mod_crc32;
-
-    EspbResult res = commit_catalog(next_cat, next_count);
-    free(next_cat);
-    if (res != ESPB_OK) {
-        return res;
-    }
-    if (out_data_offset) {
-        *out_data_offset = data_offset;
-    }
-    return ESPB_OK;
+    return verify_and_commit_module_slot(
+        module_id, module_version, source_crc32, flags, &local_hdr, data_offset, obj_size, out_data_offset);
 }
 
 EspbResult espb_aot_store_write_module(uint32_t module_id,

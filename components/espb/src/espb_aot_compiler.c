@@ -214,13 +214,6 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
     const size_t func_off = align_up_sz(code_off + code_size, 4u);
     const size_t obj_size = func_off + compiled_count * sizeof(EspbAotFuncDesc);
 
-    uint8_t *obj = (uint8_t *)calloc(1u, obj_size);
-    if (!obj) {
-        free(code_buf);
-        free(descs);
-        return ESPB_ERR_OUT_OF_MEMORY;
-    }
-
     EspbAotModuleHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic = ESPB_AOT_MAGIC_MOD;
@@ -238,19 +231,14 @@ EspbResult espb_aot_compile_module_ex(EspbInstance *instance,
     hdr.reloc_table_off = 0u;
     hdr.mod_crc32 = 0u;
 
-    memcpy(obj, &hdr, sizeof(hdr));
-    memcpy(obj + code_off, code_buf, cursor);
-    memcpy(obj + func_off, descs, compiled_count * sizeof(EspbAotFuncDesc));
-    hdr.mod_crc32 = espb_aot_calc_module_crc32(obj, obj_size);
-    memcpy(obj, &hdr, sizeof(hdr));
-
+    /* Stream header + code + descriptors straight to Flash to avoid holding a
+     * second full-size object buffer alongside code_buf on fragmented SRAM. */
+    uint32_t stored_off = 0u;
+    EspbResult wr = espb_aot_store_write_module_parts(
+        module_id, module_version, source_crc32, mod_flags,
+        &hdr, code_buf, cursor, descs, &stored_off);
     free(code_buf);
     free(descs);
-
-    uint32_t stored_off = 0u;
-    EspbResult wr = espb_aot_store_write_module_ex(
-        module_id, module_version, source_crc32, mod_flags, obj, obj_size, &stored_off);
-    free(obj);
     if (wr == ESPB_OK) {
         ESP_LOGI(TAG, "Compiled & stored AOT module 0x%08lx ver=%lu funcs=%lu/%lu code=%u B obj=%u B off=0x%lx",
                  (unsigned long)module_id, (unsigned long)module_version,
