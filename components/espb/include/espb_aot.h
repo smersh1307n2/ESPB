@@ -1,5 +1,5 @@
 /*
- * espb component - On-device AOT runtime contract (ABI v1)
+ * espb component - On-device AOT runtime contract (ABI v2)
  * Compiled only when CONFIG_ESPB_ENABLE_AOT=y (zero overhead otherwise).
  */
 #pragma once
@@ -26,7 +26,7 @@ extern "C" {
 #define ESPB_AOT_MAGIC_SB         0x544F4145u  /* "EAOT" */
 #define ESPB_AOT_MAGIC_MOD        0x4D544F41u  /* "AOTM" */
 #define ESPB_AOT_FMT_VER          3u
-#define ESPB_AOT_GOT_VER          1u
+#define ESPB_AOT_GOT_VER          2u
 #define ESPB_AOT_GOT_SLOTS        128u
 #define ESPB_AOT_GOT_SIZE         (ESPB_AOT_GOT_SLOTS * 4u) /* 512 bytes */
 
@@ -175,7 +175,28 @@ typedef enum {
     ESPB_AOT_GOT_JIT_HELPER_CMP_LEU_I64 = 105,
     ESPB_AOT_GOT_JIT_HELPER_CMP_GE_I64 = 106,
     ESPB_AOT_GOT_JIT_HELPER_CMP_GEU_I64 = 107,
-    ESPB_AOT_GOT_USED_SLOTS = 108
+
+    /* RISC-V atomic helper entry points (reserved GOT slots 108..125). */
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_ADD_4 = 108,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_SUB_4 = 109,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_AND_4 = 110,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_OR_4 = 111,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XOR_4 = 112,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XCHG_4 = 113,
+    ESPB_AOT_GOT_RISCV_ATOMIC_LOAD_4 = 114,
+    ESPB_AOT_GOT_RISCV_ATOMIC_STORE_4 = 115,
+    ESPB_AOT_GOT_RISCV_ATOMIC_LOAD_8 = 116,
+    ESPB_AOT_GOT_RISCV_ATOMIC_STORE_8 = 117,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_ADD_8 = 118,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_SUB_8 = 119,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_AND_8 = 120,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_OR_8 = 121,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XOR_8 = 122,
+    ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XCHG_8 = 123,
+    ESPB_AOT_GOT_RISCV_ATOMIC_CMPXCHG_4 = 124,
+    ESPB_AOT_GOT_RISCV_ATOMIC_CMPXCHG_8 = 125,
+
+    ESPB_AOT_GOT_USED_SLOTS = 126
 } EspbAotGotSlot;
 
 typedef struct __attribute__((packed)) {
@@ -192,7 +213,7 @@ typedef struct __attribute__((packed)) {
     uint32_t module_id;
     uint32_t module_version;
     uint32_t source_crc32;     /* CRC32 of source .espb bytes (0 if unspecified) */
-    uint32_t data_offset;      /* 4 KB sector-aligned offset inside espb_aot */
+    uint32_t data_offset;      /* 16-byte aligned object offset inside espb_aot; objects may share sectors */
     uint32_t total_size;       /* full serialized object size */
     uint32_t abi_version;      /* ESPB_AOT_GOT_VER */
     uint32_t instance_hash;    /* espb_aot_instance_layout_hash() */
@@ -255,13 +276,13 @@ uint32_t espb_aot_calc_bytes_crc32(const uint8_t *data, size_t size);
 /* Compute CRC32 for a serialized module object (header.mod_crc32 treated as 0). */
 uint32_t espb_aot_calc_module_crc32(const uint8_t *obj, size_t obj_size);
 
-/* Fixed-address runtime GOT (ABI v1). */
+/* Fixed-address runtime GOT (ABI v2). */
 EspbResult espb_aot_got_init(void);
 void **espb_aot_got_get_base(void);
 bool espb_aot_got_is_initialized(void);
 int32_t espb_aot_got_lookup_slot(uintptr_t fn_addr);
 
-/* Flash erase-sector allocation size reserved for an object of obj_size bytes. */
+/* Sector-rounded span used when reclaiming an otherwise unreferenced flash extent. */
 static inline size_t espb_aot_store_flash_alloc_size(size_t obj_size) {
     return (obj_size + (ESPB_AOT_STORE_ALLOC_ALIGN - 1u)) &
            ~(size_t)(ESPB_AOT_STORE_ALLOC_ALIGN - 1u);

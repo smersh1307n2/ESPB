@@ -1,5 +1,5 @@
 /*
- * espb component - Fixed-address Runtime GOT (ABI v1)
+ * espb component - Fixed-address Runtime GOT (ABI v2)
  * Compiled only when CONFIG_ESPB_ENABLE_AOT=y.
  */
 #include "espb_aot.h"

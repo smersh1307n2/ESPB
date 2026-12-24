@@ -5598,6 +5598,28 @@ void espb_aot_got_fill_riscv_static(void **got) {
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_LEU_I64] = (void *)&jit_helper_cmp_leu_i64;
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_GE_I64] = (void *)&jit_helper_cmp_ge_i64;
     got[ESPB_AOT_GOT_JIT_HELPER_CMP_GEU_I64] = (void *)&jit_helper_cmp_geu_i64;
+
+    /* RISC-V atomic helpers must be addressable through the fixed AOT GOT.
+     * The non-AOT JIT emits direct absolute calls, so missing entries only
+     * surfaced in AOT codegen as ctx.error / ESPB_ERR_JIT_UNSUPPORTED_OPCODE. */
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_ADD_4] = (void *)&jit_atomic_rmw_add_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_SUB_4] = (void *)&jit_atomic_rmw_sub_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_AND_4] = (void *)&jit_atomic_rmw_and_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_OR_4] = (void *)&jit_atomic_rmw_or_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XOR_4] = (void *)&jit_atomic_rmw_xor_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XCHG_4] = (void *)&jit_atomic_rmw_xchg_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_LOAD_4] = (void *)&jit_atomic_load_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_STORE_4] = (void *)&jit_atomic_store_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_LOAD_8] = (void *)&jit_atomic_load_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_STORE_8] = (void *)&jit_atomic_store_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_ADD_8] = (void *)&jit_atomic_rmw_add_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_SUB_8] = (void *)&jit_atomic_rmw_sub_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_AND_8] = (void *)&jit_atomic_rmw_and_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_OR_8] = (void *)&jit_atomic_rmw_or_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XOR_8] = (void *)&jit_atomic_rmw_xor_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_RMW_XCHG_8] = (void *)&jit_atomic_rmw_xchg_8;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_CMPXCHG_4] = (void *)&jit_atomic_cmpxchg_4;
+    got[ESPB_AOT_GOT_RISCV_ATOMIC_CMPXCHG_8] = (void *)&jit_atomic_cmpxchg_8;
 }
 #endif /* ESPB_ENABLE_AOT_GOT */
 
