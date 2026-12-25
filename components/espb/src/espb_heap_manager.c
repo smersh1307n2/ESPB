@@ -33,6 +33,12 @@ static const char *TAG = "espb_heap";
 
 #define ESPB_HEAP_BLOCK_MAGIC    0x45535042u /* 'ESPB' */
 #define ESPB_HEAP_SAFE_WALK_LIMIT 64u
+#define ESPB_HEAP_INDEX_INIT_CAP  256u
+
+struct EspbHeapPtrSlot {
+    uintptr_t user_addr;
+    EspbHeapBlock *block;
+};
 
 /*
  * Intrusive doubly-linked block header for per-instance dynamic allocations.
@@ -102,6 +108,132 @@ static inline void espb_heap_note_block_range(EspbHeapContext *ctx, const EspbHe
     }
 }
 
+static inline size_t espb_heap_hash_addr(uintptr_t addr) {
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    uint64_t x = (uint64_t)addr;
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return (size_t)x;
+#else
+    uint32_t x = (uint32_t)addr;
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return (size_t)x;
+#endif
+}
+
+static inline void espb_heap_index_free(EspbHeapContext *ctx) {
+    free(ctx->ptr_index);
+    ctx->ptr_index = NULL;
+    ctx->ptr_index_cap = 0u;
+    ctx->ptr_index_used = 0u;
+}
+
+static inline void espb_heap_index_raw_insert(EspbHeapPtrSlot *table,
+                                              size_t mask,
+                                              uintptr_t user_addr,
+                                              EspbHeapBlock *block) {
+    size_t idx = espb_heap_hash_addr(user_addr) & mask;
+    while (table[idx].user_addr != 0u) {
+        idx = (idx + 1u) & mask;
+    }
+    table[idx].user_addr = user_addr;
+    table[idx].block = block;
+}
+
+static bool espb_heap_index_rebuild(EspbHeapContext *ctx, size_t new_cap) {
+    EspbHeapPtrSlot *table = (EspbHeapPtrSlot *)calloc(new_cap, sizeof(EspbHeapPtrSlot));
+    if (!table) {
+        return false;
+    }
+    const size_t mask = new_cap - 1u;
+    size_t used = 0u;
+    for (EspbHeapBlock *curr = ctx->head; curr != NULL; curr = curr->next) {
+        const uintptr_t user_addr = (uintptr_t)curr + (uintptr_t)curr->back_offset;
+        espb_heap_index_raw_insert(table, mask, user_addr, curr);
+        used++;
+    }
+    free(ctx->ptr_index);
+    ctx->ptr_index = table;
+    ctx->ptr_index_cap = new_cap;
+    ctx->ptr_index_used = used;
+    return true;
+}
+
+static inline void espb_heap_index_sync_insert(EspbHeapContext *ctx, EspbHeapBlock *block) {
+    const uintptr_t user_addr = (uintptr_t)block + (uintptr_t)block->back_offset;
+    if (ctx->ptr_index == NULL) {
+        if (ctx->block_count > ESPB_HEAP_SAFE_WALK_LIMIT) {
+            (void)espb_heap_index_rebuild(ctx, ESPB_HEAP_INDEX_INIT_CAP);
+        }
+        return;
+    }
+    if ((ctx->ptr_index_used + 1u) * 2u > ctx->ptr_index_cap) {
+        if (ctx->ptr_index_cap > SIZE_MAX / 2u ||
+            !espb_heap_index_rebuild(ctx, ctx->ptr_index_cap * 2u)) {
+            /* Drop incomplete index so validation falls back safely to list walk. */
+            espb_heap_index_free(ctx);
+        }
+        return;
+    }
+    espb_heap_index_raw_insert(ctx->ptr_index, ctx->ptr_index_cap - 1u, user_addr, block);
+    ctx->ptr_index_used++;
+}
+
+static inline void espb_heap_index_remove(EspbHeapContext *ctx, uintptr_t user_addr) {
+    if (!ctx->ptr_index || ctx->ptr_index_cap == 0u) {
+        return;
+    }
+    const size_t mask = ctx->ptr_index_cap - 1u;
+    size_t idx = espb_heap_hash_addr(user_addr) & mask;
+    while (ctx->ptr_index[idx].user_addr != 0u) {
+        if (ctx->ptr_index[idx].user_addr == user_addr) {
+            /* Backward-shift deletion keeps probe chains intact without tombstones. */
+            size_t hole = idx;
+            size_t scan = (hole + 1u) & mask;
+            while (ctx->ptr_index[scan].user_addr != 0u) {
+                const size_t ideal = espb_heap_hash_addr(ctx->ptr_index[scan].user_addr) & mask;
+                const bool displaced = (hole < scan)
+                    ? (ideal <= hole || ideal > scan)
+                    : (ideal <= hole && ideal > scan);
+                if (displaced) {
+                    ctx->ptr_index[hole] = ctx->ptr_index[scan];
+                    hole = scan;
+                }
+                scan = (scan + 1u) & mask;
+            }
+            ctx->ptr_index[hole].user_addr = 0u;
+            ctx->ptr_index[hole].block = NULL;
+            if (ctx->ptr_index_used > 0u) {
+                ctx->ptr_index_used--;
+            }
+            return;
+        }
+        idx = (idx + 1u) & mask;
+    }
+}
+
+static inline EspbHeapBlock *espb_heap_index_find(const EspbHeapContext *ctx, uintptr_t user_addr) {
+    if (!ctx->ptr_index || ctx->ptr_index_cap == 0u) {
+        return NULL;
+    }
+    const size_t mask = ctx->ptr_index_cap - 1u;
+    size_t idx = espb_heap_hash_addr(user_addr) & mask;
+    while (ctx->ptr_index[idx].user_addr != 0u) {
+        if (ctx->ptr_index[idx].user_addr == user_addr) {
+            return ctx->ptr_index[idx].block;
+        }
+        idx = (idx + 1u) & mask;
+    }
+    return NULL;
+}
+
 static inline void espb_heap_link(EspbHeapContext *ctx, EspbHeapBlock *block) {
     block->owner = ctx;
     block->prev = NULL;
@@ -112,9 +244,12 @@ static inline void espb_heap_link(EspbHeapContext *ctx, EspbHeapBlock *block) {
     ctx->head = block;
     ctx->block_count++;
     espb_heap_note_block_range(ctx, block);
+    espb_heap_index_sync_insert(ctx, block);
 }
 
 static inline void espb_heap_unlink(EspbHeapContext *ctx, EspbHeapBlock *block) {
+    const uintptr_t user_addr = (uintptr_t)block + (uintptr_t)block->back_offset;
+    espb_heap_index_remove(ctx, user_addr);
     if (block->prev) {
         block->prev->next = block->next;
     } else {
@@ -129,6 +264,7 @@ static inline void espb_heap_unlink(EspbHeapContext *ctx, EspbHeapBlock *block) 
         ctx->block_count--;
     }
     if (ctx->block_count == 0u) {
+        espb_heap_index_free(ctx);
         espb_heap_reset_range(ctx);
     }
 }
@@ -154,35 +290,30 @@ static inline EspbHeapBlock *espb_heap_validate_block_from_ptr(const EspbHeapCon
 #endif
         return NULL;
     }
-#ifndef CONFIG_ESPB_DEBUG_CHECKS
-    if (ctx->block_count > ESPB_HEAP_SAFE_WALK_LIMIT) {
-        const uint32_t offset = ((const uint32_t *)ptr)[-1];
-        if (__builtin_expect(offset < (uint32_t)sizeof(EspbHeapBlock) ||
-                             offset > ctx->max_back_offset ||
-                             (offset & (sizeof(uint32_t) - 1u)) != 0u ||
-                             addr < (uintptr_t)offset, 0)) {
+    /* When > ESPB_HEAP_SAFE_WALK_LIMIT live blocks exist and the exact pointer index
+       is available, validate in O(1) without ever reading unvalidated ptr[-1] memory. */
+    if (ctx->ptr_index != NULL && ctx->ptr_index_cap != 0u) {
+        EspbHeapBlock *block = espb_heap_index_find(ctx, addr);
+        if (__builtin_expect(!block, 0)) {
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+            ESP_LOGE(TAG, "Foreign or already-freed heap pointer %p", ptr);
+#endif
             return NULL;
         }
-        const uintptr_t block_addr = addr - (uintptr_t)offset;
-        if (__builtin_expect(block_addr < ctx->min_block_addr ||
-                             block_addr >= addr ||
-                             (block_addr & (_Alignof(EspbHeapBlock) - 1u)) != 0u, 0)) {
-            return NULL;
-        }
-        EspbHeapBlock *block = (EspbHeapBlock *)block_addr;
         if (__builtin_expect(block->owner != ctx ||
                              block->magic != ESPB_HEAP_BLOCK_MAGIC ||
-                             block->back_offset != offset, 0)) {
+                             (const uint8_t *)block + block->back_offset != (const uint8_t *)ptr, 0)) {
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+            ESP_LOGE(TAG, "Corrupted heap block header at %p", ptr);
+#endif
             return NULL;
         }
         if (out_offset) {
-            *out_offset = offset;
+            *out_offset = block->back_offset;
         }
         return block;
     }
-#endif
-    /* Always walk in debug mode, and in release when live block count is small (<= 64),
-       avoiding any unvalidated ptr[-1] read on pointers inside gaps between live blocks. */
+    /* Safe list walk for small allocations (<= 64) or when index allocation fell back on OOM. */
     for (EspbHeapBlock *curr = ctx->head; curr != NULL; curr = curr->next) {
         if ((const uint8_t *)curr + curr->back_offset == (const uint8_t *)ptr) {
             if (curr->owner != ctx || curr->magic != ESPB_HEAP_BLOCK_MAGIC) {
@@ -221,6 +352,9 @@ EspbResult espb_heap_init(EspbInstance *instance, uint32_t heap_start_offset) {
         return ESPB_ERR_INVALID_OPERAND;
     }
     instance->heap_ctx.head = NULL;
+    instance->heap_ctx.ptr_index = NULL;
+    instance->heap_ctx.ptr_index_cap = 0u;
+    instance->heap_ctx.ptr_index_used = 0u;
     instance->heap_ctx.used_bytes = 0;
     instance->heap_ctx.limit_bytes = (size_t)CONFIG_ESPB_HEAP_LIMIT_BYTES;
     instance->heap_ctx.block_count = 0u;
@@ -364,7 +498,9 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
     if (__builtin_expect(new_block == NULL, 0)) {
         return NULL;
     }
+    const uintptr_t old_user_addr = (uintptr_t)ptr;
     if (new_block != old_block) {
+        espb_heap_index_remove(&instance->heap_ctx, old_user_addr);
         if (old_prev) {
             old_prev->next = new_block;
         } else {
@@ -385,6 +521,7 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
     new_block->back_offset = (uint32_t)sizeof(EspbHeapBlock);
     if (new_block != old_block) {
         espb_heap_note_block_range(&instance->heap_ctx, new_block);
+        espb_heap_index_sync_insert(&instance->heap_ctx, new_block);
     }
     return (uint8_t *)new_block + sizeof(EspbHeapBlock);
 }
@@ -400,6 +537,7 @@ void espb_heap_deinit(EspbInstance *instance) {
         free(curr);
         curr = next;
     }
+    espb_heap_index_free(&instance->heap_ctx);
     instance->heap_ctx.head = NULL;
     instance->heap_ctx.used_bytes = 0;
     instance->heap_ctx.block_count = 0u;

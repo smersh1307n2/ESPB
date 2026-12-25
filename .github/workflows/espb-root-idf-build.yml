@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [esp32, esp32c3]
-        mode: [interpreter, jit, both]
+        mode: [interpreter, jit, both, both-ctl]
     steps:
       - name: Checkout ESPB_WORK
         uses: actions/checkout@v4
@@ -67,6 +67,13 @@ jobs:
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_BOTH=y' sdkconfig
               grep -qx 'CONFIG_ESPB_INTERPRETER_ENABLED=y' sdkconfig
               grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
+              ;;
+            both-ctl)
+              printf '\nCONFIG_ESPB_MGR_ENABLE_CTL=y\n' > sdkconfig.ctl.defaults
+              idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ctl.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
+              grep -qx 'CONFIG_ESPB_EXECUTION_MODE_BOTH=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_MGR_ENABLE_CTL=y' sdkconfig
+              rm -f sdkconfig.ctl.defaults
               ;;
             *)
               echo "Unknown ESPB execution mode: ${{ matrix.mode }}" >&2

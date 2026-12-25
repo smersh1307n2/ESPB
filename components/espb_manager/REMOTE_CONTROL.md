@@ -44,7 +44,7 @@
 | `0x04` | `LIST` | Постраничный список `EspbMgrModuleStatus` (48 Б/элемент) |
 | `0x10..0x13` | `UPLOAD_BEGIN/CHUNK/COMMIT/ABORT` | Потоковая запись `.espb` в `espb_src` |
 | `0x20..0x23` | `RAM_BEGIN/CHUNK/COMMIT_RUN/ABORT` | Загрузка `.espb` в RAM и запуск (`ONESHOT`/`RESIDENT`, `INTERP`/`JIT`/`AOT`) |
-| `0x30` | `UPSERT` | Запись/обновление `EspbMgrManifestEntry` |
+| `0x30` | `UPSERT` | Запись/обновление packed `EspbMgrManifestEntry` (100 байт, LE) |
 | `0x31` | `SET_FLAGS` | `set_mask` / `clear_mask` (`ENABLED`, `AUTO_START`, `QUARANTINE`) |
 | `0x32` | `REMOVE` | Удаление (`REMOVE_AOT_CACHE`, `REMOVE_CASCADE`) |
 | `0x40..0x42` | `START` / `STOP` / `STOP_ALL` | Запуск/остановка (с `CASCADE` и аргументами) |
@@ -62,3 +62,12 @@
 1. **Группы системных функций в `components/espb/symbols/idf_fast.sym`:** будут оформлены через SDK Configuration (`Kconfig`) по основным компонентам и системным функциям ESP-IDF с привязкой к версии ESP-IDF (с сохранением индексов через `ESPB_SYM_OPT`).
 2. **Транспортные адаптеры:** `espb_ctl_tcp` (Wi-Fi/Ethernet), `espb_ctl_ble` (NimBLE GATT), `espb_ctl_uart`.
 3. **Утилита-клиент (CLI / Python):** упаковка/отправка фреймов, загрузка во Flash/RAM и переключение профилей.
+
+## Безопасность и откат транзакций (`espb_mgr_ctl`)
+- По умолчанию при `auth == NULL` изменяющие команды **отклоняются** (`ESPB_CTL_ERR_UNAUTHORIZED`). Для локальных/доверенных каналов требуется явный opt-in `allow_unauthenticated = true`.
+- Каждая команда проверяется в `auth(ctx, cmd, module_id)` по фактическому `module_id`:
+  - `UPLOAD_CHUNK`/`UPLOAD_COMMIT`/`UPLOAD_ABORT` — по `flash_module_id` текущей сессии;
+  - `RAM_CHUNK`/`RAM_COMMIT_RUN`/`RAM_ABORT` — по `ram_module_id` текущей сессии;
+  - `SWITCH` — по обоим ID (`old_id` и `new_id`);
+  - `ACTIVATE_SET` — по каждому `ids[i]` (и `0`, если список пуст или задан `STOP_OTHERS`).
+- При ошибке `SWITCH`/`ACTIVATE_SET` возвращается диагностический payload `[orig_status:1][rollback_attempted:1][rollback_ok:1][active_count:1][failed_module_id:4][active_ids:active_count*4]`. Если откат не удался, код ответа кадра — `ESPB_CTL_ERR_ROLLBACK_FAILED` (`0x0D`).

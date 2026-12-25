@@ -309,6 +309,51 @@ uint32_t espb_contract_internal_list_dependents_locked(EspbManager *mgr,
     return count;
 }
 
+uint32_t espb_contract_internal_list_providers_locked(EspbManager *mgr,
+                                                     uint32_t consumer_id,
+                                                     uint32_t *out_ids,
+                                                     uint32_t max_ids) {
+    if (!mgr || !out_ids || max_ids == 0u || consumer_id == 0u) {
+        return 0u;
+    }
+    uint32_t count = 0u;
+
+    /* 1. Providers bound via live contract method bindings held by consumer_id. */
+    EspbMgrActiveSlot *cs = espb_mgr_internal_find_slot(mgr, consumer_id, NULL);
+    if (cs) {
+        const EspbContractBinding *b = (const EspbContractBinding *)cs->contract_bindings;
+        while (b) {
+            if (b->provider_id != 0u && b->provider_id != consumer_id &&
+                espb_mgr_internal_find_slot(mgr, b->provider_id, NULL) != NULL) {
+                append_unique_id(out_ids, &count, max_ids, b->provider_id);
+            }
+            b = b->next;
+        }
+    }
+
+    /* 2. Active providers whose callback slots have consumer_id subscribed. */
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        const EspbMgrActiveSlot *ps = &mgr->slots[i];
+        if (!ps->in_use || ps->module_id == consumer_id || !ps->contract) {
+            continue;
+        }
+        const EspbContract *c = ps->contract;
+        for (uint16_t ei = 0u; ei < c->count; ++ei) {
+            const EspbContractEntry *e = &c->entries[ei];
+            if (e->kind != ESPB_CONTRACT_KIND_CALLBACK_SLOT) {
+                continue;
+            }
+            for (uint16_t si = 0u; si < e->sub_count; ++si) {
+                if (e->subs[si].subscriber_id == consumer_id) {
+                    append_unique_id(out_ids, &count, max_ids, ps->module_id);
+                    break;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 void espb_contract_internal_free(EspbContract *c) {
     if (!c) {
         return;

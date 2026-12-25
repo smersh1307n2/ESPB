@@ -241,6 +241,12 @@ static EspbResult call_slot_export_locked(EspbMgrActiveSlot *slot,
 uint32_t espb_contract_internal_refcount(const EspbContract *c);
 void espb_contract_internal_free(EspbContract *c);
 void espb_contract_internal_cleanup_consumer_locked(EspbManager *mgr, EspbMgrActiveSlot *consumer_slot);
+static EspbResult run_module_locked(EspbManager *mgr,
+                                    uint32_t module_id,
+                                    const Value *args,
+                                    uint32_t num_args,
+                                    Value *out_result,
+                                    uint32_t depth);
 static EspbResult stop_module_tree_locked(EspbManager *mgr,
                                           uint32_t module_id,
                                           bool cascade,
@@ -252,6 +258,10 @@ uint32_t espb_contract_internal_list_dependents_locked(EspbManager *mgr,
                                                       uint32_t provider_id,
                                                       uint32_t *out_ids,
                                                       uint32_t max_ids);
+uint32_t espb_contract_internal_list_providers_locked(EspbManager *mgr,
+                                                     uint32_t consumer_id,
+                                                     uint32_t *out_ids,
+                                                     uint32_t max_ids);
 
 void espb_mgr_internal_lock(EspbManager *mgr) {
     mgr_lock(mgr);
@@ -700,9 +710,30 @@ EspbResult espb_mgr_remove_module_ex(EspbManager *mgr,
     mgr_lock(mgr);
     if (find_active_slot(mgr, module_id) != NULL) {
         const bool cascade = (trans_flags & ESPB_MGR_TRANS_CASCADE) != 0u;
+        const bool rollback = (trans_flags & ESPB_MGR_TRANS_ROLLBACK) != 0u;
+        uint32_t stopped_ids[ESPB_MGR_MAX_ACTIVE_SLOTS];
+        uint32_t stopped_n = 0u;
         const EspbResult sr = stop_module_tree_locked(
-            mgr, module_id, cascade, NULL, 0u, NULL, 0u);
+            mgr, module_id, cascade,
+            rollback ? stopped_ids : NULL,
+            rollback ? ESPB_MGR_MAX_ACTIVE_SLOTS : 0u,
+            rollback ? &stopped_n : NULL, 0u);
         if (sr != ESPB_OK) {
+            if (rollback && stopped_n > 0u) {
+                for (int32_t ri = (int32_t)stopped_n - 1; ri >= 0; --ri) {
+                    if (find_manifest_idx(&mgr->manifest, stopped_ids[ri]) >= 0) {
+                        const EspbResult rb = run_module_locked(
+                            mgr, stopped_ids[ri], NULL, 0u, NULL, 0u);
+                        if (rb != ESPB_OK) {
+                            ESP_LOGE(TAG, "remove rollback failed for 0x%08lx: %d",
+                                     (unsigned long)stopped_ids[ri], (int)rb);
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "remove rollback cannot restart RAM module 0x%08lx",
+                                 (unsigned long)stopped_ids[ri]);
+                    }
+                }
+            }
             mgr_unlock(mgr);
             return sr;
         }
@@ -1089,8 +1120,12 @@ static EspbResult stop_module_tree_locked(EspbManager *mgr,
         collect_dependents_locked(mgr, module_id, deps, &dep_n, ESPB_MGR_MAX_ACTIVE_SLOTS);
         for (uint32_t i = 0u; i < dep_n; ++i) {
             if (find_active_slot(mgr, deps[i]) != NULL) {
-                (void)stop_module_tree_locked(
+                const EspbResult dr = stop_module_tree_locked(
                     mgr, deps[i], true, out_stopped_ids, max_stopped, io_stopped_count, depth + 1u);
+                if (dr != ESPB_OK && dr != ESPB_ERR_SECTION_NOT_FOUND) {
+                    /* Never stop provider while any dependent failed to stop. */
+                    return dr;
+                }
             }
         }
         slot = find_active_slot(mgr, module_id);
@@ -1579,13 +1614,93 @@ EspbResult espb_mgr_call_export(EspbManager *mgr,
     return res;
 }
 
+static void snapshot_active_ids_locked(const EspbManager *mgr,
+                                     uint32_t *out_ids,
+                                     uint32_t *out_count) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (mgr->slots[i].in_use) {
+            if (out_ids) {
+                out_ids[n] = mgr->slots[i].module_id;
+            }
+            n++;
+        }
+    }
+    if (out_count) {
+        *out_count = n;
+    }
+}
+
+static void rollback_transition_locked(EspbManager *mgr,
+                                       const uint32_t *started_ids,
+                                       uint32_t started_n,
+                                       const uint32_t *stopped_ids,
+                                       uint32_t stopped_n,
+                                       EspbMgrTransReport *report) {
+    bool rb_ok = true;
+    EspbResult rb_err = ESPB_OK;
+    uint32_t restored = 0u;
+
+    for (int32_t i = (int32_t)started_n - 1; i >= 0; --i) {
+        if (find_active_slot(mgr, started_ids[i]) == NULL) {
+            continue;
+        }
+        const EspbResult sr = stop_module_tree_locked(
+            mgr, started_ids[i], true, NULL, 0u, NULL, 0u);
+        if (sr != ESPB_OK && sr != ESPB_ERR_SECTION_NOT_FOUND) {
+            rb_ok = false;
+            if (rb_err == ESPB_OK) rb_err = sr;
+            ESP_LOGE(TAG, "rollback stop failed for 0x%08lx: %d",
+                     (unsigned long)started_ids[i], (int)sr);
+        }
+    }
+    for (int32_t i = (int32_t)stopped_n - 1; i >= 0; --i) {
+        if (find_active_slot(mgr, stopped_ids[i]) != NULL) {
+            continue;
+        }
+        if (find_manifest_idx(&mgr->manifest, stopped_ids[i]) >= 0) {
+            const EspbResult rr = run_module_locked(mgr, stopped_ids[i], NULL, 0u, NULL, 0u);
+            if (rr != ESPB_OK) {
+                rb_ok = false;
+                if (rb_err == ESPB_OK) rb_err = rr;
+                ESP_LOGE(TAG, "rollback restart failed for 0x%08lx: %d",
+                         (unsigned long)stopped_ids[i], (int)rr);
+            } else {
+                restored++;
+            }
+        } else {
+            rb_ok = false;
+            if (rb_err == ESPB_OK) rb_err = ESPB_ERR_SECTION_NOT_FOUND;
+            ESP_LOGW(TAG, "rollback cannot restart ephemeral RAM module 0x%08lx",
+                     (unsigned long)stopped_ids[i]);
+        }
+    }
+
+    if (report) {
+        report->rollback_attempted = true;
+        report->rollback_ok = rb_ok;
+        report->rollback_error = rb_err;
+        report->restored_count = restored;
+    }
+}
+
 EspbResult espb_mgr_stop_module_ex(EspbManager *mgr, uint32_t module_id, uint32_t trans_flags) {
     if (!mgr || !mgr->initialized) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
     const bool cascade = (trans_flags & ESPB_MGR_TRANS_CASCADE) != 0u;
-    const EspbResult res = stop_module_tree_locked(mgr, module_id, cascade, NULL, 0u, NULL, 0u);
+    const bool rollback = (trans_flags & ESPB_MGR_TRANS_ROLLBACK) != 0u;
+    uint32_t stopped_ids[ESPB_MGR_MAX_ACTIVE_SLOTS];
+    uint32_t stopped_n = 0u;
+    const EspbResult res = stop_module_tree_locked(
+        mgr, module_id, cascade,
+        rollback ? stopped_ids : NULL,
+        rollback ? ESPB_MGR_MAX_ACTIVE_SLOTS : 0u,
+        rollback ? &stopped_n : NULL, 0u);
+    if (res != ESPB_OK && rollback && stopped_n > 0u) {
+        rollback_transition_locked(mgr, NULL, 0u, stopped_ids, stopped_n, NULL);
+    }
     mgr_unlock(mgr);
     return res;
 }
@@ -1629,18 +1744,32 @@ static void update_manifest_auto_start_locked(EspbManager *mgr,
     free(next);
 }
 
-EspbResult espb_mgr_switch_module(EspbManager *mgr,
-                                  uint32_t old_module_id,
-                                  uint32_t new_module_id,
-                                  uint32_t trans_flags,
-                                  const Value *args,
-                                  uint32_t num_args,
-                                  Value *out_result) {
+EspbResult espb_mgr_switch_module_ex(EspbManager *mgr,
+                                     uint32_t old_module_id,
+                                     uint32_t new_module_id,
+                                     uint32_t trans_flags,
+                                     const Value *args,
+                                     uint32_t num_args,
+                                     Value *out_result,
+                                     EspbMgrTransReport *out_report) {
+    if (out_report) {
+        memset(out_report, 0, sizeof(*out_report));
+        out_report->rollback_ok = true;
+    }
     if (!mgr || !mgr->initialized || new_module_id == 0u) {
+        if (out_report) {
+            out_report->orig_result = ESPB_ERR_INVALID_OPERAND;
+            out_report->failed_module_id = new_module_id;
+        }
         return ESPB_ERR_INVALID_OPERAND;
     }
     mgr_lock(mgr);
     if (find_manifest_idx(&mgr->manifest, new_module_id) < 0) {
+        if (out_report) {
+            out_report->orig_result = ESPB_ERR_SECTION_NOT_FOUND;
+            out_report->failed_module_id = new_module_id;
+            snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
+        }
         mgr_unlock(mgr);
         return ESPB_ERR_SECTION_NOT_FOUND;
     }
@@ -1656,6 +1785,17 @@ EspbResult espb_mgr_switch_module(EspbManager *mgr,
         const EspbResult sr = stop_module_tree_locked(
             mgr, old_module_id, cascade, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
         if (sr != ESPB_OK) {
+            if (out_report) {
+                out_report->orig_result = sr;
+                out_report->failed_module_id = old_module_id;
+                out_report->stopped_count = stopped_n;
+            }
+            if (rollback && stopped_n > 0u) {
+                rollback_transition_locked(mgr, NULL, 0u, stopped_ids, stopped_n, out_report);
+            }
+            if (out_report) {
+                snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
+            }
             mgr_unlock(mgr);
             return sr;
         }
@@ -1663,12 +1803,16 @@ EspbResult espb_mgr_switch_module(EspbManager *mgr,
 
     const EspbResult rr = run_module_locked(mgr, new_module_id, args, num_args, out_result, 0u);
     if (rr != ESPB_OK) {
+        if (out_report) {
+            out_report->orig_result = rr;
+            out_report->failed_module_id = new_module_id;
+            out_report->stopped_count = stopped_n;
+        }
         if (rollback) {
-            for (int32_t i = (int32_t)stopped_n - 1; i >= 0; --i) {
-                if (find_manifest_idx(&mgr->manifest, stopped_ids[i]) >= 0) {
-                    (void)run_module_locked(mgr, stopped_ids[i], NULL, 0u, NULL, 0u);
-                }
-            }
+            rollback_transition_locked(mgr, NULL, 0u, stopped_ids, stopped_n, out_report);
+        }
+        if (out_report) {
+            snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
         }
         mgr_unlock(mgr);
         return rr;
@@ -1680,8 +1824,25 @@ EspbResult espb_mgr_switch_module(EspbManager *mgr,
             (old_module_id != 0u && old_module_id != new_module_id) ? &old_module_id : NULL,
             (old_module_id != 0u && old_module_id != new_module_id) ? 1u : 0u);
     }
+    if (out_report) {
+        out_report->orig_result = ESPB_OK;
+        out_report->started_count = 1u;
+        out_report->stopped_count = stopped_n;
+        snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
+    }
     mgr_unlock(mgr);
     return ESPB_OK;
+}
+
+EspbResult espb_mgr_switch_module(EspbManager *mgr,
+                                  uint32_t old_module_id,
+                                  uint32_t new_module_id,
+                                  uint32_t trans_flags,
+                                  const Value *args,
+                                  uint32_t num_args,
+                                  Value *out_result) {
+    return espb_mgr_switch_module_ex(
+        mgr, old_module_id, new_module_id, trans_flags, args, num_args, out_result, NULL);
 }
 
 static bool id_in_list(const uint32_t *ids, uint32_t count, uint32_t id) {
@@ -1693,23 +1854,37 @@ static bool id_in_list(const uint32_t *ids, uint32_t count, uint32_t id) {
     return false;
 }
 
-EspbResult espb_mgr_activate_set(EspbManager *mgr,
-                                 const uint32_t *target_ids,
-                                 uint32_t target_count,
-                                 uint32_t trans_flags,
-                                 uint32_t *out_started,
-                                 uint32_t *out_stopped) {
-    if (!mgr || !mgr->initialized) {
-        return ESPB_ERR_INVALID_STATE;
+static void append_keep_id(uint32_t *keep_ids, uint32_t *io_n, uint32_t max_n, uint32_t id) {
+    if (id != 0u && *io_n < max_n && !id_in_list(keep_ids, *io_n, id)) {
+        keep_ids[(*io_n)++] = id;
     }
-    if (target_count > 0u && !target_ids) {
-        return ESPB_ERR_INVALID_OPERAND;
-    }
-    if (target_count > ESPB_MGR_MAX_ACTIVE_SLOTS) {
-        return ESPB_ERR_OUT_OF_MEMORY;
+}
+
+EspbResult espb_mgr_activate_set_ex(EspbManager *mgr,
+                                    const uint32_t *target_ids,
+                                    uint32_t target_count,
+                                    uint32_t trans_flags,
+                                    uint32_t *out_started,
+                                    uint32_t *out_stopped,
+                                    EspbMgrTransReport *out_report) {
+    if (out_report) {
+        memset(out_report, 0, sizeof(*out_report));
+        out_report->rollback_ok = true;
     }
     if (out_started) *out_started = 0u;
     if (out_stopped) *out_stopped = 0u;
+    if (!mgr || !mgr->initialized) {
+        if (out_report) out_report->orig_result = ESPB_ERR_INVALID_STATE;
+        return ESPB_ERR_INVALID_STATE;
+    }
+    if (target_count > 0u && !target_ids) {
+        if (out_report) out_report->orig_result = ESPB_ERR_INVALID_OPERAND;
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    if (target_count > ESPB_MGR_MAX_ACTIVE_SLOTS) {
+        if (out_report) out_report->orig_result = ESPB_ERR_OUT_OF_MEMORY;
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
 
     mgr_lock(mgr);
     /* Validate target manifest entries upfront before stopping anything. */
@@ -1717,6 +1892,11 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
     for (uint32_t i = 0u; i < target_count; ++i) {
         const int32_t idx = find_manifest_idx(&mgr->manifest, target_ids[i]);
         if (idx < 0) {
+            if (out_report) {
+                out_report->orig_result = ESPB_ERR_SECTION_NOT_FOUND;
+                out_report->failed_module_id = target_ids[i];
+                snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
+            }
             mgr_unlock(mgr);
             return ESPB_ERR_SECTION_NOT_FOUND;
         }
@@ -1737,22 +1917,34 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
     uint32_t started_n = 0u;
 
     if (stop_others) {
-        /* Build closure of target_ids + their declared dependencies so shared providers stay alive. */
-        uint32_t keep_ids[ESPB_MGR_MAX_MANIFEST_ENTRIES];
+        /* Build closure of target_ids + manifest depends_on + active slot depends_on
+         * + live contract method bindings & callback subscriptions so no needed provider
+         * is stopped by STOP_OTHERS (even ephemeral RAM providers). */
+        enum { kMaxKeep = ESPB_MGR_MAX_MANIFEST_ENTRIES + ESPB_MGR_MAX_ACTIVE_SLOTS };
+        uint32_t keep_ids[kMaxKeep];
         uint32_t keep_n = 0u;
-        for (uint32_t i = 0u; i < target_count && keep_n < ESPB_MGR_MAX_MANIFEST_ENTRIES; ++i) {
-            if (!id_in_list(keep_ids, keep_n, ordered[i]->module_id)) {
-                keep_ids[keep_n++] = ordered[i]->module_id;
-            }
+        for (uint32_t i = 0u; i < target_count; ++i) {
+            append_keep_id(keep_ids, &keep_n, kMaxKeep, ordered[i]->module_id);
         }
         for (uint32_t qi = 0u; qi < keep_n; ++qi) {
-            const int32_t mi = find_manifest_idx(&mgr->manifest, keep_ids[qi]);
-            if (mi < 0) continue;
-            for (uint32_t d = 0u; d < ESPB_MGR_MAX_DEPS; ++d) {
-                const uint32_t dep_id = mgr->manifest.entries[mi].depends_on[d];
-                if (dep_id != 0u && !id_in_list(keep_ids, keep_n, dep_id) &&
-                    keep_n < ESPB_MGR_MAX_MANIFEST_ENTRIES) {
-                    keep_ids[keep_n++] = dep_id;
+            const uint32_t id = keep_ids[qi];
+            const int32_t mi = find_manifest_idx(&mgr->manifest, id);
+            if (mi >= 0) {
+                for (uint32_t d = 0u; d < ESPB_MGR_MAX_DEPS; ++d) {
+                    append_keep_id(keep_ids, &keep_n, kMaxKeep,
+                                   mgr->manifest.entries[mi].depends_on[d]);
+                }
+            }
+            const EspbMgrActiveSlot *as = find_active_slot(mgr, id);
+            if (as) {
+                for (uint32_t d = 0u; d < ESPB_MGR_MAX_DEPS; ++d) {
+                    append_keep_id(keep_ids, &keep_n, kMaxKeep, as->depends_on[d]);
+                }
+                uint32_t live_provs[ESPB_MGR_MAX_ACTIVE_SLOTS];
+                const uint32_t lp_n = espb_contract_internal_list_providers_locked(
+                    mgr, id, live_provs, ESPB_MGR_MAX_ACTIVE_SLOTS);
+                for (uint32_t p = 0u; p < lp_n; ++p) {
+                    append_keep_id(keep_ids, &keep_n, kMaxKeep, live_provs[p]);
                 }
             }
         }
@@ -1771,12 +1963,16 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
             const EspbResult sr = stop_module_tree_locked(
                 mgr, to_stop[i], cascade, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
             if (sr != ESPB_OK && sr != ESPB_ERR_SECTION_NOT_FOUND) {
+                if (out_report) {
+                    out_report->orig_result = sr;
+                    out_report->failed_module_id = to_stop[i];
+                    out_report->stopped_count = stopped_n;
+                }
                 if (rollback) {
-                    for (int32_t ri = (int32_t)stopped_n - 1; ri >= 0; --ri) {
-                        if (find_manifest_idx(&mgr->manifest, stopped_ids[ri]) >= 0) {
-                            (void)run_module_locked(mgr, stopped_ids[ri], NULL, 0u, NULL, 0u);
-                        }
-                    }
+                    rollback_transition_locked(mgr, NULL, 0u, stopped_ids, stopped_n, out_report);
+                }
+                if (out_report) {
+                    snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
                 }
                 mgr_unlock(mgr);
                 return sr;
@@ -1785,6 +1981,7 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
     }
 
     EspbResult err = ESPB_OK;
+    uint32_t failed_id = 0u;
     for (uint32_t i = 0u; i < target_count; ++i) {
         const uint32_t id = ordered[i]->module_id;
         if (find_active_slot(mgr, id) != NULL) {
@@ -1793,6 +1990,7 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
         const EspbResult rr = run_module_locked(mgr, id, NULL, 0u, NULL, 0u);
         if (rr != ESPB_OK) {
             err = rr;
+            failed_id = id;
             break;
         }
         if (started_n < ESPB_MGR_MAX_ACTIVE_SLOTS) {
@@ -1801,15 +1999,18 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
     }
 
     if (err != ESPB_OK) {
+        if (out_report) {
+            out_report->orig_result = err;
+            out_report->failed_module_id = failed_id;
+            out_report->started_count = started_n;
+            out_report->stopped_count = stopped_n;
+        }
         if (rollback) {
-            for (int32_t i = (int32_t)started_n - 1; i >= 0; --i) {
-                (void)stop_module_tree_locked(mgr, started_ids[i], true, NULL, 0u, NULL, 0u);
-            }
-            for (int32_t i = (int32_t)stopped_n - 1; i >= 0; --i) {
-                if (find_manifest_idx(&mgr->manifest, stopped_ids[i]) >= 0) {
-                    (void)run_module_locked(mgr, stopped_ids[i], NULL, 0u, NULL, 0u);
-                }
-            }
+            rollback_transition_locked(
+                mgr, started_ids, started_n, stopped_ids, stopped_n, out_report);
+        }
+        if (out_report) {
+            snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
         }
         mgr_unlock(mgr);
         return err;
@@ -1831,8 +2032,24 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
 
     if (out_started) *out_started = started_n;
     if (out_stopped) *out_stopped = stopped_n;
+    if (out_report) {
+        out_report->orig_result = ESPB_OK;
+        out_report->started_count = started_n;
+        out_report->stopped_count = stopped_n;
+        snapshot_active_ids_locked(mgr, out_report->active_ids, &out_report->active_count);
+    }
     mgr_unlock(mgr);
     return ESPB_OK;
+}
+
+EspbResult espb_mgr_activate_set(EspbManager *mgr,
+                                 const uint32_t *target_ids,
+                                 uint32_t target_count,
+                                 uint32_t trans_flags,
+                                 uint32_t *out_started,
+                                 uint32_t *out_stopped) {
+    return espb_mgr_activate_set_ex(
+        mgr, target_ids, target_count, trans_flags, out_started, out_stopped, NULL);
 }
 
 EspbResult espb_mgr_stop_all(EspbManager *mgr) {

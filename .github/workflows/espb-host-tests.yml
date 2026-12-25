@@ -1,6 +1,6 @@
 name: ESPB host-side test tools
-# Re-run host-side validation for the refreshed paired task corpus.
 
+# Re-run host-side validation for tools and manager/heap/CTL C tests.
 on:
   push:
     branches:
@@ -8,6 +8,11 @@ on:
     paths:
       - "tools/bytecode_groups/**"
       - "tests/host_tools/**"
+      - "tests/host_c/**"
+      - "components/espb/include/espb_interpreter_common_types.h"
+      - "components/espb/src/espb_heap_manager.c"
+      - "components/espb/src/espb_blob_store.c"
+      - "components/espb_manager/**"
       - ".github/workflows/espb-host-tests.yml"
   workflow_dispatch:
 
@@ -27,6 +32,7 @@ jobs:
         with:
           ref: ESPB_WORK
           fetch-depth: 0
-
       - name: Run fast host-side unit tests
         run: python -m unittest discover -s tests/host_tools -p "test_*.py" -v
+      - name: Run ASan/UBSan heap, manager, contract, and CTL C tests
+        run: bash tests/host_c/run_tests.sh

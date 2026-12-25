@@ -154,13 +154,41 @@ static bool is_read_only_cmd(uint8_t cmd) {
 }
 
 static bool check_auth(EspbMgrCtl *ctl, uint8_t cmd, uint32_t module_id) {
-    if (!ctl->cfg.auth) {
-        return true;
-    }
     if (!ctl->cfg.auth_all && is_read_only_cmd(cmd)) {
         return true;
     }
+    if (!ctl->cfg.auth) {
+        return ctl->cfg.allow_unauthenticated;
+    }
     return ctl->cfg.auth(ctl->cfg.auth_ctx, cmd, module_id);
+}
+
+static EspbCtlStatus deny_auth(EspbMgrCtl *ctl, uint16_t seq, uint8_t cmd) {
+    send_resp(ctl, seq, cmd, ESPB_CTL_ERR_UNAUTHORIZED, NULL, 0u);
+    return ESPB_CTL_ERR_UNAUTHORIZED;
+}
+
+static EspbCtlStatus send_trans_error(EspbMgrCtl *ctl,
+                                      uint16_t seq,
+                                      uint8_t cmd,
+                                      uint8_t orig_status,
+                                      const EspbMgrTransReport *report) {
+    const uint8_t frame_status = (report->rollback_attempted && !report->rollback_ok)
+        ? (uint8_t)ESPB_CTL_ERR_ROLLBACK_FAILED
+        : orig_status;
+    const uint32_t active_n = (report->active_count <= ESPB_MGR_MAX_ACTIVE_SLOTS)
+        ? report->active_count : ESPB_MGR_MAX_ACTIVE_SLOTS;
+    uint8_t diag[8u + ESPB_MGR_MAX_ACTIVE_SLOTS * 4u];
+    diag[0] = orig_status;
+    diag[1] = report->rollback_attempted ? 1u : 0u;
+    diag[2] = report->rollback_ok ? 1u : 0u;
+    diag[3] = (uint8_t)active_n;
+    wr_u32_le(diag + 4u, report->failed_module_id);
+    for (uint32_t i = 0u; i < active_n; ++i) {
+        wr_u32_le(diag + 8u + i * 4u, report->active_ids[i]);
+    }
+    send_resp(ctl, seq, cmd, frame_status, diag, (uint16_t)(8u + active_n * 4u));
+    return (EspbCtlStatus)frame_status;
 }
 
 static void abort_ram_session(EspbMgrCtl *ctl) {
@@ -178,6 +206,7 @@ static void abort_flash_session(EspbMgrCtl *ctl) {
     if (ctl->flash_upload.active) {
         espb_mgr_upload_abort(ctl->cfg.mgr, &ctl->flash_upload);
     }
+    ctl->flash_module_id = 0u;
     ctl->flash_expected = 0u;
     ctl->flash_received = 0u;
 }
@@ -237,20 +266,17 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                                   uint16_t payload_len) {
     (void)flags;
     EspbManager *mgr = ctl->cfg.mgr;
-    uint32_t auth_mod = (payload_len >= 4u) ? rd_u32_le(payload) : 0u;
-    if (!check_auth(ctl, cmd, auth_mod)) {
-        send_resp(ctl, seq, cmd, ESPB_CTL_ERR_UNAUTHORIZED, NULL, 0u);
-        return ESPB_CTL_ERR_UNAUTHORIZED;
-    }
 
     switch (cmd) {
         case ESPB_CTL_CMD_PING: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             uint8_t out[4] = { ESPB_CTL_PROTO_VERSION, session_state(ctl), 0u, 0u };
             send_resp(ctl, seq, cmd, ESPB_CTL_OK, out, sizeof(out));
             return ESPB_CTL_OK;
         }
 
         case ESPB_CTL_CMD_CAPS: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             EspbMgrCapabilities caps;
             const EspbResult res = espb_mgr_get_capabilities(mgr, &caps);
             if (res != ESPB_OK) {
@@ -278,6 +304,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_STATUS: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             EspbMgrCapabilities caps;
             const EspbResult res = espb_mgr_get_capabilities(mgr, &caps);
             if (res != ESPB_OK) {
@@ -299,6 +326,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_LIST: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             /* Optional payload: [start_idx:u16][max_items:u16] */
             uint16_t start_idx = (payload_len >= 2u) ? rd_u16_le(payload) : 0u;
             uint16_t req_max = (payload_len >= 4u) ? rd_u16_le(payload + 2u) : 16u;
@@ -370,9 +398,10 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
+            const uint32_t mod_id = rd_u32_le(payload + 0u);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             abort_flash_session(ctl);
             abort_ram_session(ctl);
-            const uint32_t mod_id = rd_u32_le(payload + 0u);
             const uint32_t mod_ver = rd_u32_le(payload + 4u);
             const uint32_t total_sz = rd_u32_le(payload + 8u);
             const uint32_t uflags = rd_u32_le(payload + 12u);
@@ -383,6 +412,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, st, NULL, 0u);
                 return (EspbCtlStatus)st;
             }
+            ctl->flash_module_id = mod_id;
             ctl->flash_expected = total_sz;
             ctl->flash_received = 0u;
             uint8_t out[4];
@@ -397,6 +427,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
+            if (!check_auth(ctl, cmd, ctl->flash_module_id)) return deny_auth(ctl, seq, cmd);
             const uint32_t offset = rd_u32_le(payload);
             const uint32_t chunk_len = (uint32_t)(payload_len - 4u);
             if (offset != ctl->flash_received ||
@@ -425,10 +456,12 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
+            if (!check_auth(ctl, cmd, ctl->flash_module_id)) return deny_auth(ctl, seq, cmd);
             const uint32_t expected_crc = rd_u32_le(payload);
             uint32_t actual_crc = 0u;
             const EspbResult res = espb_mgr_upload_commit(
                 mgr, &ctl->flash_upload, expected_crc, &actual_crc);
+            ctl->flash_module_id = 0u;
             ctl->flash_expected = 0u;
             ctl->flash_received = 0u;
             if (res != ESPB_OK) {
@@ -443,6 +476,8 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_UPLOAD_ABORT: {
+            const uint32_t abort_id = ctl->flash_upload.active ? ctl->flash_module_id : 0u;
+            if (!check_auth(ctl, cmd, abort_id)) return deny_auth(ctl, seq, cmd);
             abort_flash_session(ctl);
             send_resp(ctl, seq, cmd, ESPB_CTL_OK, NULL, 0u);
             return ESPB_CTL_OK;
@@ -456,6 +491,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             const uint32_t mod_id = rd_u32_le(payload + 0u);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const uint32_t mod_ver = rd_u32_le(payload + 4u);
             const uint32_t total_sz = rd_u32_le(payload + 8u);
             const uint8_t role = payload[12];
@@ -502,6 +538,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
+            if (!check_auth(ctl, cmd, ctl->ram_module_id)) return deny_auth(ctl, seq, cmd);
             const uint32_t offset = rd_u32_le(payload);
             const uint32_t chunk_len = (uint32_t)(payload_len - 4u);
             if (offset != ctl->ram_received ||
@@ -521,8 +558,12 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
 
         case ESPB_CTL_CMD_RAM_COMMIT_RUN: {
             /* [expected_crc32:4][argc:1][args...] */
-            if (!ctl->ram_active || !ctl->ram_buf || payload_len < 5u ||
-                ctl->ram_received != ctl->ram_expected) {
+            if (!ctl->ram_active || !ctl->ram_buf || payload_len < 5u) {
+                send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
+                return ESPB_CTL_ERR_INVALID;
+            }
+            if (!check_auth(ctl, cmd, ctl->ram_module_id)) return deny_auth(ctl, seq, cmd);
+            if (ctl->ram_received != ctl->ram_expected) {
                 abort_ram_session(ctl);
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
@@ -564,19 +605,24 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_RAM_ABORT: {
+            const uint32_t abort_id = ctl->ram_active ? ctl->ram_module_id : 0u;
+            if (!check_auth(ctl, cmd, abort_id)) return deny_auth(ctl, seq, cmd);
             abort_ram_session(ctl);
             send_resp(ctl, seq, cmd, ESPB_CTL_OK, NULL, 0u);
             return ESPB_CTL_OK;
         }
 
         case ESPB_CTL_CMD_UPSERT: {
-            /* Wire layout matches EspbMgrManifestEntry (104 bytes, LE) */
+            /* Wire layout matches packed EspbMgrManifestEntry (100 bytes, LE) */
+            _Static_assert(sizeof(EspbMgrManifestEntry) == 100u,
+                           "EspbMgrManifestEntry wire size must be 100 bytes");
             if (payload_len < sizeof(EspbMgrManifestEntry)) {
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
             EspbMgrManifestEntry me;
             memcpy(&me, payload, sizeof(me));
+            if (!check_auth(ctl, cmd, me.module_id)) return deny_auth(ctl, seq, cmd);
             me.entry_name[ESPB_MGR_NAME_LEN - 1u] = '\0';
             me.deinit_name[ESPB_MGR_NAME_LEN - 1u] = '\0';
             const EspbResult res = espb_mgr_upsert_entry(mgr, &me);
@@ -591,8 +637,10 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_INVALID, NULL, 0u);
                 return ESPB_CTL_ERR_INVALID;
             }
+            const uint32_t mod_id = rd_u32_le(payload);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const EspbResult res = espb_mgr_set_module_flags(
-                mgr, rd_u32_le(payload), payload[4], payload[5]);
+                mgr, mod_id, payload[4], payload[5]);
             const uint8_t st = map_espb_result(res);
             send_resp(ctl, seq, cmd, st, NULL, 0u);
             return (EspbCtlStatus)st;
@@ -605,6 +653,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             const uint32_t mod_id = rd_u32_le(payload);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const uint8_t rf = payload[4];
             const bool rm_aot = (rf & ESPB_CTL_REMOVE_AOT_CACHE) != 0u;
             const uint32_t tf = ((rf & ESPB_CTL_REMOVE_CASCADE) != 0u) ? ESPB_MGR_TRANS_CASCADE : 0u;
@@ -621,6 +670,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             const uint32_t mod_id = rd_u32_le(payload);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const uint8_t argc = payload[4];
             Value args[ESPB_CTL_MAX_ARGS];
             memset(args, 0, sizeof(args));
@@ -648,6 +698,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             const uint32_t mod_id = rd_u32_le(payload);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const uint32_t tf = (payload_len >= 8u) ? rd_u32_le(payload + 4u) : 0u;
             const EspbResult res = espb_mgr_stop_module_ex(mgr, mod_id, tf);
             const uint8_t st = map_stop_or_remove_result(mgr, mod_id, res);
@@ -656,6 +707,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_STOP_ALL: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             const EspbResult res = espb_mgr_stop_all(mgr);
             const uint8_t st = map_espb_result(res);
             send_resp(ctl, seq, cmd, st, NULL, 0u);
@@ -672,6 +724,12 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
             const uint32_t new_id = rd_u32_le(payload + 4u);
             const uint32_t tf = rd_u32_le(payload + 8u);
             const uint8_t argc = payload[12];
+            if (old_id != 0u && old_id != new_id && !check_auth(ctl, cmd, old_id)) {
+                return deny_auth(ctl, seq, cmd);
+            }
+            if (!check_auth(ctl, cmd, new_id)) {
+                return deny_auth(ctl, seq, cmd);
+            }
             Value args[ESPB_CTL_MAX_ARGS];
             memset(args, 0, sizeof(args));
             if (argc > 0u && !decode_args(payload + 13u, payload_len - 13u, argc, args, NULL)) {
@@ -679,11 +737,13 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             Value result = {0};
-            const EspbResult res = espb_mgr_switch_module(mgr, old_id, new_id, tf, args, argc, &result);
+            EspbMgrTransReport report;
+            const EspbResult res = espb_mgr_switch_module_ex(
+                mgr, old_id, new_id, tf, args, argc, &result, &report);
             if (res != ESPB_OK) {
-                const uint8_t st = map_stop_or_remove_result(mgr, old_id, res);
-                send_resp(ctl, seq, cmd, st, NULL, 0u);
-                return (EspbCtlStatus)st;
+                const uint32_t err_mod = (report.failed_module_id != 0u) ? report.failed_module_id : old_id;
+                const uint8_t st = map_stop_or_remove_result(mgr, err_mod, res);
+                return send_trans_error(ctl, seq, cmd, st, &report);
             }
             uint8_t out[8];
             wr_u64_le(out, result.u64);
@@ -707,12 +767,22 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
             for (uint8_t i = 0u; i < cnt; ++i) {
                 ids[i] = rd_u32_le(payload + 5u + (size_t)i * 4u);
             }
+            if ((cnt == 0u || (tf & ESPB_MGR_TRANS_STOP_OTHERS) != 0u) && !check_auth(ctl, cmd, 0u)) {
+                return deny_auth(ctl, seq, cmd);
+            }
+            for (uint8_t i = 0u; i < cnt; ++i) {
+                if (!check_auth(ctl, cmd, ids[i])) {
+                    return deny_auth(ctl, seq, cmd);
+                }
+            }
             uint32_t started = 0u, stopped = 0u;
-            const EspbResult res = espb_mgr_activate_set(mgr, ids, cnt, tf, &started, &stopped);
+            EspbMgrTransReport report;
+            const EspbResult res = espb_mgr_activate_set_ex(
+                mgr, ids, cnt, tf, &started, &stopped, &report);
             if (res != ESPB_OK) {
-                const uint8_t st = map_espb_result(res);
-                send_resp(ctl, seq, cmd, st, NULL, 0u);
-                return (EspbCtlStatus)st;
+                const uint32_t err_mod = report.failed_module_id;
+                const uint8_t st = map_stop_or_remove_result(mgr, err_mod, res);
+                return send_trans_error(ctl, seq, cmd, st, &report);
             }
             uint8_t out[8];
             wr_u32_le(out + 0u, started);
@@ -722,6 +792,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
         }
 
         case ESPB_CTL_CMD_RUN_SEQUENCE: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
             uint32_t executed = 0u;
             const EspbResult res = espb_mgr_run_sequence(mgr, &executed);
             uint8_t out[4];
@@ -738,6 +809,7 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 return ESPB_CTL_ERR_INVALID;
             }
             const uint32_t mod_id = rd_u32_le(payload);
+            if (!check_auth(ctl, cmd, mod_id)) return deny_auth(ctl, seq, cmd);
             const uint8_t name_len = payload[4];
             if (name_len == 0u || name_len >= ESPB_MGR_NAME_LEN ||
                 payload_len < (uint16_t)(6u + name_len)) {

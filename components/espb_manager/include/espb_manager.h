@@ -290,6 +290,20 @@ typedef enum {
     ESPB_MGR_TRANS_STOP_OTHERS = (1u << 3), /* activate_set: stop active modules not in target set */
 } EspbMgrTransitionFlags;
 
+/* Structured outcome report for transactional switch_module_ex / activate_set_ex. */
+typedef struct {
+    EspbResult orig_result;       /* Original operation error (ESPB_OK on success) */
+    EspbResult rollback_error;    /* First rollback error (ESPB_OK if rollback succeeded or unused) */
+    uint32_t   failed_module_id;  /* Module whose stop/start failed (0 if not applicable) */
+    uint32_t   started_count;
+    uint32_t   stopped_count;
+    uint32_t   restored_count;
+    uint32_t   active_count;      /* Live active modules after transaction/rollback */
+    uint32_t   active_ids[ESPB_MGR_MAX_ACTIVE_SLOTS];
+    bool       rollback_attempted;
+    bool       rollback_ok;
+} EspbMgrTransReport;
+
 /* Inspection & capability discovery API. */
 bool espb_mgr_exec_mode_supported(EspbManager *mgr, uint8_t exec_policy);
 EspbResult espb_mgr_get_capabilities(EspbManager *mgr, EspbMgrCapabilities *out_caps);
@@ -332,6 +346,14 @@ EspbResult espb_mgr_call_export(EspbManager *mgr,
 EspbResult espb_mgr_stop_module_ex(EspbManager *mgr, uint32_t module_id, uint32_t trans_flags);
 EspbResult espb_mgr_stop_module(EspbManager *mgr, uint32_t module_id);
 EspbResult espb_mgr_stop_all(EspbManager *mgr);
+EspbResult espb_mgr_switch_module_ex(EspbManager *mgr,
+                                     uint32_t old_module_id,
+                                     uint32_t new_module_id,
+                                     uint32_t trans_flags,
+                                     const Value *args,
+                                     uint32_t num_args,
+                                     Value *out_result,
+                                     EspbMgrTransReport *out_report);
 EspbResult espb_mgr_switch_module(EspbManager *mgr,
                                   uint32_t old_module_id,
                                   uint32_t new_module_id,
@@ -339,6 +361,13 @@ EspbResult espb_mgr_switch_module(EspbManager *mgr,
                                   const Value *args,
                                   uint32_t num_args,
                                   Value *out_result);
+EspbResult espb_mgr_activate_set_ex(EspbManager *mgr,
+                                    const uint32_t *target_ids,
+                                    uint32_t target_count,
+                                    uint32_t trans_flags,
+                                    uint32_t *out_started,
+                                    uint32_t *out_stopped,
+                                    EspbMgrTransReport *out_report);
 EspbResult espb_mgr_activate_set(EspbManager *mgr,
                                  const uint32_t *target_ids,
                                  uint32_t target_count,

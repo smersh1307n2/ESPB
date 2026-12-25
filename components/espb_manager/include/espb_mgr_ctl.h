@@ -79,8 +79,9 @@ typedef enum {
     ESPB_CTL_ERR_NO_MEM        = 0x08,
     ESPB_CTL_ERR_CRC           = 0x09,
     ESPB_CTL_ERR_BAD_MAGIC     = 0x0A,
-    ESPB_CTL_ERR_RUNTIME       = 0x0B,
-    ESPB_CTL_ERR_OVERFLOW      = 0x0C,
+    ESPB_CTL_ERR_RUNTIME         = 0x0B,
+    ESPB_CTL_ERR_OVERFLOW        = 0x0C,
+    ESPB_CTL_ERR_ROLLBACK_FAILED = 0x0D,
 } EspbCtlStatus;
 
 typedef enum {
@@ -110,9 +111,10 @@ typedef struct {
     EspbManager *mgr;
     EspbMgrCtlSendFn send;
     void *send_ctx;
-    EspbMgrCtlAuthFn auth;      /* Optional; NULL = allow all commands */
+    EspbMgrCtlAuthFn auth;      /* Required for mutating commands unless allow_unauthenticated=true */
     void *auth_ctx;
     bool auth_all;              /* true = check auth even for read-only commands */
+    bool allow_unauthenticated; /* Explicit opt-in for local/trusted links when auth == NULL */
     uint32_t max_frame_size;    /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_FRAME_SIZE */
     uint32_t max_ram_size;      /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_RAM_MODULE_SIZE */
 } EspbMgrCtlConfig;
@@ -127,6 +129,7 @@ typedef struct {
 
     /* Active Flash upload session */
     EspbMgrUpload flash_upload;
+    uint32_t flash_module_id;
     uint32_t flash_received;
     uint32_t flash_expected;
 

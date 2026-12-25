@@ -146,8 +146,13 @@ extern const uint8_t value_size_map[];
 
 typedef struct EspbHeapBlock EspbHeapBlock;
 
+typedef struct EspbHeapPtrSlot EspbHeapPtrSlot;
+
 typedef struct EspbHeapContext {
     EspbHeapBlock *head;
+    EspbHeapPtrSlot *ptr_index;
+    size_t ptr_index_cap;
+    size_t ptr_index_used;
     size_t used_bytes;
     size_t limit_bytes;
     size_t block_count;
