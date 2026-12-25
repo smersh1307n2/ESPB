@@ -1,0 +1,3 @@
+# Explicit QEMU OpenETH E2E policy (never applied to default/hardware builds)
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_ESPB_DEMO_LAB_AUTH_POLICY=y

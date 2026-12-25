@@ -234,6 +234,11 @@ static bool record_auth(void *ctx, uint8_t cmd, uint32_t module_id) {
     return true;
 }
 
+static void test_reboot_cb(void *ctx) {
+    int *cnt = (int *)ctx;
+    (*cnt)++;
+}
+
 int main(void) {
     _Static_assert(sizeof(EspbMgrManifestEntry) == 100u,
                    "EspbMgrManifestEntry wire size must be 100 bytes");
@@ -452,6 +457,19 @@ int main(void) {
     strcpy(me9.entry_name, "main");
     assert(send_cmd(&ctl, ESPB_CTL_CMD_UPSERT, (const uint8_t *)&me9, 99u) == ESPB_CTL_ERR_INVALID);
     assert(send_cmd(&ctl, ESPB_CTL_CMD_UPSERT, (const uint8_t *)&me9, 100u) == ESPB_CTL_OK);
+
+    /* REBOOT (0x47): requires auth, returns UNSUPPORTED when reboot == NULL, fires hook when set */
+    alog.n = 0u; alog.has_deny = true; alog.deny_id = 0u; alog.deny_cmd = ESPB_CTL_CMD_REBOOT;
+    assert(send_cmd(&ctl, ESPB_CTL_CMD_REBOOT, NULL, 0u) == ESPB_CTL_ERR_UNAUTHORIZED);
+    alog.has_deny = false;
+    assert(send_cmd(&ctl, ESPB_CTL_CMD_REBOOT, NULL, 0u) == ESPB_CTL_ERR_UNSUPPORTED);
+    espb_mgr_ctl_deinit(&ctl);
+    int reboot_calls = 0;
+    ccfg.reboot = test_reboot_cb;
+    ccfg.reboot_ctx = &reboot_calls;
+    assert(espb_mgr_ctl_init(&ctl, &ccfg) == ESPB_OK);
+    assert(send_cmd(&ctl, ESPB_CTL_CMD_REBOOT, NULL, 0u) == ESPB_CTL_OK);
+    assert(reboot_calls == 1 && cap.last_status == ESPB_CTL_OK);
 
     espb_mgr_ctl_deinit(&ctl);
     espb_mgr_deinit(&mgr);

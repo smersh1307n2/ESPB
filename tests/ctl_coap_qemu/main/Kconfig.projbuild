@@ -8,6 +8,18 @@ menu "ESPB CoAP Demo Network"
         default ""
 
     config ESPB_DEMO_ALLOW_UNAUTH_CTL
-        bool "Allow unauthenticated espb_mgr_ctl commands (QEMU/lab only!)"
-        default y
+        bool "Allow unauthenticated espb_mgr_ctl commands (QEMU/lab ONLY!)"
+        depends on ETH_USE_OPENETH
+        default n
+        help
+            Unsafe except inside an isolated QEMU slirp network.
+            Must remain disabled on real Wi-Fi/Ethernet deployments.
+
+    config ESPB_DEMO_LAB_AUTH_POLICY
+        bool "Enable demo CoAP authorization policy (denies 0xDEAD0001; QEMU E2E)"
+        depends on ETH_USE_OPENETH
+        default n
+        help
+            Installs a demo auth callback for QEMU E2E testing that enforces
+            per-command authorization and rejects module_id 0xDEAD0001.
 endmenu

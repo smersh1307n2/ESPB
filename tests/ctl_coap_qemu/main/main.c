@@ -1,24 +1,31 @@
 #include "sdkconfig.h"
+#include "espb_api.h"
+#include "espb_aot.h"
+#include "espb_callback_system.h"
+#include "espb_contract_host.h"
+#include "espb_host_symbols.h"
 #include "espb_manager.h"
 #include "espb_ctl_coap.h"
-
 #include "esp_eth.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
-
+#include "freertos/task.h"
 #include <string.h>
+
+extern void iram_pool_init_wrapper(void);
 
 static const char *TAG = "ctl_coap_demo";
 static EventGroupHandle_t s_net_eg;
 static const EventBits_t BIT_GOT_IP = BIT0;
-
 static EspbManager s_mgr;
 static EspbCtlCoapServer s_coap;
+static volatile bool s_reboot_pending = false;
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg; (void)base;
@@ -77,6 +84,38 @@ static void start_network_wifi(void) {
 }
 #endif
 
+#if defined(CONFIG_ESPB_DEMO_LAB_AUTH_POLICY) && CONFIG_ESPB_DEMO_LAB_AUTH_POLICY && \
+    defined(CONFIG_ETH_USE_OPENETH) && CONFIG_ETH_USE_OPENETH
+static bool demo_lab_auth_cb(void *ctx, uint8_t cmd, uint32_t module_id) {
+    (void)ctx;
+    (void)cmd;
+    /* Deny explicit test sentinel module ID to exercise fail-closed auth over CoAP. */
+    if (module_id == 0xDEAD0001u) {
+        return false;
+    }
+    return true;
+}
+#endif
+
+static void reboot_task(void *arg) {
+    (void)arg;
+    /* Wait briefly so coap_server_task transmits the piggybacked ACK over UDP first. */
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ESP_LOGI(TAG, "Executing software reboot (esp_restart)...");
+    espb_ctl_coap_stop(&s_coap);
+    espb_mgr_deinit(&s_mgr);
+    esp_restart();
+}
+
+static void on_ctl_reboot(void *ctx) {
+    (void)ctx;
+    if (s_reboot_pending) {
+        return;
+    }
+    s_reboot_pending = true;
+    (void)xTaskCreate(reboot_task, "espb_reboot", 4096u, NULL, tskIDLE_PRIORITY + 4u, NULL);
+}
+
 void app_main(void) {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -96,24 +135,57 @@ void app_main(void) {
 
     xEventGroupWaitBits(s_net_eg, BIT_GOT_IP, pdFALSE, pdTRUE, portMAX_DELAY);
 
-    EspbMgrConfig mcfg;
-    memset(&mcfg, 0, sizeof(mcfg));
+    /* Core ESPB runtime initialization (shared by INTERP / JIT / AOT + Contract API). */
+    iram_pool_init_wrapper();
+    ESP_ERROR_CHECK(espb_callback_system_init() == ESPB_OK ? ESP_OK : ESP_FAIL);
+    init_cpp_symbols();
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    if (espb_aot_got_init() != ESPB_OK) {
+        ESP_LOGE(TAG, "espb_aot_got_init failed");
+        return;
+    }
+#endif
+
+    EspbMgrConfig mcfg = espb_mgr_default_config();
     mcfg.src_partition_label = "espb_src";
     mcfg.aot_partition_label = "espb_aot";
+#if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
+    mcfg.enable_aot_store = true;
+#endif
     EspbResult res = espb_mgr_init(&s_mgr, &mcfg);
     if (res != ESPB_OK) {
         ESP_LOGE(TAG, "espb_mgr_init failed: %d", (int)res);
         return;
     }
+    espb_contract_host_bind_manager(&s_mgr);
+    espb_contract_host_register_symbols(ESPB_CONTRACT_HOST_MODULE_NUM);
+
+    /* Run any persisted AUTO_START modules (reusing AOT XIP cache across reboots). */
+    uint32_t boot_executed = 0u;
+    const EspbResult seq_res = espb_mgr_run_sequence(&s_mgr, &boot_executed);
+    ESP_LOGI(TAG, "ESPB_BOOT_AUTOSTART res=%d executed=%lu active=%lu",
+             (int)seq_res, (unsigned long)boot_executed,
+             (unsigned long)espb_mgr_get_active_count(&s_mgr));
 
     EspbCtlCoapConfig ccfg;
     memset(&ccfg, 0, sizeof(ccfg));
     ccfg.mgr = &s_mgr;
     ccfg.port = CONFIG_ESPB_CTL_COAP_PORT;
     ccfg.uri_path = CONFIG_ESPB_CTL_COAP_URI_PATH;
-#ifdef CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL
+    ccfg.reboot = on_ctl_reboot;
+#if defined(CONFIG_ESPB_DEMO_LAB_AUTH_POLICY) && CONFIG_ESPB_DEMO_LAB_AUTH_POLICY && \
+    defined(CONFIG_ETH_USE_OPENETH) && CONFIG_ETH_USE_OPENETH
+    ccfg.auth = demo_lab_auth_cb;
+    ccfg.allow_unauthenticated = false;
+#elif defined(CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL) && CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL && \
+      defined(CONFIG_ETH_USE_OPENETH) && CONFIG_ETH_USE_OPENETH
     ccfg.allow_unauthenticated = true;
+#else
+    /* Fail-closed default: mutating commands return UNAUTHORIZED without an auth callback. */
+    ccfg.auth = NULL;
+    ccfg.allow_unauthenticated = false;
 #endif
+
     res = espb_ctl_coap_start(&s_coap, &ccfg);
     if (res != ESPB_OK) {
         ESP_LOGE(TAG, "espb_ctl_coap_start failed: %d", (int)res);

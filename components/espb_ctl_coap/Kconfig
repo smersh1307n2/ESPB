@@ -22,6 +22,6 @@ menu "ESPB CoAP Control Transport"
     config ESPB_CTL_COAP_TASK_STACK
         int "CoAP server task stack size (bytes)"
         depends on ESPB_CTL_COAP_ENABLE
-        default 8192
+        default 12288
         range 4096 32768
 endmenu

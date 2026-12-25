@@ -65,6 +65,7 @@ typedef enum {
     ESPB_CTL_CMD_ACTIVATE_SET   = 0x44,
     ESPB_CTL_CMD_RUN_SEQUENCE   = 0x45,
     ESPB_CTL_CMD_CALL_EXPORT    = 0x46,
+    ESPB_CTL_CMD_REBOOT         = 0x47,
 } EspbCtlCmd;
 
 typedef enum {
@@ -106,6 +107,8 @@ typedef enum {
 
 typedef int (*EspbMgrCtlSendFn)(void *ctx, const uint8_t *data, size_t len);
 typedef bool (*EspbMgrCtlAuthFn)(void *ctx, uint8_t cmd, uint32_t module_id);
+/* Invoked after ESPB_CTL_OK is sent/staged; schedule esp_restart() asynchronously for CoAP/UDP ACK delivery. */
+typedef void (*EspbMgrCtlRebootFn)(void *ctx);
 
 typedef struct {
     EspbManager *mgr;
@@ -117,6 +120,8 @@ typedef struct {
     bool allow_unauthenticated; /* Explicit opt-in for local/trusted links when auth == NULL */
     uint32_t max_frame_size;    /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_FRAME_SIZE */
     uint32_t max_ram_size;      /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_RAM_MODULE_SIZE */
+    EspbMgrCtlRebootFn reboot;  /* Optional hook for ESPB_CTL_CMD_REBOOT (0x47) */
+    void *reboot_ctx;
 } EspbMgrCtlConfig;
 
 typedef struct {

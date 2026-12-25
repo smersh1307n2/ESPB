@@ -28,6 +28,9 @@ typedef struct {
     void *auth_ctx;
     bool auth_all;
     bool allow_unauthenticated;     /* Explicit opt-in for isolated lab/QEMU tests only */
+    bool allow_unspecified_content_format; /* false = require Content-Format: 42 (octet-stream) */
+    EspbMgrCtlRebootFn reboot;      /* Optional hook for ESPB_CTL_CMD_REBOOT (0x47) */
+    void *reboot_ctx;
     uint32_t max_frame_size;        /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_FRAME_SIZE */
     uint32_t max_ram_size;          /* 0 -> CONFIG_ESPB_MGR_CTL_MAX_RAM_MODULE_SIZE */
     uint32_t task_stack_bytes;      /* 0 -> CONFIG_ESPB_CTL_COAP_TASK_STACK */

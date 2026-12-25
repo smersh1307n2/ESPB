@@ -35,7 +35,6 @@ bool espb_coap_decode(const uint8_t *buf, size_t len, EspbCoapMessage *out_msg) 
     if (4u + (size_t)tkl > len) {
         return false;
     }
-
     memset(out_msg, 0, sizeof(*out_msg));
     out_msg->type = type;
     out_msg->code = buf[1];
@@ -48,7 +47,6 @@ bool espb_coap_decode(const uint8_t *buf, size_t len, EspbCoapMessage *out_msg) 
     size_t pos = 4u + (size_t)tkl;
     uint32_t opt_num = 0u;
     size_t path_len = 0u;
-
     while (pos < len) {
         const uint8_t b = buf[pos];
         if (b == 0xFFu) {
@@ -74,17 +72,38 @@ bool espb_coap_decode(const uint8_t *buf, size_t len, EspbCoapMessage *out_msg) 
             return false;
         }
         opt_num += delta;
-        if (opt_num == ESPB_COAP_OPT_URI_PATH && olen > 0u) {
-            const size_t need_sep = (path_len > 0u) ? 1u : 0u;
-            if (path_len + need_sep + (size_t)olen >= ESPB_COAP_MAX_URI_PATH) {
+        if (opt_num == ESPB_COAP_OPT_URI_PATH) {
+            if (olen > 0u) {
+                const size_t need_sep = (path_len > 0u) ? 1u : 0u;
+                if (path_len + need_sep + (size_t)olen >= ESPB_COAP_MAX_URI_PATH) {
+                    return false;
+                }
+                if (need_sep) {
+                    out_msg->uri_path[path_len++] = '/';
+                }
+                memcpy(out_msg->uri_path + path_len, buf + pos, olen);
+                path_len += olen;
+                out_msg->uri_path[path_len] = '\0';
+            }
+        } else if (opt_num == ESPB_COAP_OPT_CONTENT_FMT) {
+            /* RFC 7252 §5.10.3: Content-Format is a non-repeatable 0..2 byte uint. */
+            if (olen > 2u || out_msg->has_content_format) {
                 return false;
             }
-            if (need_sep) {
-                out_msg->uri_path[path_len++] = '/';
+            uint16_t cf = 0u;
+            for (uint32_t i = 0u; i < olen; ++i) {
+                cf = (uint16_t)((cf << 8) | (uint16_t)buf[pos + i]);
             }
-            memcpy(out_msg->uri_path + path_len, buf + pos, olen);
-            path_len += olen;
-            out_msg->uri_path[path_len] = '\0';
+            out_msg->has_content_format = true;
+            out_msg->content_format = cf;
+        } else if (opt_num == ESPB_COAP_OPT_SIZE1) {
+            /* Elective option (safe to accept and ignore). */
+        } else if ((opt_num & 1u) != 0u) {
+            /* RFC 7252 §5.4.1: odd option numbers are Critical -> must reject 4.02 Bad Option. */
+            if (!out_msg->has_unknown_critical_opt) {
+                out_msg->has_unknown_critical_opt = true;
+                out_msg->unknown_critical_opt = (opt_num <= UINT16_MAX) ? (uint16_t)opt_num : UINT16_MAX;
+            }
         }
         pos += (size_t)olen;
     }

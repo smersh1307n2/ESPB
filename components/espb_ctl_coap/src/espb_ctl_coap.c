@@ -115,10 +115,15 @@ static void coap_server_task(void *arg) {
         const uint8_t *resp_payload = NULL;
         size_t resp_payload_len = 0u;
 
-        if (req.code != ESPB_COAP_CODE_POST) {
+        if (req.has_unknown_critical_opt) {
+            resp_code = ESPB_COAP_CODE_BAD_OPTION;
+        } else if (req.code != ESPB_COAP_CODE_POST) {
             resp_code = ESPB_COAP_CODE_METHOD_NOT_ALLOWED;
         } else if (strcmp(req.uri_path, srv->uri_path) != 0) {
             resp_code = ESPB_COAP_CODE_NOT_FOUND;
+        } else if ((req.has_content_format && req.content_format != ESPB_COAP_CF_OCTET_STREAM) ||
+                   (!req.has_content_format && !srv->cfg.allow_unspecified_content_format)) {
+            resp_code = ESPB_COAP_CODE_UNSUPPORTED_CF;
         } else if (!req.payload || req.payload_len == 0u) {
             resp_code = ESPB_COAP_CODE_BAD_REQUEST;
         } else {
@@ -173,6 +178,8 @@ EspbResult espb_ctl_coap_start(EspbCtlCoapServer *srv, const EspbCtlCoapConfig *
     ccfg.auth_ctx = cfg->auth_ctx;
     ccfg.auth_all = cfg->auth_all;
     ccfg.allow_unauthenticated = cfg->allow_unauthenticated;
+    ccfg.reboot = cfg->reboot;
+    ccfg.reboot_ctx = cfg->reboot_ctx;
     ccfg.max_frame_size = cfg->max_frame_size;
     ccfg.max_ram_size = cfg->max_ram_size;
 

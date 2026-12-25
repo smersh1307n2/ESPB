@@ -840,6 +840,17 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
             return ESPB_CTL_OK;
         }
 
+        case ESPB_CTL_CMD_REBOOT: {
+            if (!check_auth(ctl, cmd, 0u)) return deny_auth(ctl, seq, cmd);
+            if (!ctl->cfg.reboot) {
+                send_resp(ctl, seq, cmd, ESPB_CTL_ERR_UNSUPPORTED, NULL, 0u);
+                return ESPB_CTL_ERR_UNSUPPORTED;
+            }
+            send_resp(ctl, seq, cmd, ESPB_CTL_OK, NULL, 0u);
+            ctl->cfg.reboot(ctl->cfg.reboot_ctx);
+            return ESPB_CTL_OK;
+        }
+
         default:
             send_resp(ctl, seq, cmd, ESPB_CTL_ERR_UNSUPPORTED, NULL, 0u);
             return ESPB_CTL_ERR_UNSUPPORTED;

@@ -21,32 +21,43 @@ concurrency:
 jobs:
   coap-qemu:
     name: CoAP / OpenETH QEMU / esp32
-    timeout-minutes: 20
+    timeout-minutes: 25
     runs-on: ubuntu-22.04
     container:
       image: espressif/idf:v5.4.1
+
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+
       - name: Install Espressif QEMU (xtensa)
         shell: bash
         run: |
           python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
           . "$IDF_PATH/export.sh"
           qemu-system-xtensa --version
-      - name: Build tests/ctl_coap_qemu and run CoAP selftest over OpenETH
+
+      - name: Build tests/ctl_coap_qemu and run full AOT + Reboot CoAP E2E over OpenETH
         shell: bash
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           cd tests/ctl_coap_qemu
           idf.py set-target esp32
-          idf.py build
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults" build
+          if grep -qx "CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL=y" sdkconfig; then
+            echo "ERROR: CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL must stay disabled!"
+            exit 1
+          fi
+          grep -qx "CONFIG_ESPB_DEMO_LAB_AUTH_POLICY=y" sdkconfig
           idf.py merge-bin -o qemu_flash.bin --fill-flash-size 4MB
 
           rm -f qemu.log
-          qemu-system-xtensa -nographic -machine esp32             -drive file=build/qemu_flash.bin,if=mtd,format=raw             -nic user,model=open_eth,hostfwd=udp::5683-:5683             > qemu.log 2>&1 &
+          qemu-system-xtensa -nographic -machine esp32 \
+            -drive file=build/qemu_flash.bin,if=mtd,format=raw \
+            -nic user,model=open_eth,hostfwd=udp::5683-:5683 \
+            > qemu.log 2>&1 &
           QPID=$!
           trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true' EXIT
 
@@ -68,6 +79,35 @@ jobs:
           fi
 
           python3 coap_ctl_client.py --host 127.0.0.1 --port 5683 selftest
+          python3 coap_ctl_client.py --host 127.0.0.1 --port 5683 e2e-aot --espb-root ../..
+
+          kill "$QPID" 2>/dev/null || true
+          wait "$QPID" 2>/dev/null || true
+
+          grep -q "Executing software reboot (esp_restart)..." qemu.log
+          grep -q "ESPB_BOOT_AUTOSTART res=0 executed=2 active=2" qemu.log
+
+      - name: Verify fail-closed default / Wi-Fi STA build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          cd tests/ctl_coap_qemu
+          printf "CONFIG_ETH_USE_OPENETH=n\n" > sdkconfig.wifi-check.defaults
+          trap 'rm -f sdkconfig.wifi-check.defaults' EXIT
+          idf.py -B build_wifi \
+            -D SDKCONFIG="$(pwd)/build_wifi/sdkconfig" \
+            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi-check.defaults" \
+            set-target esp32
+          idf.py -B build_wifi \
+            -D SDKCONFIG="$(pwd)/build_wifi/sdkconfig" \
+            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi-check.defaults" \
+            build
+          if grep -Eq "^CONFIG_ESPB_DEMO_(ALLOW_UNAUTH_CTL|LAB_AUTH_POLICY)=y$" build_wifi/sdkconfig; then
+            echo "ERROR: Demo auth bypass options must not be enabled in Wi-Fi builds!"
+            exit 1
+          fi
+
       - name: Upload CoAP QEMU log
         if: always()
         uses: actions/upload-artifact@v4
