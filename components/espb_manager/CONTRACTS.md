@@ -342,3 +342,9 @@ int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_da
 | ESP32-C3 RISC-V QEMU | PASS | `119` | `0` | OK | PASS |
 | ESP32 Xtensa, 240 МГц | PASS | `119` | `0` | OK | PASS |
 | ESP32-C3 RISC-V, 160 МГц | PASS | `119` | `0` | OK | PASS |
+
+---
+
+## Удалённая загрузка и управление
+
+См. [REMOTE_CONTROL.md](REMOTE_CONTROL.md) — расширенный API `espb_manager` (RAM-модули с контрактами, `switch`/`activate_set`, `cascade`/`rollback`, `capabilities`) и компактный бинарный транспорт-независимый протокол `espb_mgr_ctl`.

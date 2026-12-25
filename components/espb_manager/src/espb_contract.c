@@ -249,6 +249,66 @@ uint32_t espb_contract_internal_refcount(const EspbContract *c) {
     return c ? c->refcount : 0u;
 }
 
+static void append_unique_id(uint32_t *out_ids, uint32_t *io_count, uint32_t max_ids, uint32_t id) {
+    if (!out_ids || !io_count || id == 0u || id == ESPB_CONTRACT_HOST_ID) {
+        return;
+    }
+    for (uint32_t i = 0u; i < *io_count; ++i) {
+        if (out_ids[i] == id) {
+            return;
+        }
+    }
+    if (*io_count < max_ids) {
+        out_ids[(*io_count)++] = id;
+    }
+}
+
+uint32_t espb_contract_internal_list_dependents_locked(EspbManager *mgr,
+                                                      uint32_t provider_id,
+                                                      uint32_t *out_ids,
+                                                      uint32_t max_ids) {
+    if (!mgr || !out_ids || max_ids == 0u || provider_id == 0u) {
+        return 0u;
+    }
+    uint32_t count = 0u;
+
+    /* 1. Consumers holding live method bindings to provider_id. */
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        const EspbMgrActiveSlot *cs = &mgr->slots[i];
+        if (!cs->in_use || cs->module_id == provider_id) {
+            continue;
+        }
+        const EspbContractBinding *b = (const EspbContractBinding *)cs->contract_bindings;
+        while (b) {
+            if (b->provider_id == provider_id) {
+                append_unique_id(out_ids, &count, max_ids, cs->module_id);
+                break;
+            }
+            b = b->next;
+        }
+    }
+
+    /* 2. Module subscribers registered on provider_id's callback slots. */
+    EspbMgrActiveSlot *ps = espb_mgr_internal_find_slot(mgr, provider_id, NULL);
+    if (ps && ps->contract) {
+        const EspbContract *c = ps->contract;
+        for (uint16_t ei = 0u; ei < c->count; ++ei) {
+            const EspbContractEntry *e = &c->entries[ei];
+            if (e->kind != ESPB_CONTRACT_KIND_CALLBACK_SLOT) {
+                continue;
+            }
+            for (uint16_t si = 0u; si < e->sub_count; ++si) {
+                const uint32_t sub_mod = e->subs[si].subscriber_id;
+                if (sub_mod != 0u && sub_mod != provider_id &&
+                    espb_mgr_internal_find_slot(mgr, sub_mod, NULL) != NULL) {
+                    append_unique_id(out_ids, &count, max_ids, sub_mod);
+                }
+            }
+        }
+    }
+    return count;
+}
+
 void espb_contract_internal_free(EspbContract *c) {
     if (!c) {
         return;

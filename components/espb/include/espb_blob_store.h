@@ -139,10 +139,22 @@ uint32_t espb_blob_calc_bytes_crc32(const uint8_t *data, size_t size);
 
 EspbResult espb_blob_store_init(EspbBlobStore *store, const EspbBlobStoreConfig *cfg);
 void espb_blob_store_deinit(EspbBlobStore *store);
+typedef struct {
+    uint32_t partition_size;
+    uint32_t pool_size;
+    uint32_t used_bytes;
+    uint32_t free_bytes;
+    uint32_t largest_free_block;       /* Largest catalog-free contiguous gap */
+    uint32_t largest_unmapped_block;   /* Largest gap outside active MMU page maps */
+    uint32_t active_map_count;
+} EspbBlobSpaceInfo;
+
 EspbResult espb_blob_store_get_info(const EspbBlobStore *store,
                                     uint32_t *out_generation,
                                     uint16_t *out_active_catalog,
                                     uint32_t *out_count);
+EspbResult espb_blob_store_get_space_info(const EspbBlobStore *store,
+                                          EspbBlobSpaceInfo *out_space);
 EspbResult espb_blob_store_find(const EspbBlobStore *store,
                                 uint32_t id,
                                 EspbBlobCatalogEntry *out_entry);

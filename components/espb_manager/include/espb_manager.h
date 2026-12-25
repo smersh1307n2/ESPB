@@ -126,8 +126,11 @@ typedef struct {
     uint32_t module_version;
     uint32_t source_crc32;
     uint8_t role;
+    uint8_t role_unused_pad;
     uint8_t exec_policy;
     uint8_t source_mode;
+    uint8_t is_ephemeral_ram;
+    uint32_t depends_on[ESPB_MGR_MAX_DEPS];
     char deinit_name[ESPB_MGR_NAME_LEN];
 
     /* Opt-in contract & outbound bindings (NULL = empty, 0 bytes overhead). */
@@ -196,10 +199,124 @@ EspbResult espb_mgr_put_module(EspbManager *mgr,
 /* Persistent manifest management (stored inside espb_src). */
 EspbResult espb_mgr_get_manifest(EspbManager *mgr, EspbMgrManifest *out_manifest);
 EspbResult espb_mgr_set_manifest(EspbManager *mgr, const EspbMgrManifest *manifest);
+/* Build-time & runtime capability flags reported to local/remote callers. */
+typedef enum {
+    ESPB_MGR_CAP_EXEC_INTERP      = (1u << 0),
+    ESPB_MGR_CAP_EXEC_JIT         = (1u << 1),
+    ESPB_MGR_CAP_EXEC_AOT_XIP     = (1u << 2),
+    ESPB_MGR_CAP_EXEC_AOT_COMPILE = (1u << 3),
+} EspbMgrExecCaps;
+
+typedef enum {
+    ESPB_MGR_CAP_SRC_FLASH_MMAP   = (1u << 0),
+    ESPB_MGR_CAP_SRC_FLASH_RAM    = (1u << 1),
+    ESPB_MGR_CAP_SRC_RAM_EPHEM    = (1u << 2),
+    ESPB_MGR_CAP_SRC_AOT_FROM_RAM = (1u << 3),
+} EspbMgrSrcCaps;
+
+typedef enum {
+    ESPB_MGR_CAP_FEAT_CONTRACTS     = (1u << 0),
+    ESPB_MGR_CAP_FEAT_CONTRACT_HOST = (1u << 1),
+    ESPB_MGR_CAP_FEAT_QUARANTINE    = (1u << 2),
+    ESPB_MGR_CAP_FEAT_ASYNC_QUEUE   = (1u << 3),
+    ESPB_MGR_CAP_FEAT_CTL_PROTOCOL  = (1u << 4),
+} EspbMgrFeatCaps;
+
+typedef struct {
+    uint32_t exec_caps;             /* EspbMgrExecCaps */
+    uint32_t src_caps;              /* EspbMgrSrcCaps */
+    uint32_t feat_caps;             /* EspbMgrFeatCaps */
+    uint32_t max_manifest_entries;
+    uint32_t max_active_slots;
+    uint32_t max_deps;
+    uint32_t max_chunk_size;        /* Hint for transport chunking */
+    uint32_t max_ram_module_size;   /* Configured RAM upload limit (0 = heap-limited) */
+    uint32_t aot_layout_hash;       /* 0 when AOT is unavailable */
+    uint32_t active_count;
+    uint32_t free_heap_bytes;
+    EspbBlobSpaceInfo src_space;
+    EspbBlobSpaceInfo aot_space;    /* Zeroed when AOT store is unavailable */
+} EspbMgrCapabilities;
+
+/* Merged presence flags for espb_mgr_list_modules(). */
+typedef enum {
+    ESPB_MGR_MOD_IN_SRC_STORE   = (1u << 0),
+    ESPB_MGR_MOD_IN_MANIFEST    = (1u << 1),
+    ESPB_MGR_MOD_IS_ACTIVE      = (1u << 2),
+    ESPB_MGR_MOD_IS_EPHEMERAL   = (1u << 3),
+    ESPB_MGR_MOD_HAS_AOT_CACHE  = (1u << 4),
+} EspbMgrModulePresence;
+
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version;
+    uint32_t source_crc32;
+    uint32_t source_size;
+    uint16_t order;
+    uint8_t  role;
+    uint8_t  exec_policy;
+    uint8_t  source_mode;
+    uint8_t  flags;
+    uint8_t  boot_attempts;
+    uint8_t  max_boot_attempts;
+    uint8_t  presence_flags;        /* EspbMgrModulePresence */
+    uint8_t  active_kind;           /* EspbMgrSlotKind */
+    uint16_t reserved;
+    uint32_t active_refcount;
+    uint32_t depends_on[ESPB_MGR_MAX_DEPS];
+    char     entry_name[ESPB_MGR_NAME_LEN];
+    char     deinit_name[ESPB_MGR_NAME_LEN];
+} EspbMgrModuleStatus;
+
+/* Descriptor for running/loading an .espb directly from RAM (no espb_src write). */
+typedef struct {
+    uint32_t module_id;
+    uint32_t module_version;
+    uint32_t expected_crc32;        /* 0 = skip CRC comparison */
+    uint8_t  role;                  /* EspbMgrModuleRole (ONESHOT or RESIDENT) */
+    uint8_t  exec_policy;           /* EspbMgrExecPolicy */
+    uint32_t depends_on[ESPB_MGR_MAX_DEPS];
+    const char *entry_name;         /* Optional entry export to invoke */
+    const char *deinit_name;        /* Optional deinit export for RESIDENT stop */
+    const uint8_t *data;
+    size_t size;
+} EspbMgrMemorySpec;
+
+/* Transition flags for switch_module / activate_set / stop_ex / remove_ex. */
+typedef enum {
+    ESPB_MGR_TRANS_PERSIST     = (1u << 0), /* Update ENABLED/AUTO_START in manifest */
+    ESPB_MGR_TRANS_ROLLBACK    = (1u << 1), /* Attempt to restore stopped module(s) on failure */
+    ESPB_MGR_TRANS_CASCADE     = (1u << 2), /* Stop active dependents in reverse order first */
+    ESPB_MGR_TRANS_STOP_OTHERS = (1u << 3), /* activate_set: stop active modules not in target set */
+} EspbMgrTransitionFlags;
+
+/* Inspection & capability discovery API. */
+bool espb_mgr_exec_mode_supported(EspbManager *mgr, uint8_t exec_policy);
+EspbResult espb_mgr_get_capabilities(EspbManager *mgr, EspbMgrCapabilities *out_caps);
+EspbResult espb_mgr_list_modules(EspbManager *mgr,
+                                 EspbMgrModuleStatus *out_items,
+                                 uint32_t max_items,
+                                 uint32_t *out_count);
+
 EspbResult espb_mgr_upsert_entry(EspbManager *mgr, const EspbMgrManifestEntry *entry);
+EspbResult espb_mgr_set_module_flags(EspbManager *mgr,
+                                     uint32_t module_id,
+                                     uint8_t set_mask,
+                                     uint8_t clear_mask);
+EspbResult espb_mgr_remove_module_ex(EspbManager *mgr,
+                                     uint32_t module_id,
+                                     bool remove_aot_cache,
+                                     uint32_t trans_flags);
 EspbResult espb_mgr_remove_module(EspbManager *mgr, uint32_t module_id, bool remove_aot_cache);
 
-/* Lifecycle & execution API. */
+/* Ephemeral RAM execution (script ONESHOT or full RESIDENT with contracts/deps). */
+EspbResult espb_mgr_run_memory(EspbManager *mgr,
+                               const EspbMgrMemorySpec *spec,
+                               const Value *args,
+                               uint32_t num_args,
+                               Value *out_result);
+
+/* Lifecycle, switching & execution API. */
 EspbResult espb_mgr_run_module(EspbManager *mgr,
                                uint32_t module_id,
                                const Value *args,
@@ -212,8 +329,22 @@ EspbResult espb_mgr_call_export(EspbManager *mgr,
                                 const Value *args,
                                 uint32_t num_args,
                                 Value *results);
+EspbResult espb_mgr_stop_module_ex(EspbManager *mgr, uint32_t module_id, uint32_t trans_flags);
 EspbResult espb_mgr_stop_module(EspbManager *mgr, uint32_t module_id);
 EspbResult espb_mgr_stop_all(EspbManager *mgr);
+EspbResult espb_mgr_switch_module(EspbManager *mgr,
+                                  uint32_t old_module_id,
+                                  uint32_t new_module_id,
+                                  uint32_t trans_flags,
+                                  const Value *args,
+                                  uint32_t num_args,
+                                  Value *out_result);
+EspbResult espb_mgr_activate_set(EspbManager *mgr,
+                                 const uint32_t *target_ids,
+                                 uint32_t target_count,
+                                 uint32_t trans_flags,
+                                 uint32_t *out_started,
+                                 uint32_t *out_stopped);
 uint32_t espb_mgr_get_active_count(EspbManager *mgr);
 
 /* Async worker queue helpers (for WiFi/BLE/UART callbacks). */

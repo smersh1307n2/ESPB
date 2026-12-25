@@ -573,6 +573,130 @@ EspbResult espb_blob_store_get_info(const EspbBlobStore *store,
     return ESPB_OK;
 }
 
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+} BlobRange;
+
+static int cmp_blob_range(const void *a, const void *b) {
+    const BlobRange *ra = (const BlobRange *)a;
+    const BlobRange *rb = (const BlobRange *)b;
+    if (ra->start != rb->start) {
+        return (ra->start < rb->start) ? -1 : 1;
+    }
+    if (ra->end != rb->end) {
+        return (ra->end < rb->end) ? -1 : 1;
+    }
+    return 0;
+}
+
+static uint32_t calc_largest_gap(BlobRange *ranges, uint32_t count,
+                                 uint32_t pool_start, uint32_t pool_end,
+                                 uint32_t *out_used) {
+    if (out_used) {
+        *out_used = 0u;
+    }
+    if (pool_end <= pool_start) {
+        return 0u;
+    }
+    if (count > 1u) {
+        qsort(ranges, count, sizeof(ranges[0]), cmp_blob_range);
+    }
+    uint32_t cursor = pool_start;
+    uint32_t used = 0u;
+    uint32_t max_gap = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint32_t s = ranges[i].start;
+        uint32_t e = ranges[i].end;
+        if (e <= pool_start || s >= pool_end || e <= s) {
+            continue;
+        }
+        if (s < pool_start) s = pool_start;
+        if (e > pool_end) e = pool_end;
+        if (s > cursor) {
+            const uint32_t gap = s - cursor;
+            if (gap > max_gap) {
+                max_gap = gap;
+            }
+            used += (e - s);
+            cursor = e;
+        } else if (e > cursor) {
+            used += (e - cursor);
+            cursor = e;
+        }
+    }
+    if (pool_end > cursor) {
+        const uint32_t gap = pool_end - cursor;
+        if (gap > max_gap) {
+            max_gap = gap;
+        }
+    }
+    if (out_used) {
+        *out_used = used;
+    }
+    return max_gap;
+}
+
+EspbResult espb_blob_store_get_space_info(const EspbBlobStore *store,
+                                          EspbBlobSpaceInfo *out_space) {
+    if (!store || !store->initialized || !store->part) {
+        return ESPB_ERR_INVALID_STATE;
+    }
+    if (!out_space) {
+        return ESPB_ERR_INVALID_OPERAND;
+    }
+    memset(out_space, 0, sizeof(*out_space));
+    const uint32_t part_sz = store->part->size;
+    out_space->partition_size = part_sz;
+    if (part_sz <= ESPB_BLOB_OFF_POOL) {
+        return ESPB_OK;
+    }
+    const uint32_t pool_start = ESPB_BLOB_OFF_POOL;
+    const uint32_t pool_end = part_sz;
+    out_space->pool_size = pool_end - pool_start;
+
+    BlobRange cat_ranges[ESPB_BLOB_MAX_ENTRIES];
+    uint32_t cat_n = 0u;
+    for (uint32_t i = 0u; i < store->sb.catalog_count && cat_n < ESPB_BLOB_MAX_ENTRIES; ++i) {
+        const EspbBlobCatalogEntry *e = &store->catalog[i];
+        if (e->total_size == 0u || e->data_offset >= pool_end) {
+            continue;
+        }
+        const uint32_t end = (e->total_size > pool_end - e->data_offset)
+            ? pool_end : (e->data_offset + e->total_size);
+        cat_ranges[cat_n++] = (BlobRange){ .start = e->data_offset, .end = end };
+    }
+    uint32_t used = 0u;
+    out_space->largest_free_block = calc_largest_gap(cat_ranges, cat_n, pool_start, pool_end, &used);
+    out_space->used_bytes = used;
+    out_space->free_bytes = (used <= out_space->pool_size) ? (out_space->pool_size - used) : 0u;
+
+    BlobRange combined[ESPB_BLOB_MAX_ENTRIES + ESPB_BLOB_MAX_ACTIVE_PAGE_MAPS];
+    uint32_t comb_n = 0u;
+    for (uint32_t i = 0u; i < cat_n; ++i) {
+        combined[comb_n++] = cat_ranges[i];
+    }
+    uint32_t map_count = 0u;
+    for (uint32_t i = 0u; i < ESPB_BLOB_MAX_ACTIVE_PAGE_MAPS; ++i) {
+        const EspbBlobActivePageMap *m = &store->page_maps[i];
+        if (m->map_size == 0u) {
+            continue;
+        }
+        map_count++;
+        if (m->map_offset >= pool_end) {
+            continue;
+        }
+        const uint32_t end = (m->map_size > (size_t)(pool_end - m->map_offset))
+            ? pool_end : (m->map_offset + (uint32_t)m->map_size);
+        if (comb_n < (uint32_t)(sizeof(combined) / sizeof(combined[0]))) {
+            combined[comb_n++] = (BlobRange){ .start = m->map_offset, .end = end };
+        }
+    }
+    out_space->active_map_count = map_count;
+    out_space->largest_unmapped_block = calc_largest_gap(combined, comb_n, pool_start, pool_end, NULL);
+    return ESPB_OK;
+}
+
 EspbResult espb_blob_store_find(const EspbBlobStore *store,
                                 uint32_t id,
                                 EspbBlobCatalogEntry *out_entry) {

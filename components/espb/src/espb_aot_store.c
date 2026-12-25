@@ -161,6 +161,10 @@ EspbResult espb_aot_store_get_info(uint32_t *out_generation, uint16_t *out_activ
     return espb_blob_store_get_info(&s_aot_store, out_generation, out_active_catalog, out_count);
 }
 
+EspbResult espb_aot_store_get_space_info(EspbBlobSpaceInfo *out_space) {
+    return espb_blob_store_get_space_info(&s_aot_store, out_space);
+}
+
 EspbResult espb_aot_store_find(uint32_t module_id, EspbAotCatalogEntry *out_entry) {
     EspbBlobCatalogEntry blob_entry;
     const EspbResult res = espb_blob_store_find(&s_aot_store, module_id, &blob_entry);

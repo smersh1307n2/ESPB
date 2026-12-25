@@ -1,0 +1,27 @@
+menu "ESPB Manager"
+    depends on ESPB_ENABLE_BLOB_STORE || ESPB_ENABLE_AOT
+
+    config ESPB_MGR_ENABLE_CTL
+        bool "Enable compact binary remote control protocol (espb_mgr_ctl)"
+        default n
+        help
+            Build the transport-agnostic binary framing and command dispatcher
+            (WiFi/TCP, BLE GATT, UART, WebSocket, etc.) inside espb_manager.
+            Adds no network or Bluetooth dependencies.
+
+    config ESPB_MGR_CTL_MAX_FRAME_SIZE
+        int "Max binary control frame payload size (bytes)"
+        depends on ESPB_MGR_ENABLE_CTL
+        default 1024
+        range 128 16384
+        help
+            Maximum payload size accepted/emitted in a single espb_mgr_ctl frame.
+
+    config ESPB_MGR_CTL_MAX_RAM_MODULE_SIZE
+        int "Max ephemeral RAM module upload size (bytes)"
+        depends on ESPB_MGR_ENABLE_CTL
+        default 32768
+        range 1024 524288
+        help
+            Safety cap for modules uploaded into RAM without writing espb_src.
+endmenu

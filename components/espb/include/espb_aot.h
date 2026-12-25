@@ -292,6 +292,7 @@ static inline size_t espb_aot_store_flash_alloc_size(size_t obj_size) {
 /* Persistent A/B catalog store on espb_aot partition. */
 EspbResult espb_aot_store_init(const char *partition_label);
 EspbResult espb_aot_store_get_info(uint32_t *out_generation, uint16_t *out_active_catalog, uint32_t *out_count);
+EspbResult espb_aot_store_get_space_info(EspbBlobSpaceInfo *out_space);
 EspbResult espb_aot_store_find(uint32_t module_id, EspbAotCatalogEntry *out_entry);
 EspbResult espb_aot_store_write_module_ex(uint32_t module_id,
                                           uint32_t module_version,
