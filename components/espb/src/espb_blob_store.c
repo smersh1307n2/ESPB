@@ -116,33 +116,54 @@ static bool ranges_overlap_u32(uint32_t a0, uint32_t alen, uint32_t b0, uint32_t
     return (a0 < b0) ? ((b0 - a0) < alen) : ((a0 - b0) < blen);
 }
 
-bool espb_blob_store_page_has_active_mapping(const EspbBlobStore *store,
-                                             uint32_t off,
-                                             uint32_t len) {
+static bool find_overlapping_active_map_end(const EspbBlobStore *store,
+                                            uint32_t off,
+                                            uint32_t len,
+                                            uint64_t *out_skip_to) {
+    if (out_skip_to) {
+        *out_skip_to = 0u;
+    }
     if (!store || len == 0u) {
         return false;
     }
     const uint32_t page_start = off & ~(ESPB_BLOB_MMU_PAGE_SIZE - 1u);
     const uint32_t page_end_off = off + (len - 1u);
     if (page_end_off < off) {
+        if (out_skip_to) {
+            *out_skip_to = (uint64_t)UINT32_MAX + 1u;
+        }
         return true;
     }
     const uint32_t last_page = page_end_off & ~(ESPB_BLOB_MMU_PAGE_SIZE - 1u);
-    const uint32_t span_len = (last_page - page_start) + ESPB_BLOB_MMU_PAGE_SIZE;
+    const uint64_t span_len = (uint64_t)(last_page - page_start) + ESPB_BLOB_MMU_PAGE_SIZE;
+    bool hit = false;
+    uint64_t max_end = 0u;
     for (uint32_t i = 0; i < ESPB_BLOB_MAX_ACTIVE_PAGE_MAPS; ++i) {
         const EspbBlobActivePageMap *m = &store->page_maps[i];
         if (m->map_size == 0u) {
             continue;
         }
-        const uint32_t m_len = (uint32_t)m->map_size;
-        const bool overlaps = (page_start < m->map_offset)
-            ? ((m->map_offset - page_start) < span_len)
-            : ((page_start - m->map_offset) < m_len);
+        const uint64_t m_start = (uint64_t)m->map_offset;
+        const uint64_t m_end = m_start + (uint64_t)m->map_size;
+        const bool overlaps = ((uint64_t)page_start < m_end) &&
+                              (m_start < (uint64_t)page_start + span_len);
         if (overlaps) {
-            return true;
+            hit = true;
+            if (m_end > max_end) {
+                max_end = m_end;
+            }
         }
     }
-    return false;
+    if (hit && out_skip_to) {
+        *out_skip_to = max_end;
+    }
+    return hit;
+}
+
+bool espb_blob_store_page_has_active_mapping(const EspbBlobStore *store,
+                                             uint32_t off,
+                                             uint32_t len) {
+    return find_overlapping_active_map_end(store, off, len, NULL);
 }
 
 static int acquire_shared_page_map(EspbBlobStore *store,
@@ -289,8 +310,15 @@ static bool allocate_pool_slot(const EspbBlobStore *store,
             off = skip_to - ESPB_BLOB_OBJECT_ALIGN;
             continue;
         }
-        if (espb_blob_store_page_has_active_mapping(store, off, obj_size)) {
+        uint64_t map_skip_to = 0u;
+        if (find_overlapping_active_map_end(store, off, obj_size, &map_skip_to)) {
             saw_mapped_free = true;
+            const uint64_t aligned_skip = (map_skip_to + (ESPB_BLOB_OBJECT_ALIGN - 1u)) &
+                                          ~(uint64_t)(ESPB_BLOB_OBJECT_ALIGN - 1u);
+            if (aligned_skip <= (uint64_t)off || aligned_skip > (uint64_t)last_obj_off) {
+                break;
+            }
+            off = (uint32_t)aligned_skip - ESPB_BLOB_OBJECT_ALIGN;
             continue;
         }
         if (flash_range_is_erased(store, off, obj_size)) {
@@ -307,8 +335,15 @@ static bool allocate_pool_slot(const EspbBlobStore *store,
             if (range_overlaps_catalog(store, off, chunk_size)) {
                 continue;
             }
-            if (espb_blob_store_page_has_active_mapping(store, off, chunk_size)) {
+            uint64_t map_skip_to = 0u;
+            if (find_overlapping_active_map_end(store, off, chunk_size, &map_skip_to)) {
                 saw_mapped_free = true;
+                const uint64_t aligned_skip = (map_skip_to + (ESPB_BLOB_SECTOR_SIZE - 1u)) &
+                                              ~(uint64_t)(ESPB_BLOB_SECTOR_SIZE - 1u);
+                if (aligned_skip <= (uint64_t)off || aligned_skip > (uint64_t)last_sector_off) {
+                    break;
+                }
+                off = (uint32_t)aligned_skip - ESPB_BLOB_SECTOR_SIZE;
                 continue;
             }
             *out_offset = off;

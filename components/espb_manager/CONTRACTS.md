@@ -319,6 +319,26 @@ int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_da
 ### Ограничения и правила безопасности
 
 - **Не меняйте порядок строк в `custom_fast.sym` / `idf_fast.sym`:** индексы в `FastSymbols.cs` позиционные (`ESPB_SYM` и `ESPB_SYM_OPT` нумеруются подряд). На первом этапе оставляйте `espb_c_*` в именованной таблице `module_num = 2`; если позже понадобится индексный доступ, добавляйте записи **только в конец** `custom_fast.sym` с одновременной пересборкой прошивки и `.espb`.
-- **Конфликт имён с таблицей `0`:** при `module_num = 0` таблица `0` проверяется раньше `module_num = 2` — не заводите функции с префиксом `espb_c_*` в таблице `0`.
+- **Конфликт имён и политика fallback:** при `module_num = 0` таблица `0` проверяется раньше `module_num = 2` — не заводите функции с префиксом `espb_c_*` в таблице `0`. При регистрации и при fallback-резолве `espb_host_symbols.c` логирует предупреждение (`ESP_LOGW`) о коллизиях имён между таблицами; для ограничения участия отдельной таблицы в fallback используйте `espb_register_symbol_table_ex(mod_num, tbl, false)` или `espb_host_symbols_set_fallback_enabled(mod_num, false)`.
+- **Точка входа `entry_name`:** `espb_manager` находит точку входа **по имени экспорта** (`resolve_export_idx()` / `espb_aot_runtime_module_resolve()`), а не по индексу `0` — требование «держать `app_main` первой функцией» больше не нужно.
+- **Безопасность динамической кучи в Release:** `espb_heap_manager.c` хранит `owner` в заголовке блока (24 Б на 32-bit, 40 Б на 64-bit) и диапазон `[min_user_addr, max_user_addr]` / `min_block_addr` / `max_back_offset` в `EspbHeapContext` (без изменения `espb_aot_instance_layout_hash()`). Некорректные/неотображённые указатели отвергаются до первого разыменования; при `<= 64` живых блоках (или `CONFIG_ESPB_DEBUG_CHECKS`) выполняется безопасный проход по списку, при `> 64` в Release — O(1)-проверка границ, `magic`, `back_offset` и `owner == ctx`.
 - **Видимость экспортов:** `CollectExports()` (`LLVMTranslator.cs`) включает в секцию экспортов только функции с `LLVMExternalLinkage` (не-`static`). Используйте `ESPB_CONTRACT_EXPORT`, чтобы Clang не удалил и не заинлайнил функции, вызываемые только через контракт.
 - **Указатели и маршалинг:** при передаче `&out_i32` и строк в `espb_c_call_i32` / `espb_c_call_ptr` / `espb_c_export_fn` после трансляции стоит проверить отчёт `PrintDetailedImportsReport` в `llvm_espb` на корректность `ImmetaSection`.
+
+---
+
+## Разделы 4 МБ и валидация пары контрактов под AOT/XIP
+
+- **Актуальная разметка 4 МБ Flash** (`partitions_espb_4mb.csv`, `tests/aot_{e2e_test,jit_bench,store_test}/partitions_aot_4mb.csv`):
+  - `espb_aot` (subtype `0x40`, `MMAP_INST`): offset `0x290000`, size `0x40000` (256 КиБ, четыре 64-КиБ MMU-страницы; увеличено с `0x20000`).
+  - `espb_src` (subtype `0x41`, `MMAP_DATA`): offset `0x2D0000`, size `0x20000` (128 КиБ; сдвинуто с `0x2B0000`).
+- **Защита активных 64-КиБ MMU-страниц:** `espb_blob_store.c` сохраняет запрет записи/стирания в любую страницу с активным отображением и при выборе свободного смещения (`allocate_pool_slot`) сразу перепрыгивает конец перекрывающих активных отображений (O(число отображений) вместо пошагового сканирования по 16 Б / 4 КиБ).
+- **Гарантия отсутствия fallback:** явные политики `ESPB_MGR_EXEC_AOT_XIP_ONLY` и `ESPB_MGR_EXEC_AOT_FORCE_RECOMPILE` в `espb_manager.c` отключают `allow_jit_fallback` и `allow_interp_fallback` — успешный запуск гарантирует исполнение AOT-кода.
+- **Проверенная пара `contract_provider` + `contract_consumer` (AOT/XIP, `tests/aot_e2e_test`, 24.12.2026):**
+
+| Платформа | AOT/XIP пара | Результат | `refs` после stop | Heap | E2E |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| ESP32 Xtensa QEMU | PASS | `119` | `0` | OK | PASS |
+| ESP32-C3 RISC-V QEMU | PASS | `119` | `0` | OK | PASS |
+| ESP32 Xtensa, 240 МГц | PASS | `119` | `0` | OK | PASS |
+| ESP32-C3 RISC-V, 160 МГц | PASS | `119` | `0` | OK | PASS |

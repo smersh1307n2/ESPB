@@ -8,7 +8,7 @@ extern int32_t espb_c_export_fn(uint32_t module_id, uint32_t method_id,
 extern int32_t espb_c_add_cb_slot(uint32_t module_id, uint32_t method_id,
                                   const char *name);
 
-/* The manager invokes function zero as the module entry point. Keep app_main first. */
+/* espb_manager resolves entry_name by export name on both standard and AOT paths. */
 ESPB_CONTRACT_EXPORT int32_t app_main(void) {
     if (espb_c_set_version(CONTRACT_PROVIDER_ID, 1u) != 0) return -1;
     if (espb_c_export_fn(CONTRACT_PROVIDER_ID, 1u, "add", "contract_add") != 0) return -2;

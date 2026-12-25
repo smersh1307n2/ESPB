@@ -33,6 +33,7 @@ typedef struct {
     const EspbSymbolFast *fast_symbols;  // NULL if not used
     uint32_t fast_count;
     uint8_t fast_flags;  // IMPORT_FLAG_FAST_IDF or IMPORT_FLAG_FAST_CUSTOM
+    bool allow_fallback_from_zero; // true => reachable when module_num == 0 misses
 } ModuleSymbolTable;
 
 // Максимальное количество зарегистрированных таблиц символов
@@ -61,29 +62,83 @@ const void* espb_lookup_symbol_in_table(const EspbSymbol *symbols, const char *n
     return NULL;
 }
 
+static void warn_symbol_collisions(uint8_t module_num,
+                                   const EspbSymbol *symbols,
+                                   bool allow_fallback_from_zero) {
+    for (int i = 0; i < g_num_symbol_tables; i++) {
+        const ModuleSymbolTable *other = &g_symbol_tables[i];
+        if (other->module_num == module_num || !other->symbols) {
+            continue;
+        }
+        const bool fallback_overlap =
+            (module_num == 0 && other->allow_fallback_from_zero) ||
+            (other->module_num == 0 && allow_fallback_from_zero) ||
+            (allow_fallback_from_zero && other->allow_fallback_from_zero);
+        if (!fallback_overlap) {
+            continue;
+        }
+        for (const EspbSymbol *sym = symbols; sym->name != NULL; sym++) {
+            if (espb_lookup_symbol_in_table(other->symbols, sym->name) != NULL) {
+                ESP_LOGW(TAG,
+                         "Symbol collision '%s' between module_num %u and %u (fallback resolution may shadow)",
+                         sym->name, (unsigned)module_num, (unsigned)other->module_num);
+            }
+        }
+    }
+}
+
 __attribute__((aligned(32)))
-void espb_register_symbol_table(uint8_t module_num, const EspbSymbol *symbols) {
-    if (!symbols || g_num_symbol_tables >= MAX_SYMBOL_TABLES) {
-        ESP_LOGE(TAG, "Failed to register symbol table: %s",
-                 !symbols ? "null symbols" : "too many tables");
+void espb_register_symbol_table_ex(uint8_t module_num,
+                                   const EspbSymbol *symbols,
+                                   bool allow_fallback_from_zero) {
+    if (!symbols) {
+        ESP_LOGE(TAG, "Failed to register symbol table: null symbols");
         return;
     }
 
-    // Replace if already registered
+    // Replace if already registered (does not require a free slot)
     for (int i = 0; i < g_num_symbol_tables; i++) {
         if (g_symbol_tables[i].module_num == module_num) {
             ESP_LOGW(TAG, "Symbol table for module_num %u already registered, replacing", (unsigned)module_num);
             g_symbol_tables[i].symbols = symbols;
+            g_symbol_tables[i].allow_fallback_from_zero = allow_fallback_from_zero;
+            warn_symbol_collisions(module_num, symbols, allow_fallback_from_zero);
             return;
         }
     }
 
-    g_symbol_tables[g_num_symbol_tables].module_num = module_num;
-    g_symbol_tables[g_num_symbol_tables].symbols = symbols;
-    g_num_symbol_tables++;
+    if (g_num_symbol_tables >= MAX_SYMBOL_TABLES) {
+        ESP_LOGE(TAG, "Failed to register symbol table: too many tables");
+        return;
+    }
 
-    ESP_LOGI(TAG, "Registered symbol table for module_num %u", (unsigned)module_num);
+    warn_symbol_collisions(module_num, symbols, allow_fallback_from_zero);
+
+    ModuleSymbolTable *slot = &g_symbol_tables[g_num_symbol_tables++];
+    memset(slot, 0, sizeof(*slot));
+    slot->module_num = module_num;
+    slot->symbols = symbols;
+    slot->allow_fallback_from_zero = allow_fallback_from_zero;
+
+    ESP_LOGI(TAG, "Registered symbol table for module_num %u (fallback_from_zero=%d)",
+             (unsigned)module_num, allow_fallback_from_zero ? 1 : 0);
 }
+
+__attribute__((aligned(32)))
+void espb_register_symbol_table(uint8_t module_num, const EspbSymbol *symbols) {
+    espb_register_symbol_table_ex(module_num, symbols, true);
+}
+
+bool espb_host_symbols_set_fallback_enabled(uint8_t module_num, bool enabled) {
+    for (int i = 0; i < g_num_symbol_tables; i++) {
+        if (g_symbol_tables[i].module_num == module_num && g_symbol_tables[i].symbols != NULL) {
+            g_symbol_tables[i].allow_fallback_from_zero = enabled;
+            return true;
+        }
+    }
+    return false;
+}
+
 __attribute__((aligned(32)))
 static void register_fast_symbol_table(uint8_t marker,
                                         const EspbSymbolFast *symbols,
@@ -146,16 +201,30 @@ const void* espb_lookup_host_symbol(uint8_t module_num, const char *entity_name)
         }
     }
 
-    // 2) Fallback only for module_num == 0: search other tables in ascending module_num order
+    // 2) Fallback only for module_num == 0: search eligible tables in ascending module_num order
     if (module_num == 0) {
+        const void *resolved_addr = NULL;
+        uint8_t resolved_mod = 0;
         for (uint16_t m = 1; m < 256; m++) {
             for (int i = 0; i < g_num_symbol_tables; i++) {
-                if (g_symbol_tables[i].module_num != (uint8_t)m) continue;
-                const void *addr = espb_lookup_symbol_in_table(g_symbol_tables[i].symbols, entity_name);
-                if (addr) return addr;
+                const ModuleSymbolTable *tbl = &g_symbol_tables[i];
+                if (tbl->module_num != (uint8_t)m) continue;
+                if (!tbl->allow_fallback_from_zero || !tbl->symbols) break;
+                const void *addr = espb_lookup_symbol_in_table(tbl->symbols, entity_name);
+                if (addr) {
+                    if (!resolved_addr) {
+                        resolved_addr = addr;
+                        resolved_mod = (uint8_t)m;
+                    } else {
+                        ESP_LOGW(TAG,
+                                 "Fallback symbol collision for '%s': using module_num %u, ignoring %u",
+                                 entity_name, (unsigned)resolved_mod, (unsigned)m);
+                    }
+                }
                 break;
             }
         }
+        return resolved_addr;
     }
 
     return NULL;

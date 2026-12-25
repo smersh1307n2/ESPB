@@ -18,6 +18,7 @@
 #ifndef ESPB_HOST_SYMBOLS_H
 #define ESPB_HOST_SYMBOLS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -76,6 +77,24 @@ void espb_get_fast_tables(const EspbSymbolFast **idf_tbl, uint32_t *idf_cnt,
  * @param symbols Массив символов, заканчивающийся ESP_ELFSYM_END
  */
 void espb_register_symbol_table(uint8_t module_num, const EspbSymbol *symbols);
+
+/**
+ * @brief Регистрирует именованную таблицу символов с явной политикой fallback.
+ *
+ * @param module_num номер модуля, с которым связана таблица
+ * @param symbols массив символов, заканчивающийся ESP_ELFSYM_END
+ * @param allow_fallback_from_zero разрешить поиск этой таблицы при промахе в module_num == 0
+ */
+void espb_register_symbol_table_ex(uint8_t module_num,
+                                   const EspbSymbol *symbols,
+                                   bool allow_fallback_from_zero);
+
+/**
+ * @brief Включает или выключает участие уже зарегистрированной таблицы в fallback с module_num == 0.
+ *
+ * @return true, если таблица найдена и флаг обновлён
+ */
+bool espb_host_symbols_set_fallback_enabled(uint8_t module_num, bool enabled);
 
 // Register fast (index-based) tables. Only two are supported for now.
 void espb_register_idf_fast_table(const EspbSymbolFast *symbols, uint32_t count);

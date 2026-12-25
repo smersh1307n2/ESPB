@@ -150,6 +150,11 @@ typedef struct EspbHeapContext {
     EspbHeapBlock *head;
     size_t used_bytes;
     size_t limit_bytes;
+    size_t block_count;
+    uintptr_t min_block_addr;
+    uintptr_t min_user_addr;
+    uintptr_t max_user_addr;
+    uint32_t max_back_offset;
     bool initialized;
 } EspbHeapContext;
 

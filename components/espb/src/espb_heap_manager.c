@@ -31,7 +31,8 @@
 static const char *TAG = "espb_heap";
 #endif
 
-#define ESPB_HEAP_BLOCK_MAGIC 0x45535042u /* 'ESPB' */
+#define ESPB_HEAP_BLOCK_MAGIC    0x45535042u /* 'ESPB' */
+#define ESPB_HEAP_SAFE_WALK_LIMIT 64u
 
 /*
  * Intrusive doubly-linked block header for per-instance dynamic allocations.
@@ -40,23 +41,22 @@ static const char *TAG = "espb_heap";
  * while guaranteeing O(1) alloc/free/realloc and automatic leak-free cleanup
  * in espb_heap_deinit().
  *
- * `back_offset` MUST remain the final 32-bit field so ((uint32_t *)user_ptr)[-1]
- * always yields the exact byte distance from the raw malloc() base to user_ptr
- * for both standard and over-aligned allocations.
+ * `owner` records the owning EspbHeapContext so Release-mode validation rejects
+ * cross-instance frees in O(1). `back_offset` MUST remain the final 32-bit field
+ * so ((uint32_t *)user_ptr)[-1] always yields the exact byte distance from the
+ * raw malloc() base to user_ptr for both standard and over-aligned allocations.
  */
 struct EspbHeapBlock {
     struct EspbHeapBlock *prev;
     struct EspbHeapBlock *next;
     size_t size;
-#if UINTPTR_MAX <= 0xFFFFFFFFu
-    uint32_t _pad;
-#endif
+    const EspbHeapContext *owner;
     uint32_t magic;
     uint32_t back_offset;
 };
 
 #if UINTPTR_MAX > 0xFFFFFFFFu
-_Static_assert(sizeof(EspbHeapBlock) == 32u, "Unexpected 64-bit EspbHeapBlock size");
+_Static_assert(sizeof(EspbHeapBlock) == 40u, "Unexpected 64-bit EspbHeapBlock size");
 #else
 _Static_assert(sizeof(EspbHeapBlock) == 24u, "Unexpected 32-bit EspbHeapBlock size");
 #endif
@@ -71,13 +71,47 @@ static inline bool espb_heap_quota_allows(const EspbHeapContext *ctx, size_t add
            ctx->used_bytes <= ctx->limit_bytes - add_bytes;
 }
 
+static inline void espb_heap_reset_range(EspbHeapContext *ctx) {
+    ctx->min_block_addr = 0u;
+    ctx->min_user_addr = 0u;
+    ctx->max_user_addr = 0u;
+    ctx->max_back_offset = 0u;
+}
+
+static inline void espb_heap_note_block_range(EspbHeapContext *ctx, const EspbHeapBlock *block) {
+    const uintptr_t block_addr = (uintptr_t)block;
+    const uintptr_t user_addr = block_addr + (uintptr_t)block->back_offset;
+    if (ctx->min_user_addr == 0u) {
+        ctx->min_block_addr = block_addr;
+        ctx->min_user_addr = user_addr;
+        ctx->max_user_addr = user_addr;
+        ctx->max_back_offset = block->back_offset;
+        return;
+    }
+    if (block_addr < ctx->min_block_addr) {
+        ctx->min_block_addr = block_addr;
+    }
+    if (user_addr < ctx->min_user_addr) {
+        ctx->min_user_addr = user_addr;
+    }
+    if (user_addr > ctx->max_user_addr) {
+        ctx->max_user_addr = user_addr;
+    }
+    if (block->back_offset > ctx->max_back_offset) {
+        ctx->max_back_offset = block->back_offset;
+    }
+}
+
 static inline void espb_heap_link(EspbHeapContext *ctx, EspbHeapBlock *block) {
+    block->owner = ctx;
     block->prev = NULL;
     block->next = ctx->head;
     if (ctx->head) {
         ctx->head->prev = block;
     }
     ctx->head = block;
+    ctx->block_count++;
+    espb_heap_note_block_range(ctx, block);
 }
 
 static inline void espb_heap_unlink(EspbHeapContext *ctx, EspbHeapBlock *block) {
@@ -91,20 +125,70 @@ static inline void espb_heap_unlink(EspbHeapContext *ctx, EspbHeapBlock *block) 
     }
     block->prev = NULL;
     block->next = NULL;
+    if (ctx->block_count > 0u) {
+        ctx->block_count--;
+    }
+    if (ctx->block_count == 0u) {
+        espb_heap_reset_range(ctx);
+    }
+}
+
+static inline void espb_heap_poison_block(EspbHeapBlock *block) {
+    block->owner = NULL;
+    block->magic = 0u;
+    block->back_offset = 0u;
 }
 
 static inline EspbHeapBlock *espb_heap_validate_block_from_ptr(const EspbHeapContext *ctx,
                                                                const void *ptr,
                                                                uint32_t *out_offset) {
-    if (__builtin_expect(!ctx || !ptr || (((uintptr_t)ptr & (sizeof(uint32_t) - 1u)) != 0u), 0)) {
+    if (__builtin_expect(!ctx || !ptr || ctx->block_count == 0u ||
+                         (((uintptr_t)ptr & (sizeof(uint32_t) - 1u)) != 0u), 0)) {
         return NULL;
     }
+    const uintptr_t addr = (uintptr_t)ptr;
+    /* Reject arbitrary/unmapped/ROM/stack/out-of-range pointers before any dereference. */
+    if (__builtin_expect(addr < ctx->min_user_addr || addr > ctx->max_user_addr, 0)) {
 #ifdef CONFIG_ESPB_DEBUG_CHECKS
-    /* In debug mode verify ownership in the instance list before reading ptr[-1]. */
+        ESP_LOGE(TAG, "Foreign or out-of-range heap pointer %p", ptr);
+#endif
+        return NULL;
+    }
+#ifndef CONFIG_ESPB_DEBUG_CHECKS
+    if (ctx->block_count > ESPB_HEAP_SAFE_WALK_LIMIT) {
+        const uint32_t offset = ((const uint32_t *)ptr)[-1];
+        if (__builtin_expect(offset < (uint32_t)sizeof(EspbHeapBlock) ||
+                             offset > ctx->max_back_offset ||
+                             (offset & (sizeof(uint32_t) - 1u)) != 0u ||
+                             addr < (uintptr_t)offset, 0)) {
+            return NULL;
+        }
+        const uintptr_t block_addr = addr - (uintptr_t)offset;
+        if (__builtin_expect(block_addr < ctx->min_block_addr ||
+                             block_addr >= addr ||
+                             (block_addr & (_Alignof(EspbHeapBlock) - 1u)) != 0u, 0)) {
+            return NULL;
+        }
+        EspbHeapBlock *block = (EspbHeapBlock *)block_addr;
+        if (__builtin_expect(block->owner != ctx ||
+                             block->magic != ESPB_HEAP_BLOCK_MAGIC ||
+                             block->back_offset != offset, 0)) {
+            return NULL;
+        }
+        if (out_offset) {
+            *out_offset = offset;
+        }
+        return block;
+    }
+#endif
+    /* Always walk in debug mode, and in release when live block count is small (<= 64),
+       avoiding any unvalidated ptr[-1] read on pointers inside gaps between live blocks. */
     for (EspbHeapBlock *curr = ctx->head; curr != NULL; curr = curr->next) {
         if ((const uint8_t *)curr + curr->back_offset == (const uint8_t *)ptr) {
-            if (curr->magic != ESPB_HEAP_BLOCK_MAGIC) {
-                ESP_LOGE(TAG, "Corrupted heap block magic at %p", ptr);
+            if (curr->owner != ctx || curr->magic != ESPB_HEAP_BLOCK_MAGIC) {
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
+                ESP_LOGE(TAG, "Corrupted heap block header at %p", ptr);
+#endif
                 return NULL;
             }
             if (out_offset) {
@@ -113,34 +197,18 @@ static inline EspbHeapBlock *espb_heap_validate_block_from_ptr(const EspbHeapCon
             return curr;
         }
     }
+#ifdef CONFIG_ESPB_DEBUG_CHECKS
     ESP_LOGE(TAG, "Foreign or already-freed heap pointer %p", ptr);
-    return NULL;
-#else
-    uint32_t offset = ((const uint32_t *)ptr)[-1];
-    if (__builtin_expect(offset < (uint32_t)sizeof(EspbHeapBlock) ||
-                         (uintptr_t)ptr < (uintptr_t)offset, 0)) {
-        return NULL;
-    }
-    EspbHeapBlock *block = (EspbHeapBlock *)((uint8_t *)ptr - offset);
-    if (__builtin_expect(block->magic != ESPB_HEAP_BLOCK_MAGIC ||
-                         block->back_offset != offset, 0)) {
-        return NULL;
-    }
-    if (out_offset) {
-        *out_offset = offset;
-    }
-    return block;
 #endif
+    return NULL;
 }
 
-static inline EspbHeapBlock *espb_heap_alloc_std_block(size_t size) {
+static inline EspbHeapBlock *espb_heap_alloc_std_block(const EspbHeapContext *owner, size_t size) {
     EspbHeapBlock *block = (EspbHeapBlock *)malloc(sizeof(EspbHeapBlock) + size);
     if (__builtin_expect(block == NULL, 0)) {
         return NULL;
     }
-#if UINTPTR_MAX <= 0xFFFFFFFFu
-    block->_pad = 0u;
-#endif
+    block->owner = owner;
     block->size = size;
     block->magic = ESPB_HEAP_BLOCK_MAGIC;
     block->back_offset = (uint32_t)sizeof(EspbHeapBlock);
@@ -155,6 +223,8 @@ EspbResult espb_heap_init(EspbInstance *instance, uint32_t heap_start_offset) {
     instance->heap_ctx.head = NULL;
     instance->heap_ctx.used_bytes = 0;
     instance->heap_ctx.limit_bytes = (size_t)CONFIG_ESPB_HEAP_LIMIT_BYTES;
+    instance->heap_ctx.block_count = 0u;
+    espb_heap_reset_range(&instance->heap_ctx);
     instance->heap_ctx.initialized = true;
     return ESPB_OK;
 }
@@ -173,7 +243,7 @@ void* espb_heap_malloc(EspbInstance *instance, size_t size) {
 #endif
         return NULL;
     }
-    EspbHeapBlock *block = espb_heap_alloc_std_block(size);
+    EspbHeapBlock *block = espb_heap_alloc_std_block(&instance->heap_ctx, size);
     if (__builtin_expect(block == NULL, 0)) {
 #ifdef CONFIG_ESPB_DEBUG_CHECKS
         ESP_LOGW(TAG, "Malloc failed: size=%zu", size);
@@ -219,9 +289,7 @@ void* espb_heap_malloc_aligned(EspbInstance *instance, size_t size, size_t align
     uintptr_t user_addr = (raw_addr + sizeof(EspbHeapBlock) + (alignment - 1u)) & ~(alignment - 1u);
     uint32_t offset = (uint32_t)(user_addr - raw_addr);
     EspbHeapBlock *block = (EspbHeapBlock *)raw;
-#if UINTPTR_MAX <= 0xFFFFFFFFu
-    block->_pad = 0u;
-#endif
+    block->owner = &instance->heap_ctx;
     block->size = size;
     block->magic = ESPB_HEAP_BLOCK_MAGIC;
     block->back_offset = offset;
@@ -241,8 +309,7 @@ void espb_heap_free(EspbInstance *instance, void* ptr) {
     }
     espb_heap_unlink(&instance->heap_ctx, block);
     instance->heap_ctx.used_bytes -= block->size;
-    block->magic = 0u;
-    block->back_offset = 0u;
+    espb_heap_poison_block(block);
     free(block);
 }
 
@@ -273,7 +340,7 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
     /* Rare over-aligned allocation: allocate directly without double-counting old_size
        against quota, copy, update accounting, and free the old block. */
     if (__builtin_expect(offset != (uint32_t)sizeof(EspbHeapBlock), 0)) {
-        EspbHeapBlock *new_block = espb_heap_alloc_std_block(new_size);
+        EspbHeapBlock *new_block = espb_heap_alloc_std_block(&instance->heap_ctx, new_size);
         if (!new_block) {
             return NULL;
         }
@@ -287,8 +354,7 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
         } else {
             instance->heap_ctx.used_bytes -= (old_size - new_size);
         }
-        old_block->magic = 0u;
-        old_block->back_offset = 0u;
+        espb_heap_poison_block(old_block);
         free(old_block);
         return new_ptr;
     }
@@ -313,9 +379,13 @@ void* espb_heap_realloc(EspbInstance *instance, void* ptr, size_t new_size) {
     } else {
         instance->heap_ctx.used_bytes -= (old_size - new_size);
     }
+    new_block->owner = &instance->heap_ctx;
     new_block->size = new_size;
     new_block->magic = ESPB_HEAP_BLOCK_MAGIC;
     new_block->back_offset = (uint32_t)sizeof(EspbHeapBlock);
+    if (new_block != old_block) {
+        espb_heap_note_block_range(&instance->heap_ctx, new_block);
+    }
     return (uint8_t *)new_block + sizeof(EspbHeapBlock);
 }
 
@@ -326,12 +396,13 @@ void espb_heap_deinit(EspbInstance *instance) {
     EspbHeapBlock *curr = instance->heap_ctx.head;
     while (curr) {
         EspbHeapBlock *next = curr->next;
-        curr->magic = 0u;
-        curr->back_offset = 0u;
+        espb_heap_poison_block(curr);
         free(curr);
         curr = next;
     }
     instance->heap_ctx.head = NULL;
     instance->heap_ctx.used_bytes = 0;
+    instance->heap_ctx.block_count = 0u;
+    espb_heap_reset_range(&instance->heap_ctx);
     instance->heap_ctx.initialized = false;
 }

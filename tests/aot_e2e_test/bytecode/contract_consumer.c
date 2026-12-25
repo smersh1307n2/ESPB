@@ -16,7 +16,7 @@ extern int32_t espb_c_emit_i32(uint32_t provider_id, uint32_t slot_method_id,
 
 static volatile int32_t s_callback_value;
 
-/* The manager invokes function zero as the module entry point. Keep app_main first. */
+/* espb_manager resolves entry_name by export name on both standard and AOT paths. */
 ESPB_CONTRACT_EXPORT int32_t app_main(void) {
     s_callback_value = 0;
     const int32_t handle = espb_c_bind(CONTRACT_CONSUMER_ID, CONTRACT_PROVIDER_ID, 1u, 1u);
