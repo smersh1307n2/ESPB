@@ -60,7 +60,7 @@ jobs:
             -nic user,model=open_eth,hostfwd=udp::5683-:5683 \
             > qemu.log 2>&1 &
           QPID=$!
-          trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true; if grep -q "Backtrace:" qemu.log 2>/dev/null; then echo "=== DECODED BACKTRACE ==="; BT=$(grep -m1 "Backtrace:" qemu.log | grep -oE "0x4[0-9a-fA-F]+" || true); [ -n "$BT" ] && xtensa-esp32-elf-addr2line -pfiaC -e build/espb_ctl_coap_qemu.elf $BT || true; fi' EXIT
+          trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true; if grep -q "Backtrace:" qemu.log 2>/dev/null; then echo "=== DECODED BACKTRACE ==="; BT=$(grep -m1 "Backtrace:" qemu.log | grep -oE "0x4[0-9a-fA-F]+" || true); [ -n "$BT" ] && xtensa-esp32-elf-addr2line -pfiaC -e build/espb_ctl_coap_qemu.elf $BT || true; nl -ba "$IDF_PATH/components/xtensa/xtensa_vectors.S" | sed -n "1220,1260p" || true; nl -ba "$IDF_PATH/components/esp_hw_support/intr_alloc.c" | sed -n "655,695p" || true; xtensa-esp32-elf-nm build/espb_ctl_coap_qemu.elf | grep -E "_xt_interrupt_table|xt_unhandled|esp_timer_impl" || true; fi' EXIT
 
           READY=0
           for i in $(seq 1 60); do

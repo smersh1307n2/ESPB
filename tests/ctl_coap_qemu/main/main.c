@@ -30,6 +30,8 @@ static EspbCtlCoapServer s_coap;
 static volatile bool s_reboot_pending = false;
 #ifdef CONFIG_ETH_USE_OPENETH
 static esp_eth_handle_t s_eth = NULL;
+static esp_eth_netif_glue_handle_t s_eth_glue = NULL;
+static esp_netif_t *s_eth_netif = NULL;
 #endif
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
@@ -56,7 +58,9 @@ static void start_network_openeth(void) {
     esp_eth_handle_t eth = NULL;
     esp_eth_config_t cfg = ETH_DEFAULT_CONFIG(mac, phy);
     ESP_ERROR_CHECK(esp_eth_driver_install(&cfg, &eth));
-    ESP_ERROR_CHECK(esp_netif_attach(eth_netif, esp_eth_new_netif_glue(eth)));
+    s_eth_netif = eth_netif;
+    s_eth_glue = esp_eth_new_netif_glue(eth);
+    ESP_ERROR_CHECK(esp_netif_attach(eth_netif, s_eth_glue));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
     s_eth = eth;
     ESP_ERROR_CHECK(esp_eth_start(eth));
@@ -113,6 +117,16 @@ static void reboot_task(void *arg) {
 #ifdef CONFIG_ETH_USE_OPENETH
     if (s_eth) {
         (void)esp_eth_stop(s_eth);
+        if (s_eth_glue) {
+            (void)esp_eth_del_netif_glue(s_eth_glue);
+            s_eth_glue = NULL;
+        }
+        (void)esp_eth_driver_uninstall(s_eth);
+        s_eth = NULL;
+        if (s_eth_netif) {
+            esp_netif_destroy(s_eth_netif);
+            s_eth_netif = NULL;
+        }
     }
 #else
     (void)esp_wifi_stop();
