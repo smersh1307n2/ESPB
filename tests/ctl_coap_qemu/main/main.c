@@ -28,6 +28,9 @@ static const EventBits_t BIT_GOT_IP = BIT0;
 static EspbManager s_mgr;
 static EspbCtlCoapServer s_coap;
 static volatile bool s_reboot_pending = false;
+#ifdef CONFIG_ETH_USE_OPENETH
+static esp_eth_handle_t s_eth = NULL;
+#endif
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg; (void)base;
@@ -55,6 +58,7 @@ static void start_network_openeth(void) {
     ESP_ERROR_CHECK(esp_eth_driver_install(&cfg, &eth));
     ESP_ERROR_CHECK(esp_netif_attach(eth_netif, esp_eth_new_netif_glue(eth)));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));
+    s_eth = eth;
     ESP_ERROR_CHECK(esp_eth_start(eth));
     ESP_LOGI(TAG, "OpenETH started (QEMU mode)");
 }
@@ -106,6 +110,13 @@ static void reboot_task(void *arg) {
     ESP_LOGI(TAG, "Executing software reboot (esp_restart)...");
     espb_ctl_coap_stop(&s_coap);
     espb_mgr_deinit(&s_mgr);
+#ifdef CONFIG_ETH_USE_OPENETH
+    if (s_eth) {
+        (void)esp_eth_stop(s_eth);
+    }
+#else
+    (void)esp_wifi_stop();
+#endif
     esp_restart();
 }
 

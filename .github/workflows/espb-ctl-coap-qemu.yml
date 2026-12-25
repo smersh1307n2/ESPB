@@ -60,7 +60,7 @@ jobs:
             -nic user,model=open_eth,hostfwd=udp::5683-:5683 \
             > qemu.log 2>&1 &
           QPID=$!
-          trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true' EXIT
+          trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true; if grep -q "Backtrace:" qemu.log 2>/dev/null; then echo "=== DECODED BACKTRACE ==="; BT=$(grep -m1 "Backtrace:" qemu.log | grep -oE "0x4[0-9a-fA-F]+" || true); [ -n "$BT" ] && xtensa-esp32-elf-addr2line -pfiaC -e build/espb_ctl_coap_qemu.elf $BT || true; fi' EXIT
 
           READY=0
           for i in $(seq 1 60); do
