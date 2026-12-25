@@ -1,0 +1,13 @@
+menu "ESPB CoAP Demo Network"
+    config ESPB_DEMO_WIFI_SSID
+        string "WiFi SSID (used when CONFIG_ETH_USE_OPENETH=n)"
+        default ""
+
+    config ESPB_DEMO_WIFI_PASSWORD
+        string "WiFi Password (used when CONFIG_ETH_USE_OPENETH=n)"
+        default ""
+
+    config ESPB_DEMO_ALLOW_UNAUTH_CTL
+        bool "Allow unauthenticated espb_mgr_ctl commands (QEMU/lab only!)"
+        default y
+endmenu

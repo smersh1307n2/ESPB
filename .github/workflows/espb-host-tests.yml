@@ -13,6 +13,7 @@ on:
       - "components/espb/src/espb_heap_manager.c"
       - "components/espb/src/espb_blob_store.c"
       - "components/espb_manager/**"
+      - "components/espb_ctl_coap/**"
       - ".github/workflows/espb-host-tests.yml"
   workflow_dispatch:
 

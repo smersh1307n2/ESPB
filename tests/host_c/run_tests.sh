@@ -21,3 +21,10 @@ gcc "${CFLAGS[@]}" -DCONFIG_ESPB_DEBUG_CHECKS=1 "${INC[@]}"   "$ROOT/components/
 # 2. Manager + Contracts + Binary CTL protocol
 gcc "${CFLAGS[@]}" "${INC[@]}"   "$ROOT/components/espb/src/espb_blob_store.c"   "$ROOT/components/espb_manager/src/espb_contract.c"   "$ROOT/components/espb_manager/src/espb_contract_host.c"   "$ROOT/components/espb_manager/src/espb_manager.c"   "$ROOT/components/espb_manager/src/espb_mgr_ctl.c"   "$ROOT/tests/host_c/test_manager_ctl.c"   -o "$OUT/test_manager_ctl"
 "$OUT/test_manager_ctl"
+
+# 3. CoAP RFC 7252 codec
+gcc "${CFLAGS[@]}" -I"$ROOT/components/espb_ctl_coap/include" \
+  "$ROOT/components/espb_ctl_coap/src/espb_coap_codec.c" \
+  "$ROOT/tests/host_c/test_coap_codec.c" \
+  -o "$OUT/test_coap_codec"
+"$OUT/test_coap_codec"

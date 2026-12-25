@@ -1,0 +1,78 @@
+name: ESPB CoAP control QEMU E2E
+
+on:
+  push:
+    branches:
+      - ESPB_WORK
+    paths:
+      - "components/espb_ctl_coap/**"
+      - "components/espb_manager/**"
+      - "tests/ctl_coap_qemu/**"
+      - ".github/workflows/espb-ctl-coap-qemu.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: espb-ctl-coap-qemu-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  coap-qemu:
+    name: CoAP / OpenETH QEMU / esp32
+    timeout-minutes: 20
+    runs-on: ubuntu-22.04
+    container:
+      image: espressif/idf:v5.4.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Install Espressif QEMU (xtensa)
+        shell: bash
+        run: |
+          python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+          . "$IDF_PATH/export.sh"
+          qemu-system-xtensa --version
+      - name: Build tests/ctl_coap_qemu and run CoAP selftest over OpenETH
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          cd tests/ctl_coap_qemu
+          idf.py set-target esp32
+          idf.py build
+          idf.py merge-bin -o build/qemu_flash.bin --flash_mode dio --flash_size 4MB
+          truncate -s 4M build/qemu_flash.bin
+
+          rm -f qemu.log
+          qemu-system-xtensa -nographic -machine esp32             -drive file=build/qemu_flash.bin,if=mtd,format=raw             -nic user,model=open_eth,hostfwd=udp::5683-:5683             > qemu.log 2>&1 &
+          QPID=$!
+          trap 'kill "$QPID" 2>/dev/null || true; cat qemu.log || true' EXIT
+
+          READY=0
+          for i in $(seq 1 60); do
+            if grep -q "ESPB_COAP_READY" qemu.log; then
+              READY=1
+              break
+            fi
+            if ! kill -0 "$QPID" 2>/dev/null; then
+              echo "QEMU exited unexpectedly!"
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for ESPB_COAP_READY"
+            exit 1
+          fi
+
+          python3 coap_ctl_client.py --host 127.0.0.1 --port 5683 selftest
+      - name: Upload CoAP QEMU log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: espb-ctl-coap-qemu-log
+          path: tests/ctl_coap_qemu/qemu.log
+          if-no-files-found: ignore

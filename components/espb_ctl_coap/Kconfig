@@ -1,0 +1,27 @@
+menu "ESPB CoAP Control Transport"
+    depends on ESPB_MGR_ENABLE_CTL
+
+    config ESPB_CTL_COAP_ENABLE
+        bool "Enable CoAP UDP transport adapter for espb_mgr_ctl"
+        default n
+        help
+            Minimal RFC 7252 CoAP v1 UDP server forwarding POST /ctl payloads
+            into espb_mgr_ctl. Works over both QEMU OpenETH and real WiFi/ETH.
+
+    config ESPB_CTL_COAP_PORT
+        int "CoAP UDP listen port"
+        depends on ESPB_CTL_COAP_ENABLE
+        default 5683
+        range 1 65535
+
+    config ESPB_CTL_COAP_URI_PATH
+        string "CoAP URI-Path segment for espb_mgr_ctl"
+        depends on ESPB_CTL_COAP_ENABLE
+        default "ctl"
+
+    config ESPB_CTL_COAP_TASK_STACK
+        int "CoAP server task stack size (bytes)"
+        depends on ESPB_CTL_COAP_ENABLE
+        default 8192
+        range 4096 32768
+endmenu
