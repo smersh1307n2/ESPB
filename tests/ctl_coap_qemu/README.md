@@ -16,7 +16,7 @@
 Для E2E-проверки в QEMU используется `sdkconfig.qemu-e2e.defaults` (включающий `demo_lab_auth_cb` с запретом sentinel ID `0xDEAD0001`):
 
 ```bash
-idf.py set-target esp32
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults" set-target esp32
 idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults" build
 idf.py merge-bin -o qemu_flash.bin --fill-flash-size 4MB
 qemu-system-xtensa -nographic -machine esp32 \

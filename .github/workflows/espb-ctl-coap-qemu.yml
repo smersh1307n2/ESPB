@@ -44,7 +44,8 @@ jobs:
           set -euo pipefail
           . "$IDF_PATH/export.sh"
           cd tests/ctl_coap_qemu
-          idf.py set-target esp32
+          rm -f sdkconfig
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults" set-target esp32
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults" build
           if grep -qx "CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL=y" sdkconfig; then
             echo "ERROR: CONFIG_ESPB_DEMO_ALLOW_UNAUTH_CTL must stay disabled!"
