@@ -16,6 +16,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 extern void iram_pool_init_wrapper(void);
@@ -138,7 +140,25 @@ void app_main(void) {
     /* Core ESPB runtime initialization (shared by INTERP / JIT / AOT + Contract API). */
     iram_pool_init_wrapper();
     ESP_ERROR_CHECK(espb_callback_system_init() == ESPB_OK ? ESP_OK : ESP_FAIL);
+    static const EspbSymbol s_demo_named_symbols[] = {
+        { "printf", (const void *)&printf },
+        { "puts", (const void *)&puts },
+        { "putchar", (const void *)&putchar },
+        { "strcmp", (const void *)&strcmp },
+        { "strcpy", (const void *)&strcpy },
+        { "memcmp", (const void *)&memcmp },
+        { "memcpy", (const void *)&memcpy },
+        { "memset", (const void *)&memset },
+        { "malloc", (const void *)&malloc },
+        { "free", (const void *)&free },
+        { "vTaskDelay", (const void *)&vTaskDelay },
+        { "vTaskDelete", (const void *)&vTaskDelete },
+        { "xTaskCreate", (const void *)&xTaskCreate },
+        { "xTaskCreatePinnedToCore", (const void *)&xTaskCreatePinnedToCore },
+        ESP_ELFSYM_END
+    };
     init_cpp_symbols();
+    espb_register_symbol_table(0, s_demo_named_symbols);
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
     if (espb_aot_got_init() != ESPB_OK) {
         ESP_LOGE(TAG, "espb_aot_got_init failed");
