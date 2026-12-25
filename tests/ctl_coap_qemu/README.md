@@ -9,7 +9,7 @@
 ```bash
 idf.py set-target esp32
 idf.py build
-idf.py merge-bin -o build/qemu_flash.bin --fill-flash-size 4MB
+idf.py merge-bin -o qemu_flash.bin --fill-flash-size 4MB
 
 qemu-system-xtensa -nographic -machine esp32   -drive file=build/qemu_flash.bin,if=mtd,format=raw   -nic user,model=open_eth,hostfwd=udp::5683-:5683
 ```
