@@ -387,19 +387,73 @@ void app_main(void) {
             printf("[AOT_STORE_TEST] cross_page off=0x%lx size=0x%lx alloc=%lu map_size=%u crosses=%d ok=%d\n",
                    (unsigned long)off_c, (unsigned long)ec.total_size, (unsigned long)alloc_c,
                    (unsigned)hc.mapped_size, (int)crosses_64k, (int)cross_page_ok);
-            /* 10. Active-page write guard: with cross-page C mapped across both
-             *     64-KiB pages of the 128-KiB partition, writing must refuse with
-             *     ESPB_ERR_INVALID_STATE rather than erasing under a live XIP map. */
+            /* 10. Active-page write guard: the AOT partition is 256 KiB (four
+             * 64-KiB pages). C occupies pages 0-1. The allocator must skip those
+             * active pages and place D into pages 2-3; once both XIP objects are
+             * mapped, every partition page is active and another write must fail. */
             bool active_guard_ok = false;
             if (cross_page_ok) {
-                uint8_t guard_buf[512];
-                const size_t guard_sz = build_test_module(guard_buf, sizeof(guard_buf), 88u);
-                const EspbResult wg = espb_aot_store_write_module(
-                    0x1004u, 1u, ESPB_AOT_MOD_FLAG_XIP_READY, guard_buf, guard_sz, NULL);
-                active_guard_ok = (wg == ESPB_ERR_INVALID_STATE &&
-                                   run_stub_and_verify(&fbody_c));
-                printf("[AOT_STORE_TEST] active_page_guard wg=%d ok=%d\n",
-                       (int)wg, (int)active_guard_ok);
+                const uint32_t mod_id_d = 0x1004u;
+                const uint32_t guard_big_cap = ESPB_AOT_MMU_PAGE_SIZE + 0x1000u;
+                uint8_t *guard_big_buf = (uint8_t *)calloc(1u, guard_big_cap);
+                if (guard_big_buf) {
+                    const size_t guard_big_sz = build_test_module(guard_big_buf, guard_big_cap, 99u);
+                    EspbAotModuleHeader gh;
+                    memcpy(&gh, guard_big_buf, sizeof(gh));
+                    gh.mod_crc32 = 0u;
+                    memcpy(guard_big_buf, &gh, sizeof(gh));
+                    gh.mod_crc32 = espb_aot_calc_module_crc32(guard_big_buf, guard_big_cap);
+                    memcpy(guard_big_buf, &gh, sizeof(gh));
+
+                    uint32_t off_d = 0u;
+                    const EspbResult wd = (guard_big_sz > 0u && guard_big_sz < guard_big_cap)
+                        ? espb_aot_store_write_module(
+                            mod_id_d, 1u, ESPB_AOT_MOD_FLAG_XIP_READY,
+                            guard_big_buf, guard_big_cap, &off_d)
+                        : ESPB_ERR_INVALID_STATE;
+                    EspbInstance inst_d;
+                    EspbModule mod_d;
+                    EspbFunctionBody fbody_d;
+                    EspbJitCache cache_d;
+                    init_stub_instance(&inst_d, &mod_d, &fbody_d, &cache_d);
+                    EspbAotModuleHandle hd = {0};
+                    hd.page_map_slot = -1;
+                    const EspbResult ld_d = (wd == ESPB_OK)
+                        ? espb_aot_load_module_xip(&inst_d, mod_id_d, 1u, &hd)
+                        : ESPB_ERR_INVALID_STATE;
+
+                    const uint32_t page_count = (uint32_t)(part->size / ESPB_AOT_MMU_PAGE_SIZE);
+                    const uint32_t c_first = ec.data_offset / ESPB_AOT_MMU_PAGE_SIZE;
+                    const uint32_t c_last = (ec.data_offset + ec.total_size - 1u) / ESPB_AOT_MMU_PAGE_SIZE;
+                    EspbAotCatalogEntry ed;
+                    const bool find_d = (espb_aot_store_find(mod_id_d, &ed) == ESPB_OK);
+                    const uint32_t d_first = find_d ? ed.data_offset / ESPB_AOT_MMU_PAGE_SIZE : UINT32_MAX;
+                    const uint32_t d_last = find_d
+                        ? (ed.data_offset + ed.total_size - 1u) / ESPB_AOT_MMU_PAGE_SIZE
+                        : UINT32_MAX;
+                    const bool all_pages_mapped = find_d && page_count == 4u &&
+                        c_first == 0u && c_last == 1u &&
+                        d_first == 2u && d_last == 3u &&
+                        hc.is_mapped && hd.is_mapped;
+
+                    uint8_t guard_buf[512];
+                    const size_t guard_sz = build_test_module(guard_buf, sizeof(guard_buf), 88u);
+                    const EspbResult wg = all_pages_mapped
+                        ? espb_aot_store_write_module(
+                            0x1005u, 1u, ESPB_AOT_MOD_FLAG_XIP_READY,
+                            guard_buf, guard_sz, NULL)
+                        : ESPB_ERR_INVALID_STATE;
+                    active_guard_ok = (wd == ESPB_OK && ld_d == ESPB_OK &&
+                        all_pages_mapped && wg == ESPB_ERR_INVALID_STATE &&
+                        run_stub_and_verify(&fbody_c) && run_stub_and_verify(&fbody_d));
+                    printf("[AOT_STORE_TEST] active_page_guard wd=%d off_d=0x%lx pages=%lu wg=%d ok=%d\n",
+                           (int)wd, (unsigned long)off_d, (unsigned long)page_count,
+                           (int)wg, (int)active_guard_ok);
+
+                    espb_aot_unload_module(&inst_d, &hd);
+                    espb_jit_cache_free(&cache_d);
+                    free(guard_big_buf);
+                }
             }
             espb_aot_unload_module(&inst_c, &hc);
             espb_jit_cache_free(&cache_c);
