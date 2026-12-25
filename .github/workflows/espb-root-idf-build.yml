@@ -69,9 +69,11 @@ jobs:
               grep -qx 'CONFIG_ESPB_JIT_ENABLED=y' sdkconfig
               ;;
             both-ctl)
-              printf '\nCONFIG_ESPB_MGR_ENABLE_CTL=y\n' > sdkconfig.ctl.defaults
+              printf '\nCONFIG_ESPB_ENABLE_BLOB_STORE=y\nCONFIG_ESPB_ENABLE_AOT=y\nCONFIG_ESPB_MGR_ENABLE_CTL=y\n' > sdkconfig.ctl.defaults
               idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ctl.defaults" set-target "${{ matrix.target }}" 2>&1 | tee root-build.log
               grep -qx 'CONFIG_ESPB_EXECUTION_MODE_BOTH=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_ENABLE_BLOB_STORE=y' sdkconfig
+              grep -qx 'CONFIG_ESPB_ENABLE_AOT=y' sdkconfig
               grep -qx 'CONFIG_ESPB_MGR_ENABLE_CTL=y' sdkconfig
               rm -f sdkconfig.ctl.defaults
               ;;
