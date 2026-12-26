@@ -47,8 +47,8 @@ python3 coap_ctl_client.py --host 127.0.0.1 --port 5683 e2e-aot --espb-root ../.
 For the dedicated QEMU configuration, build with `sdkconfig.external_regression.defaults` in addition to `sdkconfig.defaults`:
 
 ```bash
-idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.external_regression.defaults" set-target esp32
-idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.external_regression.defaults" build
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults;sdkconfig.external_regression.defaults" set-target esp32
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults;sdkconfig.external_regression.defaults" build
 python3 run_external_regression.py --host 127.0.0.1 --port 5683 --timeout 120
 ```
 

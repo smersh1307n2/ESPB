@@ -50,7 +50,13 @@ jobs:
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
-          defaults="sdkconfig.defaults;sdkconfig.external_regression.defaults"
+          if [ "${{ matrix.target }}" = "esp32" ]; then
+            # OpenETH-only lab auth is confined to QEMU; hardware/C3 builds
+            # retain the normal fail-closed authorization defaults.
+            defaults="sdkconfig.defaults;sdkconfig.qemu-e2e.defaults;sdkconfig.external_regression.defaults"
+          else
+            defaults="sdkconfig.defaults;sdkconfig.external_regression.defaults"
+          fi
           idf.py -C tests/ctl_coap_qemu -D "SDKCONFIG_DEFAULTS=$defaults" set-target "${{ matrix.target }}"
           idf.py -C tests/ctl_coap_qemu -D "SDKCONFIG_DEFAULTS=$defaults" build
 
