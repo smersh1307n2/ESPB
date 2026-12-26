@@ -3,6 +3,9 @@
  * Compiled only when CONFIG_ESPB_MGR_ENABLE_CTL=y (and BLOB_STORE or AOT is enabled).
  */
 #include "espb_mgr_ctl.h"
+#if defined(CONFIG_ESPB_DEMO_LONG_CTL_WDT_GUARD) && CONFIG_ESPB_DEMO_LONG_CTL_WDT_GUARD
+#include "freertos/task.h"
+#endif
 
 #if ((defined(CONFIG_ESPB_ENABLE_BLOB_STORE) && CONFIG_ESPB_ENABLE_BLOB_STORE) || \
      (defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT)) && \
@@ -846,8 +849,13 @@ static EspbCtlStatus dispatch_cmd(EspbMgrCtl *ctl,
                 send_resp(ctl, seq, cmd, ESPB_CTL_ERR_UNSUPPORTED, NULL, 0u);
                 return ESPB_CTL_ERR_UNSUPPORTED;
             }
+            /* Schedule first, then stage the response. The callback must defer
+             * the actual restart long enough for the transport to send this ACK. */
+            if (!ctl->cfg.reboot(ctl->cfg.reboot_ctx)) {
+                send_resp(ctl, seq, cmd, ESPB_CTL_ERR_RUNTIME, NULL, 0u);
+                return ESPB_CTL_ERR_RUNTIME;
+            }
             send_resp(ctl, seq, cmd, ESPB_CTL_OK, NULL, 0u);
-            ctl->cfg.reboot(ctl->cfg.reboot_ctx);
             return ESPB_CTL_OK;
         }
 
@@ -908,7 +916,7 @@ void espb_mgr_ctl_deinit(EspbMgrCtl *ctl) {
     memset(ctl, 0, sizeof(*ctl));
 }
 
-EspbCtlStatus espb_mgr_ctl_handle_frame(EspbMgrCtl *ctl, const uint8_t *frame, size_t len) {
+static EspbCtlStatus espb_mgr_ctl_handle_frame_impl(EspbMgrCtl *ctl, const uint8_t *frame, size_t len) {
     if (!ctl || !ctl->initialized || !frame || len < ESPB_CTL_FRAME_OVERHEAD) {
         return ESPB_CTL_ERR_INVALID;
     }
@@ -934,6 +942,35 @@ EspbCtlStatus espb_mgr_ctl_handle_frame(EspbMgrCtl *ctl, const uint8_t *frame, s
     }
     return dispatch_cmd(ctl, seq, cmd, flags, frame + ESPB_CTL_HEADER_SIZE, payload_len);
 }
+
+#if defined(CONFIG_ESPB_DEMO_LONG_CTL_WDT_GUARD) && CONFIG_ESPB_DEMO_LONG_CTL_WDT_GUARD
+EspbCtlStatus espb_mgr_ctl_handle_frame(EspbMgrCtl *ctl, const uint8_t *frame, size_t len) {
+    const bool long_running = frame && len > 6u &&
+        frame[0] == ESPB_CTL_MAGIC_0 && frame[1] == ESPB_CTL_MAGIC_1 &&
+        frame[2] == ESPB_CTL_PROTO_VERSION && frame[3] == ESPB_CTL_TYPE_REQ &&
+        (frame[6] == ESPB_CTL_CMD_START || frame[6] == ESPB_CTL_CMD_REMOVE);
+    if (!long_running) {
+        return espb_mgr_ctl_handle_frame_impl(ctl, frame, len);
+    }
+
+    const UBaseType_t previous_priority = uxTaskPriorityGet(NULL);
+    if (previous_priority > tskIDLE_PRIORITY) {
+        vTaskPrioritySet(NULL, tskIDLE_PRIORITY);
+        taskYIELD();
+    }
+
+    const EspbCtlStatus result = espb_mgr_ctl_handle_frame_impl(ctl, frame, len);
+
+    if (previous_priority > tskIDLE_PRIORITY) {
+        vTaskPrioritySet(NULL, previous_priority);
+    }
+    return result;
+}
+#else
+EspbCtlStatus espb_mgr_ctl_handle_frame(EspbMgrCtl *ctl, const uint8_t *frame, size_t len) {
+    return espb_mgr_ctl_handle_frame_impl(ctl, frame, len);
+}
+#endif
 
 void espb_mgr_ctl_feed(EspbMgrCtl *ctl, const uint8_t *data, size_t len) {
     if (!ctl || !ctl->initialized || !data || len == 0u) {

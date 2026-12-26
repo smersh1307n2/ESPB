@@ -11,6 +11,14 @@
 
 static const char *TAG = "espb_ctl_coap";
 
+static inline bool coap_is_running(const EspbCtlCoapServer *srv) {
+    return __atomic_load_n(&srv->running, __ATOMIC_ACQUIRE);
+}
+
+static inline void coap_set_running(EspbCtlCoapServer *srv, bool running) {
+    __atomic_store_n(&srv->running, running, __ATOMIC_RELEASE);
+}
+
 static int stage_send_cb(void *ctx, const uint8_t *data, size_t len) {
     EspbCtlCoapServer *srv = (EspbCtlCoapServer *)ctx;
     if (!srv || !srv->tx_stage || len > srv->tx_stage_cap) {
@@ -21,15 +29,30 @@ static int stage_send_cb(void *ctx, const uint8_t *data, size_t len) {
     return (int)len;
 }
 
-static const EspbCtlCoapDedupEntry *dedup_lookup(const EspbCtlCoapServer *srv,
+static const EspbCtlCoapDedupEntry *dedup_lookup(EspbCtlCoapServer *srv,
                                                  uint32_t ip,
                                                  uint16_t port,
-                                                 uint16_t mid) {
+                                                 uint16_t mid,
+                                                 const uint8_t *token,
+                                                 uint8_t token_len) {
+    const TickType_t now = xTaskGetTickCount();
+    const TickType_t lifetime = pdMS_TO_TICKS(ESPB_CTL_COAP_EXCHANGE_LIFETIME_MS);
     for (uint32_t i = 0u; i < ESPB_CTL_COAP_DEDUP_SLOTS; ++i) {
-        const EspbCtlCoapDedupEntry *e = &srv->dedup[i];
-        if (e->valid && e->peer_ip == ip && e->peer_port == port && e->message_id == mid) {
+        EspbCtlCoapDedupEntry *e = &srv->dedup[i];
+        if (!e->valid || e->peer_ip != ip || e->peer_port != port || e->message_id != mid) {
+            continue;
+        }
+        /* MID alone is insufficient when a UDP port is quickly reused by a new client.
+         * Replay only when the CoAP token also identifies the same exchange. */
+        if (e->token_len != token_len ||
+            (token_len > 0u && memcmp(e->token, token, token_len) != 0)) {
+            continue;
+        }
+        /* Unsigned tick subtraction remains correct across tick-counter wrap. */
+        if ((TickType_t)(now - e->stored_at_ticks) < lifetime) {
             return e;
         }
+        e->valid = false;
     }
     return NULL;
 }
@@ -38,9 +61,11 @@ static void dedup_store(EspbCtlCoapServer *srv,
                         uint32_t ip,
                         uint16_t port,
                         uint16_t mid,
+                        const uint8_t *token,
+                        uint8_t token_len,
                         const uint8_t *data,
                         size_t len) {
-    if (len > sizeof(srv->dedup[0].data)) {
+    if (len > sizeof(srv->dedup[0].data) || token_len > sizeof(srv->dedup[0].token)) {
         return;
     }
     EspbCtlCoapDedupEntry *e = &srv->dedup[srv->dedup_next % ESPB_CTL_COAP_DEDUP_SLOTS];
@@ -49,6 +74,11 @@ static void dedup_store(EspbCtlCoapServer *srv,
     e->peer_ip = ip;
     e->peer_port = port;
     e->message_id = mid;
+    e->token_len = token_len;
+    if (token_len > 0u) {
+        memcpy(e->token, token, token_len);
+    }
+    e->stored_at_ticks = xTaskGetTickCount();
     e->len = len;
     memcpy(e->data, data, len);
 }
@@ -63,8 +93,8 @@ static void coap_server_task(void *arg) {
         ESP_LOGE(TAG, "OOM allocating CoAP UDP buffers");
         free(rx_buf);
         free(tx_buf);
-        srv->running = false;
-        srv->task = NULL;
+        coap_set_running(srv, false);
+        xSemaphoreGive(srv->task_done);
         vTaskDelete(NULL);
         return;
     }
@@ -72,7 +102,7 @@ static void coap_server_task(void *arg) {
     ESP_LOGI(TAG, "CoAP control server listening on UDP :%u /%s",
              (unsigned)srv->cfg.port, srv->uri_path);
 
-    while (srv->running) {
+    while (coap_is_running(srv)) {
         struct sockaddr_in peer;
         socklen_t peer_len = sizeof(peer);
         const ssize_t n = recvfrom(srv->sock_fd, rx_buf, rx_cap, 0,
@@ -81,12 +111,17 @@ static void coap_server_task(void *arg) {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
                 continue;
             }
-            if (!srv->running) {
+            if (!coap_is_running(srv)) {
                 break;
             }
             ESP_LOGW(TAG, "recvfrom error: errno=%d", errno);
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
+        }
+
+        /* stop() wakes recvfrom() with a local datagram; do not dispatch it. */
+        if (!coap_is_running(srv)) {
+            break;
         }
 
         EspbCoapMessage req;
@@ -103,7 +138,7 @@ static void coap_server_task(void *arg) {
         const uint16_t peer_port = peer.sin_port;
 
         if (req.type == ESPB_COAP_TYPE_CON) {
-            const EspbCtlCoapDedupEntry *cached = dedup_lookup(srv, peer_ip, peer_port, req.message_id);
+            const EspbCtlCoapDedupEntry *cached = dedup_lookup(srv, peer_ip, peer_port, req.message_id, req.token, req.token_len);
             if (cached) {
                 (void)sendto(srv->sock_fd, cached->data, cached->len, 0,
                              (struct sockaddr *)&peer, peer_len);
@@ -142,7 +177,7 @@ static void coap_server_task(void *arg) {
             resp_payload, resp_payload_len, tx_buf, tx_cap);
         if (out_len > 0u) {
             if (req.type == ESPB_COAP_TYPE_CON) {
-                dedup_store(srv, peer_ip, peer_port, req.message_id, tx_buf, out_len);
+                dedup_store(srv, peer_ip, peer_port, req.message_id, req.token, req.token_len, tx_buf, out_len);
             }
             (void)sendto(srv->sock_fd, tx_buf, out_len, 0,
                          (struct sockaddr *)&peer, peer_len);
@@ -151,7 +186,7 @@ static void coap_server_task(void *arg) {
 
     free(rx_buf);
     free(tx_buf);
-    srv->task = NULL;
+    xSemaphoreGive(srv->task_done);
     vTaskDelete(NULL);
 }
 
@@ -201,7 +236,10 @@ EspbResult espb_ctl_coap_start(EspbCtlCoapServer *srv, const EspbCtlCoapConfig *
         espb_mgr_ctl_deinit(&srv->ctl);
         return ESPB_ERR_INVALID_STATE;
     }
-    struct timeval tv = { .tv_sec = 0, .tv_usec = 200000 };
+
+
+    /* Bound idle wakeups while keeping stop() independent of loopback support. */
+    struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     struct sockaddr_in addr;
@@ -219,13 +257,24 @@ EspbResult espb_ctl_coap_start(EspbCtlCoapServer *srv, const EspbCtlCoapConfig *
     }
 
     srv->sock_fd = fd;
-    srv->running = true;
+    srv->task_done = xSemaphoreCreateBinary();
+    if (!srv->task_done) {
+        close(fd);
+        srv->sock_fd = -1;
+        free(srv->tx_stage);
+        srv->tx_stage = NULL;
+        espb_mgr_ctl_deinit(&srv->ctl);
+        return ESPB_ERR_OUT_OF_MEMORY;
+    }
+    coap_set_running(srv, true);
     const uint32_t stack = (cfg->task_stack_bytes != 0u)
         ? cfg->task_stack_bytes : (uint32_t)CONFIG_ESPB_CTL_COAP_TASK_STACK;
     const UBaseType_t prio = (cfg->task_priority != 0u)
         ? cfg->task_priority : (tskIDLE_PRIORITY + 3u);
     if (xTaskCreate(coap_server_task, "espb_coap", stack, srv, prio, &srv->task) != pdPASS) {
-        srv->running = false;
+        coap_set_running(srv, false);
+        vSemaphoreDelete(srv->task_done);
+        srv->task_done = NULL;
         close(fd);
         srv->sock_fd = -1;
         free(srv->tx_stage);
@@ -240,9 +289,12 @@ void espb_ctl_coap_stop(EspbCtlCoapServer *srv) {
     if (!srv) {
         return;
     }
-    srv->running = false;
-    while (srv->task != NULL) {
-        vTaskDelay(pdMS_TO_TICKS(10));
+    coap_set_running(srv, false);
+    if (srv->task_done) {
+        (void)xSemaphoreTake(srv->task_done, portMAX_DELAY);
+        srv->task = NULL;
+        vSemaphoreDelete(srv->task_done);
+        srv->task_done = NULL;
     }
     if (srv->sock_fd >= 0) {
         close(srv->sock_fd);

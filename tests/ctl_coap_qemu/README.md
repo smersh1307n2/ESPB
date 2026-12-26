@@ -38,3 +38,18 @@ python3 coap_ctl_client.py --host 127.0.0.1 --port 5683 e2e-aot --espb-root ../.
 4. Команду `REBOOT` (`0x47`), автозапуск сохранённых модулей во втором цикле загрузки строго из `espb_aot` XIP (`ESPB_MGR_EXEC_AOT_XIP_ONLY`), `STOP` / `ACTIVATE_SET` / каскадное удаление `REMOVE`.
 
 Либо подключиться из `ESPB_Desktop_Client` через библиотеку `Espb.ControlClient.dll` (`CoapUdpTransport("127.0.0.1", 5683)`).
+
+
+## Full external Manager regression (46 modules)
+
+`run_external_regression.py` validates the Manager through the public CoAP upload path. The firmware does **not** embed the regression `.espb` files: the client uploads the 26 core modules plus 20 Interpreter/JIT microbenchmarks, verifies their execution, reboots the device, and confirms that all 46 manifest entries and module blobs survived in Flash.
+
+For the dedicated QEMU configuration, build with `sdkconfig.external_regression.defaults` in addition to `sdkconfig.defaults`:
+
+```bash
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.external_regression.defaults" set-target esp32
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.external_regression.defaults" build
+python3 run_external_regression.py --host 127.0.0.1 --port 5683 --timeout 120
+```
+
+The QEMU invocation must expose the OpenETH CoAP UDP port (`hostfwd=udp::5683-:5683`). The same firmware is also built for `esp32c3`; the external network regression runs on ESP32 QEMU because the ESP32-C3 QEMU target does not provide the OpenETH device used by this test.

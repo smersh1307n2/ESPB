@@ -346,16 +346,30 @@ class CoapCtlClient:
         token = os.urandom(4)
         frame = encode_ctl_frame(seq, cmd, payload)
         pkt = encode_coap_post(mid, token, self.uri_path, frame, content_format, extra_options)
+        timeout = self.timeout
         for attempt in range(retries):
             self.sock.sendto(pkt, self.addr)
-            try:
-                data, _ = self.sock.recvfrom(2048)
-                code, rmid, rtok, rpl = decode_coap_response(data)
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.sock.settimeout(remaining)
+                try:
+                    data, _ = self.sock.recvfrom(2048)
+                except (socket.timeout, TimeoutError):
+                    break
+                try:
+                    code, rmid, rtok, rpl = decode_coap_response(data)
+                except (ValueError, struct.error, IndexError):
+                    continue
+                # A previous retransmission or another concurrent request may
+                # leave an unrelated response queued on this UDP socket. Ignore
+                # it and keep waiting for this request's MID + token.
                 if rmid == mid and rtok == token:
+                    self.sock.settimeout(timeout)
                     return code, rpl
-            except (socket.timeout, TimeoutError):
-                if attempt == retries - 1:
-                    raise
+        self.sock.settimeout(timeout)
         raise TimeoutError("No CoAP response")
 
     def send_cmd(self, cmd: int, payload: bytes = b"", retries: int = 3):
@@ -380,7 +394,28 @@ class CoapCtlClient:
         return parse_status(self.send_expect_ok(CMD_STATUS))
 
     def list_modules(self) -> tuple[int, list[dict]]:
-        return parse_list(self.send_expect_ok(CMD_LIST))
+        # LIST is frame-size limited. Fetch all records with the protocol's
+        # [start_idx:u16][max_items:u16] pagination fields.
+        page_size = 16
+        start = 0
+        all_items: list[dict] = []
+        total: int | None = None
+        while total is None or start < total:
+            payload = struct.pack("<HH", start, page_size)
+            page_total, items = parse_list(self.send_expect_ok(CMD_LIST, payload))
+            if total is None:
+                total = page_total
+            elif page_total != total:
+                raise RuntimeError(
+                    f"Manager LIST total changed during pagination: {page_total} != {total}"
+                )
+            if not items and start < total:
+                raise RuntimeError(
+                    f"Manager LIST pagination stalled at {start}/{total}"
+                )
+            all_items.extend(items)
+            start += len(items)
+        return (total or 0), all_items
 
     def upload_module(self, module_id: int, version: int, data: bytes, flags: int = 0) -> int:
         pl = self.send_expect_ok(
@@ -462,7 +497,11 @@ class CoapCtlClient:
         self.send_expect_ok(CMD_REBOOT)
 
     def wait_for_ping(self, max_wait_s: float = 25.0):
-        orig_timeout = self.sock.gettimeout()
+        orig_timeout = self.timeout
+        orig_socket_timeout = self.sock.gettimeout()
+        # send_cmd uses self.timeout for its deadline, so the socket timeout
+        # alone cannot bound a ping sent while the device is still rebooting.
+        self.timeout = 1.0
         self.sock.settimeout(1.0)
         deadline = time.monotonic() + max_wait_s
         try:
@@ -472,7 +511,8 @@ class CoapCtlClient:
                 except (TimeoutError, socket.timeout, OSError):
                     time.sleep(0.3)
         finally:
-            self.sock.settimeout(orig_timeout)
+            self.timeout = orig_timeout
+            self.sock.settimeout(orig_socket_timeout)
         raise TimeoutError(f"Device did not come back within {max_wait_s}s after reboot")
 
 

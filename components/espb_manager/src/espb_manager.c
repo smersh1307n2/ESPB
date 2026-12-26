@@ -28,6 +28,7 @@ typedef enum {
     MGR_CMD_RUN_SEQUENCE = 1,
     MGR_CMD_RUN_MODULE   = 2,
     MGR_CMD_STOP_ALL     = 3,
+    MGR_CMD_EXIT         = 4,
 } EspbMgrCmdType;
 
 typedef struct {
@@ -343,9 +344,13 @@ static EspbResult stop_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
 static void mgr_worker_task(void *arg) {
     EspbManager *mgr = (EspbManager *)arg;
     EspbMgrCmd cmd;
-    while (!mgr->worker_stop) {
-        if (xQueueReceive(mgr->cmd_queue, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+    for (;;) {
+        /* Idle worker sleeps indefinitely; queued commands are its only wake source. */
+        if (xQueueReceive(mgr->cmd_queue, &cmd, portMAX_DELAY) != pdTRUE) {
             continue;
+        }
+        if (cmd.type == MGR_CMD_EXIT) {
+            break;
         }
         switch (cmd.type) {
             case MGR_CMD_RUN_SEQUENCE: {
@@ -363,6 +368,8 @@ static void mgr_worker_task(void *arg) {
                 break;
         }
     }
+    /* Signal completion; deinit owns the semaphore, queue and manager storage. */
+    xSemaphoreGive(mgr->worker_done);
     vTaskDelete(NULL);
 }
 
@@ -443,8 +450,13 @@ EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg) {
         const uint32_t stack = (c.task_stack_bytes > 0u) ? c.task_stack_bytes : 8192u;
         const UBaseType_t prio = (c.task_priority > 0u) ? c.task_priority : (tskIDLE_PRIORITY + 2);
         mgr->cmd_queue = xQueueCreate(depth, sizeof(EspbMgrCmd));
-        if (!mgr->cmd_queue ||
+        mgr->worker_done = xSemaphoreCreateBinary();
+        if (!mgr->cmd_queue || !mgr->worker_done ||
             xTaskCreate(mgr_worker_task, "espb_mgr", stack, mgr, prio, &mgr->worker_task) != pdPASS) {
+            if (mgr->worker_done) {
+                vSemaphoreDelete(mgr->worker_done);
+                mgr->worker_done = NULL;
+            }
             if (mgr->cmd_queue) {
                 vQueueDelete(mgr->cmd_queue);
                 mgr->cmd_queue = NULL;
@@ -465,14 +477,20 @@ void espb_mgr_deinit(EspbManager *mgr) {
         return;
     }
     if (mgr->worker_task) {
-        mgr->worker_stop = true;
-        /* Allow worker loop to exit cleanly. */
-        vTaskDelay(pdMS_TO_TICKS(150));
+        EspbMgrCmd exit_cmd = { .type = MGR_CMD_EXIT, .module_id = 0u };
+        /* Queue EXIT behind pending work; this also wakes an idle worker. */
+        (void)xQueueSend(mgr->cmd_queue, &exit_cmd, portMAX_DELAY);
+        /* Binary semaphore provides the cross-core completion barrier. */
+        (void)xSemaphoreTake(mgr->worker_done, portMAX_DELAY);
         mgr->worker_task = NULL;
     }
     if (mgr->cmd_queue) {
         vQueueDelete(mgr->cmd_queue);
         mgr->cmd_queue = NULL;
+    }
+    if (mgr->worker_done) {
+        vSemaphoreDelete(mgr->worker_done);
+        mgr->worker_done = NULL;
     }
     if (mgr->lock) {
         mgr_lock(mgr);

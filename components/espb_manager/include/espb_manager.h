@@ -42,7 +42,9 @@ extern "C" {
 #define ESPB_MGR_MANIFEST_BLOB_ID       0xFFFFFFF0u
 #define ESPB_MGR_MANIFEST_MAGIC         0x464E4D45u /* "EMNF" */
 #define ESPB_MGR_MANIFEST_VERSION       1u
+#ifndef ESPB_MGR_MAX_MANIFEST_ENTRIES
 #define ESPB_MGR_MAX_MANIFEST_ENTRIES   32u
+#endif
 #define ESPB_MGR_MAX_ACTIVE_SLOTS       8u
 #define ESPB_MGR_MAX_DEPS               4u
 #define ESPB_MGR_NAME_LEN               32u
@@ -159,7 +161,7 @@ struct EspbManager {
     SemaphoreHandle_t lock; /* Recursive mutex */
     QueueHandle_t cmd_queue;
     TaskHandle_t worker_task;
-    volatile bool worker_stop;
+    SemaphoreHandle_t worker_done;
     uint32_t contract_gen_seq;
     uint32_t contract_sub_seq;
     bool aot_ready;

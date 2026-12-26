@@ -15,3 +15,7 @@ idf_component_register(
 if(CONFIG_ESPB_ENABLE_BLOB_STORE OR CONFIG_ESPB_ENABLE_AOT)
     target_compile_options(${COMPONENT_LIB} PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=gnu99>)
 endif()
+
+if(CONFIG_ESPB_DEMO_EXTENDED_MANIFEST)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC ESPB_MGR_MAX_MANIFEST_ENTRIES=64u)
+endif()

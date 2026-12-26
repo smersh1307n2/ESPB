@@ -11,6 +11,7 @@
 #include "espb_mgr_ctl.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #if (defined(CONFIG_ESPB_CTL_COAP_ENABLE) && CONFIG_ESPB_CTL_COAP_ENABLE) &&     (defined(CONFIG_ESPB_MGR_ENABLE_CTL) && CONFIG_ESPB_MGR_ENABLE_CTL) &&     ((defined(CONFIG_ESPB_ENABLE_BLOB_STORE) && CONFIG_ESPB_ENABLE_BLOB_STORE) ||      (defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT))
 
@@ -19,6 +20,8 @@ extern "C" {
 #endif
 
 #define ESPB_CTL_COAP_DEDUP_SLOTS 4u
+/* RFC 7252 default EXCHANGE_LIFETIME: retain CON response IDs for 247 seconds. */
+#define ESPB_CTL_COAP_EXCHANGE_LIFETIME_MS 247000u
 
 typedef struct {
     EspbManager *mgr;
@@ -42,6 +45,9 @@ typedef struct {
     uint32_t peer_ip;
     uint16_t peer_port;
     uint16_t message_id;
+    uint8_t token_len;
+    uint8_t token[8u];
+    TickType_t stored_at_ticks;
     size_t len;
     uint8_t data[CONFIG_ESPB_MGR_CTL_MAX_FRAME_SIZE + 32u];
 } EspbCtlCoapDedupEntry;
@@ -52,7 +58,8 @@ typedef struct {
     char uri_path[64];
     int sock_fd;
     TaskHandle_t task;
-    volatile bool running;
+    SemaphoreHandle_t task_done;
+    bool running;
     uint8_t *tx_stage;
     size_t tx_stage_cap;
     size_t tx_stage_len;

@@ -9,6 +9,7 @@ on:
       - "tools/bytecode_groups/**"
       - "tests/host_tools/**"
       - "tests/host_c/**"
+      - "tools/qemu/**"
       - "components/espb/include/espb_interpreter_common_types.h"
       - "components/espb/src/espb_heap_manager.c"
       - "components/espb/src/espb_blob_store.c"

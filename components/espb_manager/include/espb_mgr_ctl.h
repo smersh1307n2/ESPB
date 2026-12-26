@@ -107,8 +107,8 @@ typedef enum {
 
 typedef int (*EspbMgrCtlSendFn)(void *ctx, const uint8_t *data, size_t len);
 typedef bool (*EspbMgrCtlAuthFn)(void *ctx, uint8_t cmd, uint32_t module_id);
-/* Invoked after ESPB_CTL_OK is sent/staged; schedule esp_restart() asynchronously for CoAP/UDP ACK delivery. */
-typedef void (*EspbMgrCtlRebootFn)(void *ctx);
+/* Schedule esp_restart() asynchronously; return false if scheduling failed. */
+typedef bool (*EspbMgrCtlRebootFn)(void *ctx);
 
 typedef struct {
     EspbManager *mgr;

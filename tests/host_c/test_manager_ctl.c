@@ -234,9 +234,12 @@ static bool record_auth(void *ctx, uint8_t cmd, uint32_t module_id) {
     return true;
 }
 
-static void test_reboot_cb(void *ctx) {
+static bool s_test_reboot_allowed = true;
+
+static bool test_reboot_cb(void *ctx) {
     int *cnt = (int *)ctx;
     (*cnt)++;
+    return s_test_reboot_allowed;
 }
 
 int main(void) {
@@ -468,8 +471,12 @@ int main(void) {
     ccfg.reboot = test_reboot_cb;
     ccfg.reboot_ctx = &reboot_calls;
     assert(espb_mgr_ctl_init(&ctl, &ccfg) == ESPB_OK);
+    s_test_reboot_allowed = false;
+    assert(send_cmd(&ctl, ESPB_CTL_CMD_REBOOT, NULL, 0u) == ESPB_CTL_ERR_RUNTIME);
+    assert(reboot_calls == 1 && cap.last_status == ESPB_CTL_ERR_RUNTIME);
+    s_test_reboot_allowed = true;
     assert(send_cmd(&ctl, ESPB_CTL_CMD_REBOOT, NULL, 0u) == ESPB_CTL_OK);
-    assert(reboot_calls == 1 && cap.last_status == ESPB_CTL_OK);
+    assert(reboot_calls == 2 && cap.last_status == ESPB_CTL_OK);
 
     espb_mgr_ctl_deinit(&ctl);
     espb_mgr_deinit(&mgr);

@@ -326,6 +326,17 @@ static bool allocate_pool_slot(const EspbBlobStore *store,
             *out_needs_erase = false;
             return true;
         }
+
+        /*
+         * The candidate range contains stale, unreferenced flash data. Any
+         * candidate starting inside this range would still overlap those
+         * bytes, so skip the whole inspected object span instead of probing
+         * every 16-byte-aligned offset. Without this jump, a reused partition
+         * can trigger tens of thousands of redundant flash reads in one
+         * UPLOAD_BEGIN and starve the CoAP task long enough to trip the WDT.
+         */
+        off = align_up_u32(off + obj_size, ESPB_BLOB_OBJECT_ALIGN) -
+              ESPB_BLOB_OBJECT_ALIGN;
     }
 
     if (chunk_size <= store->part->size - ESPB_BLOB_OFF_POOL) {

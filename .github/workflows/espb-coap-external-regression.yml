@@ -1,0 +1,106 @@
+name: ESPB external CoAP Manager regression
+
+on:
+  push:
+    branches:
+      - ESPB_WORK
+    paths:
+      - "components/espb/src/espb_blob_store.c"
+      - "components/espb_manager/**"
+      - "components/espb_ctl_coap/**"
+      - "main/13_all_tests.*"
+      - "main/bench_*.espb"
+      - "tests/ctl_coap_qemu/**"
+      - ".github/workflows/espb-coap-external-regression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: espb-coap-external-regression
+  cancel-in-progress: false
+
+jobs:
+  external-regression:
+    name: External CoAP upload / ${{ matrix.target }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    container:
+      image: espressif/idf:v5.4.1
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32, esp32c3]
+
+    steps:
+      - name: Checkout ESPB_WORK
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Install Espressif QEMU
+        if: matrix.target == 'esp32'
+        shell: bash
+        run: python "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+
+      - name: Build CoAP Manager test firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          defaults="sdkconfig.defaults;sdkconfig.external_regression.defaults"
+          idf.py -C tests/ctl_coap_qemu -D "SDKCONFIG_DEFAULTS=$defaults" set-target "${{ matrix.target }}"
+          idf.py -C tests/ctl_coap_qemu -D "SDKCONFIG_DEFAULTS=$defaults" build
+
+      - name: Run external-module regression in QEMU
+        if: matrix.target == 'esp32'
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          qemu_bin="$(find -L /opt/esp/tools/qemu-xtensa -type f -name qemu-system-xtensa -perm -111 -print -quit)"
+          test -n "$qemu_bin"
+          build="tests/ctl_coap_qemu/build"
+          python -m esptool --chip esp32 merge_bin             --flash_mode dio --flash_freq 40m --flash_size 4MB --fill-flash-size 4MB             -o "$build/qemu_external_regression.bin"             0x1000 "$build/bootloader/bootloader.bin"             0x8000 "$build/partition_table/partition-table.bin"             0x10000 "$build/espb_ctl_coap_qemu.bin"
+
+          "$qemu_bin" -nographic -machine esp32             -drive "file=$build/qemu_external_regression.bin,if=mtd,format=raw"             -nic user,model=open_eth,hostfwd=udp::5683-:5683             > qemu-external-regression.log 2>&1 &
+          qemu_pid=$!
+          cleanup() {
+            kill -INT "$qemu_pid" 2>/dev/null || true
+            wait "$qemu_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if grep -q "ESPB_COAP_READY" qemu-external-regression.log; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$qemu_pid" 2>/dev/null; then
+              cat qemu-external-regression.log
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            tail -n 120 qemu-external-regression.log
+            echo "CoAP server did not become ready"
+            exit 1
+          fi
+
+          python tests/ctl_coap_qemu/run_external_regression.py             --host 127.0.0.1 --port 5683 --timeout 120             | tee external-regression.log
+          grep -q "EXTERNAL_REGRESSION=PASS uploaded=46/46 executed=46/46 persisted=46/46 final_manifest=46" external-regression.log
+
+      - name: Upload QEMU regression logs
+        if: always() && matrix.target == 'esp32'
+        uses: actions/upload-artifact@v4
+        with:
+          name: espb-coap-external-regression-logs
+          path: |
+            qemu-external-regression.log
+            external-regression.log
+          if-no-files-found: warn
+          retention-days: 14

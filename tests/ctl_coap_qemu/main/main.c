@@ -11,6 +11,10 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_cpu.h"
+#include "esp_rom_sys.h"
+#include "freertos/timers.h"
+#include <math.h>
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -27,6 +31,116 @@ static EventGroupHandle_t s_net_eg;
 static const EventBits_t BIT_GOT_IP = BIT0;
 static EspbManager s_mgr;
 static EspbCtlCoapServer s_coap;
+
+typedef void (*host_cb1_t)(void *);
+typedef void (*host_cb2_t)(int, void *);
+
+__attribute__((noinline, optimize("O0")))
+void host_invoke_cb(host_cb1_t cb, void *data) {
+    if (cb) cb(data);
+}
+
+__attribute__((noinline, optimize("O0")))
+void host_invoke_cb2(host_cb2_t cb, int value, void *data) {
+    if (cb) cb(value, data);
+}
+
+void native_set_magic_number(int *out) {
+    if (out) *out = 42;
+}
+
+static uint32_t host_esp_cpu_get_cycle_count(void) { return esp_cpu_get_cycle_count(); }
+
+static void my_custom_print(const char *message) {
+    printf("ESPB module: %s\n", message ? message : "(null)");
+}
+
+static portMUX_TYPE demo_atomic_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint64_t demo_atomic_exchange_8(volatile void *address, uint64_t value, int memory_order) {
+    (void)memory_order;
+    volatile uint64_t *target = (volatile uint64_t *)address;
+    taskENTER_CRITICAL(&demo_atomic_mux);
+    const uint64_t old = *target;
+    *target = value;
+    taskEXIT_CRITICAL(&demo_atomic_mux);
+    return old;
+}
+
+static uint32_t demo_atomic_fetch_add_4(volatile void *address, uint32_t value, int memory_order) {
+    (void)memory_order;
+    volatile uint32_t *target = (volatile uint32_t *)address;
+    taskENTER_CRITICAL(&demo_atomic_mux);
+    const uint32_t old = *target;
+    *target = old + value;
+    taskEXIT_CRITICAL(&demo_atomic_mux);
+    return old;
+}
+
+static uint32_t demo_atomic_exchange_4(volatile void *address, uint32_t value, int memory_order) {
+    (void)memory_order;
+    volatile uint32_t *target = (volatile uint32_t *)address;
+    taskENTER_CRITICAL(&demo_atomic_mux);
+    const uint32_t old = *target;
+    *target = value;
+    taskEXIT_CRITICAL(&demo_atomic_mux);
+    return old;
+}
+
+static bool demo_atomic_compare_exchange_4(volatile void *address, void *expected,
+                                           uint32_t desired, bool weak,
+                                           int success_order, int failure_order) {
+    (void)weak;
+    (void)success_order;
+    (void)failure_order;
+    volatile uint32_t *target = (volatile uint32_t *)address;
+    uint32_t *expected_value = (uint32_t *)expected;
+    taskENTER_CRITICAL(&demo_atomic_mux);
+    const bool exchanged = (*target == *expected_value);
+    if (exchanged) *target = desired;
+    else *expected_value = *target;
+    taskEXIT_CRITICAL(&demo_atomic_mux);
+    return exchanged;
+}
+
+static TimerHandle_t demo_xTimerCreate(const char *name, TickType_t period,
+                                       UBaseType_t reload, void *id,
+                                       TimerCallbackFunction_t cb) {
+    if (period == 0) period = 1;
+    return xTimerCreate(name, period, reload, id, cb);
+}
+
+static const EspbSymbolFast s_demo_fast_symbols[] = {
+#include "symbols/custom_fast.sym"
+};
+
+static const EspbSymbol s_demo_named_symbols[] = {
+    {"printf", (const void *)&printf},
+    {"puts", (const void *)&puts},
+    {"putchar", (const void *)&putchar},
+    {"strcmp", (const void *)&strcmp},
+    {"memcmp", (const void *)&memcmp},
+    {"sqrtf", (const void *)&sqrtf},
+    {"sqrt", (const void *)&sqrt},
+    {"__atomic_fetch_add_4", (const void *)&demo_atomic_fetch_add_4},
+    {"__atomic_exchange_4", (const void *)&demo_atomic_exchange_4},
+    {"__atomic_compare_exchange_4", (const void *)&demo_atomic_compare_exchange_4},
+    {"esp_cpu_get_cycle_count", (const void *)&host_esp_cpu_get_cycle_count},
+    {"esp_rom_get_cpu_ticks_per_us", (const void *)&esp_rom_get_cpu_ticks_per_us},
+    {"host_invoke_cb", (const void *)&host_invoke_cb},
+    {"host_invoke_cb2", (const void *)&host_invoke_cb2},
+    {"set_magic_number", (const void *)&native_set_magic_number},
+    {"my_custom_print", (const void *)&my_custom_print},
+    {"__atomic_exchange_8", (const void *)&demo_atomic_exchange_8},
+    {"vTaskDelay", (const void *)&vTaskDelay},
+    {"xTaskCreatePinnedToCore", (const void *)&xTaskCreatePinnedToCore},
+    {"vTaskDelete", (const void *)&vTaskDelete},
+    {"xTaskGetTickCount", (const void *)&xTaskGetTickCount},
+    {"xTimerCreate", (const void *)&demo_xTimerCreate},
+    {"xTimerGenericCommand", (const void *)&xTimerGenericCommand},
+    {"pvTimerGetTimerID", (const void *)&pvTimerGetTimerID},
+    ESP_ELFSYM_END
+};
 static volatile bool s_reboot_pending = false;
 #ifdef CONFIG_ETH_USE_OPENETH
 static esp_eth_handle_t s_eth = NULL;
@@ -53,7 +167,7 @@ static void start_network_openeth(void) {
 
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
     phy_cfg.phy_addr = 1; /* QEMU openeth emulates DP83848C PHY at addr 1 (same as ZtLiteESP) */
-    esp_eth_phy_t *phy = esp_eth_phy_new_generic(&phy_cfg);
+    esp_eth_phy_t *phy = esp_eth_phy_new_dp83848(&phy_cfg);
 
     esp_eth_handle_t eth = NULL;
     esp_eth_config_t cfg = ETH_DEFAULT_CONFIG(mac, phy);
@@ -134,13 +248,20 @@ static void reboot_task(void *arg) {
     esp_restart();
 }
 
-static void on_ctl_reboot(void *ctx) {
+static bool on_ctl_reboot(void *ctx) {
     (void)ctx;
     if (s_reboot_pending) {
-        return;
+        return false;
     }
     s_reboot_pending = true;
-    (void)xTaskCreate(reboot_task, "espb_reboot", 4096u, NULL, tskIDLE_PRIORITY + 4u, NULL);
+    const BaseType_t created = xTaskCreate(
+        reboot_task, "espb_reboot", 4096u, NULL, tskIDLE_PRIORITY + 4u, NULL);
+    if (created != pdPASS) {
+        s_reboot_pending = false;
+        ESP_LOGE(TAG, "Failed to create reboot task; reboot command rejected");
+        return false;
+    }
+    return true;
 }
 
 void app_main(void) {
@@ -165,24 +286,8 @@ void app_main(void) {
     /* Core ESPB runtime initialization (shared by INTERP / JIT / AOT + Contract API). */
     iram_pool_init_wrapper();
     ESP_ERROR_CHECK(espb_callback_system_init() == ESPB_OK ? ESP_OK : ESP_FAIL);
-    static const EspbSymbol s_demo_named_symbols[] = {
-        { "printf", (const void *)&printf },
-        { "puts", (const void *)&puts },
-        { "putchar", (const void *)&putchar },
-        { "strcmp", (const void *)&strcmp },
-        { "strcpy", (const void *)&strcpy },
-        { "memcmp", (const void *)&memcmp },
-        { "memcpy", (const void *)&memcpy },
-        { "memset", (const void *)&memset },
-        { "malloc", (const void *)&malloc },
-        { "free", (const void *)&free },
-        { "vTaskDelay", (const void *)&vTaskDelay },
-        { "vTaskDelete", (const void *)&vTaskDelete },
-        { "xTaskCreate", (const void *)&xTaskCreate },
-        { "xTaskCreatePinnedToCore", (const void *)&xTaskCreatePinnedToCore },
-        ESP_ELFSYM_END
-    };
     init_cpp_symbols();
+    espb_register_custom_index_symbol_table(s_demo_fast_symbols);
     espb_register_symbol_table(0, s_demo_named_symbols);
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
     if (espb_aot_got_init() != ESPB_OK) {
@@ -192,8 +297,9 @@ void app_main(void) {
 #endif
 
     EspbMgrConfig mcfg = espb_mgr_default_config();
-    mcfg.src_partition_label = "espb_src";
-    mcfg.aot_partition_label = "espb_aot";
+    mcfg.auto_create_task = true; /* Exercise the idle worker and its shutdown in QEMU regression. */
+    mcfg.src_partition_label = "espb_test_src";
+    mcfg.aot_partition_label = "espb_test_aot";
 #if defined(CONFIG_ESPB_ENABLE_AOT) && CONFIG_ESPB_ENABLE_AOT
     mcfg.enable_aot_store = true;
 #endif

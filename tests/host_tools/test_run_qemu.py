@@ -16,6 +16,10 @@ from run_qemu import run_qemu  # noqa: E402
 
 
 class RunQemuTests(unittest.TestCase):
+    @unittest.skipIf(
+        sys.platform == "win32",
+        "Windows service runners have no console for CTRL_BREAK delivery; POSIX CI covers graceful SIGINT.",
+    )
     def test_stops_with_sigint_after_markers_without_waiting_for_timeout(self) -> None:
         script = (
             "import signal, sys, time\n"
@@ -24,6 +28,7 @@ class RunQemuTests(unittest.TestCase):
             "    print('Aborted!', flush=True)\n"
             "    sys.exit(134)\n"
             "signal.signal(signal.SIGINT, on_sigint)\n"
+            "if hasattr(signal, 'SIGBREAK'): signal.signal(signal.SIGBREAK, on_sigint)\n"
             "print('--- ESPB dual-mode QEMU tests finished ---', flush=True)\n"
             "print('Returned from app_main()', flush=True)\n"
             "time.sleep(30)\n"

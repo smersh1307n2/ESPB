@@ -22,4 +22,20 @@ menu "ESPB CoAP Demo Network"
         help
             Installs a demo auth callback for QEMU E2E testing that enforces
             per-command authorization and rejects module_id 0xDEAD0001.
+    config ESPB_DEMO_EXTENDED_MANIFEST
+        bool "Allow 64 manifest entries for full external regression corpus"
+        default n
+        help
+            Test-only manifest capacity for uploading the complete Interpreter/JIT
+            and microbenchmark module corpus in one persistent Manager manifest.
+
+    config ESPB_DEMO_LONG_CTL_WDT_GUARD
+        bool "Yield to idle task during synchronous control requests"
+        default n
+        help
+            Test-only safeguard for long-running regression modules sent over CoAP.
+            The Manager control handler temporarily runs at idle priority while it processes
+            one synchronous request. This lets the idle task run and service the task
+            watchdog without changing its membership or configured timeout.
+
 endmenu
