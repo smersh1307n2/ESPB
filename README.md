@@ -65,6 +65,8 @@
 | `tests/aot_e2e_test/`, `tests/aot_store_test/`, `tests/aot_jit_bench/` | On-device AOT, packed Flash store, multi-module Contract XIP & benchmark test projects |
 | `AOT-ARCHITECTURE.md` | Design specification for on-device AOT & Flash XIP persistence |
 | `tests/TESTING-STRATEGY.md` | Layered test architecture (host, translator, QEMU, hardware) |
+| `LICENSE` / `COMMERCIAL-LICENSE.md` | Dual-licensing terms: GNU AGPLv3 and Commercial (License-Only) terms |
+| `CONTRIBUTING.md` | Contributor License Agreement (CLA) for dual-licensed contributions |
 
 ---
 
@@ -132,7 +134,12 @@ For production multi-module orchestration, persistent Flash storage, contracts, 
 
 ## License
 
-Components `espb` and `libffi` are licensed under the **GNU Affero General Public License v3.0**. See [`components/espb/LICENSE`](components/espb/LICENSE) for details.
+**ESPB** (runtime, JIT/AOT, `espb_manager`, `espb_ctl_coap`, `projects/llvm_espb`, `projects/ESPB_Desktop_Client`, and ESPB `libffi` runtime glue) is **dual-licensed**:
+
+* **Open Source — GNU AGPLv3 ([`LICENSE`](LICENSE))**: Free for open-source projects, research, and evaluation under the GNU Affero General Public License v3.0 (requires source disclosure for firmware, linked applications, and network-accessible services under Section 13; see also [`components/espb/LICENSE`](components/espb/LICENSE)).
+* **Commercial License ([`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md))**: Permits closed-source proprietary firmware, commercial hardware products, private/hosted translation pipelines, and OEM desktop software without AGPLv3 source-disclosure obligations. Issued as **License-Only** (no mandatory support/SLA included). Inquiries: `smersh@bk.ru` or [Boosty](https://boosty.to/espb).
+* **Contributing ([`CONTRIBUTING.md`](CONTRIBUTING.md))**: Contributions are accepted under the dual-license Contributor License Agreement (CLA).
+* **Third-Party Attribution**: Upstream `libffi` core in [`components/libffi/LICENSE-libffi.txt`](components/libffi/LICENSE-libffi.txt) remains licensed under the **MIT License**; ESP-IDF, LLVMSharp/libLLVM, and .NET dependencies remain under their respective upstream open-source licenses.
 
 ---
 
