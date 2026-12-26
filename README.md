@@ -136,30 +136,6 @@ Components `espb` and `libffi` are licensed under the **GNU Affero General Publi
 
 ---
 
-## Support ESPB ❤️
-
-ESPB is a solo-maintained open-source project. Your support helps accelerate development.
-
-Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
-
-Please support via **Boosty** (main channel — RU + international cards, subscriptions, one-time):
-
-* https://boosty.to/espb
-* https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
-* https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
-
-Funds go directly to:
-
-* On-device AOT compilation
-* Offline/local converter
-* JIT optimizations
-* Cross-platform toolchain
-* Tests, documentation and examples
-
-Thank you for supporting ESPB! 🚀
-
----
-
 ## Hardware Test Results (21 December 2026)
 
 The following results were collected on physical boards using the ESPB_WORK test firmware. They are measurements from this specific test run, not universal performance guarantees.
@@ -611,3 +587,27 @@ The provider registers ABI version 1, exports `add`, and exposes an event slot. 
 On C3, the provider AOT object was stored at `0x20000` and the consumer at `0x30000`, on separate 64-KiB pages. The consumer compiled and executed while the provider's XIP mapping remained active. This directly exercises the placement case that failed with the 128-KiB partition.
 
 All four runs also passed the existing `13_all_tests` AOT flow: boot 1 compiled and stored the module; after reboot, boot 2 reused it through Flash XIP. Each run ended with `BYTECODE_CONTRACT_PAIR ... mode=AOT_XIP PASS=1`, `refs=0`, `heap_ok=1` and `RESULT=PASS`.
+
+---
+
+## Support ESPB ❤️
+
+ESPB is a solo-maintained open-source project. Your support helps accelerate development.
+
+Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
+
+Please support via **Boosty** (main channel — RU + international cards, subscriptions, one-time):
+
+* https://boosty.to/espb
+* https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
+* https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
+
+Funds go directly to:
+
+* On-device AOT compilation
+* Offline/local converter
+* JIT optimizations
+* Cross-platform toolchain
+* Tests, documentation and examples
+
+Thank you for supporting ESPB! 🚀
