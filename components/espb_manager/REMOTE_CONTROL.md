@@ -56,13 +56,13 @@
 
 ### Коды статусов (`EspbCtlStatus`)
 
-`0x00 OK`, `0x01 INVALID`, `0x02 UNSUPPORTED`, `0x03 UNAUTHORIZED`, `0x04 NOT_FOUND`, `0x05 BUSY_REFCOUNT`, `0x06 BUSY_STATE`, `0x07 NO_SPACE`, `0x08 NO_MEM`, `0x09 CRC`, `0x0A BAD_MAGIC`, `0x0B RUNTIME`, `0x0C OVERFLOW`.
+`0x00 OK`, `0x01 INVALID`, `0x02 UNSUPPORTED`, `0x03 UNAUTHORIZED`, `0x04 NOT_FOUND`, `0x05 BUSY_REFCOUNT`, `0x06 BUSY_STATE`, `0x07 NO_SPACE`, `0x08 NO_MEM`, `0x09 CRC`, `0x0A BAD_MAGIC`, `0x0B RUNTIME`, `0x0C OVERFLOW`, `0x0D ROLLBACK_FAILED`.
 
 ## Отложенные задачи
 
 1. **Группы системных функций в `components/espb/symbols/idf_fast.sym`:** будут оформлены через SDK Configuration (`Kconfig`) по основным компонентам и системным функциям ESP-IDF с привязкой к версии ESP-IDF (с сохранением индексов через `ESPB_SYM_OPT`).
 2. **Транспортные адаптеры:** `espb_ctl_tcp` (Wi-Fi/Ethernet), `espb_ctl_ble` (NimBLE GATT), `espb_ctl_uart`.
-3. **Утилита-клиент (CLI / Python):** упаковка/отправка фреймов, загрузка во Flash/RAM и переключение профилей.
+3. **Консольная утилита (CLI / Python):** опциональный скриптовый клиент для CI и автоматизации (GUI уже реализован в `projects/ESPB_Desktop_Client` поверх `Espb.ControlClient.dll`).
 
 ## Безопасность и откат транзакций (`espb_mgr_ctl`)
 - По умолчанию при `auth == NULL` изменяющие команды **отклоняются** (`ESPB_CTL_ERR_UNAUTHORIZED`). Для локальных/доверенных каналов требуется явный opt-in `allow_unauthenticated = true`.
@@ -72,3 +72,9 @@
   - `SWITCH` — по обоим ID (`old_id` и `new_id`);
   - `ACTIVATE_SET` — по каждому `ids[i]` (и `0`, если список пуст или задан `STOP_OTHERS`).
 - При ошибке `SWITCH`/`ACTIVATE_SET` возвращается диагностический payload `[orig_status:1][rollback_attempted:1][rollback_ok:1][active_count:1][failed_module_id:4][active_ids:active_count*4]`. Если откат не удался, код ответа кадра — `ESPB_CTL_ERR_ROLLBACK_FAILED` (`0x0D`).
+
+## Кооперативная остановка фоновых задач (`Worker Drain`)
+
+- Команды `STOP`, `STOP_ALL`, `SWITCH`, `REMOVE` и `ACTIVATE_SET` перед выгрузкой кода выставляют флаг остановки (`ESPB_STOP_*`) и однократно вызывают опциональный callback-слот `ESPB_CONTRACT_SLOT_STOP` (`0xFF00`).
+- Если у модуля есть зарегистрированные фоновые задачи (`espb_c_worker_enter()`), менеджер ждёт их завершения до `EspbMgrConfig.stop_timeout_ms` (по умолчанию `2000 мс`).
+- При истечении таймаута слот сохраняется в памяти (без вызова `deinit_name()` и без освобождения кода), а клиент получает статус `ESPB_CTL_ERR_BUSY_STATE` (`0x06`). Подробный контракт и шаблоны для модулей — в [CONTRACTS.md](CONTRACTS.md).
