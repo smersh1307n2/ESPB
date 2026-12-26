@@ -952,7 +952,10 @@ static inline EspbResult push_call_frame(ExecutionContext *ctx, int return_pc, s
     frame->ReturnPC = return_pc;
     frame->SavedFP = saved_fp;
     frame->caller_local_func_idx = caller_local_func_idx;
-    frame->saved_frame = frame_to_save;
+    frame->has_saved_frame = (frame_to_save != NULL);
+    frame->saved_frame_offset = frame_to_save
+        ? (size_t)((uint8_t*)frame_to_save - ctx->shadow_stack_buffer)
+        : 0;
     frame->saved_num_virtual_regs = num_regs_to_save;
     frame->alloca_ptrs = NULL;
     frame->alloca_count = 0;
@@ -970,7 +973,9 @@ static inline EspbResult pop_call_frame(ExecutionContext *ctx, int* return_pc, s
     *return_pc = frame->ReturnPC;
     *saved_fp = frame->SavedFP;
     *caller_local_func_idx = frame->caller_local_func_idx;
-    *saved_frame_ptr = frame->saved_frame;
+    *saved_frame_ptr = frame->has_saved_frame
+        ? (Value*)(ctx->shadow_stack_buffer + frame->saved_frame_offset)
+        : NULL;
     *num_regs_saved_ptr = frame->saved_num_virtual_regs;
     return ESPB_OK;
 }
@@ -994,7 +999,7 @@ static void espb_cleanup_frame_allocas(EspbInstance *instance, RuntimeFrame *fra
 // --- ОПТИМИЗИРОВАННАЯ ФУНКЦИЯ УПРАВЛЕНИЯ ТЕНЕВЫМ СТЕКОМ (V3) ---
 // "Медленный" путь: вызывается только когда места действительно не хватает.
 // Помечена как noinline и cold, чтобы компилятор не встраивал ее в горячий код.
-// Возвращает: 1 если буфер был перемещен, 0 если не перемещен, -1 в случае ошибки.
+// Возвращает: 1 при успешном realloc (locals нужно обновить), -1 при ошибке.
 __attribute__((noinline, cold))
 static int _espb_grow_shadow_stack(ExecutionContext *ctx, size_t required_size) {
     size_t new_capacity = ctx->shadow_stack_capacity;
@@ -1008,6 +1013,8 @@ static int _espb_grow_shadow_stack(ExecutionContext *ctx, size_t required_size) 
 #endif
 
     uint8_t* old_buffer = ctx->shadow_stack_buffer;
+    /* Save the old address before realloc; do not inspect the old pointer after success. */
+    const uintptr_t old_base_addr = (uintptr_t)old_buffer;
     uint8_t* new_buffer = (uint8_t*)realloc(old_buffer, new_capacity);
 
     if (!new_buffer) {
@@ -1018,23 +1025,19 @@ static int _espb_grow_shadow_stack(ExecutionContext *ctx, size_t required_size) 
     ctx->shadow_stack_buffer = new_buffer;
     ctx->shadow_stack_capacity = new_capacity;
 
-    if (new_buffer != old_buffer) {
+    if ((uintptr_t)new_buffer != old_base_addr) {
 #if LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG
-        ESP_LOGD(TAG, "Shadow stack buffer reallocated. Old: %p, New: %p. Relocating pointers...", (void*)old_buffer, (void*)new_buffer);
+        ESP_LOGD(TAG, "Shadow stack buffer moved. Old: 0x%" PRIxPTR ", New: %p.",
+                 old_base_addr, (void*)new_buffer);
 #endif
-        // Исправляем указатели на сохраненные кадры в стеке вызовов
-        // Рассчитываем разницу в адресах и применяем её ко всем указателям в стеке вызовов,
-        // чтобы избежать использования `old_buffer` после `realloc`.
-        uintptr_t diff = (uintptr_t)new_buffer - (uintptr_t)old_buffer;
-        for (int i = 0; i < ctx->call_stack_top; ++i) {
-            if (ctx->call_stack[i].saved_frame) {
-                ctx->call_stack[i].saved_frame = (Value*)((uintptr_t)ctx->call_stack[i].saved_frame + diff);
-            }
-        }
-        return 1; // Успешно, буфер был перемещен
     }
 
-    return 0; // Успешно, буфер не был перемещен
+    /*
+     * Every successful realloc invalidates prior interior pointers, even if
+     * the allocator returns the same numeric address. Callers must refresh
+     * locals after every successful growth. Saved frames use byte offsets.
+     */
+    return 1;
 }
 
 // --- Начало тела функции espb_call_function ---
@@ -1607,7 +1610,7 @@ op_unhandled:
                         int stack_status = _espb_grow_shadow_stack(exec_ctx, saved_frame_size + callee_frame_size);
                         if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY; }
-                        if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
+                        if (stack_status > 0) { // realloc успешен; обновляем locals даже если числовой адрес не изменился
                             locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                         }
                     }
@@ -1748,7 +1751,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
             int stack_status = _espb_grow_shadow_stack(exec_ctx, saved_frame_size + callee_frame_size);
             if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY; }
-            if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
+            if (stack_status > 0) { // realloc успешен; обновляем locals даже если числовой адрес не изменился
                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
             }
         }
@@ -2141,7 +2144,7 @@ op_0x0D: { // CALL_INDIRECT_PTR Rdst, Rptr, type_idx
                                 return ESPB_ERR_OUT_OF_MEMORY;
                             }
                             if (stack_status > 0) {
-                                // realloc moved the shadow stack; refresh caller locals.
+                                // realloc may invalidate caller locals even if the numeric address is unchanged.
                                 locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                             }
                         }
@@ -4018,7 +4021,7 @@ op_0x3E: { // NOT.I64 (unary)
                            int stack_status = _espb_grow_shadow_stack(exec_ctx, frame_size_bytes);
                            if (stack_status < 0) { ESP_LOGE(TAG, "ESPB_OOM site=%d", __LINE__);
             return ESPB_ERR_OUT_OF_MEMORY; }
-                           if (stack_status > 0) { // Буфер перемещен, обновляем указатель на locals
+                           if (stack_status > 0) { // realloc успешен; обновляем locals даже если числовой адрес не изменился
                                locals = (Value*)(exec_ctx->shadow_stack_buffer + exec_ctx->fp);
                            }
                        }

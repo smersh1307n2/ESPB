@@ -638,7 +638,8 @@ typedef struct RuntimeFrame {
     uint32_t caller_local_func_idx; // Индекс вызывающей функции для восстановления контекста
 
     // --- ИСПРАВЛЕНИЕ для CALL_INDIRECT: Сохранение полного кадра ---
-    Value* saved_frame;               // Сохраненная копия регистров вызывающей стороны
+    size_t saved_frame_offset;         // Byte offset in shadow_stack_buffer
+    bool has_saved_frame;               // False for leaf/sentinel frames
     size_t saved_num_virtual_regs;    // Количество регистров в сохраненном кадре
     // -----------------------------------------------------------
 
