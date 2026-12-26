@@ -160,6 +160,11 @@ static EspbMgrActiveSlot *alloc_active_slot(EspbManager *mgr) {
         if (!mgr->slots[i].in_use) {
             memset(&mgr->slots[i], 0, sizeof(mgr->slots[i]));
             mgr->slots[i].src_map.page_map_slot = -1;
+            mgr->slot_gen_seq = (mgr->slot_gen_seq + 1u) & 0x07FFFFFFu;
+            if (mgr->slot_gen_seq == 0u) {
+                mgr->slot_gen_seq = 1u;
+            }
+            mgr->slots[i].slot_gen = mgr->slot_gen_seq;
             return &mgr->slots[i];
         }
     }
@@ -251,6 +256,7 @@ static EspbResult run_module_locked(EspbManager *mgr,
 static EspbResult stop_module_tree_locked(EspbManager *mgr,
                                           uint32_t module_id,
                                           bool cascade,
+                                          EspbMgrStopReason reason,
                                           uint32_t *out_stopped_ids,
                                           uint32_t max_stopped,
                                           uint32_t *io_stopped_count,
@@ -270,6 +276,119 @@ void espb_mgr_internal_lock(EspbManager *mgr) {
 
 void espb_mgr_internal_unlock(EspbManager *mgr) {
     mgr_unlock(mgr);
+}
+
+static inline int32_t make_worker_token(uint32_t slot_idx, uint32_t slot_gen) {
+    return (int32_t)(((slot_gen & 0x07FFFFFFu) << 4) | (slot_idx & 0x0Fu));
+}
+
+static inline bool decode_worker_token(int32_t token, uint32_t *out_idx, uint32_t *out_gen) {
+    if (token <= 0) {
+        return false;
+    }
+    const uint32_t idx = (uint32_t)token & 0x0Fu;
+    const uint32_t gen = ((uint32_t)token >> 4) & 0x07FFFFFFu;
+    if (idx >= ESPB_MGR_MAX_ACTIVE_SLOTS || gen == 0u) {
+        return false;
+    }
+    *out_idx = idx;
+    *out_gen = gen;
+    return true;
+}
+
+int32_t espb_mgr_internal_should_stop(const EspbManager *mgr, uint32_t module_id) {
+    if (!mgr || !mgr->initialized || module_id == 0u) {
+        return 1;
+    }
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        const EspbMgrActiveSlot *s = &mgr->slots[i];
+        if (__atomic_load_n(&s->in_use, __ATOMIC_ACQUIRE) && s->module_id == module_id) {
+            return (__atomic_load_n(&s->stop_requested, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+        }
+    }
+    return 1;
+}
+
+uint32_t espb_mgr_internal_stop_reason(const EspbManager *mgr, uint32_t module_id) {
+    if (!mgr || !mgr->initialized || module_id == 0u) {
+        return (uint32_t)ESPB_MGR_STOP_REASON_NONE;
+    }
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        const EspbMgrActiveSlot *s = &mgr->slots[i];
+        if (__atomic_load_n(&s->in_use, __ATOMIC_ACQUIRE) && s->module_id == module_id) {
+            return __atomic_load_n(&s->stop_reason, __ATOMIC_ACQUIRE);
+        }
+    }
+    return (uint32_t)ESPB_MGR_STOP_REASON_NONE;
+}
+
+EspbMgrActiveSlot *espb_mgr_internal_find_slot(EspbManager *mgr, uint32_t module_id, uint8_t *out_idx);
+
+int32_t espb_mgr_internal_worker_enter(EspbManager *mgr, uint32_t module_id) {
+    if (!mgr || !mgr->initialized || module_id == 0u) {
+        return (int32_t)ESPB_ERR_INVALID_STATE;
+    }
+    mgr_lock(mgr);
+    uint8_t idx = 0u;
+    EspbMgrActiveSlot *slot = espb_mgr_internal_find_slot(mgr, module_id, &idx);
+    if (!slot) {
+        mgr_unlock(mgr);
+        return (int32_t)ESPB_ERR_SECTION_NOT_FOUND;
+    }
+    if (__atomic_load_n(&slot->stop_requested, __ATOMIC_ACQUIRE) != 0u) {
+        mgr_unlock(mgr);
+        return (int32_t)ESPB_ERR_INVALID_STATE;
+    }
+    const uint32_t gen = slot->slot_gen;
+    __atomic_fetch_add(&slot->worker_count, 1u, __ATOMIC_ACQ_REL);
+    mgr_unlock(mgr);
+    return make_worker_token((uint32_t)idx, gen);
+}
+
+void espb_mgr_internal_worker_leave(EspbManager *mgr, int32_t worker_token) {
+    uint32_t idx = 0u;
+    uint32_t gen = 0u;
+    if (!mgr || !decode_worker_token(worker_token, &idx, &gen)) {
+        return;
+    }
+    EspbMgrActiveSlot *slot = &mgr->slots[idx];
+    if (__atomic_load_n(&slot->slot_gen, __ATOMIC_ACQUIRE) != gen) {
+        return;
+    }
+    uint32_t cur = __atomic_load_n(&slot->worker_count, __ATOMIC_ACQUIRE);
+    while (cur > 0u) {
+        if (__atomic_compare_exchange_n(&slot->worker_count, &cur, cur - 1u,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+}
+
+int32_t espb_mgr_internal_worker_should_stop(const EspbManager *mgr, int32_t worker_token) {
+    uint32_t idx = 0u;
+    uint32_t gen = 0u;
+    if (!mgr || !mgr->initialized || !decode_worker_token(worker_token, &idx, &gen)) {
+        return 1;
+    }
+    const EspbMgrActiveSlot *slot = &mgr->slots[idx];
+    if (!__atomic_load_n(&slot->in_use, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&slot->slot_gen, __ATOMIC_ACQUIRE) != gen) {
+        return 1;
+    }
+    return (__atomic_load_n(&slot->stop_requested, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+uint32_t espb_mgr_internal_worker_stop_reason(const EspbManager *mgr, int32_t worker_token) {
+    uint32_t idx = 0u;
+    uint32_t gen = 0u;
+    if (!mgr || !mgr->initialized || !decode_worker_token(worker_token, &idx, &gen)) {
+        return (uint32_t)ESPB_MGR_STOP_REASON_NONE;
+    }
+    const EspbMgrActiveSlot *slot = &mgr->slots[idx];
+    if (__atomic_load_n(&slot->slot_gen, __ATOMIC_ACQUIRE) == gen) {
+        return __atomic_load_n(&slot->stop_reason, __ATOMIC_ACQUIRE);
+    }
+    return (uint32_t)ESPB_MGR_STOP_REASON_NONE;
 }
 
 EspbMgrActiveSlot *espb_mgr_internal_find_slot(EspbManager *mgr, uint32_t module_id, uint8_t *out_idx) {
@@ -322,14 +441,90 @@ static void release_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
         slot->ram_copy = NULL;
         slot->ram_copy_size = 0u;
     }
+    __atomic_store_n(&slot->in_use, false, __ATOMIC_RELEASE);
     memset(slot, 0, sizeof(*slot));
     slot->src_map.page_map_slot = -1;
 }
 
-static EspbResult stop_slot_locked(EspbManager *mgr, EspbMgrActiveSlot *slot) {
+static void signal_slot_stop_locked(EspbManager *mgr,
+                                    EspbMgrActiveSlot *slot,
+                                    EspbMgrStopReason reason) {
+    if (!slot || !slot->in_use) {
+        return;
+    }
+    __atomic_store_n(&slot->stop_reason, (uint32_t)reason, __ATOMIC_RELEASE);
+    const uint32_t prev = __atomic_exchange_n(&slot->stop_requested, 1u, __ATOMIC_ACQ_REL);
+    if (prev == 0u && slot->contract != NULL) {
+        Value arg = ESPB_I32((int32_t)reason);
+        (void)espb_mgr_contract_emit(mgr, slot->module_id, ESPB_CONTRACT_SLOT_STOP, &arg, 1u);
+    }
+}
+
+static uint32_t effective_stop_timeout_ms(const EspbManager *mgr) {
+    return (mgr && mgr->stop_timeout_ms > 0u)
+        ? mgr->stop_timeout_ms : ESPB_MGR_DEFAULT_STOP_TIMEOUT_MS;
+}
+
+static bool any_slot_has_workers(const EspbManager *mgr, const uint32_t *gens) {
+    for (uint32_t i = 0u; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (gens[i] != 0u &&
+            __atomic_load_n(&mgr->slots[i].in_use, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&mgr->slots[i].slot_gen, __ATOMIC_ACQUIRE) == gens[i] &&
+            __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE) > 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void drain_workers_locked(EspbManager *mgr, const uint32_t *gens) {
+    const uint32_t timeout_ms = effective_stop_timeout_ms(mgr);
+    const TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
+    const TickType_t start_ticks = xTaskGetTickCount();
+    while (any_slot_has_workers(mgr, gens)) {
+        if ((TickType_t)(xTaskGetTickCount() - start_ticks) >= timeout_ticks) {
+            break;
+        }
+        mgr_unlock(mgr);
+        vTaskDelay(pdMS_TO_TICKS(10u));
+        mgr_lock(mgr);
+    }
+}
+
+static EspbResult stop_slot_locked(EspbManager *mgr,
+                                   EspbMgrActiveSlot *slot,
+                                   EspbMgrStopReason reason) {
     if (!slot || !slot->in_use) {
         return ESPB_ERR_SECTION_NOT_FOUND;
     }
+    const uint32_t target_id = slot->module_id;
+    const uint32_t target_gen = slot->slot_gen;
+    const uint32_t slot_idx = (uint32_t)(slot - mgr->slots);
+
+    /* Phase 1: signal cooperative stop flag + optional ESPB_CONTRACT_SLOT_STOP callback. */
+    signal_slot_stop_locked(mgr, slot, reason);
+
+    /* Phase 2: drain live workers without holding mgr->lock so tasks can exit cleanly. */
+    if (__atomic_load_n(&slot->worker_count, __ATOMIC_ACQUIRE) > 0u) {
+        uint32_t gens[ESPB_MGR_MAX_ACTIVE_SLOTS];
+        memset(gens, 0, sizeof(gens));
+        gens[slot_idx] = target_gen;
+        drain_workers_locked(mgr, gens);
+    }
+
+    /* Re-validate slot instance after possible unlock during drain. */
+    slot = &mgr->slots[slot_idx];
+    if (!slot->in_use || slot->slot_gen != target_gen || slot->module_id != target_id) {
+        return ESPB_OK;
+    }
+    const uint32_t remaining = __atomic_load_n(&slot->worker_count, __ATOMIC_ACQUIRE);
+    if (remaining > 0u) {
+        ESP_LOGW(TAG, "Stop timeout for 0x%08lx (%u worker(s) still running); slot retained",
+                 (unsigned long)target_id, (unsigned)remaining);
+        return ESPB_ERR_INVALID_STATE;
+    }
+
+    /* Phase 3: final deinit and safe memory release. */
     if (slot->deinit_name[0] != '\0') {
         const EspbResult dr = call_slot_export_locked(slot, slot->deinit_name, NULL, 0u, NULL);
         if (dr != ESPB_OK && dr != ESPB_ERR_INVALID_FUNC_INDEX) {
@@ -387,6 +582,7 @@ EspbMgrConfig espb_mgr_default_config(void) {
     cfg.task_stack_bytes = 8192u;
     cfg.task_priority = tskIDLE_PRIORITY + 2;
     cfg.queue_depth = 8u;
+    cfg.stop_timeout_ms = ESPB_MGR_DEFAULT_STOP_TIMEOUT_MS;
     return cfg;
 }
 
@@ -403,6 +599,7 @@ EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg) {
     }
 
     const EspbMgrConfig c = cfg ? *cfg : espb_mgr_default_config();
+    mgr->stop_timeout_ms = (c.stop_timeout_ms > 0u) ? c.stop_timeout_ms : ESPB_MGR_DEFAULT_STOP_TIMEOUT_MS;
     mgr->lock = xSemaphoreCreateRecursiveMutex();
     if (!mgr->lock) {
         return ESPB_ERR_OUT_OF_MEMORY;
@@ -494,6 +691,24 @@ void espb_mgr_deinit(EspbManager *mgr) {
     }
     if (mgr->lock) {
         mgr_lock(mgr);
+    }
+    {
+        uint32_t gens[ESPB_MGR_MAX_ACTIVE_SLOTS];
+        memset(gens, 0, sizeof(gens));
+        for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+            if (mgr->slots[i].in_use) {
+                signal_slot_stop_locked(mgr, &mgr->slots[i], ESPB_MGR_STOP_REASON_DEINIT);
+                gens[i] = mgr->slots[i].slot_gen;
+            }
+        }
+        drain_workers_locked(mgr, gens);
+        for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+            const uint32_t rem = __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE);
+            if (mgr->slots[i].in_use && rem > 0u) {
+                ESP_LOGE(TAG, "deinit timeout for 0x%08lx (%u worker(s) still running)",
+                         (unsigned long)mgr->slots[i].module_id, (unsigned)rem);
+            }
+        }
     }
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
         if (mgr->slots[i].in_use && mgr->slots[i].deinit_name[0] != '\0') {
@@ -732,7 +947,7 @@ EspbResult espb_mgr_remove_module_ex(EspbManager *mgr,
         uint32_t stopped_ids[ESPB_MGR_MAX_ACTIVE_SLOTS];
         uint32_t stopped_n = 0u;
         const EspbResult sr = stop_module_tree_locked(
-            mgr, module_id, cascade,
+            mgr, module_id, cascade, ESPB_MGR_STOP_REASON_REMOVE,
             rollback ? stopped_ids : NULL,
             rollback ? ESPB_MGR_MAX_ACTIVE_SLOTS : 0u,
             rollback ? &stopped_n : NULL, 0u);
@@ -1097,6 +1312,7 @@ static void collect_dependents_locked(EspbManager *mgr,
 static EspbResult stop_module_tree_locked(EspbManager *mgr,
                                           uint32_t module_id,
                                           bool cascade,
+                                          EspbMgrStopReason reason,
                                           uint32_t *out_stopped_ids,
                                           uint32_t max_stopped,
                                           uint32_t *io_stopped_count,
@@ -1118,7 +1334,7 @@ static EspbResult stop_module_tree_locked(EspbManager *mgr,
         for (uint32_t i = 0u; i < dep_n; ++i) {
             if (find_active_slot(mgr, deps[i]) != NULL) {
                 const EspbResult dr = stop_module_tree_locked(
-                    mgr, deps[i], true, out_stopped_ids, max_stopped, io_stopped_count, depth + 1u);
+                    mgr, deps[i], true, reason, out_stopped_ids, max_stopped, io_stopped_count, depth + 1u);
                 if (dr != ESPB_OK && dr != ESPB_ERR_SECTION_NOT_FOUND) {
                     return dr;
                 }
@@ -1139,7 +1355,7 @@ static EspbResult stop_module_tree_locked(EspbManager *mgr,
         for (uint32_t i = 0u; i < dep_n; ++i) {
             if (find_active_slot(mgr, deps[i]) != NULL) {
                 const EspbResult dr = stop_module_tree_locked(
-                    mgr, deps[i], true, out_stopped_ids, max_stopped, io_stopped_count, depth + 1u);
+                    mgr, deps[i], true, reason, out_stopped_ids, max_stopped, io_stopped_count, depth + 1u);
                 if (dr != ESPB_OK && dr != ESPB_ERR_SECTION_NOT_FOUND) {
                     /* Never stop provider while any dependent failed to stop. */
                     return dr;
@@ -1152,7 +1368,7 @@ static EspbResult stop_module_tree_locked(EspbManager *mgr,
         }
     }
 
-    const EspbResult sr = stop_slot_locked(mgr, slot);
+    const EspbResult sr = stop_slot_locked(mgr, slot, reason);
     if (sr == ESPB_OK && out_stopped_ids && io_stopped_count && *io_stopped_count < max_stopped) {
         out_stopped_ids[(*io_stopped_count)++] = module_id;
     }
@@ -1664,7 +1880,7 @@ static void rollback_transition_locked(EspbManager *mgr,
             continue;
         }
         const EspbResult sr = stop_module_tree_locked(
-            mgr, started_ids[i], true, NULL, 0u, NULL, 0u);
+            mgr, started_ids[i], true, ESPB_MGR_STOP_REASON_STOP, NULL, 0u, NULL, 0u);
         if (sr != ESPB_OK && sr != ESPB_ERR_SECTION_NOT_FOUND) {
             rb_ok = false;
             if (rb_err == ESPB_OK) rb_err = sr;
@@ -1712,7 +1928,7 @@ EspbResult espb_mgr_stop_module_ex(EspbManager *mgr, uint32_t module_id, uint32_
     uint32_t stopped_ids[ESPB_MGR_MAX_ACTIVE_SLOTS];
     uint32_t stopped_n = 0u;
     const EspbResult res = stop_module_tree_locked(
-        mgr, module_id, cascade,
+        mgr, module_id, cascade, ESPB_MGR_STOP_REASON_STOP,
         rollback ? stopped_ids : NULL,
         rollback ? ESPB_MGR_MAX_ACTIVE_SLOTS : 0u,
         rollback ? &stopped_n : NULL, 0u);
@@ -1801,7 +2017,7 @@ EspbResult espb_mgr_switch_module_ex(EspbManager *mgr,
     if (old_module_id != 0u && old_module_id != new_module_id &&
         find_active_slot(mgr, old_module_id) != NULL) {
         const EspbResult sr = stop_module_tree_locked(
-            mgr, old_module_id, cascade, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
+            mgr, old_module_id, cascade, ESPB_MGR_STOP_REASON_UPDATE, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
         if (sr != ESPB_OK) {
             if (out_report) {
                 out_report->orig_result = sr;
@@ -1979,7 +2195,7 @@ EspbResult espb_mgr_activate_set_ex(EspbManager *mgr,
                 continue;
             }
             const EspbResult sr = stop_module_tree_locked(
-                mgr, to_stop[i], cascade, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
+                mgr, to_stop[i], cascade, ESPB_MGR_STOP_REASON_STOP, stopped_ids, ESPB_MGR_MAX_ACTIVE_SLOTS, &stopped_n, 0u);
             if (sr != ESPB_OK && sr != ESPB_ERR_SECTION_NOT_FOUND) {
                 if (out_report) {
                     out_report->orig_result = sr;
@@ -2075,8 +2291,28 @@ EspbResult espb_mgr_stop_all(EspbManager *mgr) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
+    uint32_t gens[ESPB_MGR_MAX_ACTIVE_SLOTS];
+    memset(gens, 0, sizeof(gens));
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
-        if (mgr->slots[i].in_use && mgr->slots[i].deinit_name[0] != '\0') {
+        if (mgr->slots[i].in_use) {
+            signal_slot_stop_locked(mgr, &mgr->slots[i], ESPB_MGR_STOP_REASON_STOP);
+            gens[i] = mgr->slots[i].slot_gen;
+        }
+    }
+    drain_workers_locked(mgr, gens);
+    bool any_busy = false;
+    for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
+        if (gens[i] == 0u || !mgr->slots[i].in_use || mgr->slots[i].slot_gen != gens[i]) {
+            continue;
+        }
+        const uint32_t rem = __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE);
+        if (rem > 0u) {
+            ESP_LOGW(TAG, "stop_all timeout for 0x%08lx (%u worker(s) still running); slot retained",
+                     (unsigned long)mgr->slots[i].module_id, (unsigned)rem);
+            any_busy = true;
+            continue;
+        }
+        if (mgr->slots[i].deinit_name[0] != '\0') {
             const EspbResult dr = call_slot_export_locked(
                 &mgr->slots[i], mgr->slots[i].deinit_name, NULL, 0u, NULL);
             if (dr != ESPB_OK && dr != ESPB_ERR_INVALID_FUNC_INDEX) {
@@ -2088,17 +2324,19 @@ EspbResult espb_mgr_stop_all(EspbManager *mgr) {
         }
     }
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
-        if (mgr->slots[i].in_use) {
+        if (gens[i] != 0u && mgr->slots[i].in_use && mgr->slots[i].slot_gen == gens[i] &&
+            __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE) == 0u) {
             espb_contract_internal_cleanup_consumer_locked(mgr, &mgr->slots[i]);
         }
     }
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
-        if (mgr->slots[i].in_use) {
+        if (gens[i] != 0u && mgr->slots[i].in_use && mgr->slots[i].slot_gen == gens[i] &&
+            __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE) == 0u) {
             release_slot_locked(mgr, &mgr->slots[i]);
         }
     }
     mgr_unlock(mgr);
-    return ESPB_OK;
+    return any_busy ? ESPB_ERR_INVALID_STATE : ESPB_OK;
 }
 
 uint32_t espb_mgr_get_active_count(EspbManager *mgr) {

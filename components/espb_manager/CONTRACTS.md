@@ -345,6 +345,91 @@ int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_da
 
 ---
 
+## Кооперативная остановка и обновление модулей (`Worker Drain`)
+
+Если резидентный `.espb`-модуль запускает фоновые задачи FreeRTOS или таймеры, обычного вызова `deinit_name()` недостаточно: менеджер должен убедиться, что фоновые процессы завершились, **до** выгрузки кода и освобождения памяти (`unmap`/`free`). Для этого в `espb_contract_api.h` добавлен легковесный механизм кооперативной остановки без ломки ABI и без оверхеда для простых модулей.
+
+### Константы и функции (`module_num = 2`, fallback из `0`)
+
+| Символ | Назначение |
+| --- | --- |
+| `ESPB_STOP_NONE` (`0`) | Остановка не запрашивалась |
+| `ESPB_STOP_STOP` (`1`) | Обычный `stop_module` / `stop_all` / `activate_set` |
+| `ESPB_STOP_UPDATE` (`2`) | Модуль заменяется новой версией через `switch_module()` |
+| `ESPB_STOP_REMOVE` (`3`) | Модуль удаляется через `remove_module()` |
+| `ESPB_STOP_DEINIT` (`4`) | Выключение `EspbManager` (`espb_mgr_deinit`) |
+| `ESPB_SLOT_STOP` (`0xFF00`) | Опциональный callback-слот: вызывается **один раз** при переходе `stop_requested: 0 -> 1` с `arg0 = reason` |
+| `espb_c_worker_enter(module_id)` | Регистрирует живой фоновый worker и возвращает generation-safe токен (`> 0`). Возвращает `< 0`, если слот неактивен или остановка уже начата |
+| `espb_c_worker_leave(token)` | Lock-free снимает регистрацию конкретного экземпляра слота (старый токен от прошлой версии не заденет новую) |
+| `espb_c_worker_should_stop(token)` | Lock-free проверка флага остановки для конкретного экземпляра слота (`1` — пора завершаться, `0` — можно работать) |
+| `espb_c_worker_stop_reason(token)` | Lock-free получение причины остановки (`ESPB_STOP_*`) |
+| `espb_c_should_stop(module_id)` / `espb_c_stop_reason(module_id)` | Упрощённые lock-free проверки по `module_id` (без отслеживания worker'ов) |
+
+### Трёхфазная остановка в `espb_manager`
+
+1. **SIGNAL**: менеджер атомарно выставляет `stop_reason` и `stop_requested = 1`. Если в контракте модуля зарегистрирован слот `ESPB_CONTRACT_SLOT_STOP`, однократно вызывается `emit(module_id, 0xFF00, reason)` (удобно для мгновенного пробуждения задач, спящих на очереди/семафоре).
+2. **DRAIN**: если `worker_count > 0`, менеджер **отпускает `mgr->lock`** и ждёт завершения worker'ов с таймаутом `EspbMgrConfig.stop_timeout_ms` (по умолчанию `2000 мс`).
+   - Если по таймауту `worker_count > 0`, менеджер **не вызывает `deinit_name()` и не освобождает память слота** — возвращается `ESPB_ERR_INVALID_STATE` (`ESPB_CTL_ERR_BUSY_STATE` в бинарном протоколе и GUI).
+   - В `stop_all()` и `deinit()` сигнал выставляется сразу всем активным слотам, чтобы они завершались параллельно в одном окне таймаута.
+3. **DEINIT & RELEASE**: только при `worker_count == 0` вызывается `deinit_name()` (финальная очистка ресурсов) и освобождается слот.
+
+### Рекомендуемый шаблон для модуля с фоновой задачей
+
+Вызывайте `espb_c_worker_enter(SELF_ID)` **в `app_main()` до `xTaskCreate()`**, чтобы исключить гонку, если команда `STOP`/`SWITCH` придёт раньше первого кванта новой задачи:
+
+```c
+#include "espb_contract_api.h"
+
+#define SELF_ID 0x00002201u
+
+static void worker_task(void *arg) {
+    int32_t tok = (int32_t)(intptr_t)arg;
+
+    while (!espb_c_worker_should_stop(tok)) {
+        /* Полезная работа... */
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+
+    if (espb_c_worker_stop_reason(tok) == ESPB_STOP_UPDATE) {
+        /* Сохранение состояния перед обновлением на новую версию */
+    }
+
+    /* Очистка периферии / буферов задачи */
+    espb_c_worker_leave(tok);
+    vTaskDelete(NULL);
+}
+
+int app_main(void) {
+    int32_t tok = espb_c_worker_enter(SELF_ID);
+    if (tok < 0) return -1;
+
+    if (xTaskCreate(worker_task, "mod_work", 4096, (void *)(intptr_t)tok, 2, NULL) != pdPASS) {
+        espb_c_worker_leave(tok);
+        return -1;
+    }
+    return 0;
+}
+```
+
+Для задач, которые спят на семафоре/очереди и не используют polling-цикл, зарегистрируйте слот `ESPB_SLOT_STOP` и подпишите обработчик, который разбудит задачу:
+
+```c
+ESPB_CONTRACT_EXPORT void on_stop_signal(int32_t reason) {
+    (void)reason;
+    /* например, xSemaphoreGive(s_wake_sem); */
+}
+
+/* В app_main(): */
+espb_c_add_cb_slot(SELF_ID, ESPB_SLOT_STOP, "on_stop");
+espb_c_subscribe(SELF_ID, SELF_ID, ESPB_SLOT_STOP, "on_stop_signal");
+```
+
+Подписки на `ESPB_SLOT_STOP`, а также self-подписки (`subscriber_id == provider_id`), не увеличивают `refcount` контракта и не блокируют остановку, обновление (`switch`) или удаление модуля.
+
+Простым модулям без фоновых задач ничего менять не нужно: их `worker_count == 0`, поэтому остановка выполняется мгновенно.
+
+---
+
 ## Удалённая загрузка и управление
 
 См. [REMOTE_CONTROL.md](REMOTE_CONTROL.md) — расширенный API `espb_manager` (RAM-модули с контрактами, `switch`/`activate_set`, `cascade`/`rollback`, `capabilities`) и компактный бинарный транспорт-независимый протокол `espb_mgr_ctl`.

@@ -21,6 +21,16 @@
 
 #define ESPB_CONTRACT_OK 0
 
+/* Cooperative shutdown reasons passed via espb_c_stop_reason() / ESPB_SLOT_STOP */
+#define ESPB_STOP_NONE   0u
+#define ESPB_STOP_STOP   1u /* Normal stop / stop_all / activate_set */
+#define ESPB_STOP_UPDATE 2u /* Replaced by another version via switch_module() */
+#define ESPB_STOP_REMOVE 3u /* Removed from Flash/RAM */
+#define ESPB_STOP_DEINIT 4u /* Manager shutting down */
+
+/* Well-known optional callback slot ID emitted once when stop begins (arg0 = reason). */
+#define ESPB_SLOT_STOP   0xFF00u
+
 /* Keep exported module callbacks/functions visible to llvm_espb CollectExports(). */
 #ifndef ESPB_CONTRACT_EXPORT
 #  if defined(__GNUC__) || defined(__clang__)
@@ -55,6 +65,14 @@ int32_t  espb_c_call_ptr(int32_t handle_id, int32_t argc, uintptr_t a0, uintptr_
 int32_t  espb_c_subscribe(uint32_t subscriber_id, uint32_t provider_id, uint32_t slot_method_id, const char *export_name);
 void     espb_c_unsubscribe(int32_t sub_id);
 int32_t  espb_c_emit_i32(uint32_t provider_id, uint32_t slot_method_id, int32_t argc, int32_t a0, int32_t a1, int32_t a2);
+
+/* Cooperative stop & background worker tracking (lock-free checks, generation-safe tokens). */
+int32_t  espb_c_should_stop(uint32_t module_id);
+uint32_t espb_c_stop_reason(uint32_t module_id);
+int32_t  espb_c_worker_enter(uint32_t module_id);
+void     espb_c_worker_leave(int32_t worker_token);
+int32_t  espb_c_worker_should_stop(int32_t worker_token);
+uint32_t espb_c_worker_stop_reason(int32_t worker_token);
 
 #ifdef __cplusplus
 }

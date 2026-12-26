@@ -20,6 +20,13 @@ typedef struct {
     EspbContractSubHandle sub;
 } HostSubSlot;
 
+int32_t  espb_mgr_internal_should_stop(const EspbManager *mgr, uint32_t module_id);
+uint32_t espb_mgr_internal_stop_reason(const EspbManager *mgr, uint32_t module_id);
+int32_t  espb_mgr_internal_worker_enter(EspbManager *mgr, uint32_t module_id);
+void     espb_mgr_internal_worker_leave(EspbManager *mgr, int32_t worker_token);
+int32_t  espb_mgr_internal_worker_should_stop(const EspbManager *mgr, int32_t worker_token);
+uint32_t espb_mgr_internal_worker_stop_reason(const EspbManager *mgr, int32_t worker_token);
+
 static EspbManager *s_host_mgr = NULL;
 static HostHandleSlot s_handles[ESPB_CONTRACT_HOST_MAX_HANDLES];
 static HostSubSlot s_subs[ESPB_CONTRACT_HOST_MAX_SUBS];
@@ -264,6 +271,30 @@ int32_t espb_c_emit_i32(uint32_t provider_id, uint32_t slot_method_id, int32_t a
         s_host_mgr, provider_id, (uint16_t)slot_method_id, args, (uint32_t)argc);
 }
 
+int32_t espb_c_should_stop(uint32_t module_id) {
+    return espb_mgr_internal_should_stop(s_host_mgr, module_id);
+}
+
+uint32_t espb_c_stop_reason(uint32_t module_id) {
+    return espb_mgr_internal_stop_reason(s_host_mgr, module_id);
+}
+
+int32_t espb_c_worker_enter(uint32_t module_id) {
+    return espb_mgr_internal_worker_enter(s_host_mgr, module_id);
+}
+
+void espb_c_worker_leave(int32_t worker_token) {
+    espb_mgr_internal_worker_leave(s_host_mgr, worker_token);
+}
+
+int32_t espb_c_worker_should_stop(int32_t worker_token) {
+    return espb_mgr_internal_worker_should_stop(s_host_mgr, worker_token);
+}
+
+uint32_t espb_c_worker_stop_reason(int32_t worker_token) {
+    return espb_mgr_internal_worker_stop_reason(s_host_mgr, worker_token);
+}
+
 static const EspbSymbol s_contract_host_symbols[] = {
     ESP_ELFSYM_EXPORT(espb_c_set_version),
     ESP_ELFSYM_EXPORT(espb_c_export_fn),
@@ -279,6 +310,12 @@ static const EspbSymbol s_contract_host_symbols[] = {
     ESP_ELFSYM_EXPORT(espb_c_subscribe),
     ESP_ELFSYM_EXPORT(espb_c_unsubscribe),
     ESP_ELFSYM_EXPORT(espb_c_emit_i32),
+    ESP_ELFSYM_EXPORT(espb_c_should_stop),
+    ESP_ELFSYM_EXPORT(espb_c_stop_reason),
+    ESP_ELFSYM_EXPORT(espb_c_worker_enter),
+    ESP_ELFSYM_EXPORT(espb_c_worker_leave),
+    ESP_ELFSYM_EXPORT(espb_c_worker_should_stop),
+    ESP_ELFSYM_EXPORT(espb_c_worker_stop_reason),
     ESP_ELFSYM_END,
 };
 

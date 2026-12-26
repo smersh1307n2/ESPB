@@ -35,6 +35,7 @@ extern "C" {
 #define ESPB_CONTRACT_NAME_LEN        24u
 #define ESPB_CONTRACT_EXPORT_LEN      32u
 #define ESPB_CONTRACT_HOST_ID         0u
+#define ESPB_CONTRACT_SLOT_STOP       0xFF00u /* Optional callback slot emitted with stop reason on stop/switch/remove */
 
 typedef struct EspbManager EspbManager;
 typedef struct EspbContract EspbContract;

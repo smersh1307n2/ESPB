@@ -48,6 +48,7 @@ extern "C" {
 #define ESPB_MGR_MAX_ACTIVE_SLOTS       8u
 #define ESPB_MGR_MAX_DEPS               4u
 #define ESPB_MGR_NAME_LEN               32u
+#define ESPB_MGR_DEFAULT_STOP_TIMEOUT_MS 2000u
 
 typedef enum {
     ESPB_MGR_ROLE_ONESHOT  = 0, /* Execute entry and unload immediately */
@@ -105,6 +106,7 @@ typedef struct {
     uint32_t task_stack_bytes;       /* 0 -> 8192 */
     UBaseType_t task_priority;       /* 0 -> tskIDLE_PRIORITY + 2 */
     uint32_t queue_depth;            /* 0 -> 8 */
+    uint32_t stop_timeout_ms;        /* 0 -> ESPB_MGR_DEFAULT_STOP_TIMEOUT_MS */
 } EspbMgrConfig;
 
 typedef struct {
@@ -135,6 +137,12 @@ typedef struct {
     uint32_t depends_on[ESPB_MGR_MAX_DEPS];
     char deinit_name[ESPB_MGR_NAME_LEN];
 
+    /* Cooperative shutdown & live background-worker tracking (atomic). */
+    uint32_t slot_gen;
+    uint32_t stop_requested;
+    uint32_t stop_reason;
+    uint32_t worker_count;
+
     /* Opt-in contract & outbound bindings (NULL = empty, 0 bytes overhead). */
     EspbContract *contract;
     void *contract_bindings;
@@ -164,6 +172,8 @@ struct EspbManager {
     SemaphoreHandle_t worker_done;
     uint32_t contract_gen_seq;
     uint32_t contract_sub_seq;
+    uint32_t slot_gen_seq;
+    uint32_t stop_timeout_ms;
     bool aot_ready;
     bool initialized;
 };
@@ -283,6 +293,15 @@ typedef struct {
     const uint8_t *data;
     size_t size;
 } EspbMgrMemorySpec;
+
+/* Reason passed to cooperative stop hooks (espb_c_*_stop_reason / ESPB_CONTRACT_SLOT_STOP). */
+typedef enum {
+    ESPB_MGR_STOP_REASON_NONE   = 0,
+    ESPB_MGR_STOP_REASON_STOP   = 1, /* Normal stop / stop_all / activate_set */
+    ESPB_MGR_STOP_REASON_UPDATE = 2, /* Replaced via switch_module() */
+    ESPB_MGR_STOP_REASON_REMOVE = 3, /* Removed from Flash/RAM */
+    ESPB_MGR_STOP_REASON_DEINIT = 4, /* Manager shutting down */
+} EspbMgrStopReason;
 
 /* Transition flags for switch_module / activate_set / stop_ex / remove_ex. */
 typedef enum {

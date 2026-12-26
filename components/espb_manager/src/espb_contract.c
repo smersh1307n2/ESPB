@@ -368,6 +368,14 @@ void espb_contract_internal_free(EspbContract *c) {
     free(c);
 }
 
+static bool sub_counts_as_ref(uint32_t subscriber_id, uint32_t provider_id, uint16_t slot_method_id) {
+    /* Stop-signal hooks and self-subscriptions must never block stop/update/remove. */
+    if (slot_method_id == ESPB_CONTRACT_SLOT_STOP || subscriber_id == provider_id) {
+        return false;
+    }
+    return true;
+}
+
 /* Releases all outbound bindings and callback subscriptions owned by module_id. */
 void espb_contract_internal_cleanup_consumer_locked(EspbManager *mgr, EspbMgrActiveSlot *consumer_slot) {
     if (!mgr || !consumer_slot) {
@@ -407,7 +415,8 @@ void espb_contract_internal_cleanup_consumer_locked(EspbManager *mgr, EspbMgrAct
             uint16_t w = 0u;
             for (uint16_t r = 0u; r < e->sub_count; ++r) {
                 if (e->subs[r].subscriber_id == consumer_id) {
-                    if (c->refcount > 0u) {
+                    if (sub_counts_as_ref(consumer_id, ps->module_id, e->method_id) &&
+                        c->refcount > 0u) {
                         c->refcount--;
                     }
                 } else {
@@ -770,7 +779,9 @@ static EspbResult add_subscriber_locked(EspbManager *mgr,
     s->native_fn = fn;
     s->native_ctx = ctx;
     copy_cstr(s->export_name, sizeof(s->export_name), export_name);
-    c->refcount++;
+    if (sub_counts_as_ref(subscriber_id, provider_id, slot_method_id)) {
+        c->refcount++;
+    }
 
     out_sub->provider_id = provider_id;
     out_sub->subscriber_id = subscriber_id;
@@ -834,7 +845,8 @@ void espb_mgr_contract_unsubscribe(EspbManager *mgr, EspbContractSubHandle *sub)
                                 (size_t)(e->sub_count - i - 1u) * sizeof(EspbContractSubscriber));
                     }
                     e->sub_count--;
-                    if (ps->contract->refcount > 0u) {
+                    if (sub_counts_as_ref(sub->subscriber_id, sub->provider_id, sub->slot_method_id) &&
+                        ps->contract->refcount > 0u) {
                         ps->contract->refcount--;
                     }
                     break;

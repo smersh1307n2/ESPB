@@ -59,6 +59,12 @@ int32_t  espb_c_call_ptr(int32_t handle_id, int32_t argc, uintptr_t a0, uintptr_
 int32_t  espb_c_subscribe(uint32_t subscriber_id, uint32_t provider_id, uint32_t slot_method_id, const char *export_name);
 void     espb_c_unsubscribe(int32_t sub_id);
 int32_t  espb_c_emit_i32(uint32_t provider_id, uint32_t slot_method_id, int32_t argc, int32_t a0, int32_t a1, int32_t a2);
+int32_t  espb_c_should_stop(uint32_t module_id);
+uint32_t espb_c_stop_reason(uint32_t module_id);
+int32_t  espb_c_worker_enter(uint32_t module_id);
+void     espb_c_worker_leave(int32_t worker_token);
+int32_t  espb_c_worker_should_stop(int32_t worker_token);
+uint32_t espb_c_worker_stop_reason(int32_t worker_token);
 
 #ifdef __cplusplus
 }

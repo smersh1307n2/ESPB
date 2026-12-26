@@ -246,6 +246,21 @@ static bool test_reboot_cb(void *ctx) {
     return s_test_reboot_allowed;
 }
 
+static int32_t s_stop_cb_calls = 0;
+static int32_t s_stop_cb_reason = 0;
+static int32_t s_stop_cb_worker_tok = -1;
+static bool s_stop_cb_leave_worker = false;
+
+static EspbResult test_on_stop_cb(void *ctx, const Value *args, uint32_t num_args, Value *out_res) {
+    (void)ctx; (void)out_res;
+    s_stop_cb_calls++;
+    s_stop_cb_reason = (num_args >= 1u) ? args[0].i32 : -1;
+    if (s_stop_cb_leave_worker && s_stop_cb_worker_tok > 0) {
+        espb_c_worker_leave(s_stop_cb_worker_tok);
+    }
+    return ESPB_OK;
+}
+
 int main(void) {
     _Static_assert(sizeof(EspbMgrManifestEntry) == 100u,
                    "EspbMgrManifestEntry wire size must be 100 bytes");
@@ -522,6 +537,104 @@ int main(void) {
         espb_blob_store_write_abort(&w);
 
         espb_blob_store_deinit(&bs);
+    }
+
+    /* Cooperative stop & background worker drain tests */
+    {
+        memset(s_src_mem, 0xFF, sizeof(s_src_mem));
+        s_pool_erase_count = 0u;
+        EspbMgrConfig wmcfg = espb_mgr_default_config();
+        wmcfg.stop_timeout_ms = 50u;
+        static EspbManager wmgr;
+        memset(&wmgr, 0, sizeof(wmgr));
+        assert(espb_mgr_init(&wmgr, &wmcfg) == ESPB_OK);
+        espb_contract_host_bind_manager(&wmgr);
+
+        /* Upload v1 (0x501) and v2 (0x502) */
+        uint8_t img1[64], img2[64];
+        make_fake_espb(img1, sizeof(img1), 0x501u);
+        make_fake_espb(img2, sizeof(img2), 0x502u);
+        uint32_t crc1 = 0u, crc2 = 0u;
+        assert(espb_mgr_put_module(&wmgr, 0x501u, 1u, img1, sizeof(img1), 0u, &crc1) == ESPB_OK);
+        assert(espb_mgr_put_module(&wmgr, 0x502u, 2u, img2, sizeof(img2), 0u, &crc2) == ESPB_OK);
+        EspbMgrManifestEntry me1, me2;
+        memset(&me1, 0, sizeof(me1));
+        memset(&me2, 0, sizeof(me2));
+        me1.module_id = 0x501u; me1.module_version = 1u; me1.source_crc32 = crc1;
+        me1.role = ESPB_MGR_ROLE_RESIDENT; me1.exec_policy = ESPB_MGR_EXEC_INTERP;
+        me1.flags = ESPB_MGR_FLAG_ENABLED; strcpy(me1.entry_name, "main");
+        me2.module_id = 0x502u; me2.module_version = 2u; me2.source_crc32 = crc2;
+        me2.role = ESPB_MGR_ROLE_RESIDENT; me2.exec_policy = ESPB_MGR_EXEC_INTERP;
+        me2.flags = ESPB_MGR_FLAG_ENABLED; strcpy(me2.entry_name, "main");
+        assert(espb_mgr_upsert_entry(&wmgr, &me1) == ESPB_OK);
+        assert(espb_mgr_upsert_entry(&wmgr, &me2) == ESPB_OK);
+
+        /* Start v1, enter a worker, verify STOP times out and retains the slot safely. */
+        assert(espb_mgr_run_module(&wmgr, 0x501u, NULL, 0u, NULL) == ESPB_OK);
+        assert(espb_c_should_stop(0x501u) == 0);
+        int32_t tok1 = espb_c_worker_enter(0x501u);
+        assert(tok1 > 0);
+        assert(espb_c_worker_should_stop(tok1) == 0);
+
+        assert(espb_mgr_contract_add_cb_slot(&wmgr, 0x501u, ESPB_CONTRACT_SLOT_STOP, "on_stop") == ESPB_OK);
+        EspbContractSubHandle sub;
+        s_stop_cb_calls = 0; s_stop_cb_reason = 0; s_stop_cb_leave_worker = false;
+        assert(espb_mgr_contract_subscribe_native(
+            &wmgr, ESPB_CONTRACT_HOST_ID, 0x501u, ESPB_CONTRACT_SLOT_STOP, test_on_stop_cb, NULL, &sub) == ESPB_OK);
+
+        assert(espb_mgr_stop_module_ex(&wmgr, 0x501u, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_get_active_count(&wmgr) == 1u); /* Slot NOT freed under live worker! */
+        assert(espb_c_should_stop(0x501u) == 1);
+        assert(espb_c_worker_should_stop(tok1) == 1);
+        assert(espb_c_worker_stop_reason(tok1) == ESPB_MGR_STOP_REASON_STOP);
+        assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_STOP);
+        /* New workers cannot enter once stop is requested. */
+        assert(espb_c_worker_enter(0x501u) < 0);
+        /* Repeated STOP does not re-emit ESPB_CONTRACT_SLOT_STOP. */
+        assert(espb_mgr_stop_module_ex(&wmgr, 0x501u, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(s_stop_cb_calls == 1);
+        /* stop_all also respects live workers and retains busy slot. */
+        assert(espb_mgr_stop_all(&wmgr) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_get_active_count(&wmgr) == 1u);
+
+        /* Once worker leaves, STOP completes immediately. */
+        espb_c_worker_leave(tok1);
+        assert(espb_mgr_stop_module_ex(&wmgr, 0x501u, 0u) == ESPB_OK);
+        assert(espb_mgr_get_active_count(&wmgr) == 0u);
+
+        /* SWITCH passes ESPB_MGR_STOP_REASON_UPDATE; callback releases worker -> clean atomic switch. */
+        assert(espb_mgr_run_module(&wmgr, 0x501u, NULL, 0u, NULL) == ESPB_OK);
+        int32_t tok_upd = espb_c_worker_enter(0x501u);
+        assert(tok_upd > 0 && tok_upd != tok1);
+        assert(espb_mgr_contract_add_cb_slot(&wmgr, 0x501u, ESPB_CONTRACT_SLOT_STOP, "on_stop") == ESPB_OK);
+        s_stop_cb_calls = 0; s_stop_cb_reason = 0;
+        s_stop_cb_worker_tok = tok_upd; s_stop_cb_leave_worker = true;
+        assert(espb_mgr_contract_subscribe_native(
+            &wmgr, ESPB_CONTRACT_HOST_ID, 0x501u, ESPB_CONTRACT_SLOT_STOP, test_on_stop_cb, NULL, &sub) == ESPB_OK);
+
+        assert(espb_mgr_switch_module(&wmgr, 0x501u, 0x502u, ESPB_MGR_TRANS_ROLLBACK, NULL, 0u, NULL) == ESPB_OK);
+        assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_UPDATE);
+        assert(espb_c_worker_should_stop(tok_upd) == 1);
+        /* Generation safety: stale token from v1 cannot decrement v2 worker count. */
+        int32_t tok2 = espb_c_worker_enter(0x502u);
+        assert(tok2 > 0);
+        espb_c_worker_leave(tok_upd);
+        assert(espb_mgr_stop_module_ex(&wmgr, 0x502u, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_get_active_count(&wmgr) == 1u);
+        espb_c_worker_leave(tok2);
+        assert(espb_mgr_stop_module_ex(&wmgr, 0x502u, 0u) == ESPB_OK);
+
+        /* REMOVE signals ESPB_MGR_STOP_REASON_REMOVE on a fresh running module. */
+        assert(espb_mgr_run_module(&wmgr, 0x502u, NULL, 0u, NULL) == ESPB_OK);
+        assert(espb_mgr_contract_add_cb_slot(&wmgr, 0x502u, ESPB_CONTRACT_SLOT_STOP, "on_stop") == ESPB_OK);
+        s_stop_cb_calls = 0; s_stop_cb_reason = 0; s_stop_cb_leave_worker = false;
+        assert(espb_mgr_contract_subscribe_native(
+            &wmgr, ESPB_CONTRACT_HOST_ID, 0x502u, ESPB_CONTRACT_SLOT_STOP, test_on_stop_cb, NULL, &sub) == ESPB_OK);
+        assert(espb_mgr_remove_module_ex(&wmgr, 0x502u, 0u, 0u) == ESPB_OK);
+        assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_REMOVE);
+
+        espb_contract_host_bind_manager(NULL);
+        espb_mgr_deinit(&wmgr);
     }
 
     puts("MGR_CTL_TEST=PASS");
