@@ -15,6 +15,7 @@ on:
       - ".github/workflows/espb-jit-bench.yml"
       - "components/espb/**"
       - "main/**"
+      - "projects/llvm_espb"
       - "projects/llvm_espb/**"
   workflow_dispatch:
 

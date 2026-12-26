@@ -46,7 +46,7 @@
 * **`ESPB_Desktop_Client` & `Espb.ControlClient` ([`projects/ESPB_Desktop_Client`](projects/ESPB_Desktop_Client/README.md))**:
   * Cross-platform .NET 10 library (`Espb.ControlClient.dll`) implementing the `espb_mgr_ctl` codec and `CoapUdpTransport`, verified by xUnit tests.
   * Dark-themed Windows WPF app combining the **Translation API** (`.bc -> .espb` via `http://espb.runasp.net/`) and a full **Device Manager** tab: connect/ping, live status & Capabilities view, paginated module table, Flash upload & manifest editor (`MaxBoot`, flags, `Entry Args`), `Run in RAM`, `Call Export`, `Atomic Switch`, `Activate Set`, `Toggle Quarantine`, `Abort Session`, `Reboot` auto-reconnect polling, and actionable error hints (`BusyState`, `BusyRefcount`, `RollbackFailed`).
-* **Module Compilation & Examples**: See [MODULE-GENERATION.md](MODULE-GENERATION.md), [`projects/llvm_espb`](projects/llvm_espb), and [`projects/ESP32_PRJ_TO_LLVM`](projects/ESP32_PRJ_TO_LLVM).
+* **Module Compilation & Examples**: See [MODULE-GENERATION.md](MODULE-GENERATION.md), [`projects/llvm_espb`](https://github.com/smersh1307n2/llvm_espb) ([README](projects/llvm_espb/README.md)), and [`projects/ESP32_PRJ_TO_LLVM`](https://github.com/smersh1307n2/ESP32_PRJ_TO_LLVM).
 
 ---
 
@@ -59,7 +59,7 @@
 | `components/espb_manager/` | Module Manager, persistent Flash store/manifest, `espb_contract` & `espb_mgr_ctl` ([CONTRACTS.md](components/espb_manager/CONTRACTS.md), [REMOTE_CONTROL.md](components/espb_manager/REMOTE_CONTROL.md)) |
 | `components/espb_ctl_coap/` | Lightweight RFC 7252 CoAP v1 UDP transport adapter over lwIP sockets |
 | `projects/ESPB_Desktop_Client/` | .NET 10 `Espb.ControlClient` library & Windows WPF GUI ([README](projects/ESPB_Desktop_Client/README.md)) |
-| `projects/llvm_espb/` | LLVM IR `.bc` → `.espb` translator sources |
+| `projects/llvm_espb/` | Standalone LLVM IR `.bc` → `.espb` translator submodule ([`smersh1307n2/llvm_espb`](https://github.com/smersh1307n2/llvm_espb), [README](projects/llvm_espb/README.md)) |
 | `tests/ctl_coap_qemu/` | ESP32 OpenETH QEMU & Wi-Fi CoAP firmware + Python E2E/regression runner ([README](tests/ctl_coap_qemu/README.md)) |
 | `tests/host_c/` | Host C unit tests (`heap_manager`, `espb_blob_store`, `espb_manager`/`ctl`, `espb_coap_codec`) with ASan/UBSan |
 | `tests/aot_e2e_test/`, `tests/aot_store_test/`, `tests/aot_jit_bench/` | On-device AOT, packed Flash store, multi-module Contract XIP & benchmark test projects |
@@ -122,7 +122,7 @@ For production multi-module orchestration, persistent Flash storage, contracts, 
   bash tests/host_c/run_tests.sh
   ```
 * **CoAP UDP + AOT + Reboot + Worker Drain QEMU E2E**: See [tests/ctl_coap_qemu/README.md](tests/ctl_coap_qemu/README.md).
-* **Translation**: Translate LLVM `.bc` modules via `projects/llvm_espb`, the [ESPB Web Translator](http://espb.runasp.net/), or the **Translation API** tab in [ESPB_Desktop_Client](projects/ESPB_Desktop_Client/README.md).
+* **Translation**: Translate LLVM `.bc` modules via [`llvm_espb`](projects/llvm_espb/README.md) (`projects/llvm_espb`), the [ESPB Web Translator](http://espb.runasp.net/), or the **Translation API** tab in [ESPB_Desktop_Client](projects/ESPB_Desktop_Client/README.md).
 
 ### Configuration Notes for RISC-V Targets & Callbacks
 
@@ -134,7 +134,7 @@ For production multi-module orchestration, persistent Flash storage, contracts, 
 
 ## License
 
-**ESPB** (runtime, JIT/AOT, `espb_manager`, `espb_ctl_coap`, `projects/llvm_espb`, `projects/ESPB_Desktop_Client`, and ESPB `libffi` runtime glue) is **dual-licensed**:
+**ESPB** (runtime, JIT/AOT, `espb_manager`, `espb_ctl_coap`, ESPB `libffi` runtime glue, and companion submodules [`llvm_espb`](https://github.com/smersh1307n2/llvm_espb) and [`ESPB_Desktop_Client`](https://github.com/smersh1307n2/ESPB_Desktop_Client)) is **dual-licensed**:
 
 * **Open Source — GNU AGPLv3 ([`LICENSE`](LICENSE))**: Free for open-source projects, research, and evaluation under the GNU Affero General Public License v3.0 (requires source disclosure for firmware, linked applications, and network-accessible services under Section 13; see also [`components/espb/LICENSE`](components/espb/LICENSE)).
 * **Commercial License ([`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md))**: Permits closed-source proprietary firmware, commercial hardware products, private/hosted translation pipelines, and OEM desktop software without AGPLv3 source-disclosure obligations. Issued as **License-Only** (no mandatory support/SLA included). Inquiries: `smersh@bk.ru` or [Boosty](https://boosty.to/espb).

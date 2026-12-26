@@ -19,6 +19,7 @@ on:
       - '.github/workflows/espb-qemu.yml'
       - 'tools/qemu/**'
       - 'projects/ESP32_PRJ_TO_LLVM'
+      - 'projects/llvm_espb'
       - 'projects/llvm_espb/**'
   workflow_run:
     workflows:

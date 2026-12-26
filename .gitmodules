@@ -6,3 +6,7 @@
 	path = projects/ESPB_Desktop_Client
 	url = https://github.com/smersh1307n2/ESPB_Desktop_Client.git
 	branch = main
+[submodule "projects/llvm_espb"]
+	path = projects/llvm_espb
+	url = https://github.com/smersh1307n2/llvm_espb.git
+	branch = main
