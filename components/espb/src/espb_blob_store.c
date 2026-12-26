@@ -243,20 +243,31 @@ static void release_shared_page_map(EspbBlobStore *store, int32_t slot) {
     }
 }
 
-static bool flash_range_is_erased(const EspbBlobStore *store, uint32_t off, uint32_t len) {
+static bool flash_range_is_erased(const EspbBlobStore *store,
+                                  uint32_t off,
+                                  uint32_t len,
+                                  uint64_t *out_dirty_end) {
     uint8_t buf[128];
-    while (len != 0u) {
-        const uint32_t chunk = (len > sizeof(buf)) ? (uint32_t)sizeof(buf) : len;
-        if (esp_partition_read(store->part, off, buf, chunk) != ESP_OK) {
+    uint32_t remaining = len;
+    while (remaining != 0u) {
+        const uint32_t chunk = (remaining > sizeof(buf)) ? (uint32_t)sizeof(buf) : remaining;
+        const uint32_t read_off = off + (remaining - chunk);
+        if (esp_partition_read(store->part, read_off, buf, chunk) != ESP_OK) {
+            if (out_dirty_end) {
+                *out_dirty_end = (uint64_t)read_off + chunk;
+            }
             return false;
         }
-        for (uint32_t i = 0; i < chunk; ++i) {
-            if (buf[i] != 0xFFu) {
+        /* Scan backwards so the first stale byte found is the last one in [off, off + len). */
+        for (uint32_t i = chunk; i > 0u; --i) {
+            if (buf[i - 1u] != 0xFFu) {
+                if (out_dirty_end) {
+                    *out_dirty_end = (uint64_t)read_off + i;
+                }
                 return false;
             }
         }
-        off += chunk;
-        len -= chunk;
+        remaining -= chunk;
     }
     return true;
 }
@@ -321,22 +332,25 @@ static bool allocate_pool_slot(const EspbBlobStore *store,
             off = (uint32_t)aligned_skip - ESPB_BLOB_OBJECT_ALIGN;
             continue;
         }
-        if (flash_range_is_erased(store, off, obj_size)) {
+        uint64_t dirty_end = 0u;
+        if (flash_range_is_erased(store, off, obj_size, &dirty_end)) {
             *out_offset = off;
             *out_needs_erase = false;
             return true;
         }
 
         /*
-         * The candidate range contains stale, unreferenced flash data. Any
-         * candidate starting inside this range would still overlap those
-         * bytes, so skip the whole inspected object span instead of probing
-         * every 16-byte-aligned offset. Without this jump, a reused partition
-         * can trigger tens of thousands of redundant flash reads in one
-         * UPLOAD_BEGIN and starve the CoAP task long enough to trip the WDT.
+         * Skip past the last stale byte in [off, off + obj_size). Candidates
+         * starting before its aligned end would still overlap that byte, while
+         * erased windows starting strictly after it remain eligible without
+         * forcing a sector erase.
          */
-        off = align_up_u32(off + obj_size, ESPB_BLOB_OBJECT_ALIGN) -
-              ESPB_BLOB_OBJECT_ALIGN;
+        const uint64_t aligned_skip = (dirty_end + (ESPB_BLOB_OBJECT_ALIGN - 1u)) &
+                                      ~(uint64_t)(ESPB_BLOB_OBJECT_ALIGN - 1u);
+        if (aligned_skip <= (uint64_t)off || aligned_skip > (uint64_t)last_obj_off) {
+            break;
+        }
+        off = (uint32_t)aligned_skip - ESPB_BLOB_OBJECT_ALIGN;
     }
 
     if (chunk_size <= store->part->size - ESPB_BLOB_OFF_POOL) {

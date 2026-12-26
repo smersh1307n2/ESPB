@@ -33,8 +33,12 @@ esp_err_t esp_partition_write(const esp_partition_t *part, size_t off, const voi
     for (size_t i = 0; i < sz; ++i) part->storage[off + i] &= ((const uint8_t *)src)[i];
     return ESP_OK;
 }
+static uint32_t s_pool_erase_count = 0u;
 esp_err_t esp_partition_erase_range(const esp_partition_t *part, size_t off, size_t sz) {
     if (!part || off + sz > part->size) return ESP_ERR_INVALID_SIZE;
+    if (off >= ESPB_BLOB_OFF_POOL) {
+        s_pool_erase_count++;
+    }
     memset(part->storage + off, 0xFF, sz);
     return ESP_OK;
 }
@@ -480,6 +484,46 @@ int main(void) {
 
     espb_mgr_ctl_deinit(&ctl);
     espb_mgr_deinit(&mgr);
+
+    /* Blob store: stale byte only at start of pool must not skip erased slot at +16. */
+    {
+        memset(s_src_mem, 0xFF, sizeof(s_src_mem));
+        s_pool_erase_count = 0u;
+        EspbBlobStore bs;
+        EspbBlobStoreConfig bcfg = {
+            .partition_label = "espb_src",
+            .partition_subtype = ESP_PARTITION_SUBTYPE_ANY,
+            .magic_sb = 0x53425045u,
+            .format_version = 1u,
+            .mmap_type = ESP_PARTITION_MMAP_DATA,
+        };
+        assert(espb_blob_store_init(&bs, &bcfg) == ESPB_OK);
+        s_src_mem[ESPB_BLOB_OFF_POOL + 3u] = 0x5Au;
+        EspbBlobWriter w;
+        assert(espb_blob_store_write_begin(&bs, &w, 0x9001u, 1u, 0u, 0u, 0u, 0u, 64u) == ESPB_OK);
+        assert(w.data_offset == ESPB_BLOB_OFF_POOL + ESPB_BLOB_OBJECT_ALIGN);
+        assert(s_pool_erase_count == 0u);
+        espb_blob_store_write_abort(&w);
+
+        /* Stale byte at tail of candidate span still skips straight past that span. */
+        memset(s_src_mem + ESPB_BLOB_OFF_POOL, 0xFF, 0x1000u);
+        s_src_mem[ESPB_BLOB_OFF_POOL + 63u] = 0x5Au;
+        assert(espb_blob_store_write_begin(&bs, &w, 0x9002u, 1u, 0u, 0u, 0u, 0u, 64u) == ESPB_OK);
+        assert(w.data_offset == ESPB_BLOB_OFF_POOL + 64u);
+        assert(s_pool_erase_count == 0u);
+        espb_blob_store_write_abort(&w);
+
+        /* Stale byte past chunk boundary (>128B) also jumps accurately without skipping +16. */
+        memset(s_src_mem + ESPB_BLOB_OFF_POOL, 0xFF, 0x1000u);
+        s_src_mem[ESPB_BLOB_OFF_POOL + 1u] = 0xAAu;
+        assert(espb_blob_store_write_begin(&bs, &w, 0x9003u, 1u, 0u, 0u, 0u, 0u, 256u) == ESPB_OK);
+        assert(w.data_offset == ESPB_BLOB_OFF_POOL + ESPB_BLOB_OBJECT_ALIGN);
+        assert(s_pool_erase_count == 0u);
+        espb_blob_store_write_abort(&w);
+
+        espb_blob_store_deinit(&bs);
+    }
+
     puts("MGR_CTL_TEST=PASS");
     return 0;
 }

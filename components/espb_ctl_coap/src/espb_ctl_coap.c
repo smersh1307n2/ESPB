@@ -119,7 +119,7 @@ static void coap_server_task(void *arg) {
             continue;
         }
 
-        /* stop() wakes recvfrom() with a local datagram; do not dispatch it. */
+        /* stop() clears running without a wake datagram; skip dispatch if set mid-receive. */
         if (!coap_is_running(srv)) {
             break;
         }
@@ -289,6 +289,7 @@ void espb_ctl_coap_stop(EspbCtlCoapServer *srv) {
     if (!srv) {
         return;
     }
+    /* No loopback wake datagram is sent; idle shutdown waits up to SO_RCVTIMEO (5s). */
     coap_set_running(srv, false);
     if (srv->task_done) {
         (void)xSemaphoreTake(srv->task_done, portMAX_DELAY);
