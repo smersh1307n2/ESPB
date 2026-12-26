@@ -1,57 +1,164 @@
-# ESPB Interpreter Component
+# ESPB — Dynamic Code Execution & Module Platform for ESP32
 
-## Overview
+**ESPB** is a lightweight, embeddable runtime and dynamic module platform for the ESP-IDF framework (ESP32 Xtensa and ESP32-C RISC-V). It enables loading, persisting, compiling, and safely executing pre-compiled `.espb` bytecode modules without full firmware OTA updates — with an **Interpreter**, **Runtime JIT**, **On-Device AOT + Flash XIP**, **Module Manager**, **Inter-Module Contracts with Cooperative Worker Drain**, a **CoAP UDP Remote Control Interface**, and a **.NET / WPF Desktop Client**.
 
-**ESPB** is a lightweight, embeddable bytecode interpreter designed for the ESP-IDF framework. It enables loading and execution of pre-compiled code modules in a sandboxed environment on ESP32 microcontrollers. The interpreter is written in C and integrates with FreeRTOS and `libffi` to provide a Foreign Function Interface (FFI) for calling native C/C++ functions from interpreted code.
+---
 
-This component is useful for applications that require dynamic code loading, safe execution of third-party logic, or updating application logic without a full firmware OTA update.
+## Core Capabilities
 
-## Core Features
+### 1. Bytecode Runtime, FFI & Execution Engines (`components/espb`)
+* **Sandboxed Execution**: Each module runs with an isolated operand/call stack, virtual registers, linear memory, and a dedicated `multi_heap` sandbox heap (`espb_heap_manager.h`), protected by FreeRTOS synchronization primitives.
+* **Compact `.espb` Binary Format**: Section-based format (`Types`, `Imports`, `Functions`, `Code`, `Exports`, `Data`, `Relocations`, `cbmeta`, `immeta`) translated from LLVM IR bitcode (`.bc`). Supports 8–64 bit integers, `float`/`double`, pointers, and atomics.
+* **Advanced FFI & Native Callbacks (`libffi`)**: Imports firmware/ESP-IDF host functions into modules, marshals IN/OUT pointer buffers, and generates IRAM-safe native closures so C/RTOS callbacks can invoke ESPB bytecode functions.
+* **Multiple Execution Modes**:
+  * **Interpreter**: Portable bytecode execution (`JIT_HOT` ignored).
+  * **JIT** (Xtensa & RISC-V): Compiles all functions in a module to native machine code in RAM at load time.
+  * **Interpreter + JIT (`JIT_HOT`)**: Compiles functions annotated with `__attribute__((annotate("espb_jit_hot")))` to native code while keeping cold functions interpreted.
+  * **On-Device AOT + Flash XIP** (`AOT_XIP_ONLY`, `AOT_FORCE_RECOMPILE`, `AUTO`): Compiles modules once on-device, serializes them to the packed `espb_aot` Flash partition (`16`-byte object alignment with crash-safe A/B catalogs and active-mapping write guard), and executes persisted machine code directly from Flash via the 64-KiB MMU XIP cache across reboots. See [AOT-ARCHITECTURE.md](AOT-ARCHITECTURE.md).
 
-* **Sandboxed Execution**: Code runs within a dedicated memory space, with controlled access to system resources.
-* **Custom Bytecode Format (`.espb`)**: A section-based binary format optimized for low-memory environments, inspired by formats such as WebAssembly.
-* **Rich Type System**: Supports integers (8 to 64-bit), floats, doubles, and pointers.
-* **Advanced FFI**: Calls native C functions from bytecode using `libffi`.
-* **Host Bindings & Callbacks**:
-  * Import native functions into the sandbox.
-  * Pass interpreter functions as callbacks to native functions.
-  * Automatic marshalling for pointer arguments (e.g. IN/OUT buffers).
-* **Memory Management**: A custom heap manager (`multi_heap`) manages allocations within the sandbox.
-* **Thread-Safety**: Instance-level operations use FreeRTOS synchronization primitives.
+### 2. Persistent Store & Module Manager (`components/espb_manager`)
+* **Flash & RAM Module Lifecycle**:
+  * Streams `.espb` images into the persistent `espb_src` blob partition (`MMAP_ZERO_COPY` or `RAM_COPY`) and maintains a CRC32-protected A/B manifest (up to 32 manifest entries, 8 concurrent active slots).
+  * Supports **ephemeral RAM execution** (`espb_mgr_run_memory()`) for one-shot scripts or resident plugins without Flash writes — including direct RAM-to-`espb_aot` compilation when AOT is enabled.
+* **Boot Orchestration & Fault Isolation**:
+  * Declarative manifest metadata: module `role` (`ONESHOT` / `RESIDENT`), `exec_policy`, `order`, up to 4 dependencies (`depends_on`), `entry_name` / `deinit_name`, and flags (`ENABLED`, `AUTO_START`, `QUARANTINE`).
+  * Tracks `boot_attempts` against `max_boot_attempts` and automatically quarantines persistently failing modules (`QUARANTINE`).
+* **Dependency-Safe Transitions**:
+  * `espb_mgr_run_sequence()` starts all `ENABLED && AUTO_START && !QUARANTINE` modules in topological dependency/`order` order.
+  * `espb_mgr_stop_module_ex()` and `espb_mgr_remove_module_ex()` respect active contract references (`refcount`) and support `CASCADE` teardown of dependents.
+  * **Atomic `SWITCH` & `ACTIVATE_SET`**: Replaces a live module or activates a target profile with `PERSIST` (updates `AUTO_START`), `CASCADE`, and automatic `ROLLBACK` on failure. Common dependencies across sets stay running without restarts.
 
-## JIT Compilation
+### 3. Inter-Module Contracts & Cooperative Worker Drain (`espb_contract`, `espb_contract_api.h`)
+* **Versioned Cross-Module RPC & Event Slots**: Modules export ABI-versioned methods (`espb_c_export_fn`), bind safely across Interpreter, JIT, and AOT XIP (`espb_c_bind` / `espb_c_bind_name` / `espb_c_call_i32|i64|ptr`), and publish/subscribe to callback slots (`espb_c_add_cb_slot`, `espb_c_subscribe`, `espb_c_emit_i32`).
+* **Cooperative Stop & Background Worker Drain**: Modules spawning background FreeRTOS tasks or timers register workers via `espb_c_worker_enter()` / `espb_c_worker_leave()` (returning generation-safe tokens) and monitor lock-free shutdown flags (`espb_c_worker_should_stop()`, `espb_c_worker_stop_reason()`, or per-module `espb_c_should_stop()`).
+  * Stop/Update/Remove/Deinit flows follow a 3-phase `SIGNAL -> DRAIN -> DEINIT & RELEASE` sequence using `ESPB_STOP_{STOP,UPDATE,REMOVE,DEINIT}` and an optional one-shot `ESPB_SLOT_STOP` (`0xFF00`) callback to wake sleeping tasks.
+  * Slots with active workers hitting `stop_timeout_ms` (default `2000 ms`) are **retained safely in memory** (`ESPB_ERR_INVALID_STATE` / `ESPB_CTL_ERR_BUSY_STATE`) instead of unmapping live code; `espb_mgr_deinit()` enters `shutting_down` state, closes new work admission, drains queue producers cleanly, and allows safe retry once workers exit.
+  * Full guide and module templates: [components/espb_manager/CONTRACTS.md](components/espb_manager/CONTRACTS.md).
 
-ESPB includes a Just-In-Time (JIT) compiler that translates ESPB bytecode into native machine code at runtime.
+### 4. Remote Control Protocol & CoAP UDP Transport (`espb_mgr_ctl`, `espb_ctl_coap`)
+* **Compact Binary Control Protocol (`espb_mgr_ctl`)**: Transport-agnostic 14-byte CRC32-framed protocol supporting both stream parsing (`espb_mgr_ctl_feed()`) and datagrams (`espb_mgr_ctl_handle_frame()`):
+  * `PING`, `CAPS`, `STATUS`, paginated `LIST`, chunked Flash upload (`UPLOAD_*`), chunked RAM streaming & run (`RAM_*`), `UPSERT`, `SET_FLAGS`, `REMOVE`, `START`, `STOP`, `STOP_ALL`, `SWITCH`, `ACTIVATE_SET`, `RUN_SEQUENCE`, `CALL_EXPORT`, and `REBOOT`.
+  * Rich error codes (`BUSY_REFCOUNT`, `BUSY_STATE`, `ROLLBACK_FAILED` with transition diagnostic payload).
+* **Fail-Closed Security**: Mutating commands require an application `auth(ctx, cmd, module_id)` callback by default (`UNAUTHORIZED` unless explicitly configured with `allow_unauthenticated = true` for isolated lab setups).
+* **CoAP v1 UDP Adapter (`espb_ctl_coap`)**: Built-in RFC 7252 UDP server (`POST /ctl`) with `Content-Format: 42` (`application/octet-stream`) validation, unknown critical option rejection (`4.02 Bad Option`), and `(peer, MID, Token)` deduplication cache. Works identically over QEMU `open_eth` and real Wi-Fi/Ethernet. See [components/espb_manager/REMOTE_CONTROL.md](components/espb_manager/REMOTE_CONTROL.md).
 
-### Supported Architectures
+### 5. Desktop Client & Toolchain (`projects/`)
+* **`ESPB_Desktop_Client` & `Espb.ControlClient` ([`projects/ESPB_Desktop_Client`](projects/ESPB_Desktop_Client/README.md))**:
+  * Cross-platform .NET 10 library (`Espb.ControlClient.dll`) implementing the `espb_mgr_ctl` codec and `CoapUdpTransport`, verified by xUnit tests.
+  * Dark-themed Windows WPF app combining the **Translation API** (`.bc -> .espb` via `http://espb.runasp.net/`) and a full **Device Manager** tab: connect/ping, live status & Capabilities view, paginated module table, Flash upload & manifest editor (`MaxBoot`, flags, `Entry Args`), `Run in RAM`, `Call Export`, `Atomic Switch`, `Activate Set`, `Toggle Quarantine`, `Abort Session`, `Reboot` auto-reconnect polling, and actionable error hints (`BusyState`, `BusyRefcount`, `RollbackFailed`).
+* **Module Compilation & Examples**: See [MODULE-GENERATION.md](MODULE-GENERATION.md), [`projects/llvm_espb`](projects/llvm_espb), and [`projects/ESP32_PRJ_TO_LLVM`](projects/ESP32_PRJ_TO_LLVM).
 
-* **Xtensa** (ESP32 series)
-* **RISC-V** (ESP32-C series)
+---
 
-JIT has been exercised on ESP32, ESP32-C3 and ESP32-C6. Other targets may require additional validation.
+## Repository Layout & Documentation
 
-### Execution Modes
+| Path | Description |
+| --- | --- |
+| `components/espb/` | Core `.espb` parser, Interpreter, Xtensa/RISC-V JIT, AOT compiler & `espb_aot`/`espb_blob_store` |
+| `components/libffi/` | Embedded `libffi` with IRAM closure pool for callbacks |
+| `components/espb_manager/` | Module Manager, persistent Flash store/manifest, `espb_contract` & `espb_mgr_ctl` ([CONTRACTS.md](components/espb_manager/CONTRACTS.md), [REMOTE_CONTROL.md](components/espb_manager/REMOTE_CONTROL.md)) |
+| `components/espb_ctl_coap/` | Lightweight RFC 7252 CoAP v1 UDP transport adapter over lwIP sockets |
+| `projects/ESPB_Desktop_Client/` | .NET 10 `Espb.ControlClient` library & Windows WPF GUI ([README](projects/ESPB_Desktop_Client/README.md)) |
+| `projects/llvm_espb/` | LLVM IR `.bc` → `.espb` translator sources |
+| `tests/ctl_coap_qemu/` | ESP32 OpenETH QEMU & Wi-Fi CoAP firmware + Python E2E/regression runner ([README](tests/ctl_coap_qemu/README.md)) |
+| `tests/host_c/` | Host C unit tests (`heap_manager`, `espb_blob_store`, `espb_manager`/`ctl`, `espb_coap_codec`) with ASan/UBSan |
+| `tests/aot_e2e_test/`, `tests/aot_store_test/`, `tests/aot_jit_bench/` | On-device AOT, packed Flash store, multi-module Contract XIP & benchmark test projects |
+| `AOT-ARCHITECTURE.md` | Design specification for on-device AOT & Flash XIP persistence |
+| `tests/TESTING-STRATEGY.md` | Layered test architecture (host, translator, QEMU, hardware) |
 
-The runtime supports these execution policies:
+---
 
-* **Interpreter**: Execute functions in the interpreter. `JIT_HOT` annotations are ignored.
-* **JIT**: Compile all functions in the loaded module to native code. A module must be compilable in this mode; do not treat an interpreter fallback as a successful JIT-only run.
-* **Interpreter + JIT**: Compile functions marked `JIT_HOT` to native code and execute other functions in the interpreter.
+## Architecture & Core `.espb` API
 
-### JIT_HOT Functions
+### Runtime Subsystems (`components/espb`)
 
-In the mixed **Interpreter + JIT** mode, functions marked with the `JIT_HOT` attribute are compiled to native code and executed as native machine code. Other functions remain interpreted.
+* **Parser** ([`espb_interpreter_parser.h`](components/espb/include/espb_interpreter_parser.h)): Reads and validates `.espb` binary images (header, section table, `Types`, `Functions`, `Code`, `Imports`, `Exports`, `Data`, `Relocations`, `cbmeta`, `immeta`).
+* **Runtime** ([`espb_interpreter_runtime.h`](components/espb/include/espb_interpreter_runtime.h)): Manages operand/call stacks, virtual registers, JIT/AOT dispatch, and bytecode execution.
+* **Direct Core API** ([`espb_api.h`](components/espb/include/espb_api.h)): Low-level entry points for loading standalone modules (`espb_load_module`, `espb_call_function_sync`, `espb_unload_module`) when `espb_manager` is not used.
+* **FFI & Callback System** ([`ffi_freertos.h`](components/espb/include/ffi_freertos.h), [`espb_callback_system.h`](components/espb/include/espb_callback_system.h)): Resolves host symbols, invokes native C functions via `libffi`, and manages closure lifetimes.
+* **Heap Manager** ([`espb_heap_manager.h`](components/espb/include/espb_heap_manager.h)): Wraps `multi_heap` for sandboxed per-module allocations.
 
-For example, mark a function in the LLVM IR source before translating it to ESPB bytecode:
+### Direct Core API Example (`espb_api.h`)
 
 ```c
-__attribute__((annotate("espb_jit_hot")))
-int performance_critical(int value) {
-    return value * 2;
+#include "espb_api.h"
+#include "esp_log.h"
+
+extern const uint8_t my_module_espb_data[];
+extern const size_t my_module_espb_size;
+
+void run_espb_code(void) {
+    espb_handle_t module_handle = NULL;
+    EspbResult res = espb_load_module(
+        my_module_espb_data, my_module_espb_size, &module_handle);
+
+    if (res != ESPB_OK) {
+        ESP_LOGE("ESPB", "Failed to load module: %d", res);
+        return;
+    }
+
+    Value args[2] = { ESPB_I32(10), ESPB_I32(32) };
+    Value result;
+
+    res = espb_call_function_sync(module_handle, "add", args, 2, &result);
+    if (res == ESPB_OK) {
+        ESP_LOGI("ESPB", "add(10, 32) = %d", (int)result.i32);
+    }
+
+    espb_unload_module(module_handle);
 }
 ```
 
-For translation instructions and examples, see the companion project: [ESP32_PRJ_TO_LLVM](https://github.com/smersh1307n2/ESP32_PRJ_TO_LLVM).
+For production multi-module orchestration, persistent Flash storage, contracts, and remote management, initialize `EspbManager` (`components/espb_manager/include/espb_manager.h`) and `EspbCtlCoapServer` (`components/espb_ctl_coap/include/espb_ctl_coap.h`).
+
+---
+
+## Building, Configuration & Testing
+
+* **Host C Test Suite** (runs in milliseconds with ASan/UBSan and `-Wall -Wextra -Werror`):
+  ```bash
+  bash tests/host_c/run_tests.sh
+  ```
+* **CoAP UDP + AOT + Reboot + Worker Drain QEMU E2E**: See [tests/ctl_coap_qemu/README.md](tests/ctl_coap_qemu/README.md).
+* **Translation**: Translate LLVM `.bc` modules via `projects/llvm_espb`, the [ESPB Web Translator](http://espb.runasp.net/), or the **Translation API** tab in [ESPB_Desktop_Client](projects/ESPB_Desktop_Client/README.md).
+
+### Configuration Notes for RISC-V Targets & Callbacks
+
+* When using `libffi` runtime trampolines on ESP32 RISC-V targets (`CONFIG_ESP_SYSTEM_MEMPROT_FEATURE`), disable memory protection in `menuconfig` (`Component config -> ESP System Settings -> Memory protection -> Enable memory protection`) after reviewing your security requirements.
+* Recommended baseline stack/IRAM settings for callback-heavy modules:
+  * Main Task Stack Size: `8192`, Timer Task Stack Size: `8192`
+  * ESP32-C3 Shadow Stack Initial / Increment: `4096` / `4096`
+  * `CONFIG_LIBFFI_USE_IRAM_POOL=y` (IRAM pool size `>= 1024` bytes)
+
+## License
+
+Components `espb` and `libffi` are licensed under the **GNU Affero General Public License v3.0**. See [`components/espb/LICENSE`](components/espb/LICENSE) for details.
+
+---
+
+## Support ESPB ❤️
+
+ESPB is a solo-maintained open-source project. Your support helps accelerate development.
+
+Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
+
+Please support via **Boosty** (main channel — RU + international cards, subscriptions, one-time):
+
+* https://boosty.to/espb
+* https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
+* https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
+
+Funds go directly to:
+
+* On-device AOT compilation
+* Offline/local converter
+* JIT optimizations
+* Cross-platform toolchain
+* Tests, documentation and examples
+
+Thank you for supporting ESPB! 🚀
+
+---
 
 ## Hardware Test Results (21 December 2026)
 
@@ -373,149 +480,6 @@ The full-suite duration is approximately 43.2 seconds per execution on both boar
 The paired RAM-JIT versus AOT-XIP cycle comparisons remain the ten-workload tables
 above; no JIT-versus-AOT speedup is inferred from `13_all_tests`.
 
-## Architecture
-
-The ESPB component consists of several key modules:
-
-* **Parser** ([`espb_interpreter_parser.h`](include/espb_interpreter_parser.h)): Reads and validates the `.espb` binary file, including its header, section table, and sections such as Types, Functions, Code, Imports, Exports and Data.
-* **Runtime** ([`espb_interpreter_runtime.h`](include/espb_interpreter_runtime.h)): Manages VM state, including the operand stack, call stack and virtual registers, and executes bytecode instructions.
-* **Public API** ([`espb_api.h`](include/espb_api.h)): Entry points for loading modules and calling exported functions.
-* **FFI & Callback System** ([`ffi_freertos.h`](include/ffi_freertos.h), [`espb_callback_system.h`](include/espb_callback_system.h)): Resolves imported host symbols, invokes native functions through `libffi`, and creates native closures for ESPB callbacks.
-* **Heap Manager** ([`espb_heap_manager.h`](include/espb_heap_manager.h)): Wraps `multi_heap` to provide a dedicated heap for each module instance.
-
-## The .espb Binary Format
-
-The `.espb` format consists of a header and a series of sections.
-
-* **Header** (`EspbHeader`): Contains the magic number (`ESPB`), version, flags and section count.
-* **Section Table**: An array of `SectionHeaderEntry` structures describing section IDs, offsets and sizes.
-
-Key sections include:
-
-* `Types`: Function signatures.
-* `Imports`: Required host functions, globals or memories.
-* `Functions`: Internal functions and their type signatures.
-* `Code`: Bytecode for each function.
-* `Exports`: Functions exposed to the host.
-* `Data`: Data segments loaded into module linear memory.
-* `Relocations`: Runtime relocation information for functions and data.
-* `cbmeta` / `immeta`: Metadata for FFI callbacks and pointer marshalling.
-
-## Public API Usage
-
-The main API functions are declared in [`espb_api.h`](include/espb_api.h).
-
-### Data Types
-
-* `espb_handle_t`: An opaque handle representing a loaded module instance.
-* `Value`: A union representing a value of any supported type on the operand stack.
-* `EspbResult`: An enum for status and error codes.
-
-### Core Functions
-
-* `espb_load_module(const uint8_t *data, size_t size, espb_handle_t *handle)`: Parses, validates and instantiates an ESPB module from a byte buffer.
-* `espb_unload_module(espb_handle_t handle)`: Frees resources associated with a module instance, including memory, globals and FFI closures.
-* `espb_call_function_sync(espb_handle_t handle, const char* name, const Value *args, uint32_t num_args, Value *results)`: Calls an exported function by name.
-
-### Example
-
-```c
-#include "espb_api.h"
-#include "esp_log.h"
-
-extern const uint8_t my_module_espb_data[];
-extern const size_t my_module_espb_size;
-
-void run_espb_code(void) {
-    espb_handle_t module_handle = NULL;
-    EspbResult res = espb_load_module(
-        my_module_espb_data, my_module_espb_size, &module_handle);
-
-    if (res != ESPB_OK) {
-        ESP_LOGE("ESPB", "Failed to load module: %d", res);
-        return;
-    }
-
-    Value args[2] = { ESPB_I32(10), ESPB_I32(32) };
-    Value result;
-
-    res = espb_call_function_sync(module_handle, "add", args, 2, &result);
-    if (res == ESPB_OK) {
-        ESP_LOGI("ESPB", "add(10, 32) = %d", result.value.i32);
-    }
-
-    espb_unload_module(module_handle);
-}
-```
-
-## Building
-
-The component is configured via `CMakeLists.txt` and registered as a standard ESP-IDF component.
-
-## License
-
-Components espb and libffi are licensed under the **GNU Affero General Public License v3.0**. See the [`LICENSE`](LICENSE) file for details.
-
-## Configuration for RISC-V Targets
-
-When using this component on ESP32 RISC-V targets, special configuration may be required for closures (callbacks).
-
-For the tested `libffi` trampoline implementation, memory protection must be disabled because `libffi` writes executable trampoline code to RAM, which memory protection can prevent:
-
-* Open `Component config` -> `ESP System Settings` -> `Memory protection`.
-* Disable `Enable memory protection`.
-
-Review the security implications for your application before changing this setting.
-
-## Stack and IRAM Settings for Examples
-
-The following settings have been verified for the provided examples. Adjust them to your application's requirements.
-
-* **Main Task Stack Size**: `8192`
-  * `Component config` -> `ESP System Settings` -> `Main task stack size`
-* **Timer Task Stack Size**: `8192`
-  * `Component config` -> `ESP System Settings` -> `Timer task stack size`
-* **Initial Shadow Stack Size**: `4096`
-  * `Component config` -> `ESP32C3-specific` -> `Initial shadow stack size (bytes)`
-* **Shadow Stack Increment Size**: `4096`
-  * `Component config` -> `ESP32C3-specific` -> `Shadow stack increment size (bytes)`
-* **Enable IRAM Pool for Closures**:
-  * `Component config` -> `libffi` -> `Use IRAM memory pool for closures`
-* **IRAM Pool Size**: `1024` bytes.
-
-## Translation
-
-The generated LLVM IR can be translated using the web-based translator:
-
-**[ESPB Web Translator](http://espb.runasp.net/)**
-
-For translation, use the `linked_module.bc` binary file.
-
----
-
-## Support ESPB ❤️
-
-ESPB is a solo-maintained open-source project. Your support helps accelerate development.
-
-Due to regional restrictions in Russia, direct GitHub Sponsors / Open Collective payouts are not available.
-
-Please support via **Boosty** (main channel — RU + international cards, subscriptions, one-time):
-
-* https://boosty.to/espb
-* https://boosty.to/espb/purchase/3843441?ssource=DIRECT&share=subscription_link
-* https://boosty.to/espb/purchase/3843676?ssource=DIRECT&share=subscription_link
-
-Funds go directly to:
-
-* On-device AOT compilation
-* Offline/local converter
-* JIT optimizations
-* Cross-platform toolchain
-* Tests, documentation and examples
-
-Thank you for supporting ESPB! 🚀
-
-
 ## Latest Physical AOT XIP Validation (23 December 2026)
 
 This section records the follow-up hardware run performed on 23 December. It
@@ -620,9 +584,6 @@ The sweep is assembled from small instruction templates in DROM and written to t
   board frequency, firmware configuration, corpus and sampling procedure
   fixed for future comparisons.
 
-## Module Manager & Contracts
-
-For opt-in module contracts (exported functions, native C callbacks, and event slots in `espb_manager`), see [components/espb_manager/CONTRACTS.md](components/espb_manager/CONTRACTS.md).
 
 ## AOT multi-module Contract Host API XIP validation (24 December 2026)
 
