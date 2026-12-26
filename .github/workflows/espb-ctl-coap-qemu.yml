@@ -87,6 +87,7 @@ jobs:
 
           grep -q "Executing software reboot (esp_restart)..." qemu.log
           grep -q "ESPB_BOOT_AUTOSTART res=0 executed=2 active=2" qemu.log
+          grep -q "ESPB_WORKER_DRAIN_E2E=PASS" qemu.log
 
       - name: Verify fail-closed default / Wi-Fi STA build configuration
         shell: bash

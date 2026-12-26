@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -219,6 +220,101 @@ static bool demo_lab_auth_cb(void *ctx, uint8_t cmd, uint32_t module_id) {
     }
     return true;
 }
+
+typedef struct {
+    SemaphoreHandle_t wake_sem;
+    SemaphoreHandle_t done_sem;
+    int32_t worker_tok;
+    volatile int32_t stop_cb_calls;
+    volatile int32_t stop_cb_reason;
+    volatile int32_t worker_saw_stop;
+    volatile uint32_t worker_stop_reason;
+} DemoWorkerDrainCtx;
+
+static DemoWorkerDrainCtx s_drain_ctx;
+
+static EspbResult on_drain_stop_cb(void *ctx, const Value *args, uint32_t num_args, Value *out_res) {
+    (void)out_res;
+    DemoWorkerDrainCtx *d = (DemoWorkerDrainCtx *)ctx;
+    d->stop_cb_calls++;
+    if (num_args > 0u && args) {
+        d->stop_cb_reason = args[0].i32;
+    }
+    if (d->wake_sem) {
+        xSemaphoreGive(d->wake_sem);
+    }
+    return ESPB_OK;
+}
+
+static void drain_worker_task(void *arg) {
+    DemoWorkerDrainCtx *d = (DemoWorkerDrainCtx *)arg;
+    (void)xSemaphoreTake(d->wake_sem, pdMS_TO_TICKS(5000));
+    d->worker_saw_stop = espb_c_worker_should_stop(d->worker_tok);
+    d->worker_stop_reason = espb_c_worker_stop_reason(d->worker_tok);
+    /* Sleep briefly so espb_mgr_stop_module_ex must unlock and poll across ticks. */
+    vTaskDelay(pdMS_TO_TICKS(40));
+    espb_c_worker_leave(d->worker_tok);
+    xSemaphoreGive(d->done_sem);
+    vTaskDelete(NULL);
+}
+
+static void run_boot2_worker_drain_selftest(uint32_t target_id) {
+    memset(&s_drain_ctx, 0, sizeof(s_drain_ctx));
+    s_drain_ctx.wake_sem = xSemaphoreCreateBinary();
+    s_drain_ctx.done_sem = xSemaphoreCreateBinary();
+    if (!s_drain_ctx.wake_sem || !s_drain_ctx.done_sem) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL reason=sem_alloc");
+        goto cleanup;
+    }
+    if (espb_mgr_contract_add_cb_slot(&s_mgr, target_id, ESPB_CONTRACT_SLOT_STOP, "on_stop") != ESPB_OK) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL reason=add_slot");
+        goto cleanup;
+    }
+    EspbContractSubHandle sub;
+    if (espb_mgr_contract_subscribe_native(
+            &s_mgr, ESPB_CONTRACT_HOST_ID, target_id, ESPB_CONTRACT_SLOT_STOP,
+            on_drain_stop_cb, &s_drain_ctx, &sub) != ESPB_OK) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL reason=subscribe");
+        goto cleanup;
+    }
+    s_drain_ctx.worker_tok = espb_c_worker_enter(target_id);
+    if (s_drain_ctx.worker_tok <= 0) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL reason=worker_enter");
+        goto cleanup;
+    }
+    if (xTaskCreate(drain_worker_task, "espb_drain_tst", 3072u, &s_drain_ctx,
+                    tskIDLE_PRIORITY + 3u, NULL) != pdPASS) {
+        espb_c_worker_leave(s_drain_ctx.worker_tok);
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL reason=task_create");
+        goto cleanup;
+    }
+    const EspbResult sr = espb_mgr_stop_module_ex(&s_mgr, target_id, 0u);
+    const BaseType_t done_ok = xSemaphoreTake(s_drain_ctx.done_sem, pdMS_TO_TICKS(2000));
+    const uint32_t active_after_stop = espb_mgr_get_active_count(&s_mgr);
+    if (sr != ESPB_OK || done_ok != pdTRUE || active_after_stop != 1u ||
+        s_drain_ctx.stop_cb_calls != 1 ||
+        s_drain_ctx.stop_cb_reason != (int32_t)ESPB_MGR_STOP_REASON_STOP ||
+        s_drain_ctx.worker_saw_stop != 1 ||
+        s_drain_ctx.worker_stop_reason != (uint32_t)ESPB_MGR_STOP_REASON_STOP) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL sr=%d done=%d active=%lu cb=%ld/%ld worker=%ld/%lu",
+                 (int)sr, (int)done_ok, (unsigned long)active_after_stop,
+                 (long)s_drain_ctx.stop_cb_calls, (long)s_drain_ctx.stop_cb_reason,
+                 (long)s_drain_ctx.worker_saw_stop, (unsigned long)s_drain_ctx.worker_stop_reason);
+        goto cleanup;
+    }
+    Value rr = {0};
+    const EspbResult run_res = espb_mgr_run_module(&s_mgr, target_id, NULL, 0u, &rr);
+    if (run_res != ESPB_OK || rr.i32 != 119 || espb_mgr_get_active_count(&s_mgr) != 2u) {
+        ESP_LOGE(TAG, "ESPB_WORKER_DRAIN_E2E=FAIL restart_res=%d ret=%ld active=%lu",
+                 (int)run_res, (long)rr.i32, (unsigned long)espb_mgr_get_active_count(&s_mgr));
+        goto cleanup;
+    }
+    ESP_LOGI(TAG, "ESPB_WORKER_DRAIN_E2E=PASS target=0x%08lx reason=%lu",
+             (unsigned long)target_id, (unsigned long)s_drain_ctx.worker_stop_reason);
+cleanup:
+    if (s_drain_ctx.wake_sem) { vSemaphoreDelete(s_drain_ctx.wake_sem); s_drain_ctx.wake_sem = NULL; }
+    if (s_drain_ctx.done_sem) { vSemaphoreDelete(s_drain_ctx.done_sem); s_drain_ctx.done_sem = NULL; }
+}
 #endif
 
 static void reboot_task(void *arg) {
@@ -317,6 +413,12 @@ void app_main(void) {
     ESP_LOGI(TAG, "ESPB_BOOT_AUTOSTART res=%d executed=%lu active=%lu",
              (int)seq_res, (unsigned long)boot_executed,
              (unsigned long)espb_mgr_get_active_count(&s_mgr));
+#if defined(CONFIG_ESPB_DEMO_LAB_AUTH_POLICY) && CONFIG_ESPB_DEMO_LAB_AUTH_POLICY && \
+    defined(CONFIG_ETH_USE_OPENETH) && CONFIG_ETH_USE_OPENETH
+    if (seq_res == ESPB_OK && boot_executed == 2u && espb_mgr_get_active_count(&s_mgr) == 2u) {
+        run_boot2_worker_drain_selftest(0x2102u);
+    }
+#endif
 
     EspbCtlCoapConfig ccfg;
     memset(&ccfg, 0, sizeof(ccfg));

@@ -477,6 +477,17 @@ class CoapCtlClient:
     def stop(self, module_id: int, trans_flags: int = 0):
         self.send_expect_ok(CMD_STOP, struct.pack("<II", module_id, trans_flags))
 
+    def switch(
+        self,
+        old_id: int,
+        new_id: int,
+        trans_flags: int = 0,
+        args: list[tuple[int, int]] | None = None,
+    ) -> int:
+        pl = struct.pack("<III", old_id, new_id, trans_flags) + encode_args(args or [])
+        rpl = self.send_expect_ok(CMD_SWITCH, pl)
+        return struct.unpack("<q", rpl[:8])[0]
+
     def activate_set(self, ids: list[int], trans_flags: int) -> tuple[int, int]:
         pl = bytearray(struct.pack("<IB", trans_flags, len(ids)))
         for mid in ids:
@@ -660,19 +671,40 @@ def run_e2e_aot(cli: CoapCtlClient, espb_root: str):
     assert add_i32_2 == 42, f"Expected Boot 2 contract_add(7,35)=42, got {add_i32_2}"
     print(f"[07/aot-boot2] Boot 2 AUTO_START from espb_aot XIP verified (active={st2['active']}, call={add_i32_2})")
 
-    # 8. Lifecycle & clean cascade removal
+    # 8. Lifecycle: STOP, ACTIVATE_SET, bidirectional SWITCH, and clean cascade removal
     cli.stop(0x2102)
     assert cli.status()["active"] == 1
     started, stopped = cli.activate_set([0x2101, 0x2102], TRANS_STOP_OTHERS | TRANS_PERSIST | TRANS_ROLLBACK)
     assert started == 1 and stopped == 0, f"Unexpected activate_set counts: {started}/{stopped}"
     assert cli.status()["active"] == 2
 
+    alt_crc = cli.upload_module(0x2103, 1, fib_bytes)
+    cli.upsert(pack_manifest_entry(
+        0x2103, 1, alt_crc, order=3,
+        role=ROLE_RESIDENT, exec_policy=EXEC_INTERP,
+        source_mode=SRC_MMAP_ZERO_COPY, flags=FLAG_ENABLED,
+        entry_name="app_main",
+    ))
+    cli.switch(0x2102, 0x2103, TRANS_ROLLBACK, args=[(ARG_I32, 1), (ARG_U32, 0), (ARG_U32, 0)])
+    assert cli.status()["active"] == 2
+    _, sw_items = cli.list_modules()
+    sw_by_id = {it["module_id"]: it for it in sw_items}
+    assert sw_by_id[0x2102]["active_kind"] == 0 and sw_by_id[0x2103]["active_kind"] != 0, sw_by_id
+    sw_back_ret = cli.switch(0x2103, 0x2102, TRANS_ROLLBACK)
+    sw_back_i32 = struct.unpack("<i", struct.pack("<q", sw_back_ret)[:4])[0]
+    assert sw_back_i32 == 119, f"Expected switch back return 119, got {sw_back_i32}"
+    assert cli.status()["active"] == 2
+    _, sw2_items = cli.list_modules()
+    sw2_by_id = {it["module_id"]: it for it in sw2_items}
+    assert sw2_by_id[0x2103]["active_kind"] == 0 and sw2_by_id[0x2102]["active_kind"] == SLOT_KIND_AOT, sw2_by_id
+    cli.remove(0x2103, REMOVE_AOT_CACHE)
+
     cli.remove(0x2101, REMOVE_AOT_CACHE | REMOVE_CASCADE)
     cli.remove(0x2102, REMOVE_AOT_CACHE)
     st3 = cli.status()
     tot3, _ = cli.list_modules()
     assert st3["active"] == 0 and tot3 == 0, f"Cleanup incomplete: active={st3['active']} total={tot3}"
-    print("[08/cleanup] STOP + ACTIVATE_SET + REMOVE_CASCADE verified")
+    print("[08/cleanup] STOP + ACTIVATE_SET + SWITCH + REMOVE_CASCADE verified")
     print("COAP_CTL_E2E_AOT=PASS")
 
 
