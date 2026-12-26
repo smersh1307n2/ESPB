@@ -369,7 +369,7 @@ int32_t sub = espb_c_subscribe(MOD_CLIENT, MOD_SENSOR, CB_ON_DATA, "on_sensor_da
 
 1. **SIGNAL**: менеджер атомарно выставляет `stop_reason` и `stop_requested = 1`. Если в контракте модуля зарегистрирован слот `ESPB_CONTRACT_SLOT_STOP`, однократно вызывается `emit(module_id, 0xFF00, reason)` (удобно для мгновенного пробуждения задач, спящих на очереди/семафоре).
 2. **DRAIN**: если `worker_count > 0`, менеджер **отпускает `mgr->lock`** и ждёт завершения worker'ов с таймаутом `EspbMgrConfig.stop_timeout_ms` (по умолчанию `2000 мс`).
-   - Если по таймауту `worker_count > 0`, менеджер **не вызывает `deinit_name()` и не освобождает память слота** — возвращается `ESPB_ERR_INVALID_STATE` (`ESPB_CTL_ERR_BUSY_STATE` в бинарном протоколе и GUI).
+   - Если по таймауту `worker_count > 0`, менеджер **не вызывает `deinit_name()` и не освобождает память слота**. Для `stop_module` это означает `ESPB_ERR_INVALID_STATE`; `espb_mgr_deinit()` имеет тип `void`, поэтому оставляет менеджер и ресурсы активными в состоянии `shutting_down`. После завершения worker'ов вызывающая сторона должна повторить `espb_mgr_deinit()`. Повторный `espb_mgr_init()` до успешного завершения deinit возвращает `ESPB_ERR_INVALID_STATE`, не затирая живой менеджер.
    - В `stop_all()` и `deinit()` сигнал выставляется сразу всем активным слотам, чтобы они завершались параллельно в одном окне таймаута.
 3. **DEINIT & RELEASE**: только при `worker_count == 0` вызывается `deinit_name()` (финальная очистка ресурсов) и освобождается слот.
 
@@ -433,3 +433,12 @@ espb_c_subscribe(SELF_ID, SELF_ID, ESPB_SLOT_STOP, "on_stop_signal");
 ## Удалённая загрузка и управление
 
 См. [REMOTE_CONTROL.md](REMOTE_CONTROL.md) — расширенный API `espb_manager` (RAM-модули с контрактами, `switch`/`activate_set`, `cascade`/`rollback`, `capabilities`) и компактный бинарный транспорт-независимый протокол `espb_mgr_ctl`.
+
+
+## Worker lifetime and manager deinitialization
+
+Worker tracking is cooperative and opt-in: every module task that may execute module code asynchronously must call `espb_c_worker_enter(SELF_ID)` before it starts using that code, and must call `espb_c_worker_leave(token)` before exiting. Unregistered tasks are not visible to the manager and cannot be drained safely.
+
+`espb_mgr_deinit()` first closes admission to new work and drains registered workers. If the configured stop timeout expires while any worker remains, it returns without releasing active modules, mappings, the blob store, or the manager lock. The manager remains initialized and in shutdown state; new runs, uploads, worker registrations, and queued commands are rejected. After all workers have called `espb_c_worker_leave()`, the owner may call `espb_mgr_deinit()` again to complete teardown. Do not reinitialize or reuse the manager before that retry succeeds.
+
+Queued command producers are tracked independently of the manager mutex so a producer waiting for queue space cannot deadlock teardown; deinitialization waits for in-flight producers before deleting the queue.

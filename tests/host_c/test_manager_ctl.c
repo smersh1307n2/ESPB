@@ -250,6 +250,9 @@ static int32_t s_stop_cb_calls = 0;
 static int32_t s_stop_cb_reason = 0;
 static int32_t s_stop_cb_worker_tok = -1;
 static bool s_stop_cb_leave_worker = false;
+static EspbManager *s_stop_cb_mgr = NULL;
+static bool s_stop_cb_try_start = false;
+static EspbResult s_stop_cb_start_result = ESPB_OK;
 
 static EspbResult test_on_stop_cb(void *ctx, const Value *args, uint32_t num_args, Value *out_res) {
     (void)ctx; (void)out_res;
@@ -257,6 +260,9 @@ static EspbResult test_on_stop_cb(void *ctx, const Value *args, uint32_t num_arg
     s_stop_cb_reason = (num_args >= 1u) ? args[0].i32 : -1;
     if (s_stop_cb_leave_worker && s_stop_cb_worker_tok > 0) {
         espb_c_worker_leave(s_stop_cb_worker_tok);
+    }
+    if (s_stop_cb_try_start && s_stop_cb_mgr) {
+        s_stop_cb_start_result = espb_mgr_run_module(s_stop_cb_mgr, 0x502u, NULL, 0u, NULL);
     }
     return ESPB_OK;
 }
@@ -593,6 +599,10 @@ int main(void) {
         /* Repeated STOP does not re-emit ESPB_CONTRACT_SLOT_STOP. */
         assert(espb_mgr_stop_module_ex(&wmgr, 0x501u, 0u) == ESPB_ERR_INVALID_STATE);
         assert(s_stop_cb_calls == 1);
+        /* UPDATE cannot overwrite the first STOP reason while workers drain. */
+        assert(espb_mgr_switch_module(&wmgr, 0x501u, 0x502u, 0u, NULL, 0u, NULL) == ESPB_ERR_INVALID_STATE);
+        assert(espb_c_worker_stop_reason(tok1) == ESPB_MGR_STOP_REASON_STOP);
+        assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_STOP);
         /* stop_all also respects live workers and retains busy slot. */
         assert(espb_mgr_stop_all(&wmgr) == ESPB_ERR_INVALID_STATE);
         assert(espb_mgr_get_active_count(&wmgr) == 1u);
@@ -633,8 +643,38 @@ int main(void) {
         assert(espb_mgr_remove_module_ex(&wmgr, 0x502u, 0u, 0u) == ESPB_OK);
         assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_REMOVE);
 
+        /* deinit timeout retains active code/state and closes admission until retry. */
+        assert(espb_mgr_run_module(&wmgr, 0x501u, NULL, 0u, NULL) == ESPB_OK);
+        int32_t tok_deinit = espb_c_worker_enter(0x501u);
+        assert(tok_deinit > 0);
+        assert(espb_mgr_contract_add_cb_slot(&wmgr, 0x501u, ESPB_CONTRACT_SLOT_STOP, "on_stop") == ESPB_OK);
+        s_stop_cb_calls = 0; s_stop_cb_reason = 0; s_stop_cb_leave_worker = false;
+        s_stop_cb_mgr = &wmgr; s_stop_cb_try_start = true; s_stop_cb_start_result = ESPB_OK;
+        assert(espb_mgr_contract_subscribe_native(
+            &wmgr, ESPB_CONTRACT_HOST_ID, 0x501u, ESPB_CONTRACT_SLOT_STOP, test_on_stop_cb, NULL, &sub) == ESPB_OK);
+        espb_mgr_deinit(&wmgr); /* Deliberately times out with one registered worker. */
+        assert(wmgr.initialized && wmgr.shutting_down && wmgr.lock != NULL);
+        /* Re-init must not memset a manager whose worker still owns module code. */
+        assert(espb_mgr_init(&wmgr, &wmcfg) == ESPB_ERR_INVALID_STATE);
+        assert(wmgr.initialized && wmgr.shutting_down && wmgr.lock != NULL);
+        EspbMgrUpload blocked_upload;
+        assert(espb_mgr_upload_begin(&wmgr, &blocked_upload, 0x503u, 1u,
+                                     sizeof(img1), 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_run_module(&wmgr, 0x501u, NULL, 0u, NULL) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_stop_all(&wmgr) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_get_active_count(&wmgr) == 1u);
+        assert(s_stop_cb_calls == 1 && s_stop_cb_reason == (int32_t)ESPB_MGR_STOP_REASON_DEINIT);
+        assert(s_stop_cb_start_result == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_enqueue_run_sequence(&wmgr, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_enqueue_run_module(&wmgr, 0x501u, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_mgr_enqueue_stop_all(&wmgr, 0u) == ESPB_ERR_INVALID_STATE);
+        assert(espb_c_worker_stop_reason(tok_deinit) == ESPB_MGR_STOP_REASON_DEINIT);
+        assert(espb_c_worker_enter(0x501u) < 0);
+        espb_c_worker_leave(tok_deinit);
+        s_stop_cb_try_start = false;
+        espb_mgr_deinit(&wmgr); /* Retry after worker exit; now release is safe. */
+        assert(!wmgr.initialized && wmgr.lock == NULL);
         espb_contract_host_bind_manager(NULL);
-        espb_mgr_deinit(&wmgr);
     }
 
     puts("MGR_CTL_TEST=PASS");

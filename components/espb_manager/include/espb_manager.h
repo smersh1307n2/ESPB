@@ -176,10 +176,15 @@ struct EspbManager {
     uint32_t stop_timeout_ms;
     bool aot_ready;
     bool initialized;
+    bool shutting_down; /* Reject new work while deinit drains resident workers. */
+    bool deinit_in_progress; /* Serializes teardown/retry against concurrent init/deinit. */
+    uint32_t queue_submitters; /* In-flight producers; protects cmd_queue lifetime without holding mgr lock. */
 };
 
 EspbMgrConfig espb_mgr_default_config(void);
 EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg);
+/* If workers miss the drain timeout, deinit retains manager/slot resources and
+ * leaves initialized true. Call again after all registered workers have left. */
 void espb_mgr_deinit(EspbManager *mgr);
 
 /* Transport-agnostic streaming ingestion into espb_src. */

@@ -48,6 +48,10 @@ static void mgr_unlock(EspbManager *mgr) {
     }
 }
 
+static bool mgr_is_shutting_down(const EspbManager *mgr) {
+    return mgr && __atomic_load_n(&mgr->shutting_down, __ATOMIC_ACQUIRE);
+}
+
 static uint32_t calc_manifest_crc(const EspbMgrManifest *m) {
     return esp_rom_crc32_le(0, (const uint8_t *)m, offsetof(EspbMgrManifest, manifest_crc32));
 }
@@ -325,10 +329,15 @@ uint32_t espb_mgr_internal_stop_reason(const EspbManager *mgr, uint32_t module_i
 EspbMgrActiveSlot *espb_mgr_internal_find_slot(EspbManager *mgr, uint32_t module_id, uint8_t *out_idx);
 
 int32_t espb_mgr_internal_worker_enter(EspbManager *mgr, uint32_t module_id) {
-    if (!mgr || !mgr->initialized || module_id == 0u) {
+    if (!mgr || !mgr->initialized ||
+        __atomic_load_n(&mgr->shutting_down, __ATOMIC_ACQUIRE) || module_id == 0u) {
         return (int32_t)ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
+    if (__atomic_load_n(&mgr->shutting_down, __ATOMIC_ACQUIRE)) {
+        mgr_unlock(mgr);
+        return (int32_t)ESPB_ERR_INVALID_STATE;
+    }
     uint8_t idx = 0u;
     EspbMgrActiveSlot *slot = espb_mgr_internal_find_slot(mgr, module_id, &idx);
     if (!slot) {
@@ -452,8 +461,12 @@ static void signal_slot_stop_locked(EspbManager *mgr,
     if (!slot || !slot->in_use) {
         return;
     }
-    __atomic_store_n(&slot->stop_reason, (uint32_t)reason, __ATOMIC_RELEASE);
-    const uint32_t prev = __atomic_exchange_n(&slot->stop_requested, 1u, __ATOMIC_ACQ_REL);
+    /* First stop request owns the reason; publish it before the stop flag. */
+    const uint32_t prev = __atomic_load_n(&slot->stop_requested, __ATOMIC_ACQUIRE);
+    if (prev == 0u) {
+        __atomic_store_n(&slot->stop_reason, (uint32_t)reason, __ATOMIC_RELAXED);
+        __atomic_store_n(&slot->stop_requested, 1u, __ATOMIC_RELEASE);
+    }
     if (prev == 0u && slot->contract != NULL) {
         Value arg = ESPB_I32((int32_t)reason);
         (void)espb_mgr_contract_emit(mgr, slot->module_id, ESPB_CONTRACT_SLOT_STOP, &arg, 1u);
@@ -592,6 +605,11 @@ EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg) {
     }
     if (mgr->initialized) {
         espb_mgr_deinit(mgr);
+        /* A timed-out deinit deliberately retains live workers and their code.
+         * Never overwrite that manager state or its lock/store on re-init. */
+        if (mgr->initialized) {
+            return ESPB_ERR_INVALID_STATE;
+        }
     }
     memset(mgr, 0, sizeof(*mgr));
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
@@ -670,8 +688,22 @@ EspbResult espb_mgr_init(EspbManager *mgr, const EspbMgrConfig *cfg) {
 }
 
 void espb_mgr_deinit(EspbManager *mgr) {
-    if (!mgr) {
+    if (!mgr || !mgr->initialized) {
         return;
+    }
+    bool expected = false;
+    if (!__atomic_compare_exchange_n(&mgr->deinit_in_progress, &expected, true,
+                                     false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return; /* Another caller owns teardown; never drain/release concurrently. */
+    }
+    /* Close admission, then synchronize with any API call already inside the manager. */
+    __atomic_store_n(&mgr->shutting_down, true, __ATOMIC_RELEASE);
+    if (mgr->lock) {
+        mgr_lock(mgr);
+        mgr_unlock(mgr);
+    }
+    while (__atomic_load_n(&mgr->queue_submitters, __ATOMIC_ACQUIRE) != 0u) {
+        vTaskDelay(pdMS_TO_TICKS(1u));
     }
     if (mgr->worker_task) {
         EspbMgrCmd exit_cmd = { .type = MGR_CMD_EXIT, .module_id = 0u };
@@ -702,12 +734,20 @@ void espb_mgr_deinit(EspbManager *mgr) {
             }
         }
         drain_workers_locked(mgr, gens);
+        bool workers_remaining = false;
         for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
             const uint32_t rem = __atomic_load_n(&mgr->slots[i].worker_count, __ATOMIC_ACQUIRE);
             if (mgr->slots[i].in_use && rem > 0u) {
-                ESP_LOGE(TAG, "deinit timeout for 0x%08lx (%u worker(s) still running)",
+                ESP_LOGE(TAG, "deinit timeout for 0x%08lx (%u worker(s) still running); manager retained",
                          (unsigned long)mgr->slots[i].module_id, (unsigned)rem);
+                workers_remaining = true;
             }
+        }
+        if (workers_remaining) {
+            /* Keep module code, mappings, store and lock alive for late worker exits. */
+            mgr_unlock(mgr);
+            __atomic_store_n(&mgr->deinit_in_progress, false, __ATOMIC_RELEASE);
+            return;
         }
     }
     for (uint32_t i = 0; i < ESPB_MGR_MAX_ACTIVE_SLOTS; ++i) {
@@ -748,7 +788,7 @@ EspbResult espb_mgr_upload_begin(EspbManager *mgr,
                                  uint32_t module_version,
                                  size_t total_size,
                                  uint32_t flags) {
-    if (!mgr || !mgr->initialized || !upload) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || !upload) {
         return ESPB_ERR_INVALID_STATE;
     }
     if (module_id == ESPB_MGR_MANIFEST_BLOB_ID || total_size < 4u) {
@@ -756,6 +796,10 @@ EspbResult espb_mgr_upload_begin(EspbManager *mgr,
     }
     memset(upload, 0, sizeof(*upload));
     mgr_lock(mgr);
+    if (mgr_is_shutting_down(mgr)) {
+        mgr_unlock(mgr);
+        return ESPB_ERR_INVALID_STATE;
+    }
     const EspbResult res = espb_blob_store_write_begin(
         &mgr->src_store, &upload->writer,
         module_id, module_version, 0u, 0u, 0u, flags, total_size);
@@ -770,7 +814,7 @@ EspbResult espb_mgr_upload_chunk(EspbManager *mgr,
                                  EspbMgrUpload *upload,
                                  const void *data,
                                  size_t len) {
-    if (!mgr || !mgr->initialized || !upload || !upload->active) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || !upload || !upload->active) {
         return ESPB_ERR_INVALID_STATE;
     }
     if (len == 0u) {
@@ -806,7 +850,7 @@ EspbResult espb_mgr_upload_commit(EspbManager *mgr,
                                   EspbMgrUpload *upload,
                                   uint32_t expected_crc32,
                                   uint32_t *out_crc32) {
-    if (!mgr || !mgr->initialized || !upload || !upload->active) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || !upload || !upload->active) {
         return ESPB_ERR_INVALID_STATE;
     }
     upload->active = false;
@@ -888,7 +932,7 @@ EspbResult espb_mgr_get_manifest(EspbManager *mgr, EspbMgrManifest *out_manifest
 }
 
 EspbResult espb_mgr_set_manifest(EspbManager *mgr, const EspbMgrManifest *manifest) {
-    if (!mgr || !mgr->initialized || !manifest) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || !manifest) {
         return ESPB_ERR_INVALID_OPERAND;
     }
     mgr_lock(mgr);
@@ -898,7 +942,7 @@ EspbResult espb_mgr_set_manifest(EspbManager *mgr, const EspbMgrManifest *manife
 }
 
 EspbResult espb_mgr_upsert_entry(EspbManager *mgr, const EspbMgrManifestEntry *entry) {
-    if (!mgr || !mgr->initialized || !entry || entry->module_id == ESPB_MGR_MANIFEST_BLOB_ID) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || !entry || entry->module_id == ESPB_MGR_MANIFEST_BLOB_ID) {
         return ESPB_ERR_INVALID_OPERAND;
     }
     mgr_lock(mgr);
@@ -937,7 +981,7 @@ EspbResult espb_mgr_remove_module_ex(EspbManager *mgr,
                                      uint32_t module_id,
                                      bool remove_aot_cache,
                                      uint32_t trans_flags) {
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
@@ -1242,7 +1286,7 @@ EspbResult espb_mgr_set_module_flags(EspbManager *mgr,
                                      uint32_t module_id,
                                      uint8_t set_mask,
                                      uint8_t clear_mask) {
-    if (!mgr || !mgr->initialized || module_id == ESPB_MGR_MANIFEST_BLOB_ID) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || module_id == ESPB_MGR_MANIFEST_BLOB_ID) {
         return ESPB_ERR_INVALID_OPERAND;
     }
     mgr_lock(mgr);
@@ -1551,7 +1595,8 @@ static EspbResult run_module_locked(EspbManager *mgr,
                                     uint32_t num_args,
                                     Value *out_result,
                                     uint32_t depth) {
-    if (depth > ESPB_MGR_MAX_ACTIVE_SLOTS) {
+    if (__atomic_load_n(&mgr->shutting_down, __ATOMIC_ACQUIRE) ||
+        depth > ESPB_MGR_MAX_ACTIVE_SLOTS) {
         return ESPB_ERR_INVALID_STATE;
     }
     const int32_t idx = find_manifest_idx(&mgr->manifest, module_id);
@@ -1633,6 +1678,10 @@ EspbResult espb_mgr_run_memory(EspbManager *mgr,
     }
 
     mgr_lock(mgr);
+    if (__atomic_load_n(&mgr->shutting_down, __ATOMIC_ACQUIRE)) {
+        mgr_unlock(mgr);
+        return ESPB_ERR_INVALID_STATE;
+    }
     if (!exec_mode_supported_locked(mgr, spec->exec_policy)) {
         mgr_unlock(mgr);
         return ESPB_ERR_UNSUPPORTED;
@@ -1769,7 +1818,7 @@ EspbResult espb_mgr_run_module(EspbManager *mgr,
                                const Value *args,
                                uint32_t num_args,
                                Value *out_result) {
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
@@ -1791,7 +1840,7 @@ static int compare_manifest_order(const void *a, const void *b) {
 }
 
 EspbResult espb_mgr_run_sequence(EspbManager *mgr, uint32_t *out_executed_count) {
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
@@ -1837,7 +1886,14 @@ EspbResult espb_mgr_call_export(EspbManager *mgr,
     if (!mgr || !mgr->initialized || !func_name || !func_name[0]) {
         return ESPB_ERR_INVALID_OPERAND;
     }
+    if (mgr_is_shutting_down(mgr)) {
+        return ESPB_ERR_INVALID_STATE;
+    }
     mgr_lock(mgr);
+    if (mgr_is_shutting_down(mgr)) {
+        mgr_unlock(mgr);
+        return ESPB_ERR_INVALID_STATE;
+    }
     EspbMgrActiveSlot *slot = find_active_slot(mgr, module_id);
     if (!slot) {
         mgr_unlock(mgr);
@@ -1919,7 +1975,7 @@ static void rollback_transition_locked(EspbManager *mgr,
 }
 
 EspbResult espb_mgr_stop_module_ex(EspbManager *mgr, uint32_t module_id, uint32_t trans_flags) {
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
@@ -1990,7 +2046,7 @@ EspbResult espb_mgr_switch_module_ex(EspbManager *mgr,
         memset(out_report, 0, sizeof(*out_report));
         out_report->rollback_ok = true;
     }
-    if (!mgr || !mgr->initialized || new_module_id == 0u) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr) || new_module_id == 0u) {
         if (out_report) {
             out_report->orig_result = ESPB_ERR_INVALID_OPERAND;
             out_report->failed_module_id = new_module_id;
@@ -2107,7 +2163,7 @@ EspbResult espb_mgr_activate_set_ex(EspbManager *mgr,
     }
     if (out_started) *out_started = 0u;
     if (out_stopped) *out_stopped = 0u;
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         if (out_report) out_report->orig_result = ESPB_ERR_INVALID_STATE;
         return ESPB_ERR_INVALID_STATE;
     }
@@ -2287,7 +2343,7 @@ EspbResult espb_mgr_activate_set(EspbManager *mgr,
 }
 
 EspbResult espb_mgr_stop_all(EspbManager *mgr) {
-    if (!mgr || !mgr->initialized) {
+    if (!mgr || !mgr->initialized || mgr_is_shutting_down(mgr)) {
         return ESPB_ERR_INVALID_STATE;
     }
     mgr_lock(mgr);
@@ -2354,31 +2410,43 @@ uint32_t espb_mgr_get_active_count(EspbManager *mgr) {
     return count;
 }
 
+static bool mgr_queue_submit_begin(EspbManager *mgr, QueueHandle_t *out_queue) {
+    if (!mgr || !out_queue || mgr_is_shutting_down(mgr)) return false;
+    __atomic_add_fetch(&mgr->queue_submitters, 1u, __ATOMIC_ACQ_REL);
+    if (mgr_is_shutting_down(mgr) || !mgr->cmd_queue) {
+        __atomic_sub_fetch(&mgr->queue_submitters, 1u, __ATOMIC_RELEASE);
+        return false;
+    }
+    *out_queue = mgr->cmd_queue;
+    return true;
+}
+static void mgr_queue_submit_end(EspbManager *mgr) {
+    __atomic_sub_fetch(&mgr->queue_submitters, 1u, __ATOMIC_RELEASE);
+}
+
 EspbResult espb_mgr_enqueue_run_sequence(EspbManager *mgr, TickType_t wait_ticks) {
-    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
-        return ESPB_ERR_INVALID_STATE;
-    }
+    QueueHandle_t queue = NULL;
+    if (!mgr || !mgr->initialized || !mgr_queue_submit_begin(mgr, &queue)) return ESPB_ERR_INVALID_STATE;
     const EspbMgrCmd cmd = { .type = MGR_CMD_RUN_SEQUENCE, .module_id = 0u };
-    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
-        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+    const BaseType_t sent = xQueueSend(queue, &cmd, wait_ticks);
+    mgr_queue_submit_end(mgr);
+    return sent == pdTRUE ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
 }
-
 EspbResult espb_mgr_enqueue_run_module(EspbManager *mgr, uint32_t module_id, TickType_t wait_ticks) {
-    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
-        return ESPB_ERR_INVALID_STATE;
-    }
+    QueueHandle_t queue = NULL;
+    if (!mgr || !mgr->initialized || !mgr_queue_submit_begin(mgr, &queue)) return ESPB_ERR_INVALID_STATE;
     const EspbMgrCmd cmd = { .type = MGR_CMD_RUN_MODULE, .module_id = module_id };
-    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
-        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+    const BaseType_t sent = xQueueSend(queue, &cmd, wait_ticks);
+    mgr_queue_submit_end(mgr);
+    return sent == pdTRUE ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
 }
-
 EspbResult espb_mgr_enqueue_stop_all(EspbManager *mgr, TickType_t wait_ticks) {
-    if (!mgr || !mgr->initialized || !mgr->cmd_queue) {
-        return ESPB_ERR_INVALID_STATE;
-    }
+    QueueHandle_t queue = NULL;
+    if (!mgr || !mgr->initialized || !mgr_queue_submit_begin(mgr, &queue)) return ESPB_ERR_INVALID_STATE;
     const EspbMgrCmd cmd = { .type = MGR_CMD_STOP_ALL, .module_id = 0u };
-    return (xQueueSend(mgr->cmd_queue, &cmd, wait_ticks) == pdTRUE)
-        ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
+    const BaseType_t sent = xQueueSend(queue, &cmd, wait_ticks);
+    mgr_queue_submit_end(mgr);
+    return sent == pdTRUE ? ESPB_OK : ESPB_ERR_OUT_OF_MEMORY;
 }
 
 #endif /* CONFIG_ESPB_ENABLE_BLOB_STORE || CONFIG_ESPB_ENABLE_AOT */
